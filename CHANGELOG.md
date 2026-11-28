@@ -78,10 +78,11 @@ figure names its machine.
   XOF seek/fill, and x86-64 `LZCNT`/`BMI1` compiled-feature guard. Removed the
   44-case AArch64 per-kernel sweep and the 6 redundant per-kernel-family
   startup passes (`ffi_{avx512_32,output,partial,packed,counter,chain}`), which
-  are already covered by Z3 machine-code proofs and unit tests (`-1,100+` net
-  lines, `-14.5 KiB` Rust machine code on x86-64; cold `initialize()` on AMD
-  Threadripper PRO 7975WX dropped `57.4 → 21.8 µs` and guest `.text` pages
-  touched dropped `55 → 18`).
+  are already covered by Z3 machine-code proofs and unit tests (`-1,037` net
+  lines, `-14.5 KiB` Rust machine code on x86-64; fresh-process `initialize()`
+  dropped `547.8 → 113.8 µs` [`4.81×` faster, `-79.2%`] on AmpereOne `arm-vm`
+  and `57.4 → 21.8 µs` [`2.63×` faster, `-62.0%`] with guest `.text` pages
+  touched dropping `55 → 18` on AMD Threadripper PRO 7975WX).
 
 - **Apple/AArch64 SME2 full-vector 64-byte output stores across the five SME2
   kernel files updated in `#590`** (`c/blake3_{packed,output,chain}_sme2_aarch64.S`,
@@ -217,6 +218,29 @@ figure names its machine.
   regression on Ryzen 7 9700X or Apple M6). Keep a `Pipeline` alive
   across requests rather than creating and dropping one per short
   message.
+
+## Quality, testing, and proofs
+
+- **Style Audits Rounds 1–3, stricter static safety, and Causal Testing**
+  (`#556`–`#592`): replaced `#[doc(hidden)]` worker bridges (`#460`), enabled
+  `clippy::cast_possible_truncation = "deny"` with zero shipped suppressions
+  (`#592`), enforced `// Sound:` and `// Debug-only:` rationales across all
+  shipped crates (`tools/unsafe_reasons.py`, `tools/counts.py`), and retired
+  per-landing `tools/mutants/` (`-5,225` lines) in favor of **Causal Testing**
+  (`tools/causal_check.py` red→green split verification + cross-family AI
+  Rule 2 semantic fault planting + handcrafted concurrency/proof/policy fault
+  controls).
+- **Pre-release verification:** full `long-proofs` passed `21/21` across all
+  x86-64 and AArch64 kernels (including Lean 4 spec + Z3 proofs), four
+  independent pre-release delta audits reported `0` Critical / `0` High
+  findings in shipped library code (credible Medium/Low items fixed in
+  `0d461f17`), and native `0.11.0 → 0.12.0` `--cells all` checks found zero
+  confirmed regressions across AMD EPYC 9255 (with `ManyLongMessages|16`
+  `-60.4%`, `shared-two-caches|ContinuousMessages|64 B` `-32.8%`,
+  `ReceivingMessage|2 µs` `-9.9%`), AMD Ryzen 7 9700X, Intel Xeon Ice Lake,
+  and AMD EPYC Zen 3 (and every landing passed Apple M6 `--cells all` with no
+  regression; the full `0.11.0 → 0.12.0` Apple M6 check runs on the version
+  commit per `tools/release-check.py`).
 
 # blake3-servil 0.11.0+2c43b150bd18c89b6c08a133446c51a3fe6981bc, against blake3-servil 0.10.0
 

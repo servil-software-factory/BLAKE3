@@ -2,7 +2,7 @@
 
 *An overview. The full rustdoc of the latest release is at <https://servil-software-factory.github.io/BLAKE3/>; signatures below reflect the code at this commit.*
 
-`blake3-servil-core` is a fast, single-threaded BLAKE3 library for 64-bit Arm (Linux GNU/musl, macOS) and x86-64 (Linux GNU/musl; requires SSSE3 + SSE4.1 at run time). Every call runs on the calling thread, spawns zero background threads, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification (with bounded step/group Z3 proofs for the multi-step chain kernels); the surrounding Rust is tested.
+`blake3-servil-core` is a fast, single-threaded BLAKE3 library for 64-bit Arm (Linux GNU/musl, macOS) and x86-64 (Linux GNU/musl; requires SSSE3 + SSE4.1 at run time). Every call runs on the calling thread, spawns zero background threads, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is tested.
 
 ## Using the API
 

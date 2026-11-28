@@ -6,7 +6,7 @@ A fast [BLAKE3](https://blake3.io) implementation for 64-bit Arm and x86-64, fro
 **Before 1.0.** The Servil Software Factory aims at software that serves its users reliably
 and loyally; [its page](https://github.com/servil-software-factory) says how, and what it
 promises for a project it supports. It counts a project as supported from version 1.0.
-blake3-servil is at 0.11, its first candidate: [SECURITY.md](SECURITY.md) says what we do
+blake3-servil is at 0.12: [SECURITY.md](SECURITY.md) says what we do
 about a vulnerability today, and the API may still change between minor versions.
 
 ## How fast
@@ -15,7 +15,7 @@ about a vulnerability today, and the API may still change between minor versions
 
 Speed depends on your machine and on how your program hashes.
 [bench-hashes](https://github.com/servil-software-factory/bench-hashes) measures both on your own
-computer; its published `0.11.0` maps cover an [Apple M6](https://servil-software-factory.github.io/bench-hashes/benchmark-results/AppleM6.darwin27/bench-hashes.map.html),
+computer; its published maps cover an [Apple M6](https://servil-software-factory.github.io/bench-hashes/benchmark-results/AppleM6.darwin27/bench-hashes.map.html),
 an [AMD Ryzen 7 9700X](https://servil-software-factory.github.io/bench-hashes/benchmark-results/AMDRyzen79700X8CoreProcessor.linux70043generic/bench-hashes.map.html),
 an [AMD EPYC 9255](https://servil-software-factory.github.io/bench-hashes/benchmark-results/AMDEPYC925524CoreProcessor.linux70043generic/bench-hashes.map.html),
 an [AMD EPYC 7443](https://servil-software-factory.github.io/bench-hashes/benchmark-results/AMDEPYC744324CoreProcessor.linux70042generic/bench-hashes.map.html),
@@ -25,19 +25,15 @@ and an [Intel Xeon Gold 6330](https://servil-software-factory.github.io/bench-ha
 We measure and tune on one memory node. On Linux, the library keeps its
 workers on one node, within the CPUs the initializing thread is allowed:
 that thread's node or, where another node holds at least twice as many
-of those CPUs, the node that holds the most. `b3sum` keeps its calling thread and workers
-within the same node when a run uses multiple threads (deferred until
-default thread-count discovery is needed, eager for `--num-threads` > 1). The
-application still controls its own threads and buffer placement. This is
-for speed, and no hash depends on it. On a machine with several memory
-nodes it needs the node topology under `/sys/devices/system` to be
-readable and `sched_setaffinity` to be allowed: where a sandbox hides the
-one, no node is chosen, and where it refuses the other for a thread, that
-thread runs on the CPUs it has. (A pool of one thread asked for by
-number, `initialize_multithreaded(NonZeroUsize::new(1))`, has no workers,
-so it reads no topology and binds nothing; `b3sum` likewise skips
-topology discovery and binding for `--num-threads 1` and single-threaded
-paths that never ask for workers, such as hashing one small regular file.)
+of those CPUs, the node that holds the most. The application still controls
+its own threads and buffer placement. This is for speed, and no hash depends
+on it. On a machine with several memory nodes it needs the node topology
+under `/sys/devices/system` to be readable and `sched_setaffinity` to be
+allowed: where a sandbox hides the one, no node is chosen, and where it
+refuses the other for a thread, that thread runs on the CPUs it has. (A pool
+of one thread asked for by number,
+`initialize_multithreaded(NonZeroUsize::new(1))`, has no workers, so it
+reads no topology and binds nothing.)
 
 ## How it is checked
 
@@ -48,10 +44,12 @@ Its checks go further than most:
 
 - Assembly kernels are checked against BLAKE3's specification with **symbolic proofs**.
   [QUALITY.md](QUALITY.md) explains the proof coverage and its scope.
-- **The tests are tested:** more than 4,000 small mistakes are planted in the Rust code,
-  one at a time, and the tests are checked against each one.
+- **Causal Testing and planted-fault controls:** every landing verifies red→green
+  test causality (`tools/causal_check.py`) alongside cross-family AI semantic
+  fault planting and handcrafted fault controls for the concurrency model,
+  assembly proof harnesses, and dependency policy.
 - Digests are checked against the official test vectors and fixed answers from official
-  BLAKE3, and each process checks its kernels before its first hash.
+  BLAKE3, and each process checks its active hardware paths before its first hash.
 - Memory use is checked with guard pages that catch a kernel reading one byte too far.
 
 Details: [`QUALITY.md`](QUALITY.md). The practices every Servil Software Factory project is
@@ -73,7 +71,7 @@ what you have (`blake3_servil::BUILD_VERSION` and the C library's
 `b3_version()` expose it; the standalone `servil-software-factory/b3sum`
 tool prints its own repository's build version). The code after a release reads `X.Y.Z+dev`, "newer than
 X.Y.Z", and a build of it prints its commit too, and from a dirty tree the
-Git tree id of its working tree: `0.11.0+dev.<commit>.dirty.<tree>`. Write
+Git tree id of its working tree: `0.12.0+dev.<commit>.dirty.<tree>`. Write
 it whole wherever you write it: tools that check it may come.
 
 ```rust
@@ -81,7 +79,7 @@ blake3_servil::initialize(); // once, before any other call
 let hash = blake3_servil::convenience::hash(b"foobarbaz");
 ```
 
-`blake3-servil-core` provides everything except multithreading, running on the calling thread with zero background threads and zero third-party runtime or build dependencies (no C compiler needed), including fixed-length `Packed<16/32/48>` batch hashing and single-template `hash_counter_range` across all four SIMD backends. `blake3-servil` re-exports `blake3-servil-core` and adds multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::with_owners` + `Pipeline::owned`, fixed-length `Batch`es and `Packed<16/32/48>` batches via `Pipeline::with_batches`, and per-message `Mode` via `Pipeline::message_with`).
+`blake3-servil-core` provides everything except multithreading, running on the calling thread with zero background threads and zero third-party runtime or build dependencies (no C compiler needed), including fixed-length `Packed<16/32/48>` batch hashing, fused multi-step `hash_chains_32_trunc16` / `hash_chains_varlen_32_trunc16`, and single-template `hash_counter_range` / `hash_counter_range_trunc16` / `find_counter_range` across all four SIMD backends. `blake3-servil` re-exports `blake3-servil-core` and adds multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::with_owners` + `Pipeline::owned`, fixed-length `Batch`es and `Packed<16/32/48>` batches via `Pipeline::with_batches`, and per-message `Mode` via `Pipeline::message_with`).
 
 The [crate documentation](https://servil-software-factory.github.io/BLAKE3/blake3_servil/) covers the
 calls for programs that hash a lot, and the C library in [`capi/`](capi/).
