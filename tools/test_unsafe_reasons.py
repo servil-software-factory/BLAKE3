@@ -763,6 +763,77 @@ class Reasons(unittest.TestCase):
         self.assertEqual([n for n, _ in ur.debug_assert_without_reason(src)], [7])
         self.assertEqual(ur.without_reason(src), [])
 
+    def test_nonoverlapping_windows_branches_masked_siblings_and_punctuation(self):
+        # Comment between two `unsafe impl`s on one line belongs ONLY to the second.
+        self.assertEqual(
+            [n for n, _ in ur.without_reason("unsafe impl Send for A {} /* Sound: B is immutable. */ unsafe impl Sync for B {}\n")],
+            [1],
+        )
+        # Two functions on one line: comment above `fn a` must not certify `fn b`.
+        self.assertEqual(
+            [n for n, _ in ur.without_reason("// Sound: a\nfn a() {} fn b() { unsafe { 1 } }\n")],
+            [2],
+        )
+        # Comment inside the `if` branch must not certify the `else` branch.
+        branch_src = (
+            "fn f(c: bool) -> u8 {\n"
+            "    if c {\n"
+            "        // Sound: arm 1 only.\n"
+            "        0\n"
+            "    } else {\n"
+            "        unsafe { 1 }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(branch_src)], [6])
+        # Comment above a masked `#[cfg(test)]` item or statement must not leak
+        # downward into a shipped sibling `unsafe impl` or `unsafe {}` block.
+        masked_sibling = (
+            "// Sound: TestToken is a ZST.\n"
+            "#[cfg(test)]\n"
+            "unsafe impl Send for TestToken {}\n"
+            "unsafe impl Sync for ProdToken {}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(masked_sibling)], [4])
+        masked_stmt = (
+            "fn f() {\n"
+            "    // Sound: test helper only.\n"
+            "    #[cfg(test)]\n"
+            "    let _ = 1;\n"
+            "    unsafe { 1 };\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(masked_stmt)], [5])
+        # Adversarial single-line cases: tuple/call/array/closure/inline-if
+        # boundaries and same-line unsafe blocks must NOT leak rationales.
+        for bad_line in (
+            "fn f() { let _ = (/* Sound: a valid. */ unsafe { a() }, unsafe { b() }); }\n",
+            "fn f() { g(/* Sound: a valid. */ unsafe { a() }, unsafe { b() }); }\n",
+            "fn f() { let _ = [/* Sound: a only. */ unsafe { a() }, unsafe { b() }]; }\n",
+            "fn f() { run(|| { /* Sound: a only. */ unsafe { a() }; unsafe { b() } }); }\n",
+            "fn f(c: bool) -> u8 { if c { /* Sound: arm 1 only. */ 0 } else { unsafe { b() } } }\n",
+            "fn f(c: bool) -> u8 { let v = if c { /* Sound: arm 1 only. */ g() } else { unsafe { b() } }; v }\n",
+            "fn f() { unsafe { a() }; /* Sound: b only. */ unsafe { b() }; }\n",
+            "fn f() { unsafe { a() } /* Sound: b only. */ unsafe { b() } }\n",
+        ):
+            self.assertEqual([n for n, _ in ur.without_reason(bad_line)], [1], bad_line)
+        # Valid rationales must not be falsely rejected by `[T; N]`, inline `} else`,
+        # nested braces with trailing comments, const-generic `unsafe impl`,
+        # trailing comments on opener/statement lines above, one-line item with
+        # statement before `unsafe`, adjacent semicolon-free `unsafe`, or spaced `# [cfg]`.
+        for good_src in (
+            "fn f(x: *const u8) -> [u8; 1] { /* Sound: points to x. */ let r: [u8; 1] = unsafe { [*x] }; r }\n",
+            "fn f(flag: bool, x: *const u8) -> u8 { /* Sound: valid. */ if flag { 0 } else { unsafe { *x } } }\n",
+            "fn f(c: bool) -> u8 { let v = unsafe { if c { a() } else { b() } }; // Sound: both valid.\n v }\n",
+            "fn f() { let _ = unsafe { S { a: g() } }; // Sound: valid.\n}\n",
+            "unsafe impl Send for A<{ N }> {} // Sound: plain data.\n",
+            "fn f(c: bool, p: *const u8) -> u8 {\n    if c { // Sound: p valid when c.\n        unsafe { *p }\n    } else { 0 }\n}\n",
+            "// Sound: b's reason.\nfn b(x: u8) -> u8 { let y = x; unsafe { g(y) } }\n",
+            "fn f(p: *mut u8) {\n    // Sound: p is valid.\n    unsafe { *p = 1 }\n    unsafe { *p = 2 }\n}\n",
+            "// Sound: safe.\n# [cfg(unix)]\nunsafe impl Send for X {}\n",
+        ):
+            self.assertEqual(ur.without_reason(good_src), [], good_src)
+
     def test_all_shipped_files_pass(self):
         files = ur.shipped_files()
         self.assertGreaterEqual(len(files), 40)
