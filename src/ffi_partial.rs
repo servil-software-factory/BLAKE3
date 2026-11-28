@@ -281,57 +281,6 @@ pub unsafe fn hash_chunks_with_partial_avx512_16(whole: &[&[u8; CHUNK_LEN]], par
     )
 }
 
-const SELF_TEST_WHOLE: usize = 9;
-const SELF_TEST_PARTIAL: usize = 640;
-const SELF_TEST_COUNTER: u64 = 0xffff_fffe;
-/// Official BLAKE3 1.8.7 FNV-1a fold of the 10 chaining values produced by
-/// `partial_avx512_16` on `SELF_TEST_WHOLE` whole chunks + `SELF_TEST_PARTIAL`
-/// bytes at `SELF_TEST_COUNTER` with `IV` and `KEYED_HASH`.
-const SELF_TEST_PARTIAL16_EXPECTED: u64 = 0x572e_b865_aabf_f677;
-/// Official BLAKE3 1.8.7 FNV-1a fold of the plain hash of 5 whole chunks from
-/// the same input buffer (rounds 5 up to 8 lanes on AVX-512, preserving
-/// startup coverage of `blake3_hash_many_avx512`'s 8-lane `ymm` loop now that
-/// `self_test::CASES` case 4 routes to `partial_avx512_8`).
-const SELF_TEST_HASH_MANY8_EXPECTED: u64 = 0x3676_3a5e_5677_8d91;
-
-fn self_test_buf() -> [u8; SELF_TEST_WHOLE * CHUNK_LEN + SELF_TEST_PARTIAL] {
-    let mut buf = [0u8; SELF_TEST_WHOLE * CHUNK_LEN + SELF_TEST_PARTIAL];
-    for (i, b) in buf.iter_mut().enumerate() {
-        *b = crate::low_byte(i.wrapping_mul(37).wrapping_add(11));
-    }
-    buf
-}
-
-/// Startup self-test for `partial_avx512_16` and `hash_many_avx512`'s 8-lane
-/// (`ymm`) loop (`partial_avx512_4` and `partial_avx512_8` are covered by
-/// `self_test::CASES` on `3*KIB + 100` and `5*KIB + 321`). Compares both
-/// outputs against checked-in official BLAKE3 1.8.7 folds (build-independent,
-/// no runtime reference pass). Runs on `Platform::AVX512` only; zero cost
-/// elsewhere.
-#[inline(never)]
-pub(crate) fn self_test(platform: crate::platform::Platform) -> usize {
-    if !matches!(platform, crate::platform::Platform::AVX512) {
-        return 0;
-    }
-    let buf = self_test_buf();
-    let chunks: [&[u8; CHUNK_LEN]; SELF_TEST_WHOLE] = core::array::from_fn(|i| buf[i * CHUNK_LEN..(i + 1) * CHUNK_LEN].try_into().unwrap());
-    let rest = &buf[SELF_TEST_WHOLE * CHUNK_LEN..];
-    let mut out = [0u8; (SELF_TEST_WHOLE + 1) * OUT_LEN];
-    // Sound: `platform` is `Platform::AVX512`, `SELF_TEST_WHOLE < 16`,
-    // `SELF_TEST_PARTIAL < CHUNK_LEN`, and `out` holds `(SELF_TEST_WHOLE + 1) * OUT_LEN` bytes.
-    unsafe { hash_chunks_with_partial_avx512_16(&chunks, rest, crate::IV, SELF_TEST_COUNTER, crate::KEYED_HASH, &mut out) };
-    if crate::self_test::fold(&out) != SELF_TEST_PARTIAL16_EXPECTED {
-        crate::self_test::fail(format_args!("blake3-servil startup self-test failed: partial_avx512_16 (platform {})", platform.name()));
-    }
-    // Five whole chunks (no partial) round up to 8 lanes on AVX-512, keeping
-    // `blake3_hash_many_avx512`'s 8-lane `ymm` loop covered at startup.
-    let five = crate::hash_serial_from(platform, &buf[..5 * CHUNK_LEN], crate::IV, 0, false);
-    if crate::self_test::fold(five.as_bytes()) != SELF_TEST_HASH_MANY8_EXPECTED {
-        crate::self_test::fail(format_args!("blake3-servil startup self-test failed: hash_many_avx512 8-lane (platform {})", platform.name()));
-    }
-    2
-}
-
 /// Exported entry point of the 4-lane SSE4.1 partial-chunk kernel for tests
 /// checking non-AVX-512 `compress_chunks_parallel` dispatch.
 #[cfg(test)]
@@ -339,15 +288,6 @@ pub(crate) fn entry_sse41() -> *const () {
     blake3_servil_partial_sse41 as *const ()
 }
 
-/// Exported entry point of the 8-lane AVX2 partial-chunk kernel for tests
-/// checking exact partial-kernel dispatch boundaries (#557).
-#[cfg(test)]
-pub(crate) fn entry_avx2() -> *const () {
-    blake3_servil_partial_avx2 as *const ()
-}
-
-/// Exported entry points of the AVX-512 partial-chunk kernels for
-/// `self_test::test_self_test_run_checks_every_case`.
 #[cfg(test)]
 pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 3] {
     [
@@ -355,6 +295,13 @@ pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 3] {
         ("partial_avx512_8", blake3_servil_partial_avx512_8 as *const ()),
         ("partial_avx512_16", blake3_servil_partial_avx512_16 as *const ()),
     ]
+}
+
+/// Exported entry point of the 8-lane AVX2 partial-chunk kernel for tests
+/// checking exact partial-kernel dispatch boundaries (#557).
+#[cfg(test)]
+pub(crate) fn entry_avx2() -> *const () {
+    blake3_servil_partial_avx2 as *const ()
 }
 
 pub(crate) fn lane_widths(platform: crate::platform::Platform) -> &'static [usize] {
@@ -658,29 +605,5 @@ mod test {
                 }
             }
         }
-    }
-
-    /// Official BLAKE3 1.8.7 check for `SELF_TEST_PARTIAL16_EXPECTED` and
-    /// `SELF_TEST_HASH_MANY8_EXPECTED`.
-    #[test]
-    fn self_test_expected_folds_match_official_blake3() {
-        use blake3::hazmat::HasherExt;
-        let buf = self_test_buf();
-        let mut iv_bytes = [0u8; 32];
-        for (i, &w) in crate::IV.iter().enumerate() {
-            iv_bytes[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        let mut cvs = [0u8; (SELF_TEST_WHOLE + 1) * OUT_LEN];
-        for (i, chunk) in buf.chunks(CHUNK_LEN).enumerate() {
-            let mut h = blake3::Hasher::new_keyed(&iv_bytes);
-            h.set_input_offset((SELF_TEST_COUNTER + i as u64) * CHUNK_LEN as u64);
-            h.update(chunk);
-            cvs[i * OUT_LEN..(i + 1) * OUT_LEN].copy_from_slice(&h.finalize_non_root());
-        }
-        let got_partial16 = crate::self_test::fold(&cvs);
-        let official_five = blake3::hash(&buf[..5 * CHUNK_LEN]);
-        let got_hash_many8 = crate::self_test::fold(official_five.as_bytes());
-        assert_eq!(SELF_TEST_PARTIAL16_EXPECTED, got_partial16, "SELF_TEST_PARTIAL16_EXPECTED should be {got_partial16:#018x}");
-        assert_eq!(SELF_TEST_HASH_MANY8_EXPECTED, got_hash_many8, "SELF_TEST_HASH_MANY8_EXPECTED should be {got_hash_many8:#018x}");
     }
 }

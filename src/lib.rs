@@ -191,11 +191,16 @@
 //! [`throughput::left_len`]) do not load the platform. The check costs
 //! nothing: it is part of the platform load made when selecting kernels.
 //!
-//! `initialize` checks the build and the CPU before the process first
-//! hashes, in well under a millisecond. It runs the assembly kernels built
-//! for this machine on fixed inputs and compares the outputs with fixed
-//! values official BLAKE3 generated (on ARM64, all but the kernels for
-//! batches of short messages of unequal lengths). A mismatch stops the process, which no
+//! `initialize` runs a minimal "outside-the-box" self-test before the process
+//! first hashes, well under a millisecond: one unified six-case chained pass
+//! (~5.5 KiB total input, shared across x86-64 and AArch64) exercises the
+//! scalar ALU, `.rodata` IV, active SIMD vector unit (NEON+SHA-3 / SSE4.1 /
+//! AVX2 / AVX-512), and on SME2 hosts the 512-bit streaming matrix unit plus
+//! live `rdsvl` check, comparing each folded result with reference values from
+//! official BLAKE3 1.8.7 (and checking compiled x86-64 `LZCNT`/`BMI1` features
+//! on the host CPU). Individual unrolled static assembly variants are proved by
+//! Z3 and verified by unit tests rather than exercised on every process start.
+//! A mismatch stops the process, which no
 //! caller can catch: it attempts a best-effort diagnostic directly to file
 //! descriptor 2 (bypassing Rust's stderr lock, arming a best-effort `alarm(1)`
 //! watchdog around `poll(0)` and `write`, skipping already-full or
@@ -900,8 +905,9 @@ pub(crate) fn hash_many_rounded<const N: usize>(
 #[cfg(all(test, target_arch = "x86_64"))]
 use ffi_partial::{lane_widths, rounded_lanes};
 
-/// Intentional low-byte extraction for self-test byte patterns (wrapping is
+/// Intentional low-byte extraction for test byte patterns (wrapping is
 /// the point, unlike length/count narrowing which uses `u8::try_from`).
+#[cfg(test)]
 #[inline(always)]
 pub(crate) const fn low_byte(x: usize) -> u8 {
     x.to_le_bytes()[0]

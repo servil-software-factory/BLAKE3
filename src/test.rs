@@ -150,11 +150,9 @@ pub(crate) fn every_platform() -> Vec<crate::platform::Platform> {
 #[cfg(target_arch = "x86_64")]
 fn test_whole_chunks_round_up_to_the_lanes() {
     use crate::{CHUNK_LEN, Ran};
-    // The startup self-test first: it runs inside a process's first call,
-    // on the calling thread, and its own cases round up (to 4 lanes on
-    // AVX2, to 8 lanes via `ffi_partial::self_test` on AVX-512), which the
-    // counts below would take for the message's. The 2-chunk message is
-    // asked first, so a self-test counted again fails here on every machine.
+    // The startup self-test runs inside `initialize()`, so clear the per-thread
+    // counters before each measurement below. The 2-chunk message is asked
+    // first, so a self-test counted again fails here on every machine.
     crate::initialize();
     let input = std::vec![0x5au8; 8 * CHUNK_LEN];
     let ran = |len: usize| {
@@ -1725,7 +1723,7 @@ mod dispatch {
             .map(|(n, e)| (n, e as usize))
             .chain(crate::sme2::entries().into_iter().map(|(n, e)| (n.to_string(), e as usize)))
             .collect();
-        // The startup self-test runs every kernel: before the record.
+        // Initialize once before clearing the per-call entry counters.
         crate::initialize();
         RAN.with(|r| r.set(0));
         RAN_ENTRIES.with(|r| r.borrow_mut().clear());

@@ -4,8 +4,9 @@
 //! select grouping, allocation, or dispatch.
 #[cfg(test)]
 use crate::hasher;
+#[cfg(test)]
+use crate::output_common::self_test_shape;
 pub(crate) use crate::output_common::{Input, input};
-use crate::output_common::{check_self_test, self_test_shape};
 use crate::{BLOCK_LEN, CHUNK_LEN, Hasher, OUT_LEN, platform::Platform};
 
 unsafe extern "C" {
@@ -203,21 +204,12 @@ pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(test, target_arch = "aarch64"))]
 const CHUNKS_KEYED_SELF_TEST_EXPECTED: u64 = 0x199d_615f_c41e_830b;
 
-/// Planted corruption selector for subprocess fail-stop tests:
-/// 1 = corrupt last output byte of NEON `output8`,
-/// 2 = corrupt last output byte of SME2 `chunks_keyed`.
-#[cfg(test)]
-pub(crate) static PLANTED_WRONG_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(test, target_arch = "aarch64"))]
 #[inline(never)]
 fn chunks_keyed_self_test_shape(mut hash: impl FnMut(&[[u8; CHUNK_LEN]; 32], &[u64; 2], &[[u32; 8]; 2], &[u8; 2], &mut [[u8; OUT_LEN]; 32])) -> u64 {
-    // Initialize the 32 KiB input table in place (avoiding `core::array::from_fn`'s
-    // duplicate 32 KiB temporary on the stack) so startup fits easily in a 128 KiB
-    // thread stack (#509).
     let mut chunks = [[0u8; CHUNK_LEN]; 32];
     for (c, chunk) in chunks.iter_mut().enumerate() {
         for (b, byte) in chunk.iter_mut().enumerate() {
@@ -238,40 +230,6 @@ fn chunks_keyed_self_test_shape(mut hash: impl FnMut(&[[u8; CHUNK_LEN]; 32], &[u
     crate::self_test::fold(out.as_flattened())
 }
 
-#[inline(never)]
-pub(crate) fn self_test(platform: Platform) -> usize {
-    let neon_answer = self_test_shape(|inputs, out| {
-        crate::ran_kernel(blake3_servil_neon_output8 as *const ());
-        // Sound: `target_arch = "aarch64"` guarantees AArch64 NEON; `inputs` and `out` hold 16 entries (2 groups of 8).
-        unsafe { blake3_servil_neon_output8(inputs.as_ptr(), out.as_mut_ptr().cast(), 2) };
-        #[cfg(test)]
-        if PLANTED_WRONG_OUTPUT.load(core::sync::atomic::Ordering::Relaxed) == 1 {
-            out[15][OUT_LEN - 1] = !out[15][OUT_LEN - 1];
-        }
-    });
-    check_self_test(neon_answer);
-
-    #[cfg(target_arch = "aarch64")]
-    if matches!(platform, Platform::SME2) {
-        let chunks_answer = chunks_keyed_self_test_shape(|chunks, counters, keys, flags, out| {
-            let ptrs: [*const u8; 32] = core::array::from_fn(|i| chunks[i].as_ptr());
-            // Sound: `Platform::SME2` verified SME2; 32 readable chunks, 2 groups, exact output room.
-            let svl = unsafe { blake3_servil_sme2_chunks_keyed(ptrs.as_ptr(), counters.as_ptr(), keys.as_ptr(), flags.as_ptr(), out.as_mut_ptr().cast(), 2) };
-            assert_eq!(svl, 16, "SME2 chunks_keyed self-test declined");
-            crate::ran_kernel(blake3_servil_sme2_chunks_keyed as *const ());
-            #[cfg(test)]
-            if PLANTED_WRONG_OUTPUT.load(core::sync::atomic::Ordering::Relaxed) == 2 {
-                out[31][OUT_LEN - 1] = !out[31][OUT_LEN - 1];
-            }
-        });
-        if chunks_answer != CHUNKS_KEYED_SELF_TEST_EXPECTED {
-            crate::self_test::fail(format_args!("blake3-servil startup self-test failed: SME2 keyed chunks"));
-        }
-        return 2;
-    }
-    1
-}
-
 #[cfg(test)]
 pub(crate) fn entry() -> *const () {
     blake3_servil_neon_output8 as *const ()
@@ -280,17 +238,9 @@ pub(crate) fn entry() -> *const () {
 pub(crate) fn entry8() -> *const () {
     blake3_servil_neon_output8 as *const ()
 }
-#[cfg(test)]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 1] {
-    [("blake3_servil_neon_output8", blake3_servil_neon_output8 as *const ())]
-}
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) fn entry_chunks_keyed() -> *const () {
     blake3_servil_sme2_chunks_keyed as *const ()
-}
-#[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) fn entries_sme2() -> [(&'static str, *const ()); 1] {
-    [("blake3_servil_sme2_chunks_keyed", blake3_servil_sme2_chunks_keyed as *const ())]
 }
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) unsafe fn call_sme2_chunks_keyed(
@@ -395,62 +345,6 @@ mod tests {
                 out.copy_from_slice(guarded_out);
             });
             assert_eq!(answer, SELF_TEST_EXPECTED, "guard placement at_end={at_end}");
-        }
-    }
-
-    #[test]
-    fn startup_covers_each_supported_platform() {
-        crate::initialize();
-        for platform in crate::test::every_platform() {
-            let expected_width = match platform {
-                #[cfg(target_arch = "aarch64")]
-                Platform::SME2 => 16,
-                Platform::NEON => 8,
-            };
-            assert_eq!(lanes(platform), expected_width, "lanes({platform:?})");
-            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            let checked = self_test(platform);
-            let sme2 = expected_width == 16;
-            assert_eq!(checked, if sme2 { 2 } else { 1 }, "startup families on {platform:?}");
-            let entries = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-            assert!(entries.contains(&(entry8() as usize)), "eight-lane NEON startup on {platform:?}");
-            #[cfg(target_arch = "aarch64")]
-            assert_eq!(entries.contains(&(entry_chunks_keyed() as usize)), sme2, "SME2 chunks_keyed startup on {platform:?}");
-        }
-    }
-
-    #[test]
-    fn self_test_aborts_on_wrong_output() {
-        const ENV: &str = "BLAKE3_SERVIL_TEST_ARM_OUTPUT_FAIL";
-        if let Ok(case) = std::env::var(ENV) {
-            let platform = Platform::detect_unchecked();
-            let code = match case.as_str() {
-                "neon" => 1,
-                "sme2" => 2,
-                other => panic!("unexpected case {other}"),
-            };
-            PLANTED_WRONG_OUTPUT.store(code, core::sync::atomic::Ordering::Relaxed);
-            self_test(platform);
-            std::process::exit(0);
-        }
-        let exe = std::env::current_exe().expect("test binary path");
-        let mut cases: Vec<(&str, &str)> = vec![("neon", "independent counter-zero compressions")];
-        #[cfg(target_arch = "aarch64")]
-        if matches!(Platform::detect_unchecked(), Platform::SME2) {
-            cases.push(("sme2", "SME2 keyed chunks"));
-        }
-        use std::os::unix::process::ExitStatusExt as _;
-        for (case, want_msg) in cases {
-            let out = std::process::Command::new(&exe)
-                .arg("--exact")
-                .arg("ffi_output::tests::self_test_aborts_on_wrong_output")
-                .arg("--nocapture")
-                .env(ENV, case)
-                .output()
-                .expect("spawn fail-stop child");
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert_eq!(out.status.signal(), Some(libc::SIGABRT), "case {case} must abort with SIGABRT, got {:?}\n{stderr}", out.status);
-            assert!(stderr.contains(want_msg), "case {case} stderr missing {want_msg:?}: {stderr}");
         }
     }
 

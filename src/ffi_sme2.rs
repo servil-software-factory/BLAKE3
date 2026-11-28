@@ -232,24 +232,39 @@ pub unsafe fn hash_many<const N: usize>(
 /// is why `hash_many` copies its blocks first.
 ///
 /// The whole groups go in one kernel call, however many they are
+#[cfg(test)]
+pub(crate) static PLANTED_SME2_DECLINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// (`hash_many` copies a table eight groups at a time and calls the
 /// kernel for each buffer). What is left over goes as it does in
 /// `hash_many`: with OVERLAP_MIN or more blocks after a group, the run's
 /// last sixteen as one more group; otherwise on the NEON kernels.
 ///
+/// Returns `true` if at least one full 16-lane SME2 group ran and was accepted
+/// by the live SVL/TPIDR2 guard, or `false` if SME2 declined and NEON handled
+/// the run.
+///
 /// Unsafe because this may only be called on CPUs that report SME2, and on
 /// which NEON is also available (falls back to NEON if the calling thread's
 /// SVL is not 512 bits).
-pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8]) {
+pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8]) -> bool {
     let (blocks, beyond) = run.as_chunks::<BLOCK_LEN>();
     assert!(beyond.is_empty() && blocks.len() <= out.len() / OUT_LEN, "whole blocks, and room for the value of each");
     let full_groups = blocks.len() / GROUP;
     let mut done = 0;
     if full_groups > 0 {
+        #[cfg(test)]
+        let declined = PLANTED_SME2_DECLINE.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let declined = false;
         // Sound: the kernel reads `full_groups * GROUP` blocks from the run's
         // first byte, through the run's own pointer, and writes as many values
         // from `out`'s first byte; the assertion above found both that long.
-        let lanes = unsafe { ffi::blake3_servil_sme2_hash16_parents_512(run.as_ptr(), key.as_ptr(), 0, flags as u32, out.as_mut_ptr(), full_groups as u64) };
+        let lanes = if declined {
+            0
+        } else {
+            unsafe { ffi::blake3_servil_sme2_hash16_parents_512(run.as_ptr(), key.as_ptr(), 0, flags as u32, out.as_mut_ptr(), full_groups as u64) }
+        };
         if svl_ok(lanes) {
             crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
             done = full_groups * GROUP;
@@ -260,9 +275,9 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
     if done > 0 && left >= OVERLAP_MIN {
         let mut last = [0u8; GROUP * OUT_LEN];
         // Sound: the caller's CPU, as this function requires.
-        unsafe { hash_block_run(&run[(blocks.len() - GROUP) * BLOCK_LEN..], key, flags, &mut last) };
+        let _ = unsafe { hash_block_run(&run[(blocks.len() - GROUP) * BLOCK_LEN..], key, flags, &mut last) };
         out[done * OUT_LEN..blocks.len() * OUT_LEN].copy_from_slice(&last[(GROUP - left) * OUT_LEN..]);
-        return;
+        return true;
     }
     if left > 0 {
         for (chunk_idx, group) in blocks[done..].chunks(GROUP).enumerate() {
@@ -274,6 +289,7 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
             }
         }
     }
+    done > 0
 }
 
 /// Messages in slots of `blocks` whole blocks (1 to 16), every one at
@@ -630,8 +646,8 @@ unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u6
 }
 
 /// Bytes of the small flat-walk stack scratch (covers `n <= SMALL_SCRATCH_MAX_CHUNKS`
-/// = 64 chunks, i.e., up to 64 KiB including startup self-test's 32 KiB case, saving
-/// 56 KiB of stack frame on cold SME2 startup, #509).
+/// = 64 chunks, i.e., up to 64 KiB, saving 56 KiB of stack frame on small
+/// stack-backed walks, #509).
 const SMALL_SCRATCH: usize = 8 * 1024;
 const SMALL_SCRATCH_MAX_CHUNKS: usize = 64;
 
@@ -670,8 +686,7 @@ unsafe fn walk_on_stack_large(input: &[u8], key: &CVWords, chunk_counter: u64, f
 }
 
 /// [`walk_in`] with the scratch on the stack, selecting the 8 KiB tier for
-/// `n <= 64` chunks (including startup self-test's 32 KiB case) and the 64 KiB
-/// tier for larger subtrees.
+/// `n <= 64` chunks and the 64 KiB tier for larger subtrees.
 unsafe fn walk_on_stack(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8], n: usize) -> usize {
     if n <= SMALL_SCRATCH_MAX_CHUNKS {
         // Sound: `n <= SMALL_SCRATCH_MAX_CHUNKS` satisfies `walk_on_stack_small`'s contract.

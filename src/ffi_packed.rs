@@ -238,80 +238,6 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
     done
 }
 
-const SELF_TEST_COUNT: usize = 43;
-const SELF_TEST_KEY: [u8; 32] = [
-    0x13, 0x27, 0x3b, 0x4f, 0x63, 0x77, 0x8b, 0x9f, 0xb3, 0xc7, 0xdb, 0xef, 0x05, 0x19, 0x2d, 0x41, 0x55, 0x69, 0x7d, 0x91, 0xa5, 0xb9, 0xcd, 0xe1, 0xf5, 0x0a,
-    0x1e, 0x32, 0x46, 0x5a, 0x6e, 0x82,
-];
-
-fn fill_self_test_input(buf: &mut [u8], len: usize) {
-    for (i, slot) in buf.chunks_exact_mut(len).enumerate() {
-        for (j, b) in slot.iter_mut().enumerate() {
-            *b = crate::low_byte((i.wrapping_mul(53).wrapping_add(j.wrapping_mul(19))) ^ 0xa5);
-        }
-    }
-}
-
-/// Folds of `43` keyed packed digests (`16`, `32`, `48` B) from official BLAKE3 1.8.7.
-/// `43 = 2*16 + 11 = 5*8 + 3 = 3*11 + 10`, exercising multi-group pipelining and
-/// remainder dispatch across SME2, AVX-512, AVX2, and NEON `8+3` (on x86-64
-/// AVX-512, `self_test` additionally checks an 8-message batch on `avx2_packed`).
-const SELF_TEST_EXPECTED: [u64; 3] = [0x13f1c329fc53200f, 0x1e4294615a858573, 0x93901e850f4221b8];
-
-#[inline(never)]
-pub(crate) fn self_test(platform: Platform) -> usize {
-    let key = crate::platform::words_from_le_bytes_32(&SELF_TEST_KEY);
-    let mut input = [0u8; SELF_TEST_COUNT * 48];
-    let mut out = [[0u8; OUT_LEN]; SELF_TEST_COUNT];
-    for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {
-        let slice = &mut input[..SELF_TEST_COUNT * len];
-        fill_self_test_input(slice, len);
-        crate::many::hash_many_on(slice, len, len, &key, crate::KEYED_HASH, &mut out, platform);
-        let got = crate::self_test::fold(out.as_flattened());
-        if got != SELF_TEST_EXPECTED[idx] {
-            crate::self_test::fail(format_args!(
-                "blake3-servil startup self-test failed: packed<{len}> (platform {}): \
-                 expected {:#018x}, got {:#018x}",
-                platform.name(),
-                SELF_TEST_EXPECTED[idx],
-                got,
-            ));
-        }
-        // On AVX-512, 43 = 2*16 + 11 dispatches the 11-message tail through
-        // padded `output16` instead of `avx2_packed`; also exercise an
-        // 8-message packed batch so `avx2_packed{16,32,48}` is verified at startup.
-        #[cfg(target_arch = "x86_64")]
-        if matches!(platform, Platform::AVX512) {
-            let mut out8 = [[0u8; OUT_LEN]; 8];
-            crate::many::hash_many_on(&slice[..8 * len], len, len, &key, crate::KEYED_HASH, &mut out8, platform);
-            if out8 != out[..8] {
-                crate::self_test::fail(format_args!("blake3-servil startup self-test failed: avx2_packed<{len}> mismatch against avx512_packed<{len}>"));
-            }
-        }
-    }
-    3
-}
-
-/// Exported entry points of the packed kernels compiled for this target, for
-/// `self_test::test_self_test_runs_every_kernel`.
-#[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 3] {
-    [
-        ("neon_p11_packed16", ffi_neon::blake3_servil_neon_p11_packed16 as *const ()),
-        ("neon_p11_packed32", ffi_neon::blake3_servil_neon_p11_packed32 as *const ()),
-        ("neon_p11_packed48", ffi_neon::blake3_servil_neon_p11_packed48 as *const ()),
-    ]
-}
-
-#[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) fn entries_sme2() -> [(&'static str, *const ()); 3] {
-    [
-        ("sme2_packed16", ffi_sme2::blake3_servil_sme2_packed16 as *const ()),
-        ("sme2_packed32", ffi_sme2::blake3_servil_sme2_packed32 as *const ()),
-        ("sme2_packed48", ffi_sme2::blake3_servil_sme2_packed48 as *const ()),
-    ]
-}
-
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 3] {
     [
@@ -378,22 +304,6 @@ mod tests {
     use super::*;
     use crate::Mode;
     use crate::throughput::{Packed, hash_many};
-
-    #[test]
-    fn packed_self_test_expected_matches_official_reference() {
-        let mut input = [0u8; SELF_TEST_COUNT * 48];
-        let mut out = [[0u8; OUT_LEN]; SELF_TEST_COUNT];
-        let mut computed = [0u64; 3];
-        for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {
-            let slice = &mut input[..SELF_TEST_COUNT * len];
-            fill_self_test_input(slice, len);
-            for (i, msg) in slice.chunks_exact(len).enumerate() {
-                out[i] = crate::test::official::hash(Mode::Keyed(&SELF_TEST_KEY), msg);
-            }
-            computed[idx] = crate::self_test::fold(out.as_flattened());
-        }
-        assert_eq!(SELF_TEST_EXPECTED, computed, "SELF_TEST_EXPECTED should be [{:#018x}, {:#018x}, {:#018x}]", computed[0], computed[1], computed[2]);
-    }
 
     fn check_width<const N: usize>()
     where

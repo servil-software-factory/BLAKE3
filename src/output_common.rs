@@ -2,7 +2,9 @@
 //! independent counter-zero compression kernels (`ffi_output` on x86-64 and
 //! `ffi_output_aarch64` on AArch64).
 
-use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, Hasher, OUT_LEN, ROOT};
+#[cfg(test)]
+use crate::OUT_LEN;
+use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, Hasher, ROOT};
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -48,8 +50,10 @@ pub(crate) fn input(hasher: &Hasher) -> Option<Input<'_>> {
     })
 }
 
+#[cfg(test)]
 pub(crate) const SELF_TEST_EXPECTED: u64 = 0x153e0dfbeac2bb44;
 
+#[cfg(test)]
 pub(crate) fn self_test_shape(mut hash: impl FnMut(&[Input<'_>; 16], &mut [[u8; OUT_LEN]])) -> u64 {
     let mut lens: [u8; 16] = [0, 1, 31, 63, 64, 7, 32, 55, 3, 15, 48, 60, 2, 33, 62, 64];
     let flags: [u8; 16] = core::array::from_fn(|i| {
@@ -72,14 +76,4 @@ pub(crate) fn self_test_shape(mut hash: impl FnMut(&[Input<'_>; 16], &mut [[u8; 
     let mut out = [[0u8; OUT_LEN]; 16];
     hash(&inputs, &mut out);
     crate::self_test::fold(out.as_flattened())
-}
-
-pub(crate) fn check_self_test_value(answer: u64) -> bool {
-    answer == SELF_TEST_EXPECTED
-}
-
-pub(crate) fn check_self_test(answer: u64) {
-    if !check_self_test_value(answer) {
-        crate::self_test::fail(format_args!("blake3-servil startup self-test failed: independent counter-zero compressions"));
-    }
 }

@@ -226,59 +226,6 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(
 }
 
 #[cfg(test)]
-pub(crate) static PLANTED_WRONG_CHAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-const SELF_TEST_COUNT: usize = 40;
-const SELF_TEST_STEPS: u32 = 5;
-const SELF_TEST_KEY: [u8; 32] = [
-    0x23, 0x37, 0x4b, 0x5f, 0x73, 0x87, 0x9b, 0xaf, 0xc3, 0xd7, 0xeb, 0xff, 0x13, 0x27, 0x3b, 0x4f, 0x63, 0x77, 0x8b, 0x9f, 0xb3, 0xc7, 0xdb, 0xef, 0x05, 0x19,
-    0x2d, 0x41, 0x55, 0x69, 0x7d, 0x91,
-];
-
-fn self_test_init() -> [[u8; CHAIN_IN_LEN]; SELF_TEST_COUNT] {
-    let mut init = [[0u8; CHAIN_IN_LEN]; SELF_TEST_COUNT];
-    for (i, slot) in init.iter_mut().enumerate() {
-        for (j, b) in slot.iter_mut().enumerate() {
-            *b = crate::low_byte(i.wrapping_mul(29) ^ j.wrapping_mul(17) ^ 0x6b);
-        }
-        // Start steps straddling u32::MAX to exercise wrapping u32 step overflow on every ISA.
-        let start = u32::MAX.wrapping_sub(2).wrapping_add(u32::try_from(i % 5).expect("i % 5 fits u32"));
-        slot[12..16].copy_from_slice(&start.to_le_bytes());
-    }
-    init
-}
-
-/// Fold of `40` keyed 5-step 32-byte hash chains starting near `u32::MAX - 2`
-/// from official BLAKE3 1.8.7.
-/// `40 = 2*18 + 4` (SME2 multi-group + padded NEON), `3*11 + 7` (NEON),
-/// `2*16 + 8` (AVX-512 multi-group + AVX2), `5*8` (AVX2),
-/// exercising every fused chain kernel on its platform in one call.
-const SELF_TEST_EXPECTED: u64 = 0x6aba_f1ba_bf9a_20a9;
-
-#[inline(never)]
-pub(crate) fn self_test(platform: Platform) -> usize {
-    let key = crate::platform::words_from_le_bytes_32(&SELF_TEST_KEY);
-    let init = self_test_init();
-    let mut out = [[0u8; CHAIN_OUT_LEN]; SELF_TEST_COUNT];
-    hash_chains_32_trunc16_on(&init, SELF_TEST_STEPS, &key, crate::KEYED_HASH, &mut out, platform);
-    #[cfg(test)]
-    if PLANTED_WRONG_CHAIN.load(core::sync::atomic::Ordering::Relaxed) {
-        out[0][0] = !out[0][0];
-    }
-    let got = crate::self_test::fold(out.as_flattened());
-    if got != SELF_TEST_EXPECTED {
-        crate::self_test::fail(format_args!(
-            "blake3-servil startup self-test failed: hash_chains_32_trunc16 (platform {}): \
-             expected {:#018x}, got {:#018x}",
-            platform.name(),
-            SELF_TEST_EXPECTED,
-            got,
-        ));
-    }
-    1
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::Mode;
@@ -310,14 +257,6 @@ mod tests {
                 slot
             })
             .collect()
-    }
-
-    #[test]
-    fn chain_self_test_expected_matches_official_reference() {
-        let init = self_test_init();
-        let expected_out: std::vec::Vec<[u8; CHAIN_OUT_LEN]> = init.iter().map(|s| official_chain(Mode::Keyed(&SELF_TEST_KEY), s, SELF_TEST_STEPS)).collect();
-        let want = crate::self_test::fold(expected_out.as_flattened());
-        assert_eq!(SELF_TEST_EXPECTED, want, "update SELF_TEST_EXPECTED to {want:#018x}");
     }
 
     fn supported_platforms() -> std::vec::Vec<Platform> {

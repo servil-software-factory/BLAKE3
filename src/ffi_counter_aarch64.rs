@@ -199,32 +199,6 @@ pub(super) fn find_counter_groups(
 }
 
 #[cfg(test)]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 6] {
-    [
-        ("neon_p11_counter_w4", ffi_neon::blake3_servil_neon_p11_counter_w4 as *const ()),
-        ("neon_p11_counter_w9", ffi_neon::blake3_servil_neon_p11_counter_w9 as *const ()),
-        ("neon_p11_counter_w16", ffi_neon::blake3_servil_neon_p11_counter_w16 as *const ()),
-        ("neon_p11_find_w4", ffi_neon::blake3_servil_neon_p11_find_w4 as *const ()),
-        ("neon_p11_find_w9", ffi_neon::blake3_servil_neon_p11_find_w9 as *const ()),
-        ("neon_p11_find_w16", ffi_neon::blake3_servil_neon_p11_find_w16 as *const ()),
-    ]
-}
-
-#[cfg(test)]
-pub(crate) fn entries_sme2() -> [(&'static str, *const ()); 8] {
-    [
-        ("sme2_counter_w4", ffi_sme2::blake3_servil_sme2_counter_w4 as *const ()),
-        ("sme2_counter_w9", ffi_sme2::blake3_servil_sme2_counter_w9 as *const ()),
-        ("sme2_counter_w13", ffi_sme2::blake3_servil_sme2_counter_w13 as *const ()),
-        ("sme2_counter_w16", ffi_sme2::blake3_servil_sme2_counter_w16 as *const ()),
-        ("sme2_find_w4", ffi_sme2::blake3_servil_sme2_find_w4 as *const ()),
-        ("sme2_find_w9", ffi_sme2::blake3_servil_sme2_find_w9 as *const ()),
-        ("sme2_find_w13", ffi_sme2::blake3_servil_sme2_find_w13 as *const ()),
-        ("sme2_find_w16", ffi_sme2::blake3_servil_sme2_find_w16 as *const ()),
-    ]
-}
-
-#[cfg(test)]
 pub(crate) unsafe fn call_sme2_counter(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64 {
     // Sound: caller verified SME2 support and provided valid buffers covering
     // 16 `u32` template words (words 13..16 zero), 8 `u32` key words, and

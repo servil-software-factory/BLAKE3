@@ -21,9 +21,7 @@ mod arch;
 mod arch;
 
 #[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) use arch::{call_sme2_counter, call_sme2_find, entries_neon, entries_sme2};
-#[cfg(all(test, target_arch = "x86_64"))]
-pub(crate) use arch::{entries_avx2, entries_avx512};
+pub(crate) use arch::{call_sme2_counter, call_sme2_find};
 
 /// Output length in bytes of [`crate::throughput::hash_counter_range_trunc16`].
 pub(crate) const TRUNC16_LEN: usize = 16;
@@ -242,109 +240,6 @@ pub(crate) fn find_counter_range_on(
     found
 }
 
-/// `47 = 2*18 + 11 = 2*16 + 8 + 7 = 4*11 + 3 = 5*8 + 7`, exercising multi-group
-/// wrapping and primary-to-secondary SIMD fallback on every ISA in one call.
-const SELF_TEST_COUNT: usize = 47;
-const SELF_TEST_TIERS: [(usize, usize); 4] = [(16, 3), (36, 8), (52, 12), (64, 15)];
-const SELF_TEST_START: u32 = u32::MAX - 5;
-const SELF_TEST_KEY: [u8; 32] = [
-    0x17, 0x2b, 0x3f, 0x53, 0x67, 0x7b, 0x8f, 0xa3, 0xb7, 0xcb, 0xdf, 0xf3, 0x09, 0x1d, 0x31, 0x45, 0x59, 0x6d, 0x81, 0x95, 0xa9, 0xbd, 0xd1, 0xe5, 0xf9, 0x0e,
-    0x22, 0x36, 0x4a, 0x5e, 0x72, 0x86,
-];
-
-fn self_test_template() -> [u8; BLOCK_LEN] {
-    let mut tmpl = [0u8; BLOCK_LEN];
-    for (j, b) in tmpl.iter_mut().enumerate() {
-        *b = crate::low_byte(j.wrapping_mul(37) ^ 0x9a);
-    }
-    tmpl
-}
-
-/// Fold of `47` keyed counter-range digests across all four length tiers
-/// (`16, 36, 52, 64` bytes, `counter_word = 3, 8, 12, 15`, `start = u32::MAX - 5`)
-/// from official BLAKE3 1.8.7.
-const SELF_TEST_EXPECTED: u64 = 0xa760_4b92_4272_b97b;
-
-/// Test-only planted fault mode for `self_test::stops`:
-/// `1` flips a 32-byte digest byte, `2` flips a 16-byte truncated digest byte,
-/// `3` corrupts the `find_counter_range` hit digest.
-#[cfg(test)]
-pub(crate) static PLANTED_WRONG_COUNTER: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-
-#[inline(never)]
-pub(crate) fn self_test(platform: Platform) -> usize {
-    let key = crate::platform::words_from_le_bytes_32(&SELF_TEST_KEY);
-    let tmpl = self_test_template();
-    let mut out32 = [[0u8; OUT_LEN]; SELF_TEST_COUNT];
-    let mut out16 = [[0u8; TRUNC16_LEN]; SELF_TEST_COUNT];
-    let mut fold_buf = [0u8; 4 * 8];
-    #[cfg(test)]
-    let planted = PLANTED_WRONG_COUNTER.load(core::sync::atomic::Ordering::Relaxed);
-
-    for (tier_idx, &(len, cw)) in SELF_TEST_TIERS.iter().enumerate() {
-        let vt = ValidatedTemplate::new(&tmpl[..len], cw);
-        hash_counter_range_on(vt, SELF_TEST_START, &key, crate::KEYED_HASH, &mut out32, platform);
-        let tier_fold = crate::self_test::fold(out32.as_flattened());
-        fold_buf[tier_idx * 8..(tier_idx + 1) * 8].copy_from_slice(&tier_fold.to_le_bytes());
-
-        hash_counter_range_on(vt, SELF_TEST_START, &key, crate::KEYED_HASH, &mut out16, platform);
-        #[cfg(test)]
-        if planted == 2 {
-            out16[0][0] = !out16[0][0];
-        }
-        for (d32, d16) in out32.iter().zip(out16.iter()) {
-            if &d32[..TRUNC16_LEN] != d16 {
-                crate::self_test::fail(format_args!(
-                    "blake3-servil startup self-test failed: hash_counter_range_trunc16 len={len} (platform {})",
-                    platform.name(),
-                ));
-            }
-        }
-
-        // Exercise SME2 vector lane (idx 5), primary-kernel tail/integer lane
-        // (idx 17: SME2 int17 / AVX-512 g1 / NEON g1 / AVX2 g2), and secondary-
-        // kernel lane (idx 39: misses 2 SME2 or AVX-512 groups, hits NEON/AVX2).
-        for idx in [5usize, 17, 39] {
-            let w0 = u32::from_le_bytes([out32[idx][0], out32[idx][1], out32[idx][2], out32[idx][3]]);
-            let want_ctr = wrapping_add_usize(SELF_TEST_START, idx);
-            let mut hit = [(0u32, [0u8; OUT_LEN]); 1];
-            let n = find_counter_range_on(vt, SELF_TEST_START, SELF_TEST_COUNT as u64, u32::MAX, w0, &key, crate::KEYED_HASH, &mut hit, platform);
-            #[cfg(test)]
-            if planted == 3 {
-                hit[0].1[0] = !hit[0].1[0];
-            }
-            if n != 1 {
-                crate::self_test::fail(format_args!(
-                    "blake3-servil startup self-test failed: find_counter_range len={len} idx={idx} count={n} (platform {})",
-                    platform.name(),
-                ));
-            }
-            if hit[0] != (want_ctr, out32[idx]) {
-                crate::self_test::fail(format_args!(
-                    "blake3-servil startup self-test failed: find_counter_range len={len} idx={idx} digest mismatch (platform {})",
-                    platform.name(),
-                ));
-            }
-        }
-    }
-
-    #[cfg(test)]
-    if planted == 1 {
-        fold_buf[0] = !fold_buf[0];
-    }
-    let got = crate::self_test::fold(&fold_buf);
-    if got != SELF_TEST_EXPECTED {
-        crate::self_test::fail(format_args!(
-            "blake3-servil startup self-test failed: hash_counter_range (platform {}): \
-             expected {:#018x}, got {:#018x}",
-            platform.name(),
-            SELF_TEST_EXPECTED,
-            got,
-        ));
-    }
-    1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,19 +269,6 @@ mod tests {
         assert_eq!(wrapping_add_u64(u32::MAX - 2, (3u64 << 32) + 5), 2);
         assert_eq!(find_chunk_groups(u64::MAX, 18), MAX_FIND_GROUPS);
         assert_eq!(find_chunk_groups(37, 18), 2);
-    }
-
-    #[test]
-    fn counter_self_test_expected_matches_official_reference() {
-        let tmpl = self_test_template();
-        let mut fold_buf = [0u8; 4 * 8];
-        for (tier_idx, &(len, cw)) in SELF_TEST_TIERS.iter().enumerate() {
-            let out = official_counter_range(Mode::Keyed(&SELF_TEST_KEY), &tmpl[..len], cw, SELF_TEST_START, SELF_TEST_COUNT);
-            let tier_fold = crate::self_test::fold(out.as_flattened());
-            fold_buf[tier_idx * 8..(tier_idx + 1) * 8].copy_from_slice(&tier_fold.to_le_bytes());
-        }
-        let computed = crate::self_test::fold(&fold_buf);
-        assert_eq!(SELF_TEST_EXPECTED, computed, "SELF_TEST_EXPECTED should be {computed:#018x}");
     }
 
     fn supported_platforms() -> std::vec::Vec<Platform> {

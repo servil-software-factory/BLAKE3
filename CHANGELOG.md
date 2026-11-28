@@ -66,6 +66,22 @@ figure names its machine.
 
 ## Faster
 
+- **Minimal "outside-the-box" startup self-test** (`#375`, `blake3-servil-core`
+  `self_test`): unified x86-64 and AArch64 onto one 6-case Ferguson-chained
+  startup table (~5.5 KiB total input, ~6 KiB of case buffers excluding
+  `Hasher` frames, verified inside a 128 KiB thread stack) exercising the
+  scalar ALU, `.rodata` IV, active SIMD vector unit (NEON+SHA-3 / SSE4.1 /
+  AVX2 / AVX-512), SME2 512-bit streaming matrix unit (`rdsvl` 64 bytes / 16
+  `u32` lanes, downgrading publication to verified NEON if SME2 declines), tree
+  folding, batch dispatch + tail, `Keyed`/`DeriveKey` domain flags, `Hasher`
+  XOF seek/fill, and x86-64 `LZCNT`/`BMI1` compiled-feature guard. Removed the
+  44-case AArch64 per-kernel sweep and the 6 redundant per-kernel-family
+  startup passes (`ffi_{avx512_32,output,partial,packed,counter,chain}`), which
+  are already covered by Z3 machine-code proofs and unit tests (`-1,100+` net
+  lines, `-14.5 KiB` Rust machine code on x86-64; cold `initialize()` on AMD
+  Threadripper PRO 7975WX dropped `57.4 → 21.8 µs` and guest `.text` pages
+  touched dropped `55 → 18`).
+
 - **Apple/AArch64 SME2 full-vector 64-byte output stores across the five SME2
   kernel files updated in `#590`** (`c/blake3_{packed,output,chain}_sme2_aarch64.S`,
   `c/blake3_sme2_aarch64.S`, `c/blake3_sme2_hybrid_aarch64.S`):

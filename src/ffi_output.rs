@@ -3,8 +3,9 @@
 //! differ between lanes. ROOT selects root digests; other blocks produce CVs.
 #[cfg(test)]
 use crate::hasher;
+#[cfg(test)]
 use crate::output_common::self_test_shape;
-pub(crate) use crate::output_common::{Input, check_self_test, input};
+pub(crate) use crate::output_common::{Input, input};
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, Hasher, OUT_LEN, ROOT, platform::Platform};
 
 #[repr(C, align(64))]
@@ -433,12 +434,14 @@ fn held_groups_in(hashers: &mut [Hasher], held: &[usize], platform: Platform) {
     crate::each::commit_held_groups(hashers, held, level, next);
 }
 
+#[cfg(test)]
 unsafe fn hash_eight_groups(inputs: &[Input<'_>; 16], out: &mut [[u8; OUT_LEN]]) {
     for (inputs, out) in inputs.chunks_exact(8).zip(out.chunks_mut(8)) {
         // Sound: caller verified AVX2/AVX-512 support; each chunk has exact length 8 matching `hash_group::<8>`.
         unsafe { hash_group::<8>(inputs.try_into().unwrap(), out) };
     }
 }
+#[cfg(test)]
 unsafe fn hash_on_platform(platform: Platform, inputs: &[Input<'_>; 16], out: &mut [[u8; OUT_LEN]]) {
     if lanes(platform) == 16 {
         // Sound: `lanes(platform) == 16` guarantees AVX-512F+VL support; `inputs` and `out` hold 16 entries.
@@ -449,42 +452,7 @@ unsafe fn hash_on_platform(platform: Platform, inputs: &[Input<'_>; 16], out: &m
         unsafe { hash_eight_groups(inputs, out) };
     }
 }
-/// Planted corruption selector for subprocess fail-stop tests:
-/// 1 = corrupt last output byte after 16-lane pass (before 8-lane overwrite),
-/// 2 = corrupt last output byte of the final pass.
-#[cfg(test)]
-pub(crate) static PLANTED_WRONG_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-#[inline(never)]
-pub(crate) fn self_test(platform: Platform) -> usize {
-    if lanes(platform) == 0 {
-        return 0;
-    }
-    let mut checked = 1;
-    let answer = self_test_shape(|inputs, out| {
-        // Sound: initialize detected this platform before testing its kernels.
-        unsafe { hash_on_platform(platform, inputs, out) };
-        if lanes(platform) == 16 {
-            #[cfg(test)]
-            if PLANTED_WRONG_OUTPUT.load(core::sync::atomic::Ordering::Relaxed) == 1 {
-                out[15][OUT_LEN - 1] = !out[15][OUT_LEN - 1];
-            }
-            // Check the wide output and poison `out` before the remainder
-            // kernel writes into it so a silent no-op cannot pass on stale bytes.
-            check_self_test(crate::self_test::fold(out.as_flattened()));
-            out.fill([0xa5; OUT_LEN]);
-            // Sound: `lanes(platform) == 16` means `Platform::AVX512`, which implies AVX2; `inputs` and `out` hold 16 entries.
-            unsafe { hash_eight_groups(inputs, out) };
-            checked = 2;
-        }
-        #[cfg(test)]
-        if PLANTED_WRONG_OUTPUT.load(core::sync::atomic::Ordering::Relaxed) == 2 {
-            out[15][OUT_LEN - 1] = !out[15][OUT_LEN - 1];
-        }
-    });
-    check_self_test(answer);
-    checked
-}
 #[cfg(test)]
 pub(crate) fn entry() -> *const () {
     blake3_servil_output16 as *const ()
@@ -497,7 +465,7 @@ pub(crate) fn entry8() -> *const () {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output_common::{SELF_TEST_EXPECTED, check_self_test_value};
+    use crate::output_common::SELF_TEST_EXPECTED;
     #[test]
     fn startup_answers_match_independent_compression() {
         crate::initialize();
@@ -742,27 +710,6 @@ mod tests {
         assert_eq!(schedule(9, 16), (9, std::vec![(0, 9, 16)]));
         assert_eq!(schedule(24, 16), (24, std::vec![(0, 16, 16), (16, 8, 8)]));
         assert_eq!(schedule(25, 16), (25, std::vec![(0, 16, 16), (16, 9, 16)]));
-    }
-
-    #[test]
-    fn startup_covers_each_supported_platform() {
-        crate::initialize();
-        for platform in crate::test::every_platform() {
-            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            let checked = self_test(platform);
-            let width = lanes(platform);
-            let eight = width == 8 || (width == 16 && crate::platform::avx2_detected());
-            let sixteen = width == 16;
-            assert_eq!(checked, usize::from(eight) + usize::from(sixteen), "startup families on {platform:?}");
-            let entries = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-            assert_eq!(entries.contains(&(entry8() as usize)), eight, "eight-lane startup on {platform:?}");
-            assert_eq!(entries.contains(&(entry() as usize)), sixteen, "sixteen-lane startup on {platform:?}");
-        }
-    }
-
-    #[test]
-    fn startup_rejects_corrupted_answer() {
-        assert!(!check_self_test_value(SELF_TEST_EXPECTED ^ 1));
     }
 
     #[test]

@@ -756,10 +756,8 @@ pub unsafe fn hash_chunk(
 /// [`Kernel`] and the partial chunk's `blocks | last_len << 8`.
 type PartialKernel = unsafe extern "C" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8, u64);
 
-/// The hybrids' assembly entry points the startup self-test runs, named:
-/// from the kernel tables, the q kernels, and the integer kernel (for the
-/// self-test's test). The l kernels are left to
-/// test_hash_last_lanes_against_hash (self_test.rs has why).
+/// The hybrids' assembly entry points, named (for unit tests verifying NEON
+/// dispatch, including `self_test::test::test_self_test_run_checks_every_case`).
 #[cfg(test)]
 pub(crate) fn entries() -> std::vec::Vec<(std::string::String, *const ())> {
     let mut out = std::vec::Vec::new();

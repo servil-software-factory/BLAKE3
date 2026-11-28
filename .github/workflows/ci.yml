@@ -203,21 +203,20 @@ jobs:
         qemu-aarch64 -cpu max,sme-default-vector-length=64 /tmp/check_sme2
     - name: core, as Linux SME2 (512-bit SVL)
       run: |
-        # Exclude ffi_output::tests::self_test_aborts_on_wrong_output from the
-        # outer runner only because its `Command::new(current_exe())` child runs
-        # natively on this arm64 host (without QEMU SME2); verify the SME2
-        # fail-stop child directly under QEMU SME2 right below.
-        sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --no-fail-fast \
-          -E 'not test(ffi_output::tests::self_test_aborts_on_wrong_output)'
+        sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --no-fail-fast
+        # `Command::new(current_exe())` children run natively on the arm64 host
+        # (without QEMU SME2), so verify the SME2 startup fail-stop case (case 2:
+        # 17x64 B batch on the SME2 streaming matrix unit) directly under QEMU SME2.
         bin=$(sh tools/ci-locked.sh test -p blake3-servil-core --lib --no-run --message-format=json \
           | python3 -c 'import json,sys; print([j["executable"] for line in sys.stdin if (j:=json.loads(line)).get("executable") and j.get("target",{}).get("kind")==["lib"]][-1])')
         set +e
-        out=$(BLAKE3_SERVIL_TEST_ARM_OUTPUT_FAIL=sme2 qemu-aarch64 -cpu max,sme-default-vector-length=64 "$bin" --exact ffi_output::tests::self_test_aborts_on_wrong_output --nocapture 2>&1)
+        out=$(BLAKE3_SERVIL_TEST_WRONG_CASE=2 qemu-aarch64 -cpu max,sme-default-vector-length=64 "$bin" --exact self_test::stops::test_a_wrong_digest_in_any_case_stops_the_process --nocapture 2>&1)
         rc=$?
         set -e
         echo "$out"
-        test "$rc" -ne 0
-        echo "$out" | grep -q "SME2 keyed chunks"
+        test "$rc" -eq 134
+        echo "$out" | grep -q "self-test failed: case 2,"
+        echo "$out" | grep -q "(platform SME2)"
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
         BLAKE3_EMULATED: 1

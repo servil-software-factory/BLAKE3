@@ -83,7 +83,7 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
         crate::ran(crate::Ran::BlockRun);
         assert_slots(input, len, slot, outputs.len());
         for (messages, digests) in input.chunks(BLOCK_LEN * TABLE).zip(outputs.chunks_mut(TABLE)) {
-            hash_run(messages, key, flags, digests, platform);
+            let _ = hash_run(messages, key, flags, digests, platform);
         }
         return;
     }
@@ -546,11 +546,16 @@ pub(crate) fn sme2_sized(len: usize, slot: usize, count: usize) -> bool {
 /// with all sixteen lengths inlined into hash_many_on, batches of two
 /// 64-byte messages took 30% longer (VM, bench-hashes); out of line they
 /// cost what they did before.
+///
+/// Returns `true` on AArch64 SME2 if at least one full 16-lane SME2 group
+/// executed and was accepted by the live SVL/TPIDR2 guard (used by
+/// `self_test` so a declined SME2 call downgrades publication to verified NEON).
 #[inline(never)]
-fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+pub(crate) fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> bool {
     #[cfg(target_arch = "aarch64")]
     if platform_is_sme2(platform) && outputs.len() % 16 >= if outputs.len() > 16 { ONE_BLOCK_PAD_AFTER_GROUPS } else { ONE_BLOCK_PAD_MIN } {
-        return hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
+        hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
+        return false;
     }
     #[cfg(target_arch = "aarch64")]
     if platform_is_sme2(platform) {
@@ -565,6 +570,7 @@ fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_L
     table.extend(messages.chunks_exact(BLOCK_LEN).map(|message| message.try_into().expect("one-block messages")));
     assert_eq!(table.len(), outputs.len(), "one message per output");
     whole_messages(&table, key, flags, outputs, platform);
+    false
 }
 
 /// The kernel call for one message of whole blocks in each lane. Both a

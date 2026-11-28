@@ -241,8 +241,11 @@ the pool's cuts and merges, its thread caps, and 32 callers at once.
 
 **Every process checks itself before its first hash.** Every program
 calls `initialize()` (or `initialize_multithreaded`) before hashing. It
-hashes platform-specific fixed inputs and compares their folded outputs
-with constants derived from official BLAKE3 (`src/self_test.rs`). A
+runs one unified six-case Ferguson-chained pass (~5.5 KiB total input,
+shared identically across x86-64 and AArch64; `#375`) and compares each
+case's folded output with constants derived from official BLAKE3 1.8.7
+(`src/self_test.rs`), after checking that compile-time target features
+(`LZCNT`/`BMI1` on x86-64) are actually present on the host CPU. A
 mismatch attempts a best-effort diagnostic to fd 2 (bypassing Rust's stderr
 lock, arming a best-effort `alarm(1)` watchdog around `poll(0)` and `write`,
 skipping already-full or already-closed pipes, and disarming `alarm(0)` before
@@ -252,18 +255,21 @@ failure and keep hashing. Tests plant a wrong last output byte in each case
 and require that stop. The fold is FNV-1a, not a
 cryptographic integrity check.
 
-The cases exercise the selected kernel entries and public hashing paths.
-AArch64's `l` kernels (short messages of unequal lengths) are deliberately
-excluded from startup because of their cost; proofs and tests cover
-them. `test_self_test_runs_every_kernel` checks the remaining entries
-against the kernel tables. x86's wide and independent-output kernels
-have additional cases and corruption controls. Each case's output feeds
-the next input, following Niels Ferguson's suggestion; inputs use unusual
-alignments and padding. Startup cost depends on the architecture and
-cold code fetches; measurements are recorded beside `src/self_test.rs`.
-This catches some build and hardware faults, not every later fault. A
-malicious build can change the self-test too, so passing it does not
-authenticate a binary.
+The six cases focus strictly on "outside-the-box" failures that Z3
+machine-code proofs, CI, and Causal Testing cannot see: a faulty hardware
+execution unit or microcode erratum (scalar ALU, active vector unit
+[NEON+SHA-3 / SSE4.1 / AVX2 / AVX-512], and on SME2 hosts the streaming
+matrix unit plus live 512-bit `rdsvl` check), an OS/hypervisor/VM/emulator
+vector or ZA state-save bug, a wrong compilation target, or a Rust/LLVM
+miscompilation or corrupted `.rodata` IV. Individual unrolled static
+`global_asm!` lane-count variants (`k2..k10`, `q1..q9`, `p2..p9`, `packed`,
+`counter`, `chain`, `output`, `partial`, `avx512_32`) are formally proved
+and unit-tested rather than faulted into `.text` on every process start.
+Each case's output feeds the next input (and keys the keyed case),
+following Niels Ferguson's suggestion; inputs use unusual alignments and
+padding. This catches build and hardware faults on startup, not every later
+fault. A malicious build can change the self-test too, so passing it does
+not authenticate a binary.
 
 ## Memory safety
 
@@ -859,7 +865,7 @@ the Pipeline and writing its reason beside it;
 | Instruction models against the CPU and Arm's specification | a wrong model of an instruction the proofs rely on | the CPU check found the carry-flag error; Isla rejects planted model errors | loads, branches, and calls by contract, which the executor's run of the official vectors checks |
 | Mutation testing | a test suite that misses a likely bug: an operator, a bound, or a condition changed, a call or a result dropped | it found missing cases in `Hash`, the `Hasher`, `OutputReader`, `update_each`, and the self-test, and dead code, each fixed or removed; a mutant every test survives is either caught by a new test or listed with its reason | bugs unlike its changes; thread interleavings the tests leave to chance |
 | Test vectors and official BLAKE3's fixed values | any wrong digest at the lengths and shapes tested, on any platform | found bugs 1 and 2 below | untested lengths and shapes |
-| Startup self-test | a miscompiled, mislinked, or faulty-hardware kernel on the user's machine | its inputs run every kernel entry point but the ARM64 kernels for short messages of unequal lengths (a unit test checks it each run), and each case's output feeds the next, so one wrong result changes every later one | faults that appear only after startup |
+| Startup self-test | an outside-the-box host, OS/VM, or build fault (faulty scalar/SIMD/SME2 hardware unit, broken CPUID/target flags, OS vector/ZA state-save bug, Rust/LLVM miscompilation, corrupted `.rodata` IV) | one unified 6-case Ferguson-chained pass (~5.5 KiB input, shared across x86-64 and AArch64; `#375`) plus `compiled_features_present()`, with planted corruption controls verifying `SIGABRT` fail-stop on every case | faults that appear only after startup; individual static assembly variants (covered by Z3 proofs and unit tests) |
 | Guard pages | out-of-bounds access in the paths tested, assembly included | a byte planted past a buffer crashes the guard-page tests | paths not exercised; data races |
 
 Shuttle's models compile the production `finish.rs`, `park.rs`,

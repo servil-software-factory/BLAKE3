@@ -177,32 +177,6 @@ pub(super) fn find_counter_groups(
     off
 }
 
-#[cfg(test)]
-pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 6] {
-    [
-        ("avx2_counter_w4", ffi_x86::blake3_servil_avx2_counter_w4 as *const ()),
-        ("avx2_counter_w9", ffi_x86::blake3_servil_avx2_counter_w9 as *const ()),
-        ("avx2_counter_w16", ffi_x86::blake3_servil_avx2_counter_w16 as *const ()),
-        ("avx2_find_w4", ffi_x86::blake3_servil_avx2_find_w4 as *const ()),
-        ("avx2_find_w9", ffi_x86::blake3_servil_avx2_find_w9 as *const ()),
-        ("avx2_find_w16", ffi_x86::blake3_servil_avx2_find_w16 as *const ()),
-    ]
-}
-
-#[cfg(test)]
-pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 8] {
-    [
-        ("avx512_counter_w4", ffi_x86::blake3_servil_avx512_counter_w4 as *const ()),
-        ("avx512_counter_w9", ffi_x86::blake3_servil_avx512_counter_w9 as *const ()),
-        ("avx512_counter_w13", ffi_x86::blake3_servil_avx512_counter_w13 as *const ()),
-        ("avx512_counter_w16", ffi_x86::blake3_servil_avx512_counter_w16 as *const ()),
-        ("avx512_find_w4", ffi_x86::blake3_servil_avx512_find_w4 as *const ()),
-        ("avx512_find_w9", ffi_x86::blake3_servil_avx512_find_w9 as *const ()),
-        ("avx512_find_w13", ffi_x86::blake3_servil_avx512_find_w13 as *const ()),
-        ("avx512_find_w16", ffi_x86::blake3_servil_avx512_find_w16 as *const ()),
-    ]
-}
-
 mod ffi_x86 {
     unsafe extern "C" {
         pub fn blake3_servil_avx512_counter_w4(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
