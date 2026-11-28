@@ -5,9 +5,9 @@
 # except for documented subprocess-supervision tests (the watchdog/alarm tests
 # in `src/self_test.rs`, and `forked_child_stops_in_acquire_free_group_and_alloc_piece_node`
 # which supervises its exec'd children under one aggregate 8 s deadline natively
-# and in `-P mutants`, or 30 s under `-P emulated` / `BLAKE3_EMULATED` / SDE /
-# QEMU, so a mutant removing the fork guard fails cleanly instead of hitting
-# the 15 s mutants timeout), and check.py's cargo-mutants limit is a backstop
+# and in `-P mutants` / `-P mutants-map`, or 30 s under `-P emulated` /
+# `BLAKE3_EMULATED` / SDE / QEMU, so a mutant removing the fork guard fails
+# cleanly instead of hitting the 15 s mutants timeout), and check.py's cargo-mutants limit is a backstop
 # whose firing is an error, not a verdict (two clocks over one test made its
 # outcome depend on which ran out first, and on the machine's load: an EPYC 9255, October 22).
 

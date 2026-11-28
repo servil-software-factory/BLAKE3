@@ -5961,12 +5961,12 @@ mod test {
         let exe = std::env::current_exe().unwrap();
         let tmp = crate::lanes::TempDir::new("fork-wait");
         // Single aggregate parent-supervised deadline across both child cases:
-        // `-P mutants` always gets 8 s (well below nextest's 15 s mutants
-        // timeout even if `BLAKE3_EMULATED` is inherited), `-P emulated` or
-        // an active emulator (`BLAKE3_EMULATED` non-empty/non-zero or Cargo's
-        // SDE/QEMU runner) gets 30 s, and native runs get 8 s (#557, #591).
+        // `-P mutants` and `-P mutants-map` always get 8 s (well below nextest's
+        // mutants timeout even if `BLAKE3_EMULATED` is inherited), `-P emulated`
+        // or an active emulator (`BLAKE3_EMULATED` non-empty/non-zero or Cargo's
+        // SDE/QEMU runner) gets 30 s, and native runs get 8 s (#557, #591, #592).
         let profile = std::env::var_os("NEXTEST_PROFILE");
-        let limit_secs = if profile.as_deref() == Some(std::ffi::OsStr::new("mutants")) {
+        let limit_secs = if profile.as_deref().and_then(|p| p.to_str()).is_some_and(|p| p.starts_with("mutants")) {
             8
         } else if profile.as_deref() == Some(std::ffi::OsStr::new("emulated"))
             || std::env::var_os("BLAKE3_EMULATED").is_some_and(|v| !v.is_empty() && v != "0")
@@ -6020,7 +6020,10 @@ mod test {
             };
             let stdout = std::fs::read_to_string(&out_path).unwrap_or_default();
             let stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
-            assert!(!timed_out, "fork wait case {case} hung (killed by parent deadline)\nstdout:\n{stdout}\nstderr:\n{stderr}");
+            assert!(
+                !timed_out,
+                "fork wait exceeded aggregate {limit_secs} s parent deadline while waiting on case {case}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
             assert!(status.success() && stdout.contains("1 passed"), "fork wait case {case} failed: status={status:?}\nstdout:\n{stdout}\nstderr:\n{stderr}");
         }
     }
