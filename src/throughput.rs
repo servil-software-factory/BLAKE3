@@ -12,7 +12,7 @@
 //!   cannot go wrong. Bytes already in place become blocks with no copy
 //!   through [`Block::from_bytes`], and a batch through
 //!   [`Batch::from_blocks`] where its messages fill their blocks.
-//!   `update_each` (with `std`) and [`TreeHasher::hash`] take byte slices of any
+//!   [`update_each`] and [`TreeHasher::hash`] take byte slices of any
 //!   length and alignment directly (without the caller copying them
 //!   into aligned [`Block`]s); `update_each` copies short pieces into a
 //!   [`Hasher`](crate::convenience::Hasher), and `TreeHasher::hash`
@@ -23,10 +23,8 @@
 //! For one call per hash, any slice, the result returned, see the
 //! [`convenience`](crate::convenience) API.
 
-#[cfg(feature = "std")]
 pub use crate::block::Packed;
 pub use crate::block::{Batch, Block, Part, Prepared};
-#[cfg(feature = "std")]
 pub use crate::each::{finalize_each, hash_each, update_each};
 
 use crate::{CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, Mode, OUT_LEN};
@@ -39,12 +37,10 @@ use crate::{CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, Mode, OUT_LEN};
 ///
 /// ```
 /// # blake3_servil_core::initialize();
-/// # #[cfg(feature = "std")] {
 /// use blake3_servil_core::{Mode, convenience, throughput::{self, Batch}};
 /// let mut message = Batch::new(100, 1);
 /// message.set(0, &[7u8; 100]);
 /// assert_eq!(throughput::hash(Mode::Plain, message.blocks(), 100), convenience::hash(&[7u8; 100]));
-/// # }
 /// ```
 // Inlined, so a constant mode folds to its constants (as
 // convenience::hash is: no mode stored for the call to read). Always:
@@ -62,7 +58,7 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 /// `out[i]` becomes the [`hash`] of message `i`, one digest a message. This
 /// is the shape of a Merkle tree's layer: leaves of one size, or nodes of
 /// two 32-byte children, which the layer below writes straight into the
-/// next layer's batch (`Batch::digests_mut`, with `std`).
+/// next layer's batch (`Batch::digests_mut`).
 ///
 /// Such a tree is one of your own design, not BLAKE3's own tree: each
 /// node here is the hash of a whole 64-byte message, where BLAKE3's
@@ -74,7 +70,6 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 ///
 /// ```
 /// # blake3_servil_core::initialize();
-/// # #[cfg(feature = "std")] {
 /// use blake3_servil_core::{Mode, convenience, throughput::{self, Batch}};
 /// let mut leaves = Batch::new(256, 1000);
 /// for i in 0..1000 {
@@ -83,7 +78,6 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 /// let mut hashes = vec![[0u8; 32]; 1000];
 /// throughput::hash_many(Mode::Plain, &leaves, &mut hashes);
 /// assert_eq!(hashes[3], *convenience::hash(&[7u8; 256]).as_bytes());
-/// # }
 /// ```
 ///
 /// **Speed**: short messages hash several at a time, so a batch beats a
@@ -93,13 +87,12 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 /// same hashes over several cores, the crate `blake3-servil` has
 /// `hash_many_multithreaded`.
 ///
-/// A `Packed` of 16-, 32-, or 48-byte messages (with `std`, or a borrowed
-/// `&[[u8; N]]` slice in `no_std`) is a batch too, hashed directly from
+/// A `Packed` of 16-, 32-, or 48-byte messages (or a borrowed `&[[u8; N]]`
+/// slice) is a batch too, hashed directly from
 /// contiguous caller memory on full SIMD groups with no copy into [`Block`]s:
 ///
 /// ```
 /// # blake3_servil_core::initialize();
-/// # #[cfg(feature = "std")] {
 /// use blake3_servil_core::{Mode, convenience, throughput::{self, Packed}};
 /// let mut leaves = Packed::<32>::new(1000);
 /// for (i, leaf) in leaves.iter_mut().enumerate() {
@@ -108,7 +101,6 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 /// let mut digests = Packed::<32>::new(1000); // the next layer's input
 /// throughput::hash_many(Mode::Plain, &leaves, &mut digests);
 /// assert_eq!(digests[3], *convenience::hash(&leaves[3]).as_bytes());
-/// # }
 /// ```
 // Inlined, so a constant mode folds to its constants (as
 // convenience::hash is: no mode stored for the call to read).
@@ -148,15 +140,188 @@ pub fn hash_many<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OU
 /// ```
 #[inline(always)]
 pub fn hash_counter_range(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; OUT_LEN]]) {
-    crate::ffi_counter::validate_counter_range(template, counter_word);
-    let platform = crate::platform::Platform::detect();
+    // Validate template/word and enforce `initialize()` before checking empty
+    // output, and borrow via `mode.key()` so empty `Mode::DeriveKey` skips
+    // context hashing and nonempty calls avoid constructing a `TreeHasher`.
+    let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+    let platform = crate::Platform::detect();
     if out.is_empty() {
         return;
     }
-    let mut room = core::mem::MaybeUninit::uninit();
-    let (key, flags) = mode.key(&mut room);
-    let turn = crate::platform::Sme2Turn::take(platform, out.len() >= 16);
-    crate::ffi_counter::hash_counter_range_on(template, counter_word, start, key, flags, out, turn.platform());
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    crate::ffi_counter::hash_counter_range_on(validated, start, key, flags, out, platform);
+}
+
+/// Hash `out.len()` single-block messages derived from `template` (`4..=64`
+/// bytes) in `mode`, replacing the 4-byte little-endian word at byte offset
+/// `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for
+/// `i in 0..out.len()`, writing the first 16 bytes of each BLAKE3 digest.
+///
+/// Identical to [`hash_counter_range`] truncated to 16 bytes, halving output
+/// memory traffic for 128-bit digest callers (such as WOTS/FORS leaf
+/// generation and hash-based signatures).
+///
+/// Panics if `template.len() > BLOCK_LEN`, `counter_word >= 16`, or
+/// `counter_word * 4 + 4 > template.len()` (checked in every build, even
+/// when `out` is empty).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut template = [0u8; 36];
+/// template[..32].fill(0x5c);
+/// let mut digests = [[0u8; 16]; 18];
+/// throughput::hash_counter_range_trunc16(Mode::Plain, &template, 8, 50, &mut digests);
+/// template[32..36].copy_from_slice(&53u32.to_le_bytes());
+/// assert_eq!(digests[3], convenience::hash(&template).as_bytes()[..16]);
+/// ```
+#[inline(always)]
+pub fn hash_counter_range_trunc16(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]]) {
+    let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+    let platform = crate::Platform::detect();
+    if out.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    crate::ffi_counter::hash_counter_range_on(validated, start, key, flags, out, platform);
+}
+
+/// Search `count` consecutive single-block messages derived from `template`
+/// (`4..=64` bytes) in `mode`, replacing the 4-byte little-endian word at
+/// byte offset `counter_word * 4` with `start.wrapping_add(off as u32)` for
+/// `off in 0..count`, for digests whose first little-endian 32-bit word
+/// `word0 = u32::from_le_bytes(digest[..4])` satisfies
+/// `(word0 & mask) == target`.
+///
+/// Matching `(counter, digest)` pairs are written to `matches[..n]` in
+/// ascending search-offset order and the count `n <= matches.len()` is
+/// returned. On AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON,
+/// non-matching groups evaluate the predicate without writing digests to
+/// output RAM and exit early as soon as `matches` is filled. If `count > 2^32`,
+/// the 32-bit counter wraps and revisits earlier counter values.
+///
+/// **Timing note:** because this search stops early once `matches` is full, its
+/// runtime depends on which counters satisfy the predicate; use it for public
+/// nonce grinding and proof-of-work predicates rather than secret-dependent
+/// searches.
+///
+/// Panics if `template.len() > BLOCK_LEN`, `counter_word >= 16`, or
+/// `counter_word * 4 + 4 > template.len()` (checked in every build, even
+/// when `count == 0` or `matches` is empty).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut template = [0u8; 52];
+/// template[..48].fill(0x2a);
+/// let mut hits = [(0u32, [0u8; 32]); 1];
+/// let found = throughput::find_counter_range(Mode::Plain, &template, 12, 0, 1024, 0x0000_000f, 0, &mut hits);
+/// assert_eq!(found, 1);
+/// template[48..52].copy_from_slice(&hits[0].0.to_le_bytes());
+/// assert_eq!(hits[0].1, *convenience::hash(&template).as_bytes());
+/// assert_eq!(u32::from_le_bytes(hits[0].1[..4].try_into().unwrap()) & 0xf, 0);
+/// ```
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub fn find_counter_range(
+    mode: Mode,
+    template: &[u8],
+    counter_word: usize,
+    start: u32,
+    count: u64,
+    mask: u32,
+    target: u32,
+    matches: &mut [(u32, [u8; OUT_LEN])],
+) -> usize {
+    let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+    let platform = crate::Platform::detect();
+    if crate::ffi_counter::find_is_noop(count, matches.len(), mask, target) {
+        return 0;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    crate::ffi_counter::find_counter_range_on(validated, start, count, mask, target, key, flags, matches, platform)
+}
+
+/// Evaluate `init.len()` independent 32-byte iterated hash chains in `mode`,
+/// advancing each chain by `steps` iterations and writing its final 16-byte
+/// state to `out[i]` (#584).
+///
+/// Each 32-byte input slot holds `[prefix12 || start_step_u32_le || state16]`.
+/// For each step `s in 0..steps`, `state_{s+1} = H_mode(prefix12 || (start_step + s) || state_s)[..16]`
+/// (modulo `2^32` on the step word). When `steps == 0`, `out[i]` receives
+/// `init[i][16..32]` unchanged.
+///
+/// Advances chains inside one fused kernel call across all `steps` iterations
+/// (18-lane 16-SME2 + 2-integer hybrid on Apple Silicon, 11-lane NEON `8+3`,
+/// 16-lane AVX-512, 8-lane AVX2), keeping state in registers on AVX-512 and
+/// SME2 vector lanes (or L1 stack slots on AVX2, NEON, and scalar lanes)
+/// without caller-buffer copies or per-step `smstart`/`smstop`. Work depends
+/// only on `init.len()` and `steps`, never on keys or chain values.
+///
+/// Panics if `init.len() != out.len()` (checked in every build, even when
+/// `steps == 0`).
+#[inline(always)]
+pub fn hash_chains_32_trunc16(mode: Mode, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]]) {
+    assert_eq!(init.len(), out.len(), "one 16-byte output per chain");
+    let platform = crate::Platform::detect();
+    if init.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    hash_chains_32_trunc16_checked(init, steps, key, flags, out, platform);
+}
+
+#[inline(always)]
+fn hash_chains_32_trunc16_checked(init: &[[u8; 32]], steps: u32, key: &crate::CVWords, flags: u8, out: &mut [[u8; 16]], platform: crate::platform::Platform) {
+    crate::ffi_chain::hash_chains_32_trunc16_on(init, steps, key, flags, out, platform);
+}
+
+/// Variable-step counterpart to [`hash_chains_32_trunc16`] that advances chain
+/// `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state
+/// to `out[i]` (uses stack storage up to 128 nonzero chains; allocates a
+/// call-local `Vec<usize>` above 128; #584).
+///
+/// Internally schedules a longest-processing-time-first (LPT) continuous
+/// lane-refilling work queue over fused multi-step SIMD bursts at the
+/// platform's native width, keeping SIMD lanes busy across heterogeneous
+/// verification chains without exposing ISA lane widths to callers. Uses stack
+/// storage when at most 128 chains have `steps[i] > 0`, and spills to a
+/// call-local `Vec<usize>` sized by the nonzero count (freed on return) above
+/// 128 nonzero chains. Work depends only on `init.len()` and `steps`, never on
+/// keys or chain values.
+///
+/// Panics if `init.len() != steps.len()` or `init.len() != out.len()`.
+#[inline(always)]
+pub fn hash_chains_varlen_32_trunc16(mode: Mode, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]]) {
+    assert_eq!(init.len(), steps.len(), "one step count per chain");
+    assert_eq!(init.len(), out.len(), "one 16-byte output per chain");
+    let platform = crate::Platform::detect();
+    if init.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    hash_chains_varlen_32_trunc16_checked(init, steps, key, flags, out, platform);
+}
+
+#[inline(always)]
+fn hash_chains_varlen_32_trunc16_checked(
+    init: &[[u8; 32]],
+    steps: &[u32],
+    key: &crate::CVWords,
+    flags: u8,
+    out: &mut [[u8; 16]],
+    platform: crate::platform::Platform,
+) {
+    crate::ffi_chain::hash_chains_varlen_32_trunc16_on(init, steps, key, flags, out, platform);
 }
 
 /// Hash a key-derivation context string and return a [`ContextKey`].
@@ -555,20 +720,30 @@ impl TreeHasher {
         Self { domain, on_this_core: false }
     }
 
-    /// The kernels of this `TreeHasher`'s parents: a core's own, or the
-    /// detected platform's.
+    /// The kernels for this `TreeHasher`: the calling core's own when
+    /// `on_this_core` is set, otherwise the detected platform's.
     #[inline]
-    fn parents_platform(&self) -> crate::platform::Platform {
+    fn platform(&self) -> crate::platform::Platform {
         if self.on_this_core { crate::platform::Platform::own_core() } else { crate::platform::Platform::detect() }
     }
 
-    /// [`subtree_cv`](TreeHasher::subtree_cv) on `platform`'s kernels: for
-    /// the threads crate's caller, which holds the shared accelerator's
-    /// turn for a whole job (docs/hazmat-removal.md, D).
-    #[doc(hidden)]
-    pub fn subtree_cv_on(&self, platform: crate::platform::Platform, level: u32, index: u64, input: &[u8]) -> Cv {
+    /// Checked subtree CV on `platform`, shared by `subtree_cv` and `subtree_cv_under`.
+    #[inline]
+    fn subtree_cv_on_platform(&self, platform: crate::platform::Platform, level: u32, index: u64, input: &[u8]) -> Cv {
         let place = subtree_place(level, index, input.len());
         Cv { value: self.cv_on(platform, index << level, input), place }
+    }
+
+    /// [`subtree_cv`](TreeHasher::subtree_cv) using an already-acquired
+    /// [`Sme2Turn`](crate::thread_support::Sme2Turn): for `blake3-servil`'s
+    /// caller prefix, which holds one turn across its prefix pieces without
+    /// exposing `Platform` or adding thread-local turn state (#460).
+    /// Respects [`Self::on_this_core`]: a pinned `TreeHasher` stays on the
+    /// calling core's own kernels even if `turn` grants SME2.
+    #[doc(hidden)]
+    pub fn subtree_cv_under(&self, turn: &crate::platform::Sme2Turn, level: u32, index: u64, input: &[u8]) -> Cv {
+        let platform = if self.on_this_core { crate::platform::Platform::own_core() } else { turn.platform() };
+        self.subtree_cv_on_platform(platform, level, index, input)
     }
 
     /// A subtree's chaining value, on `platform`'s kernels.
@@ -618,20 +793,16 @@ impl TreeHasher {
     /// with the shared accelerator's turn where the call may take it.
     #[inline]
     fn turn(&self, len: usize) -> crate::platform::Sme2Turn {
-        if self.on_this_core {
-            return crate::platform::Sme2Turn::take(crate::platform::Platform::own_core(), false);
-        }
-        crate::platform::Sme2Turn::take(crate::platform::Platform::detect(), len >= crate::SME2_SIZED_LEN)
+        self.turn_if(len >= crate::SME2_SIZED_LEN)
     }
 
     /// The kernels for a call that may take the shared accelerator's turn
     /// when `sme2_sized` says its work is the accelerator's size.
     #[inline]
     fn turn_if(&self, sme2_sized: bool) -> crate::platform::Sme2Turn {
-        if self.on_this_core {
-            return crate::platform::Sme2Turn::take(crate::platform::Platform::own_core(), false);
-        }
-        crate::platform::Sme2Turn::take(crate::platform::Platform::detect(), sme2_sized)
+        // `self.platform()` already returns `Platform::own_core()` (NEON) when
+        // `self.on_this_core` is set, and `Sme2Turn::take` is a no-op on NEON.
+        crate::platform::Sme2Turn::take(self.platform(), sme2_sized)
     }
 
     /// The hash of the whole message `input`: what
@@ -653,16 +824,30 @@ impl TreeHasher {
     /// let tree = TreeHasher::new(Mode::DeriveKey("example.com 2026-11-16 session keys"));
     /// assert_eq!(tree.hash(b"material"), convenience::hash_with(Mode::DeriveKey("example.com 2026-11-16 session keys"), b"material"));
     /// ```
+    #[cfg_attr(target_arch = "aarch64", inline)]
     pub fn hash(&self, input: &[u8]) -> Hash {
-        let turn = self.turn(input.len());
-        self.hash_on(turn.platform(), input)
+        #[cfg(target_arch = "aarch64")]
+        {
+            if input.len() <= crate::BLOCK_LEN {
+                let _ = crate::platform::Platform::detect();
+                return crate::hash_one_block_root(input, self.domain.key(), self.domain.flags());
+            }
+            self.hash_long(input)
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let turn = self.turn(input.len());
+            crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), turn.platform())
+        }
     }
 
-    /// A worker already holds the turn for these kernels.
-    #[doc(hidden)]
-    #[inline]
-    pub fn hash_on(&self, platform: crate::platform::Platform, input: &[u8]) -> Hash {
-        crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), platform)
+    #[cfg(target_arch = "aarch64")]
+    #[inline(never)]
+    fn hash_long(&self, input: &[u8]) -> Hash {
+        #[cfg(test)]
+        TREE_HASH_LONG_CALLS.with(|c| c.set(c.get() + 1));
+        let turn = self.turn(input.len());
+        crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), turn.platform())
     }
 
     /// The hashes of a batch's messages, as [`hash_many`] gives them, in
@@ -670,8 +855,8 @@ impl TreeHasher {
     ///
     /// Requires one output a message.
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), out.len()));
-        self.hash_many_on(turn.platform(), batch, out);
+        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+        crate::many::hash_many_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
     }
 
     /// Hash `out.len()` single-block messages derived from `template`
@@ -684,34 +869,92 @@ impl TreeHasher {
     /// `counter_word * 4 + 4 > template.len()` (checked in every build, even
     /// when `out` is empty).
     pub fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; OUT_LEN]]) {
-        crate::ffi_counter::validate_counter_range(template, counter_word);
-        let turn = self.turn_if(out.len() >= 16);
+        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+        let platform = self.platform();
         if out.is_empty() {
             return;
         }
-        crate::ffi_counter::hash_counter_range_on(template, counter_word, start, self.domain.key(), self.domain.flags(), out, turn.platform());
+        crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
     }
 
-    /// A worker's checked slice of a [`Prepared`] batch, on `platform`'s
-    /// kernels (the worker already holds its turn; BLAKE3 #458).
-    #[doc(hidden)]
-    #[inline]
-    pub fn hash_many_on<P: Prepared + ?Sized>(&self, platform: crate::platform::Platform, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        crate::many::hash_many_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, platform);
+    /// Hash `out.len()` single-block messages derived from `template`
+    /// (`4..=64` bytes) in this `TreeHasher`'s mode, writing the first 16 bytes
+    /// of each digest. See [`hash_counter_range_trunc16`].
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
+    pub fn hash_counter_range_trunc16(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]]) {
+        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+        let platform = self.platform();
+        if out.is_empty() {
+            return;
+        }
+        crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
+    /// Search `count` consecutive single-block messages derived from `template`
+    /// (`4..=64` bytes) in this `TreeHasher`'s mode for digests whose first
+    /// little-endian 32-bit word satisfies `(word0 & mask) == target`, writing
+    /// up to `matches.len()` pairs in ascending offset order and returning the
+    /// number found. See [`find_counter_range`].
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_counter_range(
+        &self,
+        template: &[u8],
+        counter_word: usize,
+        start: u32,
+        count: u64,
+        mask: u32,
+        target: u32,
+        matches: &mut [(u32, [u8; OUT_LEN])],
+    ) -> usize {
+        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+        let platform = self.platform();
+        if crate::ffi_counter::find_is_noop(count, matches.len(), mask, target) {
+            return 0;
+        }
+        crate::ffi_counter::find_counter_range_on(validated, start, count, mask, target, self.domain.key(), self.domain.flags(), matches, platform)
+    }
+
+    /// Evaluate `init.len()` independent 32-byte iterated hash chains in this
+    /// `TreeHasher`'s mode, advancing each chain by `steps` iterations and
+    /// writing its final 16-byte state to `out[i]` (#584).
+    ///
+    /// See [`hash_chains_32_trunc16`] for the 32-byte `[prefix12 || step_u32_le || state16]`
+    /// layout. Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
+    /// Panics if `init.len() != out.len()` (checked in every build).
+    pub fn hash_chains_32_trunc16(&self, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]]) {
+        assert_eq!(init.len(), out.len(), "one 16-byte output per chain");
+        let platform = self.platform();
+        if init.is_empty() {
+            return;
+        }
+        hash_chains_32_trunc16_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
+    /// Variable-step counterpart to [`Self::hash_chains_32_trunc16`]: advances
+    /// chain `i` by `steps[i]` iterations in this `TreeHasher`'s mode and
+    /// writes its final 16-byte state to `out[i]` (#584).
+    ///
+    /// Uses an LPT continuous lane-refilling scheduler over fused multi-step
+    /// SIMD bursts; respects [`Self::on_this_core`]. Panics if
+    /// `init.len() != steps.len()` or `init.len() != out.len()`.
+    pub fn hash_chains_varlen_32_trunc16(&self, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]]) {
+        assert_eq!(init.len(), steps.len(), "one step count per chain");
+        assert_eq!(init.len(), out.len(), "one 16-byte output per chain");
+        let platform = self.platform();
+        if init.is_empty() {
+            return;
+        }
+        hash_chains_varlen_32_trunc16_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
     }
 
     /// Try the whole-block lanes with separate readable inputs. Returns
     /// false without writing if this group takes the one-message path.
     #[doc(hidden)]
-    #[cfg(feature = "std")]
-    pub fn try_hash_group_on<'a>(
-        &self,
-        platform: crate::platform::Platform,
-        count: usize,
-        input: impl Fn(usize) -> &'a [u8],
-        output: impl FnMut(usize, [u8; OUT_LEN]),
-    ) -> bool {
-        crate::many::try_whole_group(count, input, self.domain.key(), self.domain.flags(), platform, output)
+    pub fn try_hash_group<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
+        crate::many::try_whole_group(count, input, self.domain.key(), self.domain.flags(), self.platform(), output)
     }
 
     /// The hash of each message, of any lengths, as [`hash_each`] gives
@@ -719,16 +962,14 @@ impl TreeHasher {
     /// message of `items[i].1` bytes that starts `items[i].0`.
     ///
     /// Requires `out.len() == items.len()`.
-    #[cfg(feature = "std")]
     pub fn hash_each(&self, items: &[(&[Block], usize)], out: &mut [[u8; OUT_LEN]]) {
         assert_eq!(items.len(), out.len(), "one digest per item");
-        let platform = if self.on_this_core { crate::platform::Platform::own_core() } else { crate::platform::Platform::detect() };
-        crate::each::hash_each_on(self.domain.key(), self.domain.flags(), items, out, platform, |item| self.hash(item));
+        crate::each::hash_each_on(self.domain.key(), self.domain.flags(), items, out, self.platform(), |item| self.hash(item));
     }
 
     /// The chaining value of the parent of two subtrees.
     fn bare_parent_cv(&self, left: &crate::CVBytes, right: &crate::CVBytes) -> crate::CVBytes {
-        crate::hasher::parent_output(left, right, self.domain.key(), self.domain.flags(), self.parents_platform()).chaining_value()
+        crate::hasher::parent_output(left, right, self.domain.key(), self.domain.flags(), self.platform()).chaining_value()
     }
 
     /// A layer of parents on `platform`: `out[i]` is the parent of
@@ -746,30 +987,28 @@ impl TreeHasher {
                 out[0] = crate::hasher::parent_output(&children[0], &children[1], self.domain.key(), self.domain.flags(), platform).chaining_value();
                 continue;
             }
-            let parents = crate::compress_parents_parallel(children.as_flattened(), self.domain.key(), self.domain.flags(), platform, out.as_flattened_mut());
-            debug_assert_eq!(parents, out.len());
+            let _ = crate::compress_parents_parallel(children.as_flattened(), self.domain.key(), self.domain.flags(), platform, out.as_flattened_mut());
         }
     }
 
     /// The hash of the message whose root has these two children: the
     /// tree's top, where the chaining values end.
     fn bare_root_hash(&self, left: &crate::CVBytes, right: &crate::CVBytes) -> Hash {
-        crate::hasher::parent_output(left, right, self.domain.key(), self.domain.flags(), self.parents_platform()).root_hash()
+        crate::hasher::parent_output(left, right, self.domain.key(), self.domain.flags(), self.platform()).root_hash()
     }
 
     /// The extended output of the message whose root has these two
     /// children: its first 32 bytes are [`bare_root_hash`](TreeHasher::bare_root_hash)'s.
     fn bare_root_output(&self, left: &crate::CVBytes, right: &crate::CVBytes) -> crate::OutputReader {
-        crate::OutputReader::new(crate::hasher::parent_output(left, right, self.domain.key(), self.domain.flags(), self.parents_platform()))
+        crate::OutputReader::new(crate::hasher::parent_output(left, right, self.domain.key(), self.domain.flags(), self.platform()))
     }
     /// The chaining value of a whole subtree: the `index`-th of 2^`level`
     /// chunks.
     ///
     /// Requires `input.len() == 1024 << level`, checked in every build.
     pub fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv {
-        let place = subtree_place(level, index, input.len());
         let turn = self.turn(input.len());
-        Cv { value: self.cv_on(turn.platform(), index << level, input), place }
+        self.subtree_cv_on_platform(turn.platform(), level, index, input)
     }
 
     /// The chaining values of a whole subtree's left and right halves,
@@ -779,17 +1018,11 @@ impl TreeHasher {
     /// Requires a positive `level` and the same whole subtree as
     /// [`subtree_cv`](Self::subtree_cv), checked in every build.
     pub fn subtree_halves(&self, level: u32, index: u64, input: &[u8]) -> [Cv; 2] {
-        let turn = self.turn(input.len());
-        self.subtree_halves_on(turn.platform(), level, index, input)
-    }
-
-    /// The same checked call for a worker that already holds its turn.
-    #[doc(hidden)]
-    pub fn subtree_halves_on(&self, platform: crate::platform::Platform, level: u32, index: u64, input: &[u8]) -> [Cv; 2] {
         subtree_place(level, index, input.len());
         assert!(level > 0, "a subtree of one chunk has no halves");
         let [a, b] = half_places(level, index);
-        let [left, right] = self.halves_on(platform, index << level, input);
+        let turn = self.turn(input.len());
+        let [left, right] = self.halves_on(turn.platform(), index << level, input);
         [Cv { value: left, place: a }, Cv { value: right, place: b }]
     }
 
@@ -801,16 +1034,10 @@ impl TreeHasher {
     /// divides it), checked in every build. That is what makes it no
     /// longer than the left sibling it will be given.
     pub fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv {
-        let turn = self.turn(input.len());
-        self.last_cv_on(turn.platform(), first_chunk, input)
-    }
-
-    /// The same checked call for a worker that already holds its turn.
-    #[doc(hidden)]
-    pub fn last_cv_on(&self, platform: crate::platform::Platform, first_chunk: u64, input: &[u8]) -> LastCv {
         let (len, max) = (input.len() as u64, last_max(first_chunk));
         assert!(len >= 1 && len <= max, "the last subtree at chunk {first_chunk} holds 1 to {max} bytes (found {len})");
-        LastCv { value: self.cv_on(platform, first_chunk, input), first_chunk, len }
+        let turn = self.turn(input.len());
+        LastCv { value: self.cv_on(turn.platform(), first_chunk, input), first_chunk, len }
     }
 
     /// The parent of two whole subtrees: whole, a level up.
@@ -919,7 +1146,7 @@ pub const fn left_len(len: u64) -> u64 {
     (1u64 << (u64::BITS - 1 - chunks.leading_zeros())) * CHUNK_LEN as u64
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod tree_test {
     use super::*;
     use std::vec::Vec;
@@ -1065,7 +1292,7 @@ mod tree_test {
             for pairs in (0..=40).chain([63, 64, 65, 127, 128, 129, 150]) {
                 let children = &cvs[..2 * pairs];
                 let mut out = std::vec![[0u8; 32]; pairs];
-                tree.bare_parent_cvs_on(tree.parents_platform(), children, &mut out);
+                tree.bare_parent_cvs_on(tree.platform(), children, &mut out);
                 for (i, got) in out.iter().enumerate() {
                     assert_eq!(*got, tree.bare_parent_cv(&children[2 * i], &children[2 * i + 1]), "pair {i} of {pairs}");
                 }
@@ -1159,7 +1386,7 @@ mod tree_test {
         crate::initialize();
         let cvs = [[1u8; 32]; 3];
         let tree = TreeHasher::new(Mode::Plain);
-        tree.bare_parent_cvs_on(tree.parents_platform(), &cvs, &mut [[0u8; 32]]);
+        tree.bare_parent_cvs_on(tree.platform(), &cvs, &mut [[0u8; 32]]);
     }
 
     #[test]
@@ -1168,7 +1395,7 @@ mod tree_test {
         crate::initialize();
         let cvs = [[1u8; 32]; 4];
         let tree = TreeHasher::new(Mode::Plain);
-        tree.bare_parent_cvs_on(tree.parents_platform(), &cvs, &mut [[0u8; 32]]);
+        tree.bare_parent_cvs_on(tree.platform(), &cvs, &mut [[0u8; 32]]);
     }
 
     /// The hash of a whole message, a batch and a collection in a prepared
@@ -1267,9 +1494,46 @@ mod tree_test {
         for level in [0, 1, 4, 6] {
             let len = 1024 << level;
             // Chunk 64 is the place of index `64 >> level` at every level here.
-            let on = tree.subtree_cv_on(crate::platform::Platform::detect(), level, 64 >> level, &input[..len]);
-            assert!(on == tree.subtree_cv(level, 64 >> level, &input[..len]), "{len} bytes");
-            assert_eq!(*on.as_bytes(), official::subtree_cv(Mode::Keyed(&KEY), 64, &input[..len]), "{len} bytes");
+            let turn = crate::platform::Sme2Turn::acquire();
+            let under = tree.subtree_cv_under(&turn, level, 64 >> level, &input[..len]);
+            let pinned = tree.clone().on_this_core().subtree_cv_under(&turn, level, 64 >> level, &input[..len]);
+            drop(turn);
+            assert!(under == pinned, "pinned subtree_cv_under matches unpinned at {len} bytes");
+            assert!(under == tree.subtree_cv(level, 64 >> level, &input[..len]), "{len} bytes");
+            assert_eq!(*under.as_bytes(), official::subtree_cv(Mode::Keyed(&KEY), 64, &input[..len]), "{len} bytes");
+        }
+        // `subtree_cv_under` enforces the exact same subtree length/place checks as `subtree_cv`.
+        {
+            let turn = crate::platform::Sme2Turn::acquire();
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.subtree_cv_under(&turn, 3, 0, &input[..7 * 1024]))).is_err(),
+                "subtree_cv_under must reject a short subtree"
+            );
+        }
+        // On SME2 hosts, verify `subtree_cv_under` dispatches SME2 only when
+        // unpinned and holding a granted turn, and stays on NEON when pinned
+        // via `on_this_core()` or given a contended turn (#460).
+        #[cfg(target_arch = "aarch64")]
+        if matches!(crate::platform::Platform::detect(), crate::platform::Platform::SME2) {
+            let sme2_entries: std::vec::Vec<usize> = crate::sme2::entries().into_iter().map(|(_, p)| p as usize).collect();
+            let ran_sme2 = || crate::RAN_ENTRIES.with(|e| e.borrow().iter().any(|p| sme2_entries.contains(p)));
+            let turn = crate::platform::Sme2Turn::acquire();
+            assert!(turn.is_sme2());
+            crate::RAN_ENTRIES.with(|e| e.borrow_mut().clear());
+            let _ = tree.subtree_cv_under(&turn, 6, 0, &input[..64 * 1024]);
+            assert!(ran_sme2(), "unpinned subtree_cv_under with granted turn must use SME2");
+
+            crate::RAN_ENTRIES.with(|e| e.borrow_mut().clear());
+            let _ = tree.clone().on_this_core().subtree_cv_under(&turn, 6, 0, &input[..64 * 1024]);
+            assert!(!ran_sme2(), "on_this_core().subtree_cv_under must stay on NEON");
+
+            let contended = crate::platform::Sme2Turn::acquire();
+            assert!(!contended.is_sme2());
+            crate::RAN_ENTRIES.with(|e| e.borrow_mut().clear());
+            let _ = tree.subtree_cv_under(&contended, 6, 0, &input[..64 * 1024]);
+            assert!(!ran_sme2(), "subtree_cv_under with contended turn must stay on NEON");
+            drop(contended);
+            drop(turn);
         }
     }
 
@@ -1288,7 +1552,7 @@ mod tree_test {
         let _ = batch.part(3..2);
     }
 
-    #[cfg(blake3_sme2)]
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn parent_cvs_and_hash_each_honor_a_held_sme2_turn() {
         crate::initialize();
@@ -1332,10 +1596,18 @@ mod tree_test {
         tree.clone().on_this_core().hash_each(&items_16_pairs, &mut expected_16_pairs);
         tree.clone().on_this_core().hash_each(&items_15_pairs, &mut expected_15_pairs);
         let tmpl = [0x5au8; 52];
-        let mut expected_counter = std::vec![[0u8; OUT_LEN]; 16];
+        let mut expected_counter = std::vec![[0u8; OUT_LEN]; 18];
         tree.clone().on_this_core().hash_counter_range(&tmpl, 12, 7, &mut expected_counter);
+        let chain_init: [[u8; 32]; 18] = core::array::from_fn(|i| [0x33u8.wrapping_add(i as u8); 32]);
+        let mut got_chain = [[0u8; 16]; 18];
+        let mut expected_chain = [[0u8; 16]; 18];
+        tree.clone().on_this_core().hash_chains_32_trunc16(&chain_init, 3, &mut expected_chain);
+        let chain_steps_small = [63u32; 18]; // 1134 < 1152 (SME2_VARLEN_MIN_WORK)
+        let chain_steps_large = [64u32; 18]; // 1152 == SME2_VARLEN_MIN_WORK
+        let mut expected_chain_large = [[0u8; 16]; 18];
+        tree.clone().on_this_core().hash_chains_varlen_32_trunc16(&chain_init, &chain_steps_large, &mut expected_chain_large);
 
-        // Hold the SME2 turn: neither parent_cvs, hash_each, nor hash_counter_range may enter SME2.
+        // Hold the SME2 turn: neither parent_cvs, hash_each, nor counter-range/find may enter SME2.
         let mut held = None;
         for _ in 0..10_000 {
             let t = crate::platform::Sme2Turn::take(crate::platform::Platform::SME2, true);
@@ -1349,11 +1621,13 @@ mod tree_test {
         let parents_fn = crate::sme2::ffi::blake3_servil_sme2_hash16_parents_512 as *const () as usize;
         let messages_fn = crate::sme2::ffi::blake3_servil_sme2_hash16_messages_512 as *const () as usize;
 
-        // Subthreshold calls (30 children = 15 pairs; 15 two-chunk messages; 15 counters) must
+        // Subthreshold calls (30 children = 15 pairs; 15 two-chunk messages; 17 counters) must
         // not even attempt to acquire the held turn (Ran::TurnTaken stays clear).
         let mut got_parents = std::vec![Cv::unset(); 16];
         let mut got_each = std::vec![[0u8; OUT_LEN]; 16];
-        let mut got_counter = std::vec![[0u8; OUT_LEN]; 16];
+        let mut got_counter = std::vec![[0u8; OUT_LEN]; 18];
+        let mut got_counter16 = std::vec![[0u8; 16]; 18];
+        let mut got_find = [(0u32, [0u8; OUT_LEN]); 1];
         crate::RAN.with(|r| r.set(0));
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
         tree.parent_cvs(&children[..30], &mut got_parents[..15]);
@@ -1369,16 +1643,30 @@ mod tree_test {
             "3 x 11 KiB + 1 x 2 KiB (15 parent pairs) must not try to take the SME2 turn"
         );
         assert_eq!(got_4, expected_15_pairs);
-        tree.hash_counter_range(&tmpl, 12, 7, &mut got_counter[..15]);
-        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "15 TreeHasher counters must not try to take the SME2 turn");
-        assert_eq!(&got_counter[..15], &expected_counter[..15]);
-        hash_counter_range(Mode::Plain, &tmpl, 12, 7, &mut got_counter[..15]);
-        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "15 free counters must not try to take the SME2 turn");
+        tree.hash_counter_range(&tmpl, 12, 7, &mut got_counter[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher counters must not try to take the SME2 turn");
+        assert_eq!(&got_counter[..17], &expected_counter[..17]);
+        hash_counter_range(Mode::Plain, &tmpl, 12, 7, &mut got_counter[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 free counters must not try to take the SME2 turn");
+        tree.hash_counter_range_trunc16(&tmpl, 12, 7, &mut got_counter16[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher trunc16 counters must not try to take the SME2 turn");
+        hash_counter_range_trunc16(Mode::Plain, &tmpl, 12, 7, &mut got_counter16[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 free trunc16 counters must not try to take the SME2 turn");
+        let _ = tree.find_counter_range(&tmpl, 12, 7, 17, u32::MAX, 0, &mut got_find);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher find counters must not try to take the SME2 turn");
+        let _ = find_counter_range(Mode::Plain, &tmpl, 12, 7, 17, u32::MAX, 0, &mut got_find);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 free find counters must not try to take the SME2 turn");
+        tree.hash_chains_32_trunc16(&chain_init[..17], 3, &mut got_chain[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 fixed chains must not try to take the SME2 turn");
+        tree.hash_chains_32_trunc16(&chain_init, 0, &mut got_chain);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "0-step fixed chains must not try to take the SME2 turn");
+        tree.hash_chains_varlen_32_trunc16(&chain_init, &chain_steps_small, &mut got_chain);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "subthreshold varlen chains must not try to take the SME2 turn");
         assert_eq!(&got_parents[..15], &expected_parents[..15]);
         assert_eq!(&got_each[..15], &expected_each[..15]);
-        assert_eq!(&got_counter[..15], &expected_counter[..15]);
+        assert_eq!(&got_counter[..17], &expected_counter[..17]);
 
-        // Eligible calls (32 children = 16 pairs; 16 two-chunk messages; 16 counters) DO consult
+        // Eligible calls (32 children = 16 pairs; 16 two-chunk messages; 18 counters) DO consult
         // the held turn (recording Ran::TurnTaken) and fall back off SME2.
         crate::RAN.with(|r| r.set(0));
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -1397,12 +1685,36 @@ mod tree_test {
         assert_eq!(got_3, expected_3x15k);
         crate::RAN.with(|r| r.set(0));
         tree.hash_counter_range(&tmpl, 12, 7, &mut got_counter);
-        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "16 TreeHasher counters must consult the SME2 turn");
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 TreeHasher counters must consult the SME2 turn");
         assert_eq!(got_counter, expected_counter);
         crate::RAN.with(|r| r.set(0));
+        tree.hash_chains_32_trunc16(&chain_init, 3, &mut got_chain);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 fixed chains must consult the SME2 turn");
+        assert_eq!(got_chain, expected_chain);
+        crate::RAN.with(|r| r.set(0));
+        hash_chains_32_trunc16(Mode::Plain, &chain_init, 3, &mut got_chain);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free fixed chains must consult the SME2 turn");
+        assert_eq!(got_chain, expected_chain);
+        crate::RAN.with(|r| r.set(0));
+        tree.hash_chains_varlen_32_trunc16(&chain_init, &chain_steps_large, &mut got_chain);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "eligible varlen chains must consult the SME2 turn");
+        assert_eq!(got_chain, expected_chain_large);
+        crate::RAN.with(|r| r.set(0));
         hash_counter_range(Mode::Plain, &tmpl, 12, 7, &mut got_counter);
-        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "16 free counters must consult the SME2 turn");
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free counters must consult the SME2 turn");
         assert_eq!(got_counter, expected_counter);
+        crate::RAN.with(|r| r.set(0));
+        tree.hash_counter_range_trunc16(&tmpl, 12, 7, &mut got_counter16);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 TreeHasher trunc16 counters must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        hash_counter_range_trunc16(Mode::Plain, &tmpl, 12, 7, &mut got_counter16);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free trunc16 counters must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        let _ = tree.find_counter_range(&tmpl, 12, 7, 18, u32::MAX, 0, &mut got_find);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 TreeHasher find counters must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        let _ = find_counter_range(Mode::Plain, &tmpl, 12, 7, 18, u32::MAX, 0, &mut got_find);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free find counters must consult the SME2 turn");
         crate::RAN_ENTRIES.with(|r| {
             let ran = r.borrow();
             assert!(!ran.contains(&parents_fn), "parent_cvs bypassed a held SME2 turn");
@@ -1413,39 +1725,83 @@ mod tree_test {
         drop(held);
 
         // With the turn free, 32 children (16 pairs) and 16 two-chunk messages
-        // DO enter SME2.
-        let mut ran = None;
-        for _ in 0..10_000 {
-            crate::RAN.with(|r| r.set(0));
-            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            tree.parent_cvs(&children, &mut got_parents);
-            tree.hash_each(&items, &mut got_each);
-            if crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32 == 0 {
-                ran = Some(crate::RAN_ENTRIES.with(|r| r.borrow().clone()));
-                break;
-            }
-            std::thread::yield_now();
-        }
-        let ran = ran.expect("failed to observe an uncontended SME2 turn within bounded retries");
+        // DO enter SME2 (isolated nextest process has no competing SME2 user).
+        crate::RAN.with(|r| r.set(0));
+        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+        tree.parent_cvs(&children, &mut got_parents);
+        tree.hash_each(&items, &mut got_each);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "SME2 turn must be free after dropping held guard");
+        let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
         assert!(ran.contains(&parents_fn), "16 parent pairs should enter SME2 when turn is free");
         assert!(ran.contains(&messages_fn), "16 two-chunk messages should enter SME2 when turn is free");
         assert_eq!(got_parents, expected_parents);
         assert_eq!(got_each, expected_each);
 
         // And with the turn free, 3 x 15 KiB (21 first-round parent pairs) enters SME2 parents.
-        let mut ran_3x15k = None;
-        for _ in 0..10_000 {
-            crate::RAN.with(|r| r.set(0));
-            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            tree.hash_each(&items_3x15k, &mut got_3);
-            if crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32 == 0 {
-                ran_3x15k = Some(crate::RAN_ENTRIES.with(|r| r.borrow().clone()));
-                break;
-            }
-            std::thread::yield_now();
-        }
-        let ran_3x15k = ran_3x15k.expect("failed to observe uncontended SME2 turn for 3 x 15 KiB");
+        crate::RAN.with(|r| r.set(0));
+        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+        tree.hash_each(&items_3x15k, &mut got_3);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "SME2 turn must be free for 3 x 15 KiB");
+        let ran_3x15k = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
         assert!(ran_3x15k.contains(&parents_fn), "3 x 15 KiB (21 parent pairs) should enter SME2 parents when turn is free");
         assert_eq!(got_3, expected_3x15k);
     }
+
+    #[test]
+    fn tree_hasher_short_and_boundary_inputs_match_official() {
+        crate::initialize();
+        let key = [0x3du8; 32];
+        let ctx = "blake3-servil tree hasher single-block fast path";
+        let mut buf = std::vec![0u8; 1025];
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((i.wrapping_mul(41) ^ 0x5c) & 0xff) as u8;
+        }
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
+            let tree = TreeHasher::new(mode);
+            let local = TreeHasher::new(mode).on_this_core();
+            for len in (0usize..=65).chain([127, 128, 1023, 1024, 1025]) {
+                let slice = &buf[..len];
+                let want = crate::test::official::hash(mode, slice);
+                assert_eq!(*tree.hash(slice).as_bytes(), want, "TreeHasher::hash len={len}");
+                assert_eq!(*local.hash(slice).as_bytes(), want, "TreeHasher::on_this_core().hash len={len}");
+            }
+        }
+        // Pin single-kernel dispatch for <= 64 B inputs on both default and
+        // `on_this_core` trees (48 B and exact 64 B invoke exactly one root
+        // kernel on both x86-64 and AArch64; on AArch64, <= 64 B also bypasses
+        // `hash_long` and hits `c1`, while 65 B enters `hash_long`).
+        for (label, tree) in [("default", TreeHasher::new(Mode::Keyed(&key))), ("on_this_core", TreeHasher::new(Mode::Keyed(&key)).on_this_core())] {
+            for short_len in [48usize, crate::BLOCK_LEN] {
+                #[cfg(target_arch = "aarch64")]
+                TREE_HASH_LONG_CALLS.with(|c| c.set(0));
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                crate::RAN_KERNEL_CALLS.with(|c| c.set(0));
+                let _ = tree.hash(&buf[..short_len]);
+                assert_eq!(crate::RAN_KERNEL_CALLS.with(|c| c.get()), 1, "{label} len={short_len} must invoke exactly one kernel");
+                let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert_eq!(ran.len(), 1, "{label} len={short_len} must run a single root kernel: {ran:?}");
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let c1_entry = crate::neon_hybrid::entries()
+                        .into_iter()
+                        .find_map(|(name, addr)| (name == "c1").then_some(addr as usize))
+                        .expect("neon_hybrid::entries must list c1");
+                    assert_eq!(TREE_HASH_LONG_CALLS.with(|c| c.get()), 0, "{label} len={short_len} must bypass hash_long");
+                    assert!(ran.contains(&c1_entry), "{label} len={short_len} must dispatch directly to c1");
+                }
+            }
+
+            #[cfg(target_arch = "aarch64")]
+            {
+                TREE_HASH_LONG_CALLS.with(|c| c.set(0));
+                let _ = tree.hash(&buf[..crate::BLOCK_LEN + 1]);
+                assert_eq!(TREE_HASH_LONG_CALLS.with(|c| c.get()), 1, "{label} len=65 must enter hash_long");
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+std::thread_local! {
+    static TREE_HASH_LONG_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }

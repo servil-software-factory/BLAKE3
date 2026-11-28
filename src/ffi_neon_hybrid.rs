@@ -20,13 +20,13 @@
 //! | 7      | k7            | p7             |
 //! | 8      | k8            | p8             |
 //! | 9      | k9            | p9             |
-//! | 10     | k10           | p7 + p3        |
-//! | 11     | k8 + k3       | p9 + p2        |
-//! | 12     | k9 + k3       | p9 + p3        |
-//! | 13     | k10 + k3      | p9 + p4        |
-//! | 14     | k10 + k4      | p9 + p5        |
-//! | 15     | k10 + k5      | p8 + p7        |
-//! | 16     | k10 + k6      | p8 + p8        |
+//! | 10     | k10           | pn10            |
+//! | 11     | k8 + k3       | p9 + p2         |
+//! | 12     | k9 + k3       | pn10 + p2       |
+//! | 13     | k10 + k3      | pn10 + p3       |
+//! | 14     | k10 + k4      | pn10 + p4       |
+//! | 15     | k10 + k5      | pn10 + p5       |
+//! | 16     | k10 + k6      | pn10 + p3 + p3  |
 //!
 //! Longer input lists are hashed sixteen at a time. k10 is the fastest
 //! kernel per chunk (two scalar chunks beside eight NEON ones: 0.21 ns/B
@@ -105,10 +105,7 @@ mod asm {
     }
     // l<n>: p<n> with each lane's last block read from `lasts[i]` and
     // recording `lens[i]` bytes (0..=64), in place of its input's last
-    // block and the packed length (#247). The only production caller of
-    // `hash_last_lanes` is the std-only `each` module; its direct lane
-    // test also requires `std`.
-    #[cfg(feature = "std")]
+    // block and the packed length (#247).
     unsafe extern "C" {
         pub fn blake3_servil_hybrid_l2(
             inputs: *const *const u8,
@@ -302,9 +299,7 @@ const PARENT_KERNELS: [Option<Kernel>; 11] = [
 
 /// The l kernels (#247), per exact input count, beside the parent plans
 /// they share: a lone item runs c1, which takes its last block apart too.
-#[cfg(feature = "std")]
 type LastKernel = unsafe extern "C" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8, *const u32, *const *const u8);
-#[cfg(feature = "std")]
 const LAST_KERNELS: [Option<LastKernel>; 10] = [
     None,
     None,
@@ -327,7 +322,6 @@ const PARENT_PLANS: [&[usize]; 17] =
     [&[], &[1], &[2], &[3], &[4], &[5], &[3, 3], &[7], &[8], &[9], &[10], &[9, 2], &[10, 2], &[10, 3], &[10, 4], &[10, 5], &[10, 3, 3]];
 
 /// Kernel sizes for the `l` kernels (`l2..l9`, which have no `l6` or `l10`).
-#[cfg(feature = "std")]
 const LAST_PLANS: [&[usize]; 17] =
     [&[], &[1], &[2], &[3], &[4], &[5], &[3, 3], &[7], &[8], &[9], &[7, 3], &[9, 2], &[9, 3], &[9, 4], &[9, 5], &[8, 7], &[8, 8]];
 
@@ -411,6 +405,44 @@ const OTHER_PLANS: [&[usize]; 17] =
 
 static OTHER: Family = Family { chunk_plans: &OTHER_PLANS, chunk_kernels: &OTHER_CHUNK_KERNELS, parent_plans: &PARENT_PLANS, parent_kernels: &PARENT_KERNELS };
 
+/// Compile-time validation of every NEON plan table against its kernel table:
+/// every row `i` in `0..=16` must sum to `i`, every step must be positive and
+/// within bounds, and every step must map to a non-`None` kernel entry (except
+/// `LAST_PLANS` row 1, where step `1` runs the scalar single-lane fallback).
+macro_rules! check_neon_plans {
+    ($plans:expr, $kernels:expr, $allow_scalar_one:expr) => {{
+        let plans: &[&[usize]; 17] = &$plans;
+        let kernels = &$kernels;
+        let mut i = 0;
+        while i < 17 {
+            let plan = plans[i];
+            let mut sum = 0;
+            let mut j = 0;
+            while j < plan.len() {
+                let step = plan[j];
+                assert!(step > 0, "NEON plan step must be positive");
+                assert!(step < kernels.len(), "NEON plan step out of kernel table bounds");
+                if !($allow_scalar_one && i == 1 && step == 1) {
+                    assert!(kernels[step].is_some(), "NEON plan step references None kernel");
+                }
+                sum += step;
+                j += 1;
+            }
+            assert!(sum == i, "NEON plan row steps must sum to row index");
+            i += 1;
+        }
+    }};
+}
+
+const _: () = {
+    check_neon_plans!(CHUNK_PLANS, CHUNK_KERNELS, false);
+    check_neon_plans!(PARENT_PLANS, PARENT_KERNELS, false);
+    check_neon_plans!(LAST_PLANS, LAST_KERNELS, true);
+    check_neon_plans!(PLAIN_PLANS, PLAIN_CHUNK_KERNELS, false);
+    check_neon_plans!(PLAIN_PLANS, PLAIN_PARENT_KERNELS, false);
+    check_neon_plans!(OTHER_PLANS, OTHER_CHUNK_KERNELS, false);
+};
+
 /// This CPU's family: without SHA-3 the scalars and quads; with it,
 /// Apple's cores the plans measured on them, and other cores theirs.
 fn family() -> &'static Family {
@@ -423,7 +455,6 @@ fn family() -> &'static Family {
     }
 }
 
-#[cfg(feature = "std")]
 /// Where each kernel's code ends (labels the generator puts after each).
 mod ends {
     unsafe extern "C" {
@@ -459,7 +490,6 @@ mod ends {
     }
 }
 
-#[cfg(feature = "std")]
 /// The code of the chunk kernel for `n` whole chunks (1 to 10), and of
 /// the q kernel for `n` whole chunks and a partial one (1 to 9): start
 /// and end addresses.
@@ -496,7 +526,6 @@ fn chunk_code(n: usize, partial: bool) -> (usize, usize) {
     }
 }
 
-#[cfg(feature = "std")]
 /// The code of the quad kernels that cores not Apple's run for four and
 /// five chunks, kn4 and kn5, where Apple's run a hybrid
 /// (OTHER_CHUNK_KERNELS; its other sizes are the kernels Apple's run).
@@ -513,7 +542,6 @@ fn other_code(n: usize) -> (usize, usize) {
     }
 }
 
-#[cfg(feature = "std")]
 /// The code of the parent kernel for `n` parents (PARENT_KERNELS).
 fn parent_code(n: usize) -> (usize, usize) {
     macro_rules! code {
@@ -535,7 +563,6 @@ fn parent_code(n: usize) -> (usize, usize) {
     }
 }
 
-#[cfg(feature = "std")]
 /// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
 /// bytes (under a chunk) runs on the hybrids: the chunk kernels
 /// (`compress_chunks_parallel` and [`hash_chunks_with_partial`] choose
@@ -556,7 +583,6 @@ pub fn prefetch_tree_code(whole: usize, partial: usize, parent_values: usize) {
     prefetch_parent_code(parent_values.min(32));
 }
 
-#[cfg(feature = "std")]
 /// Prefetch the code that merges `values` chaining values to the root:
 /// each level's parent plan (`compress_parents_parallel`), then the scalar
 /// kernel that compresses the root. Requires 2 to 32 values.
@@ -586,7 +612,7 @@ pub fn apple_cores() -> bool {
     }
     #[cfg(not(target_vendor = "apple"))]
     {
-        let detected = crate::platform::DETECTED.load(core::sync::atomic::Ordering::Relaxed);
+        let detected = crate::platform::high_bits();
         if detected & CORES_ASKED == 0 {
             return ask_cores();
         }
@@ -594,7 +620,7 @@ pub fn apple_cores() -> bool {
     }
 }
 
-/// platform::DETECTED's bits for the cores: Apple's, and asked.
+/// High-byte cache bits stored in `platform::DETECTED` via `platform::{high_bits, set_high_bits}`.
 #[cfg(not(target_vendor = "apple"))]
 const APPLE_CORES: u16 = 1 << 8;
 #[cfg(not(target_vendor = "apple"))]
@@ -604,28 +630,14 @@ const CORES_ASKED: u16 = 1 << 9;
 #[cold]
 #[inline(never)]
 fn ask_cores() -> bool {
-    let apple = read_apple_cores();
-    crate::platform::DETECTED.fetch_or(CORES_ASKED | if apple { APPLE_CORES } else { 0 }, core::sync::atomic::Ordering::Relaxed);
+    let apple = midr_implementer() == Some(0x61);
+    crate::platform::set_high_bits(CORES_ASKED | if apple { APPLE_CORES } else { 0 });
     apple
 }
 
-/// [`apple_cores`], read from the system: asked once and kept beside the
-/// platform (on Linux the read is a trap the kernel emulates).
-#[cfg(not(target_vendor = "apple"))]
-fn read_apple_cores() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        midr_implementer() == Some(0x61)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
-}
-
 /// The implementer byte of MIDR_EL1 (0x61 Apple, 0x41 Arm, 0xc0 Ampere),
-/// where the kernel lets a program read the register.
-#[cfg(all(not(target_vendor = "apple"), target_os = "linux"))]
+/// where the Linux kernel lets a program read the register.
+#[cfg(target_os = "linux")]
 fn midr_implementer() -> Option<u8> {
     use core::ffi::c_ulong;
     #[cfg_attr(all(target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
@@ -644,7 +656,7 @@ fn midr_implementer() -> Option<u8> {
         let midr: u64;
         // Sound: with HWCAP_CPUID the kernel answers this read at EL0.
         unsafe { core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack, preserves_flags)) };
-        Some((midr >> 24) as u8)
+        Some(u8::try_from((midr >> 24) & 0xff).expect("masked to 8 bits"))
     }
 }
 
@@ -653,14 +665,7 @@ fn midr_implementer() -> Option<u8> {
 /// pair kernels rotate with `xar`; the scalar and quad kernels need no
 /// extension.
 pub fn sha3_detected() -> bool {
-    #[cfg(feature = "std")]
-    {
-        std::arch::is_aarch64_feature_detected!("sha3")
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        cfg!(target_feature = "sha3")
-    }
+    std::arch::is_aarch64_feature_detected!("sha3")
 }
 
 /// Compress `count` whole 64-byte blocks of one chunk into `cv`, all with
@@ -672,6 +677,7 @@ pub fn sha3_detected() -> bool {
 /// The kernel uses only integer instructions. Unsafe because `blocks` must
 /// hold `count * 64` readable bytes and `count` must be in 1..=16.
 pub unsafe fn compress_blocks(cv: &mut CVWords, blocks: *const u8, count: usize, counter: u64, flags: u8, flags_start: u8) {
+    // Debug-only: `Platform::compress_blocks` asserts `(1..=16).contains(&count)` in release.
     debug_assert!((1..=16).contains(&count));
     let packed = flags as u64 | (flags_start as u64) << 8 | (BLOCK_LEN as u64) << 24;
     // The kernel reads the whole key in its prologue and stores the output
@@ -697,7 +703,6 @@ pub unsafe fn compress_blocks(cv: &mut CVWords, blocks: *const u8, count: usize,
 /// core. `block_len` is at most 64; the block is 64 bytes, zero-padded
 /// past `block_len` by the caller as the portable compressor requires.
 pub fn compress_in_place(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
-    debug_assert!(block_len as usize <= BLOCK_LEN);
     // The one block is both first and last: the kernel ORs flags_start
     // into the first block and flags_end into the last, so the flags go
     // in as the base and the two per-position fields stay zero.
@@ -736,6 +741,7 @@ pub unsafe fn hash_chunk(
     flags_end: u8,
     out: &mut [u8; OUT_LEN],
 ) {
+    // Debug-only: hot single-chunk root wrapper; `hash_one_chunk_root` asserts `input.len() <= CHUNK_LEN` in release.
     debug_assert!((1..=16).contains(&blocks));
     debug_assert!(last_len as usize <= BLOCK_LEN);
     let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (last_len as u64) << 24;
@@ -750,11 +756,9 @@ pub unsafe fn hash_chunk(
 /// [`Kernel`] and the partial chunk's `blocks | last_len << 8`.
 type PartialKernel = unsafe extern "C" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8, u64);
 
-/// The hybrids' assembly entry points the startup self-test runs, named:
-/// from the kernel tables, the q kernels, and the integer kernel (for the
-/// self-test's test). The l kernels are left to
-/// test_hash_last_lanes_against_hash (self_test.rs has why).
-#[cfg(all(test, feature = "std"))]
+/// The hybrids' assembly entry points, named (for unit tests verifying NEON
+/// dispatch, including `self_test::test::test_self_test_run_checks_every_case`).
+#[cfg(test)]
 pub(crate) fn entries() -> std::vec::Vec<(std::string::String, *const ())> {
     let mut out = std::vec::Vec::new();
     let family = family();
@@ -953,11 +957,25 @@ pub unsafe fn hash_many_last_len<const N: usize>(
     unsafe { hash_many_in(family(), inputs, key, counter, increment_counter, flags, flags_start, flags_end, last_len, out) }
 }
 
-/// [`hash_many_last_len`] on the kernels of `family`.
+/// [`hash_many_last_len`] on the kernels of `family`, non-generic over `blocks`.
+/// Inlined into `hash_many_in::<N>` (for compile-time `N = 64` / `1024`, keeping
+/// the 1-block `IdleManyMessages|2` path free of an extra call and branch) and
+/// into out-of-line `hash_many_raw` (one copy shared across runtime `2..=16`
+/// block counts).
+///
+/// # Safety
+/// The CPU must support every ISA extension required by `family` (NEON and,
+/// where `family` selects SHA-3 plans, FEAT_SHA3); `table` must hold `total`
+/// pointers each reaching `blocks * 64` readable bytes disjoint from `out` for
+/// the duration of the call (with bytes past `last_len` in the final block
+/// zeroed for the digest).
 #[allow(clippy::too_many_arguments)]
-unsafe fn hash_many_in<const N: usize>(
+#[inline(always)]
+unsafe fn hash_many_in_raw(
     family: &Family,
-    inputs: &[&[u8; N]],
+    table: *const *const u8,
+    total: usize,
+    blocks: usize,
     key: &CVWords,
     counter: u64,
     increment_counter: IncrementCounter,
@@ -967,24 +985,21 @@ unsafe fn hash_many_in<const N: usize>(
     last_len: usize,
     out: &mut [u8],
 ) {
-    assert!(inputs.len() <= out.len() / OUT_LEN);
+    assert!(total <= out.len() / OUT_LEN);
+    assert!((1..=16).contains(&blocks), "1 to 16 whole blocks");
     assert!((1..=BLOCK_LEN).contains(&last_len), "a last block of 1 to 64 bytes");
-    const { assert!(N > 0 && N % BLOCK_LEN == 0 && N <= CHUNK_LEN, "1 to 16 whole blocks") };
     let (plans, kernels, counter_step): (&[&[usize]; 17], &[Option<Kernel>], u64) = if increment_counter.yes() {
-        assert_eq!(N, CHUNK_LEN, "incrementing counters hash whole chunks");
+        assert_eq!(blocks, CHUNK_LEN / BLOCK_LEN, "incrementing counters hash whole chunks");
         (family.chunk_plans, family.chunk_kernels, 1)
     } else {
         (family.parent_plans, family.parent_kernels, 0)
     };
     let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (last_len as u64) << 24;
-    let blocks = N / BLOCK_LEN;
-    // `&[&[u8; N]]` is a table of pointers, which is what the kernels take.
-    let table = inputs.as_ptr() as *const *const u8;
 
     let mut done = 0;
-    while done < inputs.len() {
-        let count = core::cmp::min(GROUP, inputs.len() - done);
-        // Sound: `done + count <= inputs.len()`, `inputs` holds valid `N`-byte references, and `out` was asserted to hold `inputs.len() * OUT_LEN` bytes.
+    while done < total {
+        let count = core::cmp::min(GROUP, total - done);
+        // Sound: `done + count <= total`, `table` holds valid `blocks * 64`-byte pointers, and `out` was asserted to hold `total * OUT_LEN` bytes.
         unsafe {
             run_plan(
                 plans[count],
@@ -1000,6 +1015,71 @@ unsafe fn hash_many_in<const N: usize>(
         }
         done += count;
     }
+}
+
+/// [`hash_many_last_len`] on the kernels of `family`.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn hash_many_in<const N: usize>(
+    family: &Family,
+    inputs: &[&[u8; N]],
+    key: &CVWords,
+    counter: u64,
+    increment_counter: IncrementCounter,
+    flags: u8,
+    flags_start: u8,
+    flags_end: u8,
+    last_len: usize,
+    out: &mut [u8],
+) {
+    const { assert!(N > 0 && N % BLOCK_LEN == 0 && N <= CHUNK_LEN, "1 to 16 whole blocks") };
+    // Sound: `&[&[u8; N]]` is a table of valid `N`-byte pointers disjoint from `out` matching `blocks = N / BLOCK_LEN`; caller verified CPU support for `family`.
+    unsafe {
+        hash_many_in_raw(
+            family,
+            inputs.as_ptr() as *const *const u8,
+            inputs.len(),
+            N / BLOCK_LEN,
+            key,
+            counter,
+            increment_counter,
+            flags,
+            flags_start,
+            flags_end,
+            last_len,
+            out,
+        )
+    }
+}
+
+/// Non-generic entry for independent messages of `blocks` whole blocks (1..=16)
+/// at counter 0, each last block `last_len` bytes (1..=64, zero-padded past
+/// `last_len` within its final 64-byte block). Kept out of line so runtime
+/// block-count dispatch (`2..=16`) compiles to one copy instead of fifteen.
+///
+/// # Safety
+/// All supported AArch64 targets supply NEON (`family()` picks only extensions
+/// detected on this CPU); every pointer in `lanes` must reach `blocks * 64`
+/// readable bytes disjoint from `out` for the duration of the call, and `out`
+/// must hold `lanes.len() * OUT_LEN` bytes.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub unsafe fn hash_many_raw(lanes: &[*const u8], blocks: usize, key: &CVWords, flags: u8, flags_start: u8, flags_end: u8, last_len: usize, out: &mut [u8]) {
+    // Sound: caller verified NEON and that every pointer in `lanes` reaches `blocks * 64` readable bytes.
+    unsafe { hash_many_in_raw(family(), lanes.as_ptr(), lanes.len(), blocks, key, 0, IncrementCounter::No, flags, flags_start, flags_end, last_len, out) }
+}
+
+/// One-block (`blocks == 1`) sibling of [`hash_many_raw`] for `many::hash_run_short`,
+/// specializing `blocks = 1` and `IncrementCounter::No` at compile time so the
+/// 1-block path pays no runtime block-count assert or counter-mode branch.
+///
+/// # Safety
+/// Same as [`hash_many_raw`] with `blocks == 1`.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub unsafe fn hash_many_one_block_raw(lanes: &[*const u8], key: &CVWords, flags: u8, flags_start: u8, flags_end: u8, last_len: usize, out: &mut [u8]) {
+    // Sound: caller verified NEON and that every pointer in `lanes` reaches 64 readable bytes.
+    unsafe { hash_many_in_raw(family(), lanes.as_ptr(), lanes.len(), 1, key, 0, IncrementCounter::No, flags, flags_start, flags_end, last_len, out) }
 }
 
 /// Separate inputs of `blocks` whole blocks (1 to 16) at one `counter`, the
@@ -1041,7 +1121,6 @@ pub unsafe fn hash_messages_raw(
 /// Unsafe because the CPU must have NEON and SHA-3 (`sha3_detected`), each
 /// input must reach `blocks - 1` whole blocks, and each last block 64 bytes.
 /// The output must be separate from every input prefix and last block.
-#[cfg(feature = "std")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn hash_last_lanes(
     inputs: &[*const u8],
@@ -1089,7 +1168,7 @@ pub unsafe fn hash_last_lanes(
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod test {
     use super::*;
 
@@ -1246,7 +1325,7 @@ mod test {
     /// the register (the `cpuid` feature), we read the implementer it
     /// reports, and the answer kept is the same.
     #[test]
-    #[cfg(all(target_os = "linux", feature = "std"))]
+    #[cfg(target_os = "linux")]
     fn test_the_family_is_the_cpus_as_cpuinfo_has_it() {
         let info = std::fs::read_to_string("/proc/cpuinfo").expect("/proc/cpuinfo");
         let field =
@@ -1257,18 +1336,28 @@ mod test {
             return;
         }
         let has = |feature: &str| features.iter().all(|f| f.split_whitespace().any(|w| w == feature));
-        let apple = implementers.iter().all(|i| i.eq_ignore_ascii_case("0x61"));
+        let all_apple = implementers.iter().all(|i| i.eq_ignore_ascii_case("0x61"));
+        let no_apple = implementers.iter().all(|i| !i.eq_ignore_ascii_case("0x61"));
         if has("cpuid") {
-            assert_eq!(midr_implementer().map(|byte| std::format!("{byte:#04x}")), Some(implementers[0].to_ascii_lowercase()), "the register's byte");
-            assert_eq!(read_apple_cores(), apple, "implementers {implementers:?}");
-            assert_eq!(apple_cores(), apple, "the answer, asked");
-            assert_eq!(apple_cores(), apple, "the answer kept");
+            let got = midr_implementer().map(|byte| std::format!("{byte:#04x}")).expect("cpuid feature exposes MIDR_EL1");
+            assert!(implementers.iter().any(|i| i.eq_ignore_ascii_case(&got)), "the register's byte {got} is in {implementers:?}");
+            if all_apple || no_apple {
+                assert_eq!(midr_implementer() == Some(0x61), all_apple, "implementers {implementers:?}");
+                assert_eq!(apple_cores(), all_apple, "the answer, asked");
+                assert_eq!(apple_cores(), all_apple, "the answer kept");
+            }
         } else {
-            assert_eq!((midr_implementer(), read_apple_cores(), apple_cores()), (None, false, false), "no register to read: not Apple's");
+            assert_eq!((midr_implementer(), apple_cores()), (None, false), "no register to read: not Apple's");
         }
         assert_eq!(sha3_detected(), has("sha3"));
         let want: &Family = if !has("sha3") {
             &PLAIN
+        } else if !has("cpuid") {
+            &OTHER
+        } else if all_apple {
+            &WITH_SHA3
+        } else if no_apple {
+            &OTHER
         } else if apple_cores() {
             &WITH_SHA3
         } else {

@@ -11,24 +11,29 @@ fn input(len: usize, seed: u8) -> Vec<u8> {
     (0..len).map(|i| (i as u32).wrapping_mul(0x9E37_79B1).to_le_bytes()[3] ^ seed).collect()
 }
 
-/// A batch and an input, from two threads at once through the
+/// A batch and an input (both above the 512 KiB `MIN_SPLIT_LEN` threshold so
+/// both genuinely enter the pool), from two threads at once through the
 /// multithreaded full forms.
 #[test]
 fn test_pool_from_two_callers() {
     crate::initialize_multithreaded(None);
-    let batch = input(1024 * 64, 1);
-    let tree = input(65 * 1024 + 3, 2);
-    let mut expected = vec![[0u8; OUT_LEN]; 1024];
+    let batch_count = 10 * 1024;
+    let batch = input(batch_count * 64, 1);
+    let tree = input(600 * 1024 + 3, 2);
+    let mut expected = vec![[0u8; OUT_LEN]; batch_count];
     throughput::hash_many(Mode::Plain, &Batch::in_place(&crate::test::blocks(&batch), 64), &mut expected);
     let expected_tree = crate::convenience::hash(&tree);
+    let ready = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
         for caller in 0..2 {
-            let (batch, tree, expected) = (&batch, &tree, &expected);
+            let (batch, tree, expected, ready) = (&batch, &tree, &expected, &ready);
             scope.spawn(move || {
-                let mut out = vec![[0u8; OUT_LEN]; 1024];
+                let mut out = vec![[0u8; OUT_LEN]; batch_count];
+                ready.wait();
                 throughput::hash_many_multithreaded(Mode::Plain, &Batch::in_place(&crate::test::blocks(batch), 64), &mut out);
+                let tree_hash = throughput::hash_multithreaded(Mode::Plain, &crate::test::message(tree), tree.len());
                 assert_eq!(&out, expected, "batch, caller {caller}");
-                assert_eq!(throughput::hash_multithreaded(Mode::Plain, &crate::test::message(tree), tree.len()), expected_tree, "tree, caller {caller}");
+                assert_eq!(tree_hash, expected_tree, "tree, caller {caller}");
             });
         }
     });
@@ -81,10 +86,11 @@ fn test_hash_many_multithreaded_inside_guard_pages() {
                     message[len..].fill(0);
                 }
                 let data = input.bytes().to_vec();
-                let (_page, mt) = digests(count, at_end);
+                let mut out_page = digests(count, at_end);
+                let mt = out_page.digests();
                 throughput::hash_many_multithreaded(
                     Mode::Plain,
-                    &Batch::in_place(Block::from_bytes(input.bytes()).expect("a page-end batch starts aligned"), len),
+                    &Batch::in_place(Block::from_bytes(input.as_bytes()).expect("a page-end batch starts aligned"), len),
                     mt,
                 );
                 for (i, digest) in mt.iter().enumerate() {
@@ -109,11 +115,12 @@ fn test_hash_each_multithreaded_each_item_against_a_guard_page() {
             for at_end in [true, false] {
                 let lens: Vec<usize> = (0..count).map(|i| len + (i % 3)).collect();
                 let guarded: Vec<Guarded> = lens.iter().map(|&l| filled(l.div_ceil(64).max(1) * 64, at_end)).collect();
-                let regions: Vec<&[u8]> = guarded.iter().map(|g| unsafe { core::slice::from_raw_parts(g.base.add(g.start), g.len) }).collect();
+                let regions: Vec<&[u8]> = guarded.iter().map(Guarded::as_bytes).collect();
                 let in_blocks: Vec<(&[Block], usize)> =
                     regions.iter().zip(&lens).map(|(r, &l)| (Block::from_bytes(r).expect("a page-end region of whole blocks starts aligned"), l)).collect();
                 let want: Vec<[u8; 32]> = regions.iter().zip(&lens).map(|(r, &l)| *crate::convenience::hash(&r[..l]).as_bytes()).collect();
-                let (_page, got) = digests(count, at_end);
+                let mut out_page = digests(count, at_end);
+                let got = out_page.digests();
                 throughput::hash_each_multithreaded(Mode::Plain, &in_blocks, got);
                 assert_eq!(got, &want[..], "hash_each_multithreaded, {count} x {len} B, at end {at_end}");
             }
@@ -149,11 +156,10 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                 // The message's whole blocks flush against the page.
                 let mut region = filled(len.div_ceil(64).max(1) * 64, at_end);
                 region.bytes()[..len].copy_from_slice(&message);
-                let blocks = Block::from_bytes(unsafe { core::slice::from_raw_parts(region.base.add(region.start), region.len) })
-                    .expect("a page-end region of whole blocks starts aligned");
+                let blocks = Block::from_bytes(region.as_bytes()).expect("a page-end region of whole blocks starts aligned");
                 assert_eq!(*throughput::hash_multithreaded(mode, blocks, len).as_bytes(), want, "hash_multithreaded, {what}");
                 let mut hasher = Hasher::new(mode, None);
-                throughput::update_multithreaded(&mut hasher, flush.bytes());
+                throughput::update_multithreaded(&mut hasher, flush.as_bytes());
                 assert_eq!(*hasher.finalize().as_bytes(), want, "update_multithreaded, {what}");
                 // A stream: the message where it is, the message written into
                 // its rooms, and a batch of three, every digest into places
@@ -161,18 +167,24 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                 let count = 3;
                 let slot = crate::slot_len(len);
                 let mut batch = filled(slot * count, at_end);
+                let mut batch_wants = std::vec::Vec::with_capacity(count);
                 for i in 0..count {
                     let m = &mut batch.bytes()[i * slot..][..slot];
                     m[..len].copy_from_slice(&message);
+                    if len > 0 {
+                        m[0] ^= u8::try_from(i).unwrap();
+                    }
                     m[len..].fill(0);
+                    batch_wants.push(*blake3_servil_core::convenience::hash_with(mode, &m[..len]).as_bytes());
                 }
-                let batch_blocks =
-                    Block::from_bytes(unsafe { core::slice::from_raw_parts(batch.base.add(batch.start), batch.len) }).expect("a page-end batch starts aligned");
-                let input: &[u8] = unsafe { core::slice::from_raw_parts(flush.base.add(flush.start), flush.len) };
-                let _ = batch_blocks;
+                let batch_blocks = Block::from_bytes(batch.as_bytes()).expect("a page-end batch starts aligned");
+                let mut guarded_batch_out = digests(count, at_end);
+                throughput::hash_many_multithreaded(mode, &Batch::in_place(batch_blocks, len), guarded_batch_out.digests());
+                assert_eq!(guarded_batch_out.digests(), batch_wants.as_slice(), "hash_many_multithreaded guarded batch, {what}");
+                let input: &[u8] = flush.as_bytes();
                 let mut owned_batch = Batch::new(len, count);
                 for i in 0..count {
-                    owned_batch.set(i, &message);
+                    owned_batch.set(i, &batch.as_bytes()[i * slot..][..len]);
                 }
                 let mut pipe = throughput::Pipeline::new(mode, throughput::Limits { messages: 4, rooms: 2 });
                 throughput::block_on(async {
@@ -198,7 +210,7 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                                 throughput::Event::Hashed { tag: 0, hash, .. } => assert_eq!(*hash.as_bytes(), want, "pipeline lent, {what}"),
                                 throughput::Event::Hashed { tag: 1, hash, .. } => assert_eq!(*hash.as_bytes(), want, "pipeline rooms, {what}"),
                                 throughput::Event::Batch { tag: 2, digests, .. } => {
-                                    assert!(digests.iter().all(|h| *h == want), "pipeline batch, {what}");
+                                    assert_eq!(digests.as_ref(), batch_wants.as_slice(), "pipeline batch, {what}");
                                 }
                                 _ => unreachable!(),
                             }

@@ -8,8 +8,8 @@
 //! Without the cfg it compiles to nothing.
 //!
 //! What is real: every line of the Pipeline, its Rooms and credits, its
-//! groups, pieces and slots, its storage and that storage's reuse, the
-//! waker slot, `block_on`, and the hashing itself.
+//! groups, pieces and slots, its `PipeStorage` allocation/freeing and
+//! `PipeSlot` reuse, the waker slot, `block_on`, and the hashing itself.
 //!
 //! What stands in: the pool. The Pipeline hands the pool actions through
 //! `Source` (publish_actions) and runs waiting ones itself
@@ -25,8 +25,13 @@
 //! Shuttle reports as a deadlock. A result read before its worker wrote
 //! it, a Room's bytes written while a worker reads them, or a group
 //! reused while in flight gives a digest that is not the message's, and
-//! each scenario compares every digest with the one-thread library's. At
-//! the end of each run every storage made in it must be free again.
+//! each scenario compares every digest with the one-thread library's.
+//! Retired `PipeStorage`s are poisoned and quarantined until run end with
+//! their address ranges recorded, and workers are sometimes held back right
+//! after completion atomics so wrapper-mediated atomic, `UnsafeCell`, and
+//! `SlotRef` accesses into retired storage panic on the covered paths and
+//! schedules. At the end of each run every registered `PipeStorage` must be
+//! retired and every `PipeSlot` must be back on its free list by identity.
 //!
 //! tools/pipeline_model_controls.py plants such faults in pipeline.rs one
 //! at a time and requires this model to fail for each. Three things here
@@ -54,8 +59,93 @@
 /// handing-over that is wrong must be able to show.
 mod pipeline_sync {
     pub use shuttle::sync::Mutex;
-    pub use shuttle::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    pub use shuttle::sync::atomic::Ordering;
     pub use shuttle::thread_local;
+
+    /// Wrapper around Shuttle's atomics that checks every access against
+    /// retired `PipeStorage` address ranges and can hold a worker back right
+    /// after its completion store/decrement (`swap` / `fetch_sub`), giving
+    /// the owner a deterministic window to reap, drop `Pipeline`, and
+    /// retire/poison `PipeStorage` before the worker executes its next step.
+    pub struct AtomicBool(shuttle::sync::atomic::AtomicBool);
+    impl AtomicBool {
+        pub fn new(v: bool) -> Self {
+            Self(shuttle::sync::atomic::AtomicBool::new(v))
+        }
+        pub fn load(&self, order: Ordering) -> bool {
+            assert_not_retired(self as *const Self as usize);
+            self.0.load(order)
+        }
+        pub fn store(&self, val: bool, order: Ordering) {
+            assert_not_retired(self as *const Self as usize);
+            self.0.store(val, order);
+        }
+        pub fn swap(&self, val: bool, order: Ordering) -> bool {
+            assert_not_retired(self as *const Self as usize);
+            let prev = self.0.swap(val, order);
+            crate::lanes::sources::hold_back_worker();
+            prev
+        }
+    }
+
+    pub struct AtomicU64(shuttle::sync::atomic::AtomicU64);
+    impl AtomicU64 {
+        pub fn new(v: u64) -> Self {
+            Self(shuttle::sync::atomic::AtomicU64::new(v))
+        }
+        pub fn load(&self, order: Ordering) -> u64 {
+            assert_not_retired(self as *const Self as usize);
+            self.0.load(order)
+        }
+        pub fn store(&self, val: u64, order: Ordering) {
+            assert_not_retired(self as *const Self as usize);
+            self.0.store(val, order);
+        }
+        pub fn swap(&self, val: u64, order: Ordering) -> u64 {
+            assert_not_retired(self as *const Self as usize);
+            let prev = self.0.swap(val, order);
+            crate::lanes::sources::hold_back_worker();
+            prev
+        }
+        pub fn compare_exchange(&self, current: u64, new: u64, success: Ordering, failure: Ordering) -> Result<u64, u64> {
+            assert_not_retired(self as *const Self as usize);
+            self.0.compare_exchange(current, new, success, failure)
+        }
+    }
+
+    pub struct AtomicUsize(shuttle::sync::atomic::AtomicUsize);
+    impl AtomicUsize {
+        pub fn new(v: usize) -> Self {
+            Self(shuttle::sync::atomic::AtomicUsize::new(v))
+        }
+        pub fn load(&self, order: Ordering) -> usize {
+            assert_not_retired(self as *const Self as usize);
+            self.0.load(order)
+        }
+        pub fn store(&self, val: usize, order: Ordering) {
+            assert_not_retired(self as *const Self as usize);
+            self.0.store(val, order);
+        }
+        pub fn swap(&self, val: usize, order: Ordering) -> usize {
+            assert_not_retired(self as *const Self as usize);
+            self.0.swap(val, order)
+        }
+        pub fn fetch_add(&self, val: usize, order: Ordering) -> usize {
+            assert_not_retired(self as *const Self as usize);
+            self.0.fetch_add(val, order)
+        }
+        pub fn fetch_sub(&self, val: usize, order: Ordering) -> usize {
+            assert_not_retired(self as *const Self as usize);
+            let prev = self.0.fetch_sub(val, order);
+            wait_post_fetch_sub_gate();
+            crate::lanes::sources::hold_back_worker();
+            prev
+        }
+        pub fn fetch_or(&self, val: usize, order: Ordering) -> usize {
+            assert_not_retired(self as *const Self as usize);
+            self.0.fetch_or(val, order)
+        }
+    }
     /// Shuttle's threads. A caller about to sleep lets the held-back
     /// workers go (lanes::sources::hold_back): they are who would wake it.
     pub mod thread {
@@ -79,6 +169,93 @@ mod pipeline_sync {
     }
     pub(crate) use process_static;
 
+    shuttle::thread_local! {
+        static POST_FETCH_SUB_GATE: core::cell::RefCell<Option<shuttle::sync::Arc<(Mutex<bool>, shuttle::sync::Condvar)>>> = const { core::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn set_post_fetch_sub_gate(gate: shuttle::sync::Arc<(Mutex<bool>, shuttle::sync::Condvar)>) {
+        POST_FETCH_SUB_GATE.with(|cell| *cell.borrow_mut() = Some(gate));
+    }
+
+    fn wait_post_fetch_sub_gate() {
+        let gate = POST_FETCH_SUB_GATE.with(|cell| cell.borrow_mut().take());
+        if let Some(gate) = gate {
+            let mut done = gate.0.lock().unwrap();
+            while !*done {
+                done = gate.1.wait(done).unwrap();
+            }
+        }
+    }
+
+    shuttle::lazy_static! {
+        static ref ALLOCATED_STORAGES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        static ref QUARANTINED_STORAGES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        static ref RETIRED_RANGES: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+    }
+
+    fn assert_not_retired(addr: usize) {
+        let ranges = RETIRED_RANGES.lock().unwrap();
+        for &(start, end) in ranges.iter() {
+            assert!(!(start <= addr && addr < end), "PipeStorage used after release");
+        }
+    }
+
+    pub(crate) fn record_storage_alloc(st: *mut crate::pipeline::PipeStorage) {
+        let addr = st as usize;
+        let mut live = ALLOCATED_STORAGES.lock().unwrap();
+        assert!(!live.contains(&addr), "PipeStorage registered twice");
+        live.push(addr);
+    }
+
+    macro_rules! register_storage {
+        ($st:expr) => {
+            crate::pipeline_sync::record_storage_alloc($st)
+        };
+    }
+    pub(crate) use register_storage;
+
+    pub(crate) fn quarantine_storage(st: *mut crate::pipeline::PipeStorage) {
+        let addr = st as usize;
+        {
+            let mut live = ALLOCATED_STORAGES.lock().unwrap();
+            let pos = live.iter().position(|&a| a == addr).expect("PipeStorage retired without matching live allocation (double free)");
+            live.swap_remove(pos);
+        }
+        let ranges = crate::pipeline::model_storages::retired_ranges(st);
+        {
+            let mut q = QUARANTINED_STORAGES.lock().unwrap();
+            assert!(!q.contains(&addr), "PipeStorage double free");
+            q.push(addr);
+        }
+        RETIRED_RANGES.lock().unwrap().extend(ranges);
+    }
+
+    macro_rules! retire_storage {
+        ($st:expr) => {
+            crate::pipeline_sync::quarantine_storage($st)
+        };
+    }
+    pub(crate) use retire_storage;
+
+    pub(crate) fn drain_quarantined_storages() {
+        RETIRED_RANGES.lock().unwrap().clear();
+        let unretired = core::mem::take(&mut *ALLOCATED_STORAGES.lock().unwrap());
+        let ptrs: Vec<usize> = core::mem::take(&mut *QUARANTINED_STORAGES.lock().unwrap());
+        for addr in ptrs {
+            // Sound: all Shuttle worker threads have joined and `addr` came
+            // from `Box::into_raw` in `PipeStorage::alloc`.
+            unsafe { drop(Box::from_raw(addr as *mut crate::pipeline::PipeStorage)) };
+        }
+        // Free any leaked storages before panicking so the test process does not leak.
+        let leaked = unretired.len();
+        for addr in unretired {
+            // Sound: all Shuttle worker threads have joined and `addr` came
+            // from `Box::into_raw` in `PipeStorage::alloc`.
+            unsafe { drop(Box::from_raw(addr as *mut crate::pipeline::PipeStorage)) };
+        }
+        assert_eq!(leaked, 0, "all allocated PipeStorages retired before run end");
+    }
+
     #[repr(transparent)]
     pub struct UnsafeCell<T>(core::cell::UnsafeCell<T>);
     impl<T> UnsafeCell<T> {
@@ -86,8 +263,25 @@ mod pipeline_sync {
             Self(core::cell::UnsafeCell::new(v))
         }
         pub fn get(&self) -> *mut T {
+            assert_not_retired(self as *const Self as usize);
             shuttle::thread::yield_now();
             self.0.get()
+        }
+    }
+
+    pub(crate) struct SlotRef<T: 'static>(UnsafeCell<Option<&'static T>>);
+    impl<T: 'static> SlotRef<T> {
+        pub(crate) fn new(r: &'static T) -> Self {
+            Self(UnsafeCell::new(Some(r)))
+        }
+        pub(crate) fn get(&self) -> &'static T {
+            // Sound: written once in `new` and poisoned to `None` on retirement;
+            // any late access after retirement panics in `UnsafeCell::get()` or here.
+            unsafe { *self.0.get() }.expect("PipeStorage used after release")
+        }
+        pub(crate) fn poison(&self) {
+            // Sound: called once by the last holder right before quarantine.
+            unsafe { *self.0.get() = None };
         }
     }
 }
@@ -125,7 +319,7 @@ mod pipeline;
 // What src/pipeline.rs takes from its crate's root: the core library's
 // own items, as threads/src/lib.rs names them.
 pub(crate) use blake3_servil_core::BLOCK_LEN;
-pub(crate) use blake3_servil_core::thread_support::{Platform, assert_slots};
+pub(crate) use blake3_servil_core::thread_support::assert_slots;
 pub(crate) use blake3_servil_core::{CHUNK_LEN, Hash, Mode, OUT_LEN, convenience};
 pub(crate) mod throughput {
     pub use blake3_servil_core::throughput::*;
@@ -133,7 +327,6 @@ pub(crate) mod throughput {
 
 /// The pool's stand-in.
 mod lanes {
-    use crate::Platform;
     use crate::throughput::TreeHasher;
     use shuttle::sync::Mutex;
     use std::collections::VecDeque;
@@ -160,7 +353,6 @@ mod lanes {
     const NO_MEMBER: Member = Member { input: core::ptr::null(), len: 0, out: core::ptr::null_mut() };
 
     pub(crate) struct Task {
-        pub(crate) len: usize,
         pub(crate) batch: Option<(usize, usize)>,
         pub(crate) members: usize,
         pub(crate) member: [Member; MEMBERS],
@@ -169,11 +361,11 @@ mod lanes {
 
     impl Task {
         pub(crate) fn members(batch: Option<(usize, usize)>) -> Task {
-            Task { len: 0, batch, members: 0, member: [NO_MEMBER; MEMBERS] }
+            Task { batch, members: 0, member: [NO_MEMBER; MEMBERS] }
         }
 
         /// As the pool's, each member alone.
-        pub(crate) unsafe fn run_members(&self, tree: &TreeHasher, platform: Platform) {
+        pub(crate) unsafe fn run_members(&self, tree: &TreeHasher) {
             for m in &self.member[..self.members] {
                 // A worker may be switched away from before each member.
                 shuttle::thread::yield_now();
@@ -181,18 +373,15 @@ mod lanes {
                 if let Some((message_len, slot)) = self.batch {
                     let digests = unsafe { core::slice::from_raw_parts_mut(m.out as *mut [u8; crate::OUT_LEN], m.len / slot) };
                     let part = unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) };
-                    tree.hash_many_on(platform, &part, digests);
+                    tree.hash_many(&part, digests);
                 } else {
-                    let hash = tree.hash_on(platform, bytes);
+                    let hash = tree.hash(bytes);
                     unsafe { core::ptr::copy_nonoverlapping(hash.as_bytes().as_ptr(), m.out, crate::OUT_LEN) };
                 }
             }
         }
     }
 
-    pub(crate) fn pool_platform() -> Platform {
-        Platform::detect()
-    }
     pub(crate) fn require() {}
     /// The stand-in pool has workers; a Pipeline with no slot (NO_SLOT)
     /// models the unregistered path a one-thread pool takes.
@@ -237,12 +426,13 @@ mod lanes {
 
         pub(crate) const ACTION_SME2: u64 = 1 << 63;
 
-        type Action = (unsafe fn(*const (), u64, Platform), usize, u64);
+        type Action = (usize, u64);
 
         /// A Pipeline's actions waiting for a thread.
         pub(crate) struct Source {
             waiting: Mutex<VecDeque<Action>>,
             actions: usize,
+            run: unsafe fn(*const (), u64, bool),
         }
 
         shuttle::lazy_static! {
@@ -255,8 +445,14 @@ mod lanes {
         }
 
         impl Source {
-            pub(crate) fn with_actions(actions: usize) -> Source {
-                Source { waiting: Mutex::new(VecDeque::new()), actions }
+            pub(crate) fn new() -> Source {
+                unsafe fn unused(_: *const (), _: u64, _: bool) {
+                    unreachable!("a one-thread Source never publishes actions");
+                }
+                Source { waiting: Mutex::new(VecDeque::new()), actions: 0, run: unused }
+            }
+            pub(crate) fn with_actions(actions: usize, run: unsafe fn(*const (), u64, bool)) -> Source {
+                Source { waiting: Mutex::new(VecDeque::new()), actions, run }
             }
             pub(crate) fn actions_len(&self) -> usize {
                 self.actions
@@ -274,16 +470,17 @@ mod lanes {
             pub(crate) fn unregister(slot: usize) {
                 REGISTERED.lock().unwrap().retain(|&at| at != slot);
             }
-            pub(crate) unsafe fn publish_actions(&self, run: unsafe fn(*const (), u64, Platform), context: *const (), args: &[u64], _near: bool) {
+            pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], _near: bool) {
                 let mut waiting = self.waiting.lock().unwrap();
                 assert!(waiting.len() + args.len() <= self.actions, "more actions than the Source was made for");
-                waiting.extend(args.iter().map(|&arg| (run, context as usize, arg)));
+                waiting.extend(args.iter().map(|&arg| (context as usize, arg)));
+                PUBLISHED_ACTIONS.fetch_add(args.len(), std::sync::atomic::Ordering::Relaxed);
                 drop(waiting);
                 news();
             }
             pub(crate) fn run_waiting_action(&self) -> bool {
-                let Some((run, context, arg)) = self.waiting.lock().unwrap().pop_front() else { return false };
-                unsafe { run(context as *const (), arg & !ACTION_SME2, pool_platform()) };
+                let Some((context, arg)) = self.waiting.lock().unwrap().pop_front() else { return false };
+                unsafe { (self.run)(context as *const (), arg & !ACTION_SME2, false) };
                 true
             }
             pub(crate) fn wake_for_waiting(&self) {
@@ -315,15 +512,15 @@ mod lanes {
         pub(crate) fn closed() {}
 
         /// One turn of a worker: an action of some registered Source, run.
-        /// A Source is in a storage that is never freed, so its address
-        /// stays good after its Pipeline is gone.
+        /// A Source lives in a `PipeSlot` that is never freed, so its address
+        /// stays valid after its Pipeline drops and frees `PipeStorage`.
         pub(crate) fn run_one() -> bool {
             let all: Vec<usize> = REGISTERED.lock().unwrap().clone();
             for at in all {
                 let source = unsafe { &*(at as *const Source) };
-                let Some((run, context, arg)) = source.waiting.lock().unwrap().pop_front() else { continue };
+                let Some((context, arg)) = source.waiting.lock().unwrap().pop_front() else { continue };
                 hold_back();
-                unsafe { run(context as *const (), arg & !ACTION_SME2, pool_platform()) };
+                unsafe { (source.run)(context as *const (), arg & !ACTION_SME2, false) };
                 BY_WORKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return true;
             }
@@ -373,6 +570,20 @@ mod lanes {
             drop(asleep);
             ASLEEP_CHANGED.notify_all();
         }
+        shuttle::thread_local! {
+            static IS_WORKER: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        }
+
+        pub(crate) fn mark_worker() {
+            IS_WORKER.with(|w| w.set(true));
+        }
+
+        pub(crate) fn hold_back_worker() {
+            if IS_WORKER.with(|w| w.get()) {
+                hold_back();
+            }
+        }
+
         /// The model's end: no worker is held back any more.
         pub(crate) fn ended() {
             ASLEEP.lock().unwrap().1 = true;
@@ -381,6 +592,8 @@ mod lanes {
         /// Actions the workers ran, over every schedule: a model whose
         /// caller ran them all would check nothing.
         pub(crate) static BY_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        /// Total actions published to any Shuttle Source.
+        pub(crate) static PUBLISHED_ACTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     }
 }
 
@@ -411,6 +624,7 @@ fn with_workers(workers: usize, caller: impl FnOnce()) {
         .map(|_| {
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
+                lanes::sources::mark_worker();
                 loop {
                     let seen = lanes::sources::news_so_far();
                     if stop.load(Ordering::SeqCst) {
@@ -430,10 +644,12 @@ fn with_workers(workers: usize, caller: impl FnOnce()) {
     for t in threads {
         t.join().unwrap();
     }
-    // Every storage made in this run is free again: none is lost, and
-    // none is held by a Pipeline or a Room that is gone.
-    let (made, back) = pipeline::model_storages::free_storages_for_model();
-    assert_eq!(made, back, "storages made in this run, and those free at its end");
+    // Every PipeStorage allocated in this run was freed, and every PipeSlot
+    // returned to FREE_PIPE_SLOTS.
+    let (made, back, live) = pipeline::model_storages::free_storages_for_model();
+    pipeline_sync::drain_quarantined_storages();
+    assert_eq!(live, 0, "all PipeStorages freed at end of run");
+    assert_eq!(made, back, "PipeSlots made in this run, and those free at its end");
 }
 
 fn input(len: usize, salt: u8) -> Vec<u8> {
@@ -529,17 +745,30 @@ fn owned_messages_complete_and_wake_the_caller() {
     });
 }
 
-/// One Pipeline after another of the same size: the second takes the
-/// first's storage, with the first's workers perhaps still on their way
-/// out of its last tasks.
-fn a_pipeline_after_another_reuses_its_storage_soundly() {
+/// One Pipeline after another of the same size: each frees its
+/// `PipeStorage` on drop while the next reuses its `PipeSlot`, with the
+/// first's workers perhaps still on their way out of its last tasks.
+/// Also checks that multi-piece `Lent` completion epochs advance strictly
+/// across `PipeSlot` reuse.
+fn a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly() {
     check(|| {
         with_workers(2, || {
+            let mut prev_loan_epoch = 0u64;
             for round in 0..3u8 {
+                let long_loan = input(2 * ROOM_LEN + round as usize, 0x70 + round);
+                let long_want = reference(&long_loan);
                 let lens = [1usize + round as usize, 2 * ROOM_LEN, 64, 300];
                 let inputs: Vec<Vec<u8>> = lens.iter().enumerate().map(|(i, &len)| input(len, round * 16 + i as u8)).collect();
                 let want: Vec<Hash> = inputs.iter().map(|b| reference(b)).collect();
                 let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
+                let m = block_on(pipe.message(0, None));
+                // Sound: `long_loan` outlives `guard` and the event drain below.
+                let guard = unsafe { pipe.lent(m, &long_loan) };
+                drain(&mut pipe, 1, &[long_want]);
+                drop(guard);
+                let loan_ep = pipeline::model_storages::loan_completed_epoch(&pipe, 0);
+                assert!(loan_ep > prev_loan_epoch, "reused PipeSlot must advance loan_completed epoch: prev={prev_loan_epoch} got={loan_ep}");
+                prev_loan_epoch = loan_ep;
                 through_rooms(&mut pipe, 2, &inputs, &want);
             }
         });
@@ -580,6 +809,22 @@ fn a_room_outlives_its_pipeline() {
             for other in others {
                 other.join().unwrap();
             }
+            // Single-Room race: `Room::drop` racing directly with `Pipeline::drop`
+            // when no other holder remains. Pausing `solo_dropper` right after
+            // its `fetch_sub` until `drop(solo)` finishes forces the window where
+            // `Pipeline::drop` retires `PipeStorage` immediately after `fetch_sub`.
+            let mut solo = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
+            let solo_room = block_on(solo.room());
+            let gate = Arc::new((shuttle::sync::Mutex::new(false), shuttle::sync::Condvar::new()));
+            let gate_dropper = Arc::clone(&gate);
+            let solo_dropper = thread::spawn(move || {
+                pipeline_sync::set_post_fetch_sub_gate(gate_dropper);
+                drop(solo_room);
+            });
+            drop(solo);
+            *gate.0.lock().unwrap() = true;
+            gate.1.notify_all();
+            solo_dropper.join().unwrap();
         });
     });
 }
@@ -618,8 +863,9 @@ fn a_wait_for_a_room_ends_when_another_thread_drops_one() {
 
 /// Messages lent by the caller: when a message's event has come, its
 /// guard can be dropped (a guard dropped before its loan is complete
-/// stops the process).
+/// stops the process), including on another thread after its Pipeline drops.
 fn lent_messages_are_complete_when_their_events_come() {
+    static STATIC_LOAN: [u8; 64] = [0x5Au8; 64];
     check(|| {
         with_workers(2, || {
             let (inputs, want) = inputs_of(&[3 * ROOM_LEN + 1, 0, 200, 6 * ROOM_LEN]);
@@ -650,6 +896,42 @@ fn lent_messages_are_complete_when_their_events_come() {
             for _ in 0..outstanding {
                 take(&mut pipe, &mut guards);
             }
+            // Exercise both orders: a completed `Lent<'static>` dropped
+            // concurrently with `Pipeline::drop`, and a completed `Lent<'static>`
+            // dropped on another thread strictly after `Pipeline::drop`.
+            let tail_msg_a = block_on(pipe.message(98, None));
+            let tail_msg_b = block_on(pipe.message(99, None));
+            // Sound: `STATIC_LOAN` is `'static`.
+            let concurrent_lent = unsafe { pipe.lent(tail_msg_a, &STATIC_LOAN) };
+            let surviving_lent = unsafe { pipe.lent(tail_msg_b, &STATIC_LOAN) };
+            let tail_want = reference(&STATIC_LOAN);
+            let mut seen_98 = false;
+            let mut seen_99 = false;
+            while !(seen_98 && seen_99) {
+                match pipe.next_event() {
+                    Some(Event::Hashed { tag: 98, hash, .. }) => {
+                        assert!(!seen_98, "duplicate tag 98");
+                        assert_eq!(hash, tail_want, "tail message digest");
+                        seen_98 = true;
+                    }
+                    Some(Event::Hashed { tag: 99, hash, .. }) => {
+                        assert!(!seen_99, "duplicate tag 99");
+                        assert_eq!(hash, tail_want, "tail message digest");
+                        seen_99 = true;
+                    }
+                    Some(_) => panic!("an event that is no digest"),
+                    None => block_on(pipe.ready()),
+                }
+            }
+            let concurrent_dropper = thread::spawn(move || {
+                drop(concurrent_lent);
+            });
+            drop(pipe);
+            concurrent_dropper.join().unwrap();
+            let late_dropper = thread::spawn(move || {
+                drop(surviving_lent);
+            });
+            late_dropper.join().unwrap();
         });
     });
 }
@@ -779,22 +1061,116 @@ fn an_aborted_message_leaves_the_others_whole() {
     });
 }
 
+/// Two explicit-Plain messages share a room on a keyed-default Pipeline; a
+/// single non-blocking poll of `pipe.room()` triggers room-pressure dispatch
+/// into one shared group without awaiting room return, then immediately aborts
+/// the representative slot (`m1`) and reuses its slot with a distinct explicit
+/// key override (`Mode::Keyed(&key_other)`). Under `hold_back()`, a worker can
+/// be paused before hashing the dispatched group when `abort(m1)` runs, so
+/// `m1` must not reap (and allow `slot_trees[m1.slot]` to be overwritten with
+/// `key_other`) until the worker finishes hashing both `m1` and `m2`.
+fn an_aborted_override_representative_does_not_race_slot_reuse() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+    let key_default = [0x5au8; 32];
+    let key_other = [0xa5u8; 32];
+    let p1 = [0x11u8; 64];
+    let p2 = [0x22u8; 64];
+    let k3 = [0x33u8; 64];
+    let want_p2 = *blake3::hash(&p2).as_bytes();
+    let want_k3 = *blake3::keyed_hash(&key_other, &k3).as_bytes();
+    let saw_pending_abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_flag = std::sync::Arc::clone(&saw_pending_abort);
+    check(move || {
+        let saw_flag = std::sync::Arc::clone(&saw_flag);
+        with_workers(2, || {
+            let mut pipe = Pipeline::<usize, ()>::new(Mode::Keyed(&key_default), Limits { messages: 2, rooms: 1 });
+            let mut r = block_on(pipe.room());
+            let mut m1 = block_on(pipe.message_with(Mode::Plain, 1, Some(p1.len() as u64)));
+            r.bytes_mut()[..p1.len()].copy_from_slice(&p1);
+            pipe.commit(&mut m1, &mut r, p1.len());
+            let mut m2 = block_on(pipe.message_with(Mode::Plain, 2, Some(p2.len() as u64)));
+            r.bytes_mut()[..p2.len()].copy_from_slice(&p2);
+            pipe.commit(&mut m2, &mut r, p2.len());
+            drop(r);
+
+            // Trigger room-pressure dispatch without waiting for room return:
+            // polling `pipe.room()` once flushes both sealed short messages
+            // into one shared Plain group (representative = m1's slot) and
+            // cancels the wait immediately while the worker may still be held.
+            let actions_before = lanes::sources::PUBLISHED_ACTIONS.load(std::sync::atomic::Ordering::Relaxed);
+            {
+                let mut room_fut = std::pin::pin!(pipe.room());
+                let mut cx = Context::from_waker(Waker::noop());
+                let _ = room_fut.as_mut().poll(&mut cx);
+            }
+            let actions_after = lanes::sources::PUBLISHED_ACTIONS.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(actions_after - actions_before, 1, "room pressure must dispatch both explicit-Plain messages in one shared group");
+
+            // Abort representative `m1` immediately, before any room wait.
+            pipe.abort(m1);
+            let ev1 = match pipe.next_event() {
+                Some(ev) => ev,
+                None => {
+                    saw_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    loop {
+                        if let Some(ev) = pipe.next_event() {
+                            break ev;
+                        }
+                        block_on(pipe.ready());
+                    }
+                }
+            };
+            assert!(matches!(ev1, Event::Aborted { tag: 1, .. }), "representative m1 must abort");
+
+            // Reuse the reaped slot immediately with a distinct explicit key
+            // override, overwriting `slot_trees[m1.slot]` before awaiting any
+            // room or ending `m2`.
+            let mut m3 = block_on(pipe.message_with(Mode::Keyed(&key_other), 3, Some(k3.len() as u64)));
+            let mut r2 = block_on(pipe.room());
+            r2.bytes_mut()[..k3.len()].copy_from_slice(&k3);
+            pipe.commit(&mut m3, &mut r2, k3.len());
+            drop(r2);
+            pipe.end(m2);
+            pipe.end(m3);
+            let mut got = [None; 2];
+            for _ in 0..2 {
+                let ev = loop {
+                    if let Some(ev) = pipe.next_event() {
+                        break ev;
+                    }
+                    block_on(pipe.ready());
+                };
+                match ev {
+                    Event::Hashed { tag: 2, hash, .. } => got[0] = Some(*hash.as_bytes()),
+                    Event::Hashed { tag: 3, hash, .. } => got[1] = Some(*hash.as_bytes()),
+                    _ => panic!("unexpected event"),
+                }
+            }
+            assert_eq!(got[0], Some(want_p2), "second Plain message digest");
+            assert_eq!(got[1], Some(want_k3), "reused-slot distinct-key override digest");
+        });
+    });
+    assert!(saw_pending_abort.load(std::sync::atomic::Ordering::Relaxed), "scenario must exercise abort(m1) while the dispatched group is still in flight");
+}
+
 /// The scenarios, one after another in one test: the Pipeline's free
-/// storages and the Sources' registry are the process's, as in a program,
+/// `PipeSlot`s and the Sources' registry are the process's, as in a program,
 /// and two models at once on two test threads would share them.
 #[test]
 fn the_pipeline_under_shuttle() {
     blake3_servil_core::initialize();
-    let scenarios: [(&str, fn()); 9] = [
+    let scenarios: [(&str, fn()); 10] = [
         ("messages_through_rooms_complete_with_their_own_digests", messages_through_rooms_complete_with_their_own_digests),
         ("owned_messages_complete_and_wake_the_caller", owned_messages_complete_and_wake_the_caller),
-        ("a_pipeline_after_another_reuses_its_storage_soundly", a_pipeline_after_another_reuses_its_storage_soundly),
+        ("a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly", a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly),
         ("a_room_outlives_its_pipeline", a_room_outlives_its_pipeline),
         ("a_wait_for_a_room_ends_when_another_thread_drops_one", a_wait_for_a_room_ends_when_another_thread_drops_one),
         ("lent_messages_are_complete_when_their_events_come", lent_messages_are_complete_when_their_events_come),
         ("an_aborted_message_leaves_the_others_whole", an_aborted_message_leaves_the_others_whole),
         ("batches_are_whole_when_their_events_come", batches_are_whole_when_their_events_come),
         ("a_pipeline_with_no_pool_slot_does_its_own_work", a_pipeline_with_no_pool_slot_does_its_own_work),
+        ("an_aborted_override_representative_does_not_race_slot_reuse", an_aborted_override_representative_does_not_race_slot_reuse),
     ];
     for (name, scenario) in scenarios {
         eprintln!("shuttle_pipeline: {name}");

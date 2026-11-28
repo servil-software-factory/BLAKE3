@@ -35,7 +35,7 @@
  * built and a dirty tree's Git tree id), so a program can check that the
  * two agree.
  */
-#define B3_VERSION "0.11.0+2c43b150bd18c89b6c08a133446c51a3fe6981bc"
+#define B3_VERSION "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
 #ifndef B3_H
 #define B3_H
 

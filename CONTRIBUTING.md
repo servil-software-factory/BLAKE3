@@ -2,10 +2,10 @@
 
 ## Servil Software Factory: values, goals, and principles
 
-**We aspire to create software that serves its users reliably and loyally.** That is easy to say and hard to do. [The Servil Software Factory's page](https://github.com/servil-software-factory) says how we do it: the practices its projects share, which projects it supports (from version 1.0; this one is the first candidate), and what a project needs before it is supported. Five principles govern every change here:
+**We aspire to create software that serves its users reliably and loyally.** That is easy to say and hard to do. Start with **[Servil Software Factory Manual — Chapter 1: Philosophy, Strategy, Style](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)** (our short, trigger-first engineering compass) and [the Servil Software Factory's standard](https://github.com/servil-software-factory) (the practices its projects share, which projects it supports from version 1.0, and what a project needs before it is supported). Five principles govern every change here:
 
 1. **Loyalty to the user:** minimize what the user has to trust — small owned code over sprawling dependency trees, hash-verified build inputs, and byte-for-byte reproducible releases.
-2. **Reliability by construction:** make invalid states unrepresentable, keep critical invariant checks active in release builds, fail closed, prove critical kernels, and test the tests with mutation testing and planted faults.
+2. **Reliability by construction:** make invalid states unrepresentable, keep critical invariant checks active in release builds, fail closed, prove critical kernels, and verify causality between code and tests with **Causal Testing** and planted-fault controls.
 3. **Radical honesty:** document what every check covers *and* what remains outside it (`QUALITY.md`), disclose AI authorship and lack of independent human audits plainly, never hide a slowdown, and publish frank after-action reports when serious bugs slip through.
 4. **Evidence over claims:** a commit lands only with every gate recorded on that exact commit (`tools/land.py`); speed is measured on quiet native machines kept for timing, and a virtual machine's timing never decides a landing or a release; an AI auditor counts toward a release once its recall has been measured on a tree of ours with known defects.
 5. **Clear boundaries:** support only the platforms we build and test natively, stop the build on any other with a message that names an alternative, and call a project supported from version 1.0.
@@ -49,20 +49,22 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
   stack, loop, and chunk state), and `tree.rs` (the tree walk).
 - `threads/`: `blake3-servil`, the crate most programs use. It
   re-exports the core whole and adds the pool and a multithreaded form
-  of each call: `lanes.rs` (the pool), `park.rs` and `finish.rs` (its
-  handshakes), `lib.rs` (the calls). It hashes through the core's checked
-  calls, and takes its scheduling and storage setup from
-  `thread_support`, a hidden module of the core that changes with the
-  two crates. `stream.rs` is the engine the Pipeline is to be built on
-  (BLAKE3 #356), compiled for this crate's tests alone until then.
+  of each call: `lanes.rs` (the pool), `action_ring.rs` (the lock-free
+  action ring), `waker.rs`, `park.rs`, and `finish.rs` (its wait
+  handshakes), `pipeline.rs` (the shipped async/sync `Pipeline` API),
+  and `lib.rs` (the calls). It hashes through the core's checked calls,
+  and takes its scheduling and storage setup from `thread_support`, a
+  hidden module of the core that changes with the two crates.
 - `version/`: `blake3-servil-version`, the build's version string, in a
   crate of its own so that the kernels are not rebuilt for every edit.
-- `b3sum/`: the CLI (`b3sums` on crates.io), on `blake3-servil`.
+- The command-line tool `b3sum` lives in its own repository:
+  [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum).
 - `capi/`: the C API, `b3.h`, a thin layer over the core
   (`capi/src/lib.rs`), tested from Rust against the official test vectors
   and from C and C++ on Unix (`capi/tests/`).
-- `tools/verify/`: the proofs (docs/quality-manual.md, "Proofs"); `tools/mutants/`:
-  mutation testing and the list of mutants known to survive.
+- `tools/verify/`: the proofs (docs/quality-manual.md, "Proofs");
+  `tools/causal_check.py`: Causal Testing red→green split commit check
+  ([Servil Software Factory Manual, Chapter 2](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
 
 Each part's design, the measurements behind it, and the ideas tried and
 set aside sit in its own documentation: the module's, the generator's
@@ -95,7 +97,7 @@ cargo nextest run --release --manifest-path test_vectors/Cargo.toml
 cargo nextest run --release --manifest-path capi/Cargo.toml   # the C API
 sh tools/check-builds.sh            # the builds the suites leave out
 (cd threads && RUSTFLAGS="--cfg shuttle" cargo test --release --test shuttle_finish --test shuttle_park)   # the pool's handshakes, every schedule a model checker tries
-python3 tools/mutants/check.py        # the change since origin/next, each crate in turn, a minute; --whole for every mutant (an hour)
+python3 tools/causal_check.py --base origin/next  # Causal Testing: verify changed tests flip RED on BASE -> GREEN on HEAD (~10-20 s)
 ```
 
 Each crate is built from its own folder: there is no workspace, so a
@@ -118,29 +120,15 @@ lines once (a minute); `check` keeps the map current from its own runs.
 It replaces no suite above: the suites run before a landing; `reach`
 makes the cycle between landings fast.
 
-A change that makes a mutant survive, or lets a listed one be caught,
-fails `tools/mutants/check.py`: add a test for the new survivor, or list
-it in `tools/mutants/known-<arch>.txt` with the reason it survives (an
-equivalent change, a choice between equally correct paths, another
-machine's code; `--write` rewrites the list, each new row's reason
-`UNCLASSIFIED` until you write one). The crate with the pool has lists
-of its own, in `tools/mutants/threads/`, and `--crate threads` runs it
-alone. A mutant whose tests the clock stops
-(no test fails: a hang, or a wait that never ends) times out, an outcome
-of its own, on `tools/mutants/timeouts-<arch>.txt` with its reason; the
-check runs them every time, so one that a new test catches, or a change
-in the code sets loose, is seen. A time-out is a bug the tests see only
-by hanging: where a loop's variant or a wait's end can be asserted, make
-it a failure instead (`CvStack::merge`, `update_turn`, `ensure_slow`
-were made so), and the row goes.
-
-A row whose reason claims speed alone ("speed", "equally correct
-paths") is a claim a benchmark can test. `python3 tools/mutants/bench.py
-[--since REV]` applies each surviving place alone and runs `bench-hashes
-check` on it, about ten minutes a place. Slower: the path earns its
-place. No cell runs it: a benchmark cell to write, or code to delete.
-No cell slower, or faster: read it again at `--layouts 24`, then a
-candidate to delete, or an improvement.
+**Causal Testing (`tools/causal_check.py`):** splits `origin/next..HEAD`
+into test changes (`tests/`, `#[cfg(test)]` hunks, doctests, `tools/test_*.py`)
+and production code changes, applies only the test changes onto `origin/next`,
+and runs only the affected tests to verify they fail (**RED**) on `origin/next`
+and flip **GREEN** on `HEAD`. For pure refactors or pure speedups (where
+behavior is intentionally unchanged), declare `Causal-Mode: refactor` or
+`Causal-Mode: perf` in the commit message instead of writing fake tests. See
+[Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)
+for the five TDD blind-spot rules and cross-family semantic fault planting.
 
 A survivor no test can kill is first a line to consider removing: an
 unreachable branch goes (Task::run's batch branch did), and a pure
@@ -165,7 +153,7 @@ official BLAKE3, which supports them, and
 support takes (dedicated hardware of ours to benchmark, optimize and
 test on, then the kernels and the gates). The Mac runner
 (`tools/runner/`) runs the Rust suites natively, on a Mac Mini M6. `sh tools/check-builds.sh`
-runs, in minutes, the builds the suites above leave out: without std, on
+runs, in minutes, the builds the suites above leave out: on
 one CPU without SME2, warnings as errors, and compile checks for x86-64.
 
 The supported targets are 64-bit Arm (Linux, macOS) and x86-64 (Linux),
@@ -265,11 +253,12 @@ message or pull request body where relevant):
    one idea (two lockfiles, two readers, two formats) or add a mode that
    could be eliminated instead? Is anything now vestigial so it should
    be deleted in this same commit?
-2. **Control proof (for non-Rust tools, CI steps, or new planted-fault
-   controls where `cargo-mutants` does not run):** Temporarily disable
-   the safeguard or plant the fault your new check guards against, run
-   it, and record the observed failure.
-3. **Non-default modes:** Exercise any `no_std`, optional-feature, or
+2. **Control proof (Causal Testing & planted-fault controls):** For bug
+   fixes and behavior changes, verify `tools/causal_check.py --base origin/next`
+   sees the changed tests fail on `origin/next` and flip green on `HEAD`.
+   For new tools or safeguards, plant the fault your check guards against
+   and record the observed failure.
+3. **Non-default modes:** Exercise any optional-feature or
    stamped-release branch your change touches rather than relying only
    on default/`+dev` runs.
 
@@ -291,17 +280,10 @@ found complete. A candidate lands once:
   multi-tenant vCPU scheduling while keeping clockless fairness tests
   (`lanes::sources::test`) on every CI job and `pool_fairness` on our
   dedicated fleet hosts;
-- mutation testing passes on fast native hosts for a change to the Rust
-  (`python3 tools/mutants/check.py` on x86-64 Linux [~1.5 min] and Apple
-  Silicon arm64+SME2 [~1.7 min]; `tools/mutants/cargo-nextest` runs fast
-  `--lib` unit tests before `--tests` integration tests so mutants killed
-  by unit tests fail in milliseconds instead of hanging behind blocking
-  integration tests). Slow VM mutation runs (`arm-vm` `mutants aarch64`,
-  which averaged 22.4 min/run and cost 7.1 hours across 19 Nov 23 runs
-  with 8 timeout failures and 0 unique defects) are no longer a
-  per-landing gate and remain available on demand for pre-release runs,
-  while `arm-vm`'s Linux/AArch64 test suites (`tests aarch64`) stay a
-  mandatory landing gate;
+- **Causal Testing** passes (`python3 tools/causal_check.py --base origin/next`,
+  ~10–20 s): verifies red→green causality for fixes/behavior changes and
+  clean execution for `api`/`perf`/`refactor` commits without checked-in
+  survivor lists;
 - its commit message says what it adds to the library or removes, with
   `python3 tools/size.py BASE REV`'s output where it changes the
   library's code (a few minutes: it counts and builds);
@@ -310,8 +292,9 @@ found complete. A candidate lands once:
   `threads/Cargo.toml`, `threads/Cargo.lock`, `version/`), the regression
   check (`cells`) finds no slowdown natively on the timing Mac (a Mac
   Mini M6 that runs timing jobs alone), over every cell (`--cells all`:
-  about twenty minutes there, queued in parallel with CI and tests).
-  Changes outside benchmarked library code (`b3sum/`, `capi/`, tests,
+  about twenty-five minutes there, queued **after** fast gates and Rule 2
+  review pass so superseded drafts never waste timing-host hours).
+  Changes outside benchmarked library code (`capi/`, tests,
   tools, CI, docs) do not require `cells` in `tools/land.py`. The Mac
   check is a job queued through the shared exchange
   (`tools/runner/README.md`, "Running a job"), and
@@ -323,7 +306,7 @@ found complete. A candidate lands once:
   basis (never awaited for a landing or a release, and a slowdown seen
   only on a VM is looked into when nothing better waits); the VM's
   correctness test suites on AArch64 Linux (`tests aarch64`) stay a gate.
-- for a change to shipped code (the library crates, `b3sum`, the C
+- for a change to shipped code (the library crates, the C
   header and API, and their build scripts and manifests), one review by
   an AI model of another family than its author's has read it, with
   `tools/review/BRIEF.md` as its brief (an author on a Claude model
@@ -353,16 +336,14 @@ and assign the person who makes it. Close the item when nothing is left.
 A workflow assigns the author to an item left with no assignee and asks
 when there are several.
 
-A change to a tool that runs for hours (`tools/mutants/check.py`,
-`tools/verify/long-proofs.sh`, `bench-hashes regress` and `check`) lands
-after a short run of it, start to finish, on each kind of machine that
-runs it (the VM, the Mac, x86-64 Linux): a fault in its setup or
-teardown otherwise costs a whole run, found at its end. For check.py
-that run is `python3 tools/mutants/smoke.py`, about a minute.
+A change to a tool that runs for hours (`tools/verify/long-proofs.sh`,
+`bench-hashes regress` and `check`) lands after a short run of it, start
+to finish, on each kind of machine that runs it (the VM, the Mac,
+x86-64 Linux): a fault in its setup or teardown otherwise costs a whole
+run, found at its end.
 
-Jobs of hours run on `next` overnight: the whole mutation run, and the
-long proofs (`sh tools/verify/long-proofs.sh next`, which posts the
-commit's "long proofs" status). The proofs' inputs are the kernels
+Long proofs run on `next` overnight (`sh tools/verify/long-proofs.sh next`,
+which posts the commit's "long proofs" status). The proofs' inputs are the kernels
 (`c/`), the specification (`c2sp/`), the proof tools (`tools/verify/`)
 and the checked generators. The script hashes these and the executing
 driver's contents. A commit with matching inputs reuses a passed run
@@ -389,7 +370,7 @@ it takes and ticks each step:
 
 1. Once the code and API scope are settled, run `python3 tools/gen-ver.py
    X.Y.Z` from a clean release checkout. It stamps `X.Y.Z+<code parent's hash>`
-   into both libraries, the version crate, their dependency pins, the CLI,
+   into both libraries, the version crate, their dependency pins,
    the C library/header and CHANGELOG, and makes a version commit and **local** tag. The version's hash names the code parent; the
    tag names the version commit. cargo-c derives pkg-config's version from
    the C crate; the tool prints exact dependency lines for both libraries. Keep
@@ -412,10 +393,10 @@ it takes and ticks each step:
    runner's `old_bench_commit`) and record the bench difference beside
    the result. The older bench must build beside BLAKE3-Servil, as every
    bench from 1f4dfd63 on does.
-4. The long proofs, every kernel; the full mutation run.
-5. The packages' dry-run (below), all four together: the core needs its
-   version crate, the thread library needs the core, and the CLI needs the
-   thread library, at versions crates.io does not have yet.
+4. The long proofs, every kernel.
+5. The packages' dry-run (below), all three library crates together: the core
+   needs its version crate, and the thread library needs the core, at versions
+   crates.io does not have yet.
 6. Deep security audits by at least two separate AI agents using different
    leading-edge models. Each starts independently and names the exact
    audited revision. Retain reports and finding dispositions with the
@@ -426,27 +407,27 @@ it takes and ticks each step:
 7. The pages, read as a newcomer would: the README's servil preface,
    `QUALITY.md` and `docs/quality-manual.md`, `CHANGELOG.md` (what
    changed for users, in their terms), the supported-platforms table
-   (exactly what CI runs).
+   (exactly what CI runs), and the README benchmark SVGs refreshed from
+   the release's EPYC 9255 `bench-hashes` run via
+   `python3 tools/sync_readme_charts.py --bench ../bench-hashes`
+   (checked automatically by `tools/release-check.py`).
 8. A full bench-hashes run on the version commit on the Mac, its results
    retained for publication with the release and named on the map.
 9. Once the gates and reviews accept that exact version commit,
    move `main` to it, then publish its tag and artifacts (a release's
    commit is in `main`'s history, and the published check asks it):
-   - the crates: publish all four from the same staged checkout and lock
+   - the crates: publish all three from the same staged checkout and lock
      used for the dry-run, one at a time, each dependency first, stopping
      at the first that fails: `blake3-servil-version` (`version/`),
      `blake3-servil-core` (the repository root), `blake3-servil`
-     (`threads/`), then `b3sums` (`b3sum/`; crates.io's `b3sum` is official
-     BLAKE3's). Each is `cargo publish --locked --no-verify` with the
+     (`threads/`). The command-line tool (`b3sums`) is released from
+     [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum). Each is `cargo publish --locked --no-verify` with the
      dry-run's `--manifest-path` and `--target-dir` and the one `-p` name.
      (`--frozen` cannot publish: it forbids the request to the registry,
      as 0.10.0's first attempt found. The dry-run has built each package,
      and `python3 tools/release_artifacts.py TAG --published` then holds
      what crates.io serves to the commit.) The C package has
      `publish = false` and ships as libraries;
-   - b3sum's binaries, built on each machine by `sh tools/b3sum-release.sh`
-     from a fresh clone of the version commit (statically linked on Linux,
-     the same bytes whoever builds them), each with its `.sha256` and `.b3`;
    - no archive of the C library: its build is not reproducible, so a
      published one could not be checked against the source as the other
      artifacts are. Users build it (`capi/README.md`);
@@ -464,13 +445,12 @@ From the version-stamped checkout:
 sh tools/crates-release.sh
 ```
 
-It packages the four crates together from a fresh clone of the version
-commit, in a temporary parent workspace (the C package and test-vector
-crate stay outside this publication), builds each packaged crate, and
-copies the archives to `dist/`. Cargo resolves nothing while it does:
-the dependencies are those of `tools/release/Cargo.lock`, fetched with
-`--locked`, and the packaging runs `--frozen`. The CLI's packaged lock
-names the checksums of those exact dependency archives.
+It packages the three library crates together from a fresh clone of the
+version commit, in a temporary parent workspace (the C package and
+test-vector crate stay outside this publication), builds each packaged
+crate, and copies the archives to `dist/`. Cargo resolves nothing while
+it does: the dependencies are those of `tools/release/Cargo.lock`,
+fetched with `--locked`, and the packaging runs `--frozen`.
 
 Save its output to the commit-named release log and append
 `publish-dry-run: ok` only when the command succeeds; this is a dry-run,
@@ -480,36 +460,26 @@ the script names, with `cargo publish --locked --no-verify` and the same
 
 ### The release lock
 
-`tools/release/Cargo.lock` names every dependency the four crates are
-packaged with. No release takes "the newest version today": a dependency
-changes when a commit changes that file. (0.9.0's crates were packaged
-with no lock, and its `b3sums` crate shipped dependency versions that no
-test of ours had run, BLAKE3 #436.)
-
-`b3sum/Cargo.lock` is what `b3sum` is built and tested with, and the
-release lock holds each of its packages as it is there, plus the
-libraries' test dependencies; `python3 tools/gen-ver.py --check` fails
-where the two differ. To change a dependency: change it in `b3sum/`
-(`cargo update -p NAME --precise VERSION`), commit, then
+`tools/release/Cargo.lock` names every dependency the workspace crates
+are built, tested, and packaged with. No release takes "the newest
+version today": a dependency changes when a commit changes that file.
+To change a dependency: edit the manifest, run
 `sh tools/crates-release.sh --relock`, read the lock's change, and commit
 it. The dependency policy's checks, below, then run on the new lock.
 
 ### The dependency policy
 
-Both locked resolutions — all six repository crates in the workspace
+The locked release workspace — all five repository crates
 (`tools/release/workspace.toml` and `tools/release/Cargo.lock`, covering
-the four published crates plus `capi/` and `test_vectors/`) and the
-standalone CLI (`b3sum/Cargo.lock`) — pass three checks in CI
-(`dependency policy`), under every feature;
+the three published crates plus `capi/` and `test_vectors/`) — passes
+three checks in CI (`dependency policy`), under every feature;
 `python3 tools/dependency_policy.py` runs the same checks here. Every
-Rust build and test in CI runs `--locked` against those two lockfiles
-(`tools/ci-locked.sh` for the libraries, C API and test vectors;
-`b3sum/Cargo.lock` for `b3sum`). That covers what a build compiles in,
-what a build runs (build scripts, procedural macros), and the locked
-test dependencies of both graphs.
+Rust build and test in CI runs `--locked` against `tools/release/Cargo.lock`
+(`tools/ci-locked.sh`). That covers what a build compiles in, what a build
+runs (build scripts, procedural macros), and the locked test dependencies.
 
 - **Ours or from crates.io.** A package that a manifest takes by path
-  must be one of the six repository crates, which
+  must be one of the five repository crates, which
   `tools/release/workspace.toml` names. The two tools below take any
   such package for ours, so a library copied into the repository would
   pass them unaudited.
@@ -528,10 +498,9 @@ test dependencies of both graphs.
   `safe-to-run` for a package that only tests use, `safe-to-deploy` for
   any other. The exemptions are a list to shorten, one audit at a time.
 
-CI fetches both tools by their hashes, checks that `b3sum/Cargo.lock`
-and `tools/release/Cargo.lock` agree (`tools/gen-ver.py --check`), and
-runs ten planted-fault controls (`python3 tools/dependency_policy.py
-controls`) beside the checks.
+CI fetches both tools by their hashes, checks the version copies
+(`tools/gen-ver.py --check`), and runs ten planted-fault controls
+(`python3 tools/dependency_policy.py controls`) beside the checks.
 
 A commit that changes a dependency runs the checks. For a new version
 without a published audit, read what changed and record the audit
@@ -545,55 +514,39 @@ What the checks leave out:
 
 ### Every artifact is a clean build of the version commit
 
-Before anything is published, the release's artifacts are gathered in the
-version-stamped checkout's `dist/`: the crates' archives (the dry-run
-above writes them) and b3sum from each machine's own `dist/`.
-`tools/release-check.py` passes only when each is a clean build of the
-version commit, by `python3 tools/release_artifacts.py TAG FILE...`: a
-program by the build version it holds, a crate file by file against the
-commit. Once the release is published, the `release artifacts` workflow
-checks what users download the same way, as anyone can:
-`python3 tools/release_artifacts.py TAG --published`. (0.9.0's two b3sum
-binaries were built in checkouts that held untracked files and say
-"dirty", BLAKE3 #435: that command fails on them.)
+Before anything is published, the release's crate archives are gathered
+in the version-stamped checkout's `dist/` (the dry-run above writes
+them). `tools/release-check.py` passes only when each is a clean build of
+the version commit, by `python3 tools/release_artifacts.py TAG FILE...`:
+every crate file by file against the commit, and byte for byte against
+the independent builds that GitHub's machines made in the commit's CI run
+(the `crates release build` jobs, using the pinned toolchain in
+`tools/release.toolchain`). Once published, anyone can check what
+crates.io serves with `python3 tools/release_artifacts.py TAG --published`
+(historical releases through 0.11.0 also verify their `b3sum` binaries;
+0.9.0's dirty binaries remain the check's control).
 
-The tag's name is the release's source: the 40 hex digits in it, which
-`b3sum --version` prints too, are the code commit's hash, and the check
-holds the version commit to that commit with the version written in and
-nothing else (`tools/gen-ver.py` makes it so). A moved tag, or a version
-commit that carries anything more, is no release to it. Release tags
-cannot be moved or deleted on GitHub either (the `release tags` ruleset,
-which no one bypasses). Take the checker from the code commit or from
-`main`, not from the tag's own commit.
-
-A program's build version is its own word, which shows a mistake and
-not a forgery. So b3sum's Linux binary is also built reproducibly:
-`tools/b3sum-release.sh` gives the same bytes on any machine from the
-same commit, with the compiler and C library that
-`tools/b3sum-release.toolchain` names (the script stops on any other).
-The crates' archives are reproducible too, given the release lock and the
-same Cargo: `tools/crates-release.sh` gives the same bytes wherever it
-runs, the files Cargo writes into an archive (its `Cargo.toml`, its
-lock) included.
-Two builders must agree before a release: `release-check.py` passes only
-when each binary and each crate in `dist/` is, byte for byte, the one
-GitHub's machines made in the commit's CI run (the `b3sum release build`
-jobs). After the release, the `release artifacts` workflow makes them
-again from the tag and compares what was published, and so can anyone
-with Docker or Podman:
-
-```sh
-git checkout TAG
-docker run --rm -v "$PWD":/src -w /src "$(sed -n 's/^image //p' tools/b3sum-release.toolchain)" sh tools/b3sum-release-container.sh
-python3 tools/release_artifacts.py TAG --published --rebuilt dist
-```
+The tag's name is the release's source: the 40 hex digits in it are the
+code commit's hash, and the check holds the version commit to that commit
+with the version written in and nothing else (`tools/gen-ver.py` makes it
+so). A moved tag, or a version commit that carries anything more, is no
+release to it. Release tags cannot be moved or deleted on GitHub either
+(the `release tags` ruleset, which no one bypasses). Take the checker from
+the code commit or from `main`, not from the tag's own commit.
 
 The C library's archive is not rebuilt so: it is checked by its build
 version alone (BLAKE3 #436).
 
-## Maintainers' notes
+## Maintainers' conventions
 
-`AGENTS.md` here, and `AGENTS.md` and `FROZEN.md` in bench-hashes, are the
-maintainers' working notes: their environment and the reasoning behind
-past decisions; the current work is in the issues. Contributing needs none
-of them.
+The shared engineering philosophy and guidelines live in **[Servil Software Factory Manual — Chapter 1: Philosophy, Strategy, Style](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)** (re-read at the start of every session and after compaction). Repo-specific maintainer conventions here:
+
+- **Names:** Call Zooko "Zooko" alone; call the library **BLAKE3-Servil** (never "the fork"); Sam Shackleton is she/her.
+- **Git hygiene:** Stage explicit paths by name and check `git status` before committing. Keep worktrees in `tmp/wt-*`, scratch runs in `tmp/runs/`, and job logs in `tmp/jobs/`.
+- **One assignee makes the next move:** Every open issue and PR has one assignee whose move is next; end your move with `Next move: <Name>` and assign them, or close when done. State lives in tracker fields (assignee, milestone, open/closed), not prose alone. A stalled blocking item (>12 h) may be taken with a comment. Start each work block with `python3 tools/my_moves.py`.
+- **Ownership:** John owns BLAKE3-Servil design and landings; Devon owns `bench-hashes` (`FROZEN.md`, `METHODOLOGY.md`, `AGENTS.md`); Sam owns the testing system's design (currently focused on Ode — John/Devon cover what is needed without blocking on her).
+- **APIs & versions:** Public APIs stay pre-1.0 until 1.0 freezes them. Releases carry the full version `X.Y.Z+<40-char-code-sha>` (`tools/gen-ver.py`). Pinned downloads and release artifacts record both SHA-256 and BLAKE3.
+- **Testing & processes:** Run Rust tests under `cargo-nextest` (doc tests under `cargo test --doc`); run Python tools under both CPython `python3` and PyPy `pypy3` (including Z3 ctypes, tested in CI). Start long jobs with `python3 tools/jobs.py start NAME -- CMD...` and stop by exact PID or `jobs.py stop` — never use `pkill`, `pgrep`, or `killall`.
+- **Size beside speed:** Library commits include `python3 tools/size.py BASE REV` beside their speed verdict and name what mechanism/type/case was added or removed.
+- **Privacy:** Operator notes and machine setups live in the private `servil-software-factory/ops` repository; never copy private host details into public issues or pages (use machine labels).
+- **Related docs:** Runner details live in `tools/runner/README.md`; benchmarking methodology and presentation guides live in `bench-hashes/METHODOLOGY.md` and `bench-hashes/AGENTS.md`.

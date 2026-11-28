@@ -1,3 +1,247 @@
+# blake3-servil 0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138, against blake3-servil 0.11.0
+
+What changed since `0.11.0`, each item with its issue or commit. Every
+figure names its machine.
+
+## Breaking changes and migration
+
+- **Retired remaining `#[doc(hidden)]` `Platform` and `TreeHasher::*_on`
+  worker bridges** (`#460`, `blake3-servil-core` `thread_support` and
+  `throughput::TreeHasher`): `Platform` is now crate-private
+  (`pub(crate)`); removed `thread_support::{Platform, MAX_SIMD_DEGREE,
+  slot_len}` and `TreeHasher::{hash_on, hash_many_on, subtree_cv_on,
+  subtree_halves_on, last_cv_on}`, replacing `try_hash_group_on` with
+  platform-free `try_hash_group` and `subtree_cv_on` with turn-borrowing
+  `subtree_cv_under(&Sme2Turn, ...)`. `Sme2Turn` now exposes opaque
+  `acquire()` / `is_sme2()` / `simd_degree()` methods (with zero
+  thread-local overhead) so `blake3-servil`'s workers call the same
+  checked public `TreeHasher` methods as external callers.
+
+- **`Hasher` is poisoned fail-stop if `update_with` unwinds** (`#465`,
+  `blake3-servil-core` `convenience::Hasher`): if `Hasher::update_with`
+  unwinds after passing length preflight (for example, a panic in its
+  `halves` callback or rejection of returned chaining value positions),
+  the `Hasher` is poisoned so every subsequent hashing operation (`update`,
+  `update_with`, `update_reader`, `Write::write`, `finalize`,
+  `finalize_xof`, `update_each`, `finalize_each`) panics instead of
+  silently hashing truncated bytes. `finalize_each` now refuses a poisoned
+  `Hasher` rather than resetting it (clones propagate the poisoned state;
+  `clone_from` from a healthy source replaces it).
+
+- **Test-only `Platform::{sse41,avx2,avx512,neon,sme2}` constructors gated under
+  `#[cfg(test)]`** (`blake3-servil-core` internal `platform::Platform`):
+  these test-only per-ISA selectors are no longer exposed in production builds
+  (and `Platform` itself is now `pub(crate)` per `#460` above; external callers
+  use `TreeHasher::new(..)` and `TreeHasher::on_this_core()`).
+
+- **Removed `cargo::metadata=sme2=1` (`DEP_BLAKE3_SERVIL_CORE_SME2`) build-script
+  metadata** (`blake3-servil-core` `build.rs`): `blake3-servil-core` still
+  keeps `links = "blake3_servil_core"` so Cargo rejects duplicate unmangled
+  assembly symbols in one dependency graph, and still compiles SME2 kernels on
+  every supported AArch64 target (Linux and macOS). Downstream build scripts
+  that previously read `DEP_BLAKE3_SERVIL_CORE_SME2` should inspect
+  `CARGO_CFG_TARGET_ARCH == "aarch64"` for compile-time availability (and
+  programs call `initialize()` before hashing and rely on the library's
+  checked dispatchers for Linux per-thread SVL verification).
+
+- **`b3sum` split into its own repository (`servil-software-factory/b3sum`)
+  and `#[doc(hidden)] blake3_servil::__confine_cli_to_one_node` removed**:
+  the `b3sum` CLI (`b3sums` on crates.io) now lives in
+  [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum)
+  with its full commit history and self-contained Linux NUMA confinement.
+  `blake3-servil` no longer exports the undocumented CLI-only hook
+  `__confine_cli_to_one_node`; worker-pool NUMA binding is unchanged.
+
+- **Require `std`; removed `no_std` mode and the `std` Cargo feature**
+  (`blake3-servil-core` and `blake3-servil`, `0.12.0+dev`): `build.rs`
+  accepts only std-capable 64-bit little-endian x86-64 Linux and AArch64
+  Linux/macOS (on targets without an installed `core`, such as
+  `x86_64-unknown-linux-none`, if Cargo stops early showing only `E0463`,
+  rerun with `--keep-going` to also see the supported-target diagnostic),
+  and `blake3-servil` always linked `std`. Callers
+  upgrading from `0.11.0` should remove `features = ["std"]` /
+  `blake3-servil-core/std` / `blake3-servil/std` from `Cargo.toml`.
+  Disabling default features (`default-features = false`) no longer opts
+  out of `std`; programs that must not link `std` should use official
+  `blake3` with `default-features = false`.
+
+## Faster
+
+- **Minimal "outside-the-box" startup self-test** (`#375`, `blake3-servil-core`
+  `self_test`): unified x86-64 and AArch64 onto one 6-case Ferguson-chained
+  startup table (~5.5 KiB total input, ~6 KiB of case buffers excluding
+  `Hasher` frames, verified inside a 128 KiB thread stack) exercising the
+  scalar ALU, `.rodata` IV, active SIMD vector unit (NEON+SHA-3 / SSE4.1 /
+  AVX2 / AVX-512), SME2 512-bit streaming matrix unit (`rdsvl` 64 bytes / 16
+  `u32` lanes, downgrading publication to verified NEON if SME2 declines), tree
+  folding, batch dispatch + tail, `Keyed`/`DeriveKey` domain flags, `Hasher`
+  XOF seek/fill, and x86-64 `LZCNT`/`BMI1` compiled-feature guard. Removed the
+  44-case AArch64 per-kernel sweep and the 6 redundant per-kernel-family
+  startup passes (`ffi_{avx512_32,output,partial,packed,counter,chain}`), which
+  are already covered by Z3 machine-code proofs and unit tests (`-1,037` net
+  lines, `-14.5 KiB` Rust machine code on x86-64; fresh-process `initialize()`
+  dropped `547.8 → 113.8 µs` [`4.81×` faster, `-79.2%`] on AmpereOne `arm-vm`
+  and `57.4 → 21.8 µs` [`2.63×` faster, `-62.0%`] with guest `.text` pages
+  touched dropping `55 → 18` on AMD Threadripper PRO 7975WX).
+
+- **Apple/AArch64 SME2 full-vector 64-byte output stores across the five SME2
+  kernel files updated in `#590`** (`c/blake3_{packed,output,chain}_sme2_aarch64.S`,
+  `c/blake3_sme2_aarch64.S`, `c/blake3_sme2_hybrid_aarch64.S`):
+  replaced full-group partial-predicate ZA tile stores
+  (`st1w { za1h.s[...] }, p2`) with full-vector 64-byte unmasked `st1w { z.s }, p0`
+  stores (mirrored `za1v` + `ext #32` for 32-byte outputs; 8-`zip` + 4×64 B
+  `st1w p0` for 16-byte chain outputs; `-9` net lines including generators,
+  94/94 full-run Z3 proofs across `prove_sme2` 41 + `prove_packed_aarch64` 18 +
+  `prove_output_aarch64` 23 + `prove_chain_aarch64` 12).
+  Measured natively on Apple M6 (`mac-m6-timing`, job
+  `20261128T093101Z-john-check-issue590-b0acf15`, 64-pair confirmation):
+  - `blake3-servil-st|solo|ContinuousBatches|16`: `-11.7%` (`-10.8%` cycles, `-0.3%` instructions).
+  - `blake3-servil-st|solo|LentBatches|16`: `-11.7%` (`-10.8%` cycles, `-0.3%` instructions).
+  - `blake3-servil-mt|solo|LentBatches|16`: `-10.9%` (`-10.8%` cycles, `-0.4%` instructions).
+
+- **Zero-word-pruned 18-lane SME2/NEON/AVX-512/AVX2 counter-range (`32 B`/`16 B`)
+  and early-exit `find_counter_range` APIs** (`#585`, `blake3-servil-core`
+  `throughput::{hash_counter_range, hash_counter_range_trunc16, find_counter_range}`
+  and `TreeHasher` methods): 28 generator-backed, Z3-proved (`187/187` cases in
+  `prove_counter_{aarch64,x86}.py`) length-specialized kernels — 18-lane
+  (16 SME2 + 2 integer) hybrid `w{4,9,13,16}`, 11-lane NEON 8+3 `w{4,9,16}`,
+  16-lane AVX-512 `w{4,9,13,16}`, and 8-lane AVX2 `w{4,9,16}` — skip additions
+  of zero trailing message words, use full-line 64-byte unmasked `st1w p0`
+  stores on Apple/AArch64 SME2 (8×64 B `za1v` mirror + `ext #32` for 32 B and
+  4×64 B `zip1`/`zip2` for 16 B, eliminating 16 partial-predicate ZA stores),
+  and evaluate `(word0 & mask) == target` with zero output RAM writes and
+  early exit in `find_counter_range`. Measured (`Mode::Keyed`,
+  `n = 4096` steady state):
+  - Apple M6 (`mac-m6-timing`, `20261128T072401Z-john-example-blincs585-v3`,
+    post-250 ms DVFS warmup): 18-lane SME2 `hash_counter_range` =
+    `8.42 / 8.89 / 9.24 / 9.50 ns/hash` (`16 / 36 / 52 / 64 B`, `-20%..-26.5%`
+    over partial-ZA stores, `-13.6%..-20.4%` faster than NEON `10.58..10.99 ns`);
+    `hash_counter_range_trunc16` = `8.39 / 8.86 / 9.20 / 9.46 ns/hash`
+    (`119M/s` on 1 core); `find_counter_range` = `7.84 / 8.32 / 8.67 / 8.92 ns/hash`
+    (`128M/s` on 1 core; 52 B FewSelect 16-bit grind `114.6 us`, `1.34x` faster
+    than new `batch(1024)+scan` at `153.1 us` and `1.60x` faster than prior
+    `183.2 us`).
+  - AMD Threadripper PRO 7975WX AVX-512 (`x86-workhorse`): `find_counter_range`
+    `6.02 ns/hash` (`166M/s` on 1 core) on 16 B, `1.10x` over `batch(1024)+scan`
+    on 52 B 16-bit grind.
+  - AmpereOne NEON (`arm-vm`): `-15.3%` on 16 B (`36.82 → 31.19 ns`), `1.05x` on
+    `find_counter_range`.
+
+- **Fused multi-step 32-byte hash-chain batch APIs across all four SIMD ISAs**
+  (`#584`, `blake3-servil-core` `throughput::{hash_chains_32_trunc16, hash_chains_varlen_32_trunc16}`
+  and `TreeHasher::{hash_chains_32_trunc16, hash_chains_varlen_32_trunc16}`):
+  four generator-backed kernels with bounded Z3 proofs (`prove_chain_{aarch64,x86}.py`,
+  24/24 cases including dirty upper-32-bit `u32` ABI arguments) — 18-lane
+  (16 SME2 + 2 integer) hybrid (`c/blake3_chain_sme2_aarch64.S`), 11-lane NEON
+  8+3 (`c/blake3_chain_neon_aarch64.S`), 16-lane AVX-512 and 8-lane AVX2
+  (`c/blake3_chain_x86-64_unix.S`) — advance 16-byte chain state across steps
+  inside one kernel call (in registers on AVX-512 and SME2 vector lanes, or L1
+  stack slots on AVX2, NEON, and scalar lanes), prune zero message words
+  `8..15`, and schedule variable-step chains via an LPT continuous
+  lane-refilling queue (stack storage for <= 128 nonzero chains; call-local
+  `Vec<usize>` above 128). Measured (`Mode::Keyed`, `steps = 59` fixed;
+  `steps[i] = (i*23+7) % 60` varlen):
+  - Apple M6 (`mac-m6-timing`, `20261128T053806Z-john-example-blincs584-v2` on
+    probe `8313fa7c`, vs per-call allocating `Packed<32>` loop; shipped
+    `SME2_VARLEN_MIN_WORK = 18 * 64` routes WOTS+C 21 / U-PORS 27 to the
+    measured NEON path): fixed 59-step chains `18 / 126 / 1024 / 15840` =
+    `20.9 → 6.9 us` (`3.02x`, `6.52 ns/comp`), `115.6 → 48.5 us` (`2.38x`),
+    `564.7 → 401.9 us` (`1.41x`), `7.97 → 6.10 ms` (`1.31x`, `6.53 ns/comp`);
+    varlen `21 / 27` chains (`597 / 762` comps) = `21.5 → 6.6 us` (`3.26x`
+    NEON), `30.9 → 8.8 us` (`3.51x` NEON), `126` chains (`3,687` comps) =
+    `82.5 → 36.3 us` (`2.27x` SME2).
+  - AMD Threadripper PRO 7975WX AVX-512 (`x86-workhorse`): vs allocation-free
+    per-step `Packed<32>` loop, fixed `18..15840` = `1.20x..1.27x` (`15840`:
+    `5.10 ms`, `5.46 ns/comp`), varlen `21 / 27 / 126` = `1.70x / 1.84x / 1.38x`
+    (and `1.28x..1.52x` fixed, `2.09x..2.45x` varlen vs the allocating probe
+    baseline); `PAD_SIMD_MIN = 2` removes the 2/3-chain serial cliff (`6.37/8.57 → 4.49 us`).
+  - AmpereOne NEON VM (`arm-vm`, best-effort, allocating probe baseline):
+    fixed `15840×59` = `1.13x`, varlen `21 / 27 / 126` = `1.62x / 1.49x / 1.34x`.
+
+- **AArch64 inline `<= 64`-byte single-block fast path for `TreeHasher::hash`**
+  (`#586`, `#589`, `blake3-servil-core` `src/throughput.rs`, `src/lib.rs`): on
+  AArch64, `TreeHasher::hash` checks `input.len() <= 64` inline, verifies
+  `Platform::detect()`, and dispatches straight to `hash_one_block_root` (with
+  lazy zero-padding only on short tails, keeping `> 64`-byte inputs out of line
+  and avoiding `Sme2Turn::take` and 64-byte stack realignment; x86-64 already
+  dispatches directly through `chunk_root` and is unchanged). Prototype probe
+  on Apple M6 (`mac-m6-timing`, `on_this_core()`, `Mode::Keyed`, job
+  `20261128T034802Z-john-example-blincs586`, comparing old `hash` against the
+  unchecked prototype before adding the `Platform::detect()` check):
+  - Fixed-size arrays (`&[u8; 32/36/48/64]`): `47.8/47.7/49.6/43.1 → 41.9/42.3/42.4/41.6 ns` (`-11.3%` to `-14.5%` for `32..48 B`, `-3.5%` for `64 B`).
+  - Dynamic slices (`&[u8]`): `48.1/48.3/49.5/43.2 → 42.3/43.0/43.5/41.7 ns` (`-11.0%` to `-12.1%` for `32..48 B`, `-3.5%` for `64 B`).
+
+- **AArch64 NEON padded/in-place tail for `8..=10`-message `Packed<{16,32,48}>` remainders**
+  (`#583`, `#589`, `blake3-servil-core` `src/ffi_packed.rs`, `src/many.rs`):
+  remainders of `8..=10` messages on AArch64 NEON finish in one 11-lane
+  `blake3_servil_neon_p11_packed` call instead of expanding into a 1 KiB block
+  buffer for `p8`/`p9`/`pn10` — running in place over the final 11 messages
+  without tail scratch when a prior group already ran (`w = 19..=21` and
+  post-SME2 remainders), and via an out-of-line size-matched `[[u8; N]; 11]`
+  stack scratch (`176`/`352`/`528` B) for a lone `8..=10`-message batch; the
+  1 KiB expansion fallback in `many::hash_packed` is also outlined into
+  `hash_packed_expand` so direct-packed calls keep a small frame with no
+  dynamic 64-byte realignment. Historical expansion-vs-padding probe on Apple M6
+  (`mac-m6-timing`, `on_this_core()`, `Mode::Keyed`, jobs
+  `20261128T002745Z-john-example-blincs583586-{base3,cand3}`):
+  - `w = 8..=10`: `Packed<16>` `139.0..146.1 → 126.0..131.4 ns` (`-6.9%` to `-13.3%`),
+    `Packed<32>` `141.4..149.7 → 128.3..130.0 ns` (`-9.3%` to `-13.2%`),
+    `Packed<48>` `143.8..155.9 → 135.4..136.2 ns` (`-5.7%` to `-12.6%`).
+  - `w = 19..=21`: `Packed<16>` `251.2..265.2 → 244.0..245.1 ns` (`-2.9%` to `-7.6%`),
+    `Packed<32>` `258.0..275.5 → 253.4..257.0 ns` (`-1.4%` to `-6.7%`),
+    `Packed<48>` `265.4..281.0 → 263.3..264.7 ns` (`-0.8%` to `-5.8%`).
+  - `w = 7` and `w = 18` stay unpadded on `p7` (where padding regressed `+5.4%..+8.5%`).
+
+## Memory and lifecycle
+
+- **`Pipeline` frees per-pipeline storage on drop** (`#465`): dropping a
+  `Pipeline` (and any surviving `Room`s) now frees its `PipeStorage`
+  (64 KiB `Room` buffers, short-message groups, piece nodes, slots, and
+  completion buffers) back to the allocator instead of retaining it on a
+  room-count-matched process free list. Creating and dropping `Pipeline`s
+  across 40 distinct `Limits.rooms` values (`1..=40`) no longer retains
+  51.25+ MiB of room buffers, and `PipeStorage` is deallocated immediately
+  on drop even while completed `Lent` guards survive (dropping a `Pipeline`
+  with dispatched work still unfinished continues to abort, as documented).
+  Only the worker-facing `PipeSlot` (power-of-two action ring, waker slot,
+  and monotonic completion lines) is retained for reuse in per-tier free
+  lists.
+- **Slower (short-lived equal-limits `Pipeline` churn):** freeing
+  per-pipeline storage on drop means creating and dropping a fresh
+  `Pipeline` per short message with identical `Limits` now allocates and
+  frees `PipeStorage` each time instead of reusing a cached arena. On
+  Ryzen 7 9700X (`x86-9700x`, `Limits { messages: 4, rooms: 8 }`, 64 B
+  room hash, 1 thread): creating and dropping a `Pipeline` per message
+  takes `2,205–2,256 ns` vs `295–304 ns` previously (~7.4×), whereas
+  reusing one `Pipeline` across requests stays unchanged at `165 ns` vs
+  `164–167 ns` (and steady-state `bench-hashes --cells all` shows no
+  regression on Ryzen 7 9700X or Apple M6). Keep a `Pipeline` alive
+  across requests rather than creating and dropping one per short
+  message.
+
+## Quality, testing, and proofs
+
+- **Style Audits Rounds 1–3, stricter static safety, and Causal Testing**
+  (`#556`–`#592`): replaced `#[doc(hidden)]` worker bridges (`#460`), enabled
+  `clippy::cast_possible_truncation = "deny"` with zero shipped suppressions
+  (`#592`), enforced `// Sound:` and `// Debug-only:` rationales across all
+  shipped crates (`tools/unsafe_reasons.py`, `tools/counts.py`), and retired
+  per-landing `tools/mutants/` (`-5,225` lines) in favor of **Causal Testing**
+  (`tools/causal_check.py` red→green split verification + cross-family AI
+  Rule 2 semantic fault planting + handcrafted concurrency/proof/policy fault
+  controls).
+- **Pre-release verification:** full `long-proofs` passed `21/21` across all
+  x86-64 and AArch64 kernels (including Lean 4 spec + Z3 proofs), four
+  independent pre-release delta audits reported `0` Critical / `0` High
+  findings in shipped library code (credible Medium/Low items fixed in
+  `0d461f17`), and native `0.11.0 → 0.12.0` `--cells all` checks found zero
+  confirmed regressions across AMD EPYC 9255 (with `ManyLongMessages|16`
+  `-60.4%`, `shared-two-caches|ContinuousMessages|64 B` `-32.8%`,
+  `ReceivingMessage|2 µs` `-9.9%`), AMD Ryzen 7 9700X, Intel Xeon Ice Lake,
+  and AMD EPYC Zen 3 (and every landing passed Apple M6 `--cells all` with no
+  regression; the full `0.11.0 → 0.12.0` Apple M6 check runs on the version
+  commit per `tools/release-check.py`).
+
 # blake3-servil 0.11.0+2c43b150bd18c89b6c08a133446c51a3fe6981bc, against blake3-servil 0.10.0
 
 What changed since `0.10.0`, each item with its issue or commit. Every
@@ -102,13 +346,15 @@ figure names its machine.
   the 8 KiB stack expansion on full SIMD groups — up to `2.55×` faster
   `Packed<32>` on Apple M6 (`18.77 → 7.36 ns/h`), `-42.5%` (`1.74×`) on
   Apple M4 `MerkleTree 65536×32 B`, and `-21.1%` on Ryzen 9700X.
-- **Register-only `hash_counter_range` across all 4 ISAs (`#511`,
+- **Single-template `hash_counter_range` across all 4 ISAs (`#511`,
   `846ca533`):** hashes a 4..=64-byte single-block template over a
   consecutive range of one 32-bit counter word in any `Mode` (plain,
-  keyed, or derive-key) without materializing per-message input buffers
-  across AVX-512, AVX2, Apple SME2, and AArch64 NEON (`no_std`, 45/45
-  Z3 proofs; `1.49×` end-to-end BLINCS `from_seed` speedup on Apple M6,
-  `-55%` instructions).
+  keyed, or derive-key) without caller-side per-message input buffers
+  across AVX-512 and Apple SME2 (register-resident template) and AVX2
+  and AArch64 NEON (stack template table); `no_std`, 45/45 Z3 proofs.
+  Combined with `#509`'s borrowed `&[[u8; N]]`, measured `1.49×`
+  end-to-end BLINCS `from_seed` speedup on Apple M6 (`-55%`
+  instructions).
 - **Zero-copy `Packed<N>` & `Pipeline` ergonomics (`#509`, `#512`,
   `#502`, `d13e5037`, `7b7a4509`, `905e5eba`, `1ecb67ff`, `444e6ef7`):**
   added `Packed<48>`, borrowed `&[[u8; 16/32/48]]` via `Prepared + ?Sized`,
@@ -126,7 +372,7 @@ figure names its machine.
   (`#376`, `#398`, `#404`, `#448`, `e60cfd27`, `8030cb39`, `704dcd1c`,
   `c1a91893`, `7ecc8803`, `6348b723`, `c891b2b8`, `5d250f20`):**
   zero-spill EVEX AVX-512F+VL partial-chunk kernels (`4`/`8`/`16` lanes,
-  80/80 Z3 proof cases); SIMD partial last chunks and in-place Merkle reduction
+  48 AVX-512 proof cases; 80 across all x86 partial kernels); SIMD partial last chunks and in-place Merkle reduction
   in `hash_each` (Apple M6 `Collection | Nix files -10.8%` and `git
   objects -10.2%` instructions); SIMD `output16`/`output8` final blocks
   in `hash_each` (up to `5.3×`) and staged/padded `finalize_each`
@@ -257,7 +503,7 @@ figure names its machine. bench-hashes' page for this release sets 0.8,
   (`B: 'static`): a `Vec<u8>`, not a `&[u8]`.
 - `b3sum`'s Linux release binaries and the four crates are
   reproducible: anyone can rebuild one from the tag and compare its
-  bytes ([how](b3sum/README.md)). The crates are packed from a
+  bytes ([how](https://github.com/servil-software-factory/b3sum/blob/main/README.md)). The crates are packed from a
   committed dependency lock. A release's tag names its source by hash
   and cannot be moved. Releases come with SHA-256 files; the `.b3`
   files and the C library's archive are no longer published (build the

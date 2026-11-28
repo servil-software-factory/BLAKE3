@@ -18,7 +18,7 @@ The gates of a commit, from what it changes against next:
   nothing but *.md files           none (the fast-forward alone)
   anything else                    the jobs of the tests' workflow on the
                                    commit (ci.yml), all green; check-builds;
-                                   mutants on x86_64 and arm64;
+                                   causal (tools/causal_check.py);
                                    tests on aarch64 and arm64
   benchmarked library code (src/, c/, build.rs, Cargo.toml, Cargo.lock,
                             threads/src/, threads/build.rs,
@@ -26,21 +26,19 @@ The gates of a commit, from what it changes against next:
                             version/src/, version/Cargo.toml)
                                    cells as well
   shipped code (src/, c/, build.rs, threads/src/, threads/build.rs,
-                b3sum/src/, capi/src/, capi/b3.h, version/src/,
+                capi/src/, capi/b3.h, version/src/,
                 the crates' Cargo.toml)
                                    review as well
   proof inputs (c/, c2sp/, tools/verify/, the generators)
                                    long proofs as well
 
-(November 23, 2026: Zooko approved dropping per-landing `mutants aarch64`
-on arm-vm and scoping `cells` to benchmarked library code after Nov 23's
-wall-clock audit showed arm-vm mutants cost 7.1 hours across 19 runs with
-0 unique defects — while native x86_64 [1.5m] and Mac M6 arm64+SME2 [1.7m]
-cover mutation testing fast, and `tests aarch64` stays on arm-vm. arm-vm
-mutants remain available on demand for pre-release checks via
-tools/mutants/check.py.)
+(November 28, 2026: Zooko approved replacing blind per-landing mutation
+testing (`tools/mutants/`, 5,225 lines + 12 survivor lists) with Causal
+Testing: `tools/causal_check.py` [fast deterministic red->green split
+check] + cross-family semantic fault planting in Rule 2 reviews. See
+Servil Software Factory Manual, Chapter 2: Causal Testing.)
 
-`gate` runs check-builds and the x86-64 mutants here, in a worktree of
+`gate` runs check-builds and causal here, in a worktree of
 their own at COMMIT. The others run where they run (the Arm VM, the Mac,
 the fleet's bench-hashes check, tools/verify/long-proofs.sh) and are
 posted with `record`, whose description says where the log is. A gate
@@ -67,8 +65,8 @@ import time
 
 REPO = "servil-software-factory/BLAKE3"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOCAL = ("check-builds", "mutants x86_64")
-ELSEWHERE = ("mutants arm64", "tests aarch64", "tests arm64")
+LOCAL = ("check-builds", "causal")
+ELSEWHERE = ("tests aarch64", "tests arm64")
 RECORDABLE = ELSEWHERE + LOCAL + ("cells", "review", "long proofs")
 PERF_CODE = (
     "src/", "c/", "build.rs", "Cargo.toml", "Cargo.lock",
@@ -78,7 +76,6 @@ PERF_CODE = (
 SHIPPED_CODE = (
     "src/", "c/", "build.rs", "Cargo.toml",
     "threads/src/", "threads/build.rs", "threads/Cargo.toml",
-    "b3sum/src/", "b3sum/Cargo.toml",
     "capi/src/", "capi/b3.h", "capi/Cargo.toml",
     "version/src/", "version/Cargo.toml",
 )
@@ -236,7 +233,7 @@ def run_local(sha):
     env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(ROOT, "tmp", "land", "target"))
     steps = {
         "check-builds": [["sh", "tools/check-builds.sh"]],
-        "mutants x86_64": [["python3", "tools/mutants/check.py", "--since", "origin/next", "--crate", c, "--every-mutant"] for c in (".", "threads")],
+        "causal": [["python3", "tools/causal_check.py", "--base", "origin/next", "--head", sha]],
     }
     for gate, commands in steps.items():
         log = os.path.join(ROOT, "tmp", "land", f"{sha}-{gate.replace(' ', '-')}.log")

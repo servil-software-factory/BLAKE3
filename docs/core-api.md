@@ -2,16 +2,16 @@
 
 *An overview. The full rustdoc of the latest release is at <https://servil-software-factory.github.io/BLAKE3/>; signatures below reflect the code at this commit.*
 
-`blake3-servil-core` is a fast, single-threaded BLAKE3 library for 64-bit Arm (Linux, macOS) and x86-64 (Linux). Every call runs on the calling thread, spawns zero background threads, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification; the surrounding Rust is tested.
+`blake3-servil-core` is a fast, single-threaded BLAKE3 library for 64-bit Arm (Linux GNU/musl, macOS) and x86-64 (Linux GNU/musl; requires SSSE3 + SSE4.1 at run time). Every call runs on the calling thread, spawns zero background threads, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is tested.
 
 ## Using the API
 
 Call `initialize()` once at startup before hashing. Hashing functions live in two modules:
 
 - `convenience` takes ordinary `&[u8]` slices and is tuned for occasional calls amid other work.
-- `throughput` takes 64-byte-aligned `Block`s and batches, writes into caller-supplied buffers, and is tuned for sustained back-to-back calls.
+- `throughput` is tuned for sustained back-to-back calls, writing into caller-supplied buffers and taking 64-byte-aligned `Block`s / `Batch`es (as well as plain `&[u8]` slices on `TreeHasher::hash`, `update_each`, `hash_counter_range`, and `&[[u8; N]]` helpers).
 
-Disable default features (`default-features = false`) for an allocator-free `no_std` build. The crate does not wipe what it held from memory.
+Requires `std` (neither `blake3-servil-core` nor `blake3-servil` defines a `std` Cargo feature or a `no_std` mode; for `no_std`, use official BLAKE3). The crate does not wipe what it held from memory.
 
 `blake3-servil` re-exports this crate and adds multithreading via a shared thread pool. [`capi/b3.h`](../capi/b3.h) provides the convenience API for C and C++.
 
@@ -143,6 +143,14 @@ The throughput API, for power users.
   The hashes of a `Batch`'s messages, in `mode`, on the calling thread.
 - `fn hash_counter_range(mode: Mode<'_>, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 32]])`  
   Hash `out.len()` single-block messages derived from `template` (`4..=64` bytes) in `mode`, replacing the 4-byte little-endian word at byte offset `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for `i in 0..out.len()`.
+- `fn hash_counter_range_trunc16(mode: Mode<'_>, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]])`  
+  Hash `out.len()` single-block messages derived from `template` (`4..=64` bytes) in `mode`, replacing the 4-byte little-endian word at byte offset `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for `i in 0..out.len()`, writing the first 16 bytes of each BLAKE3 digest.
+- `fn find_counter_range(mode: Mode<'_>, template: &[u8], counter_word: usize, start: u32, count: u64, mask: u32, target: u32, matches: &mut [(u32, [u8; 32])]) -> usize`  
+  Search `count` consecutive single-block messages derived from `template` (`4..=64` bytes) in `mode`, replacing the 4-byte little-endian word at byte offset `counter_word * 4` with `start.wrapping_add(off as u32)` for `off in 0..count`, for digests whose first little-endian 32-bit word `word0 = u32::from_le_bytes(digest[..4])` satisfies `(word0 & mask) == target`.
+- `fn hash_chains_32_trunc16(mode: Mode<'_>, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]])`  
+  Evaluate `init.len()` independent 32-byte iterated hash chains in `mode`, advancing each chain by `steps` iterations and writing its final 16-byte state to `out[i]` (#584).
+- `fn hash_chains_varlen_32_trunc16(mode: Mode<'_>, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]])`  
+  Variable-step counterpart to `hash_chains_32_trunc16` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state to `out[i]` (uses stack storage up to 128 nonzero chains; allocates a call-local `Vec<usize>` above 128; #584).
 - `fn context_key(context: &str) -> ContextKey`  
   Hash a key-derivation context string and return a `ContextKey`.
 - `const fn level_of(len: u64) -> u32`  
@@ -157,7 +165,7 @@ The throughput API, for power users.
 
 ```rust
 fn new(count: usize) -> Self
-fn as_blocks(&self) -> &[Block]
+fn as_blocks(&self) -> &[Block]  // Packed<32>
 ```
 
 Implements: `Deref`, `DerefMut`, `Prepared`.
@@ -209,6 +217,10 @@ Implements: `Clone`, `Copy`, `Prepared`.
 
 The batch calls' input.
 
+```rust
+fn part(&self, messages: Range<usize>) -> Part<'_>
+```
+
 
 ### `struct Cv`
 
@@ -249,6 +261,10 @@ fn on_this_core(self) -> Self
 fn hash(&self, input: &[u8]) -> Hash
 fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
 fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 32]])
+fn hash_counter_range_trunc16(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]])
+fn find_counter_range(&self, template: &[u8], counter_word: usize, start: u32, count: u64, mask: u32, target: u32, matches: &mut [(u32, [u8; 32])]) -> usize
+fn hash_chains_32_trunc16(&self, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]])
+fn hash_chains_varlen_32_trunc16(&self, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]])
 fn hash_each(&self, items: &[(&[Block], usize)], out: &mut [[u8; 32]])
 fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
 fn subtree_halves(&self, level: u32, index: u64, input: &[u8]) -> [Cv; 2]

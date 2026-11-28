@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -7,33 +7,28 @@ fn is_label_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'$'
 }
 
-/// Replace whole-label occurrences of `from` with `to` in `line`, preserving
-/// arbitrary UTF-8 substrings outside the match.
-fn replace_label(line: &str, from: &str, to: &str) -> String {
-    if !line.contains(from) {
-        return line.to_owned();
-    }
+/// Append `line` to `out`, rewriting maximal label-byte identifiers present in
+/// `rewrites` in a single pass while preserving arbitrary UTF-8 outside them.
+fn push_rewritten_line(out: &mut String, line: &str, rewrites: &HashMap<String, String>) {
     let bytes = line.as_bytes();
-    let fbytes = from.as_bytes();
-    let mut out = String::with_capacity(line.len() + 32);
-    let mut last = 0;
     let mut i = 0;
-    while i + fbytes.len() <= bytes.len() {
-        if &bytes[i..i + fbytes.len()] == fbytes {
-            let before_ok = i == 0 || !is_label_byte(bytes[i - 1]);
-            let after_ok = i + fbytes.len() == bytes.len() || !is_label_byte(bytes[i + fbytes.len()]);
-            if before_ok && after_ok {
-                out.push_str(&line[last..i]);
-                out.push_str(to);
-                i += fbytes.len();
-                last = i;
-                continue;
+    let mut last = 0;
+    while i < bytes.len() {
+        if is_label_byte(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_label_byte(bytes[i]) {
+                i += 1;
             }
+            if let Some(to) = rewrites.get(&line[start..i]) {
+                out.push_str(&line[last..start]);
+                out.push_str(to);
+                last = i;
+            }
+        } else {
+            i += 1;
         }
-        i += 1;
     }
     out.push_str(&line[last..]);
-    out
 }
 
 /// Parse a private label definition at the start of a trimmed line, if any.
@@ -152,32 +147,21 @@ fn preprocess_asm(src_rel: &str, src: &str, is_apple: bool, tag: &str) -> String
     // Collect every non-exported label defined in this file so Mach-O local
     // branch targets (`L...`) and ELF fat-LTO private symbols (`.L...`) are
     // both unique across the crate and any downstream consumer.
-    let mut private_labels: Vec<String> = Vec::new();
-    let mut seen_priv: HashSet<String> = HashSet::new();
+    let local_prefix = if is_apple { "L_b3s_" } else { ".L_b3s_" };
+    let mut rewrites: HashMap<String, String> = HashMap::new();
     for line in &filtered {
         if let Some(lbl) = defined_label(line.trim())
             && !globals.contains(lbl)
-            && seen_priv.insert(lbl.to_owned())
+            && !rewrites.contains_key(lbl)
         {
-            private_labels.push(lbl.to_owned());
+            let clean = lbl.trim_start_matches('.').replace(['.', '$'], "_");
+            rewrites.insert(lbl.to_owned(), format!("{local_prefix}{tag}_{clean}"));
         }
     }
-    // Longest first so e.g. `BLAKE3_IV_0` is rewritten before `BLAKE3_IV`.
-    private_labels.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-
-    let local_prefix = if is_apple { "L_b3s_" } else { ".L_b3s_" };
-    let rewrites: Vec<(String, String)> = private_labels
-        .into_iter()
-        .map(|lbl| {
-            let clean = lbl.trim_start_matches('.').replace(['.', '$'], "_");
-            let new_lbl = format!("{local_prefix}{tag}_{clean}");
-            (lbl, new_lbl)
-        })
-        .collect();
 
     let mut out = String::with_capacity(src.len() + 256);
     let mut emitted_first_global = false;
-    for mut line in filtered {
+    for line in filtered {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix(".global ").or_else(|| trimmed.strip_prefix(".globl "))
             && let Some(sym) = rest.split_whitespace().next()
@@ -201,14 +185,11 @@ fn preprocess_asm(src_rel: &str, src: &str, is_apple: bool, tag: &str) -> String
                 }
             }
         }
-        if !rewrites.is_empty() {
-            for (from, to) in &rewrites {
-                if line.contains(from.as_str()) {
-                    line = replace_label(&line, from, to);
-                }
-            }
+        if rewrites.is_empty() {
+            out.push_str(&line);
+        } else {
+            push_rewritten_line(&mut out, &line, &rewrites);
         }
-        out.push_str(&line);
         out.push('\n');
     }
 
@@ -244,67 +225,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Pointers of 64 bits too: the 64-bit architectures have targets with
     // pointers of 32 (x86_64-unknown-linux-gnux32,
     // aarch64-unknown-linux-gnu_ilp32), where this library's sizes, which
-    // are checked for 64 bits, would wrap. Reject arm64e (pointer-auth ABI,
-    // untested here) explicitly rather than letting arch == "aarch64" pass it.
+    // are checked for 64 bits, would wrap. Require a non-empty Linux target
+    // env (gnu/musl, etc.) so freestanding std-free Linux targets such as
+    // x86_64-unknown-linux-none also emit this diagnostic (rerun with
+    // `--keep-going` if Cargo stops early on `E0463`), and reject arm64e
+    // (pointer-auth ABI, untested here) explicitly.
+    let target_env = var("CARGO_CFG_TARGET_ENV");
+    let target_abi = var("CARGO_CFG_TARGET_ABI");
+    let supported_linux_env = matches!(target_env.as_str(), "gnu" | "musl") && target_abi.is_empty();
     let supported = var("CARGO_CFG_TARGET_ENDIAN") == "little"
         && var("CARGO_CFG_TARGET_POINTER_WIDTH") == "64"
         && !target.starts_with("arm64e-")
         && match arch.as_str() {
-            "x86_64" => os == "linux",
-            "aarch64" => os == "linux" || os == "macos",
+            "x86_64" => os == "linux" && supported_linux_env,
+            "aarch64" => (os == "linux" && supported_linux_env) || (os == "macos" && target_abi.is_empty()),
             _ => false,
         };
     assert!(
         supported,
-        "blake3-servil runs on x86-64 Linux and on 64-bit Arm Linux and macOS; for {target}, use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)",
+        "blake3-servil runs on std-capable x86-64 Linux and on 64-bit Arm Linux and macOS; for {target}, use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)",
     );
-
-    // As of Rust 1.80, unrecognized config names are warnings. Give Cargo all of our config names.
-    // `shuttle` gates tests/shuttle_*.rs (RUSTFLAGS="--cfg shuttle"); the
-    // library compiles the same either way.
-    let all_cfgs = ["blake3_sse41_ffi", "blake3_avx2_ffi", "blake3_avx512_ffi", "blake3_neon", "blake3_sme2", "blake3_has_std", "shuttle"];
-    for cfg_name in all_cfgs {
-        println!("cargo::rustc-check-cfg=cfg({cfg_name}, values(none()))");
-    }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     let is_apple = os == "macos";
+    let mut asm_includes = String::new();
+    let mut emit_asm = |src: &str, out_name: &str, apple: bool, name: &str| {
+        stage_asm(&out_dir, src, out_name, apple, name);
+        asm_includes.push_str(&format!("core::arch::global_asm!(include_str!(concat!(env!(\"OUT_DIR\"), \"/{out_name}\")), options(raw));\n"));
+    };
 
     if arch == "x86_64" {
-        println!("cargo::rustc-cfg=blake3_sse41_ffi");
-        println!("cargo::rustc-cfg=blake3_avx2_ffi");
-        println!("cargo::rustc-cfg=blake3_avx512_ffi");
-        stage_asm(&out_dir, "c/blake3_sse41_x86-64_unix.S", "blake3_sse41.s", false, "sse41");
-        stage_asm(&out_dir, "c/blake3_avx2_x86-64_unix.S", "blake3_avx2.s", false, "avx2");
-        stage_asm(&out_dir, "c/blake3_partial_x86-64_unix.S", "blake3_partial.s", false, "partial");
-        stage_asm(&out_dir, "c/blake3_chunk_root_x86-64_unix.S", "blake3_chunk_root.s", false, "chunk_root");
-        stage_asm(&out_dir, "c/blake3_avx512_x86-64_unix.S", "blake3_avx512.s", false, "avx512");
-        stage_asm(&out_dir, "c/blake3_avx512_32.S", "blake3_avx512_32.s", false, "avx512_32");
-        stage_asm(&out_dir, "c/blake3_packed_x86-64_unix.S", "blake3_packed_x86.s", false, "packed_x86");
-        stage_asm(&out_dir, "c/blake3_counter_x86-64_unix.S", "blake3_counter_x86.s", false, "counter_x86");
-        if env::var_os("CARGO_FEATURE_STD").is_some() {
-            stage_asm(&out_dir, "c/blake3_output16.S", "blake3_output16.s", false, "output16");
-            stage_asm(&out_dir, "c/blake3_output8.S", "blake3_output8.s", false, "output8");
-        }
+        emit_asm("c/blake3_sse41_x86-64_unix.S", "blake3_sse41.s", false, "sse41");
+        emit_asm("c/blake3_avx2_x86-64_unix.S", "blake3_avx2.s", false, "avx2");
+        emit_asm("c/blake3_partial_x86-64_unix.S", "blake3_partial.s", false, "partial");
+        emit_asm("c/blake3_chunk_root_x86-64_unix.S", "blake3_chunk_root.s", false, "chunk_root");
+        emit_asm("c/blake3_avx512_x86-64_unix.S", "blake3_avx512.s", false, "avx512");
+        emit_asm("c/blake3_avx512_32.S", "blake3_avx512_32.s", false, "avx512_32");
+        emit_asm("c/blake3_output16.S", "blake3_output16.s", false, "output16");
+        emit_asm("c/blake3_output8.S", "blake3_output8.s", false, "output8");
+        emit_asm("c/blake3_packed_x86-64_unix.S", "blake3_packed_x86.s", false, "packed_x86");
+        emit_asm("c/blake3_counter_x86-64_unix.S", "blake3_counter_x86.s", false, "counter_x86");
+        emit_asm("c/blake3_chain_x86-64_unix.S", "blake3_chain_x86.s", false, "chain_x86");
     }
 
     if arch == "aarch64" {
-        println!("cargo::rustc-cfg=blake3_neon");
-        println!("cargo::rustc-cfg=blake3_sme2");
-        println!("cargo::metadata=sme2=1");
-        stage_asm(&out_dir, "c/blake3_neon_hybrid_aarch64.S", "blake3_neon_hybrid.s", is_apple, "neon");
-        stage_asm(&out_dir, "c/blake3_packed_neon_aarch64.S", "blake3_packed_neon.s", is_apple, "packed_neon");
-        stage_asm(&out_dir, "c/blake3_counter_neon_aarch64.S", "blake3_counter_neon.s", is_apple, "counter_neon");
-        stage_asm(&out_dir, "c/blake3_sme2_aarch64.S", "blake3_sme2.s", is_apple, "sme2");
-        stage_asm(&out_dir, "c/blake3_packed_sme2_aarch64.S", "blake3_packed_sme2.s", is_apple, "packed_sme2");
-        stage_asm(&out_dir, "c/blake3_counter_sme2_aarch64.S", "blake3_counter_sme2.s", is_apple, "counter_sme2");
-        stage_asm(&out_dir, "c/blake3_sme2_hybrid_aarch64.S", "blake3_sme2_hybrid.s", is_apple, "sme2_hybrid");
-        if env::var_os("CARGO_FEATURE_STD").is_some() {
-            stage_asm(&out_dir, "c/blake3_output_neon_aarch64.S", "blake3_output_neon.s", is_apple, "output_neon");
-            stage_asm(&out_dir, "c/blake3_output_sme2_aarch64.S", "blake3_output_sme2.s", is_apple, "output_sme2");
-        }
+        emit_asm("c/blake3_neon_hybrid_aarch64.S", "blake3_neon_hybrid.s", is_apple, "neon");
+        emit_asm("c/blake3_packed_neon_aarch64.S", "blake3_packed_neon.s", is_apple, "packed_neon");
+        emit_asm("c/blake3_counter_neon_aarch64.S", "blake3_counter_neon.s", is_apple, "counter_neon");
+        emit_asm("c/blake3_chain_neon_aarch64.S", "blake3_chain_neon.s", is_apple, "chain_neon");
+        emit_asm("c/blake3_sme2_aarch64.S", "blake3_sme2.s", is_apple, "sme2");
+        emit_asm("c/blake3_packed_sme2_aarch64.S", "blake3_packed_sme2.s", is_apple, "packed_sme2");
+        emit_asm("c/blake3_counter_sme2_aarch64.S", "blake3_counter_sme2.s", is_apple, "counter_sme2");
+        emit_asm("c/blake3_chain_sme2_aarch64.S", "blake3_chain_sme2.s", is_apple, "chain_sme2");
+        emit_asm("c/blake3_sme2_hybrid_aarch64.S", "blake3_sme2_hybrid.s", is_apple, "sme2_hybrid");
+        emit_asm("c/blake3_output_neon_aarch64.S", "blake3_output_neon.s", is_apple, "output_neon");
+        emit_asm("c/blake3_output_sme2_aarch64.S", "blake3_output_sme2.s", is_apple, "output_sme2");
     }
 
+    fs::write(out_dir.join("asm_includes.rs"), asm_includes)?;
     println!("cargo::rerun-if-changed=build.rs");
     Ok(())
 }
