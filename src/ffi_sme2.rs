@@ -630,9 +630,9 @@ unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u6
         line += 128;
     }
     if crate::platform::is_initialized() {
-        if let Ok(base) = SCRATCH_BLOCK.try_with(|block| block.get() as *mut u8) {
-            // Sound: this thread's block outlives the call, and the walk calls
-            // nothing that re-enters it, so the block has one user at a time.
+        if let Some(base) = thread_scratch_ptr() {
+            // Sound: this thread's mapped block is 4 KiB-aligned (`SCRATCH` bytes),
+            // outlives the call, and the walk calls nothing that re-enters it.
             return unsafe { walk_in(input, key, chunk_counter, flags, keep, out, n, base, SCRATCH) };
         }
     }
@@ -707,28 +707,153 @@ unsafe fn walk_on_stack(input: &[u8], key: &CVWords, chunk_counter: u64, flags: 
 #[repr(C, align(4096))]
 struct Scratch([core::mem::MaybeUninit<u8>; SCRATCH]);
 
-// Each thread's scratch for the flat walk, prepared by the pool's SME2
-// worker at startup or allocated on the thread's first walk. Off the stack: a 64 KiB stack frame is probed with a store into each
-// page on every call, and those stores, landing among the buffers the SME
-// unit is about to use, put it in its slow state at some stack depths
-// (M4 Max, hash(32 KiB) 0.178-0.245 ns/B by depth with the buffers on the
-// stack, 0.177 at every depth off it; probe/stack-map, jobs 169-171).
+#[cfg(test)]
 std::thread_local! {
-    static SCRATCH_BLOCK: Box<core::cell::UnsafeCell<Scratch>> = {
-        #[cfg(test)]
-        SCRATCH_INITIALIZED.with(|flag| flag.set(true));
-        Box::new(core::cell::UnsafeCell::new(Scratch([core::mem::MaybeUninit::uninit(); SCRATCH])))
-    };
-    #[cfg(test)]
     static SCRATCH_INITIALIZED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Allocate the calling thread's scratch before its first task. The
-/// pool's SME2 worker does this before it first parks. Uses `try_with` so
-/// a repeated `initialize_multithreaded()` from a thread-local destructor
-/// during teardown never panics.
+// Each thread's scratch for the flat walk, prepared by the pool's SME2
+// worker at startup or mapped on the thread's first walk. Off the stack: a
+// 64 KiB stack frame is probed with a store into each page on every call, and
+// those stores, landing among the buffers the SME unit is about to use, put it
+// in its slow state at some stack depths (M4 Max, hash(32 KiB) 0.178-0.245
+// ns/B by depth with the buffers on the stack, 0.177 at every depth off it;
+// probe/stack-map, jobs 169-171). Uses POSIX `mmap` + `pthread_key_*` directly
+// so `blake3-servil-core` stays `#![no_std]` with zero heap allocator use and
+// kernel-guaranteed page alignment, freeing the mapping on thread exit.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod tls_scratch {
+    use super::SCRATCH;
+    use core::ffi::{c_int, c_void};
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    #[cfg(target_os = "macos")]
+    type PthreadKey = usize;
+    #[cfg(target_os = "macos")]
+    type AtomicPthreadKey = core::sync::atomic::AtomicUsize;
+    #[cfg(target_os = "linux")]
+    type PthreadKey = u32;
+    #[cfg(target_os = "linux")]
+    type AtomicPthreadKey = core::sync::atomic::AtomicU32;
+
+    const PROT_READ_WRITE: c_int = 0x3;
+    #[cfg(target_os = "macos")]
+    const MAP_PRIVATE_ANON: c_int = 0x1002;
+    #[cfg(target_os = "linux")]
+    const MAP_PRIVATE_ANON: c_int = 0x22;
+    const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
+
+    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+    unsafe extern "C" {
+        fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        fn pthread_key_create(key: *mut PthreadKey, destructor: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
+        fn pthread_getspecific(key: PthreadKey) -> *mut c_void;
+        fn pthread_setspecific(key: PthreadKey, value: *const c_void) -> c_int;
+    }
+
+    // 0 = uninit, 1 = creating, 2 = ready, 3 = failed.
+    static KEY_STATE: AtomicU8 = AtomicU8::new(0);
+    static KEY_VAL: AtomicPthreadKey = AtomicPthreadKey::new(0);
+
+    unsafe extern "C" fn destroy_scratch(ptr: *mut c_void) {
+        if !ptr.is_null() {
+            // Sound: `ptr` was returned by `mmap(null, SCRATCH, ...)` in `get_or_init`.
+            unsafe {
+                let _ = munmap(ptr, SCRATCH);
+            }
+        }
+    }
+
+    #[inline]
+    fn scratch_key() -> Option<PthreadKey> {
+        match KEY_STATE.load(Ordering::Acquire) {
+            2 => Some(KEY_VAL.load(Ordering::Relaxed)),
+            3 => None,
+            _ => init_key(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn init_key() -> Option<PthreadKey> {
+        loop {
+            match KEY_STATE.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire) {
+                Ok(_) => {
+                    let mut key: PthreadKey = 0;
+                    // Sound: `key` is valid writable storage and `destroy_scratch` has the required C ABI.
+                    let rc = unsafe { pthread_key_create(&raw mut key, Some(destroy_scratch)) };
+                    if rc == 0 {
+                        KEY_VAL.store(key, Ordering::Relaxed);
+                        KEY_STATE.store(2, Ordering::Release);
+                        return Some(key);
+                    }
+                    KEY_STATE.store(3, Ordering::Release);
+                    return None;
+                }
+                Err(2) => return Some(KEY_VAL.load(Ordering::Relaxed)),
+                Err(3) => return None,
+                Err(_) => core::hint::spin_loop(),
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_or_init() -> Option<*mut u8> {
+        let key = scratch_key()?;
+        // Sound: `key` was created by `pthread_key_create` and stays valid for the process lifetime.
+        let existing = unsafe { pthread_getspecific(key) };
+        if !existing.is_null() {
+            return Some(existing.cast::<u8>());
+        }
+        alloc_for_thread(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn alloc_for_thread(key: PthreadKey) -> Option<*mut u8> {
+        // Sound: anonymous private mapping of `SCRATCH` bytes (64 KiB, page-aligned).
+        let ptr = unsafe { mmap(core::ptr::null_mut(), SCRATCH, PROT_READ_WRITE, MAP_PRIVATE_ANON, -1, 0) };
+        if ptr.is_null() || ptr == MAP_FAILED || (ptr as usize) & 4095 != 0 {
+            if !ptr.is_null() && ptr != MAP_FAILED {
+                // Sound: unmaps the mapping just created above if alignment unexpectedly failed.
+                unsafe {
+                    let _ = munmap(ptr, SCRATCH);
+                }
+            }
+            return None;
+        }
+        // Sound: `key` is valid and `ptr` is this thread's exclusive `SCRATCH`-byte mapping.
+        if unsafe { pthread_setspecific(key, ptr) } != 0 {
+            // Sound: undo mapping on `pthread_setspecific` failure so nothing leaks.
+            unsafe {
+                let _ = munmap(ptr, SCRATCH);
+            }
+            return None;
+        }
+        #[cfg(test)]
+        let _ = super::SCRATCH_INITIALIZED.try_with(|flag| flag.set(true));
+        Some(ptr.cast::<u8>())
+    }
+}
+
+#[inline]
+fn thread_scratch_ptr() -> Option<*mut u8> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        tls_scratch::get_or_init()
+    }
+    #[cfg(target_os = "none")]
+    {
+        None
+    }
+}
+
+/// Map the calling thread's SME2 flat-walk scratch before its first task. The
+/// pool's SME2 worker does this before it first parks.
 pub fn prepare_thread_scratch() {
-    let _ = SCRATCH_BLOCK.try_with(|_| ());
+    let _ = thread_scratch_ptr();
 }
 
 /// The flat walk in `block`, SCRATCH bytes on a 4 KiB boundary, which

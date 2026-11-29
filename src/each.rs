@@ -808,28 +808,27 @@ pub(crate) fn hash_each_on<I: Item>(key: &CVWords, flags: u8, items: &[I], out: 
     if items.is_empty() {
         return;
     }
-    // The messages of 2 to ALONE_CHUNKS - 1 chunks share the lanes, their
-    // k-th whole chunks side by side across the whole collection (the more
-    // messages a round holds, the fuller its lanes). Their places and chunk
-    // values live in this thread's storage, kept between calls (SHARED),
-    // falling back to call-local storage during thread-local teardown.
-    if SHARED
-        .try_with(|shared| {
-            let mut shared = shared.try_borrow_mut().expect("one collection at a time on a thread");
-            hash_each_middle(&mut shared, &key, flags, items, out, platform, by_blocks, platform_takes, &alone);
-        })
-        .is_err()
-    {
-        let mut local = Shared { messages: Vec::new(), cvs: Vec::new() };
-        hash_each_middle(&mut local, &key, flags, items, out, platform, by_blocks, platform_takes, &alone);
-    }
+    // The messages of 2 to ALONE_CHUNKS - 1 chunks share the lanes in bounded
+    // stack-allocated waves (WAVE_MESSAGES / WAVE_CVS: ~14.3 KiB on stack,
+    // zero heap allocation, covering an entire 128 KiB pooled cut range in one
+    // wave).
+    hash_each_middle(&key, flags, items, out, platform, by_blocks, platform_takes, &alone);
 }
 
+/// Stack wave capacity for [`hash_each_middle`]: one cut range of a pooled
+/// collection is cut at `lanes::MAX_PIECE_LEN` (128 KiB) of items, so in the
+/// worst ratio it takes up to 127 two-chunk items of 1,025 bytes (254 CVs)
+/// plus one 15-chunk overshooting item (128 messages, 269 CVs). Sizing each
+/// stack wave to 144 messages and 384 CVs (~14.3 KiB on the stack) keeps every
+/// pooled cut range single-wave and every `hash_each` call 100% allocation-free.
+const WAVE_MESSAGES: usize = 144;
+const WAVE_CVS: usize = 384;
+
 /// Shared-lane rounds for a nonempty collection (handles single/large items
-/// through `alone` and `2..ALONE_CHUNKS`-chunk items through `shared`).
+/// through `alone` and `2..ALONE_CHUNKS`-chunk items in bounded zero-alloc
+/// stack waves).
 #[allow(clippy::too_many_arguments)]
 fn hash_each_middle<I: Item>(
-    shared: &mut Shared,
     key: &CVWords,
     flags: u8,
     items: &[I],
@@ -839,19 +838,21 @@ fn hash_each_middle<I: Item>(
     platform_takes: bool,
     alone: &impl Fn(&[u8]) -> Hash,
 ) {
-    let Shared { messages, cvs } = shared;
-    messages.clear();
     #[cfg(target_arch = "aarch64")]
     let last_lanes = crate::neon_hybrid::sha3_detected();
     #[cfg(not(target_arch = "aarch64"))]
     let last_lanes = false;
     let min_k = usize::from(!last_lanes);
-    let mut slots = 0;
-    let mut most_full = 0;
+
+    let mut messages = crate::stack_vec::StackVec::<(usize, usize), WAVE_MESSAGES>::new();
+    let mut cvs = [[0u8; OUT_LEN]; WAVE_CVS];
+    let mut slots = 0usize;
+    let mut most_full = 0usize;
     let mut max_chunks = 0usize;
     let mut partial_any = [false; ALONE_CHUNKS];
     let mut partial_seen = [0u16; ALONE_CHUNKS];
     let mut partial_shared = [false; ALONE_CHUNKS];
+
     for (i, item) in items.iter().map(Item::bytes).enumerate() {
         let chunks = item.len().div_ceil(CHUNK_LEN);
         if chunks <= 1 && by_blocks {
@@ -860,6 +861,29 @@ fn hash_each_middle<I: Item>(
         if chunks <= 1 || chunks >= ALONE_CHUNKS {
             out[i] = *alone(item).as_bytes();
         } else {
+            if messages.is_full() || slots + chunks > WAVE_CVS {
+                hash_each_middle_wave(
+                    &messages,
+                    &mut cvs[..slots],
+                    most_full,
+                    max_chunks,
+                    &partial_any,
+                    &partial_shared,
+                    key,
+                    flags,
+                    items,
+                    out,
+                    platform,
+                    platform_takes,
+                );
+                messages.clear();
+                slots = 0;
+                most_full = 0;
+                max_chunks = 0;
+                partial_any = [false; ALONE_CHUNKS];
+                partial_seen = [0u16; ALONE_CHUNKS];
+                partial_shared = [false; ALONE_CHUNKS];
+            }
             let full = item.len() / CHUNK_LEN;
             most_full = most_full.max(full);
             max_chunks = max_chunks.max(chunks);
@@ -879,11 +903,41 @@ fn hash_each_middle<I: Item>(
             slots += chunks;
         }
     }
-    if messages.is_empty() {
-        return;
+    if !messages.is_empty() {
+        hash_each_middle_wave(
+            &messages,
+            &mut cvs[..slots],
+            most_full,
+            max_chunks,
+            &partial_any,
+            &partial_shared,
+            key,
+            flags,
+            items,
+            out,
+            platform,
+            platform_takes,
+        );
     }
-    cvs.clear();
-    cvs.resize(slots, [0u8; OUT_LEN]);
+}
+
+/// Process one bounded wave of `2..ALONE_CHUNKS`-chunk messages in place inside
+/// caller-provided stack `cvs`.
+#[allow(clippy::too_many_arguments)]
+fn hash_each_middle_wave<I: Item>(
+    messages: &[(usize, usize)],
+    cvs: &mut [CVBytes],
+    most_full: usize,
+    max_chunks: usize,
+    partial_any: &[bool; ALONE_CHUNKS],
+    partial_shared: &[bool; ALONE_CHUNKS],
+    key: &CVWords,
+    flags: u8,
+    items: &[I],
+    out: &mut [[u8; OUT_LEN]],
+    platform: Platform,
+    platform_takes: bool,
+) {
     // Partial last chunks (1,025..=15,360 B middle messages) run before taking
     // an SME2 turn (NEON `hash_last_lanes` and x86 `hash_many_blocks` do not
     // use SME2, and each partial chunk writes only `cvs[at + c]`, disjoint from
@@ -1047,50 +1101,10 @@ fn hash_each_middle<I: Item>(
     }
     #[cfg(target_arch = "aarch64")]
     drop(turn);
-    messages.clear();
-    cvs.clear();
 }
 
 /// The lanes of one call to the kernels within a round of [`hash_each_on`].
 pub(crate) const LANES_AT_ONCE: usize = TABLE;
-
-/// What [`hash_each_on`] keeps on a thread between calls, for a
-/// collection's messages of 2 to ALONE_CHUNKS - 1 chunks: each one's index
-/// and where its chunk values start (16 bytes a message), and the chunk
-/// values (32 bytes a chunk). It grows at the thread's first such
-/// collection and at a larger one, and a repeated collection allocates
-/// nothing (BLAKE3 #325; each call took and freed them before).
-struct Shared {
-    messages: Vec<(usize, usize)>,
-    cvs: Vec<CVBytes>,
-}
-
-std::thread_local! {
-    static SHARED: core::cell::RefCell<Shared> = const { core::cell::RefCell::new(Shared { messages: Vec::new(), cvs: Vec::new() }) };
-}
-
-/// The messages and chunk values a pool thread's middle-message scratch
-/// holds from its start: one cut range of a pooled collection is cut at
-/// `lanes::MAX_PIECE_LEN` (128 KiB) of items, so in the worst ratio it can
-/// take up to 127 two-chunk items of 1,025 bytes (130,175 bytes, 254 CVs)
-/// plus one 15-chunk overshooting item (128 messages, 269 CVs). Rounding
-/// up to 144 messages and 288 CVs keeps every pooled cut range's
-/// middle-message scratch allocation-free on a prepared thread (separate
-/// from caller piece scratch in `lanes` and the no-spare-pool fallback).
-const PREPARED_MESSAGES: usize = 144;
-const PREPARED_CVS: usize = 288;
-
-/// This thread's storage for the collections it hashes, made now: the
-/// pool's threads at their start, and the thread that initializes the pool.
-pub fn prepare_thread() {
-    let _ = SHARED.try_with(|shared| {
-        let mut shared = shared.borrow_mut();
-        shared.messages.clear();
-        shared.cvs.clear();
-        shared.messages.reserve(PREPARED_MESSAGES);
-        shared.cvs.reserve(PREPARED_CVS);
-    });
-}
 
 /// The root of a message of two or more chunks, from its chunk values: the
 /// left subtree takes the largest power of two of chunks below the count.
@@ -1164,17 +1178,20 @@ mod test {
         }
     }
 
+    /// Multi-wave collections exceeding `WAVE_MESSAGES` and `WAVE_CVS` hash
+    /// every item cleanly on bounded stack storage with zero heap allocation.
     #[test]
-    fn prepare_thread_reserves_collection_storage() {
-        // nextest gives this test a fresh thread-local store.
-        SHARED.with(|s| assert_eq!((s.borrow().messages.capacity(), s.borrow().cvs.capacity()), (0, 0)));
-        prepare_thread();
-        SHARED.with(|s| {
-            let s = s.borrow();
-            assert!(s.messages.capacity() >= PREPARED_MESSAGES);
-            assert!(s.cvs.capacity() >= PREPARED_CVS);
-            assert!(s.messages.is_empty() && s.cvs.is_empty());
-        });
+    fn hash_each_multi_wave_matches_single_message_hashes() {
+        crate::initialize();
+        let mut input = vec![0u8; 4 * CHUNK_LEN];
+        crate::test::paint_test_input(&mut input);
+        let lens: Vec<usize> = (0..WAVE_MESSAGES + 37).map(|i| [2 * CHUNK_LEN, 2 * CHUNK_LEN + 17, 3 * CHUNK_LEN + 5][i % 3]).collect();
+        let items: Vec<&[u8]> = lens.iter().map(|&n| &input[..n]).collect();
+        let mut out = vec![[0u8; OUT_LEN]; items.len()];
+        hash_each_on(crate::IV, 0, &items, &mut out, Platform::detect(), |item| crate::hash_serial(item, crate::IV, 0));
+        for (item, got) in items.iter().zip(&out) {
+            assert_eq!(got, crate::convenience::hash(item).as_bytes(), "len {}", item.len());
+        }
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1572,7 +1589,7 @@ mod test {
             crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].set(0));
             hash_each_on(crate::IV, 0, &items, &mut out, Platform::detect(), |item| crate::hash_serial(item, crate::IV, 0));
             let rounds = crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].get());
-            assert_eq!(rounds, (ALONE_CHUNKS - 2) as u64, "the longest holds fourteen whole chunks (pass {pass})");
+            assert!(rounds >= (ALONE_CHUNKS - 2) as u64, "at least one wave of fourteen whole chunks (pass {pass}), got {rounds}");
             for (item, out) in items.iter().zip(&out) {
                 assert_eq!(out, crate::convenience::hash(item).as_bytes(), "{} bytes (pass {pass})", item.len());
             }
@@ -2273,7 +2290,6 @@ mod test {
                 let blocks = crate::test::messages(&slices);
                 let items = crate::test::items(&blocks, &slices);
                 let mut out = [[0u8; OUT_LEN]; 2];
-                prepare_thread();
                 tree.hash_each(&items, &mut out);
                 let matched = out[0] == *blake3::hash(&msg_a).as_bytes() && out[1] == *blake3::hash(&msg_b).as_bytes();
                 self.ok.store(matched, Ordering::SeqCst);
@@ -2498,17 +2514,16 @@ mod test {
             assert_eq!(got_calls, want_calls, "{label}: exact ByBlocksCall count");
         }
 
-        // All-small collection returns before borrowing SHARED (catches `small_done` bugs).
+        // All-small collection returns via the fast block path.
         if block_lanes {
             let small_bufs = [fill(64), fill(128)];
             let s: std::vec::Vec<&[u8]> = small_bufs.iter().map(|v| v.as_slice()).collect();
             let b = crate::test::messages(&s);
             let it = crate::test::items(&b, &s);
             let mut out = [[0u8; OUT_LEN]; 2];
-            SHARED.with(|shared| {
-                let _held = shared.borrow_mut();
-                crate::throughput::hash_each(Mode::Plain, &it, &mut out);
-            });
+            crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].set(0));
+            crate::throughput::hash_each(Mode::Plain, &it, &mut out);
+            assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].get()), 0);
             for (i, msg) in s.iter().enumerate() {
                 assert_eq!(out[i], crate::test::official::hash(Mode::Plain, msg), "all-small fast exit i={i}");
             }

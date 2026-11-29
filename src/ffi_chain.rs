@@ -115,10 +115,9 @@ fn varlen_lane_width(platform: Platform, active_count: usize, total_work: u64) -
 /// a longest-processing-time-first (LPT) continuous lane-refilling scheduler
 /// over fused multi-step SIMD bursts of `min(remaining_steps)` iterations.
 ///
-/// Uses stack storage (zero heap allocations) for up to 128 nonzero chains,
-/// covering typical hash-based signature verification waves (e.g., 21 WOTS+C,
-/// 27 U-PORS, or 126 batched chains); above 128 nonzero chains, spills into a
-/// `Vec<usize>` grown by nonzero count (never reserving `init.len()`).
+/// Uses fixed stack storage (zero heap allocations) in waves of up to 128
+/// nonzero chains, covering typical hash-based signature verification waves
+/// (e.g., 21 WOTS+C, 27 U-PORS, or 126 batched chains) in a single wave.
 pub(crate) fn hash_chains_varlen_32_trunc16_on(
     init: &[[u8; CHAIN_IN_LEN]],
     steps: &[u32],
@@ -144,84 +143,82 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(
 
     const STACK_QUEUE_CAP: usize = 128;
     let mut stack_order = [0usize; STACK_QUEUE_CAP];
-    let mut heap_order = std::vec::Vec::new();
-    let mut nonzero = 0usize;
-    let mut total_work = 0u64;
+    let mut wave_len = 0usize;
+    let mut wave_work = 0u64;
+
+    let run_wave = |order: &mut [usize], total_work: u64, out: &mut [[u8; CHAIN_OUT_LEN]]| {
+        // LPT schedule (longest chains first): depends solely on public `steps`,
+        // keeping SIMD lanes balanced until the final few steps of the wave.
+        order.sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
+
+        let width = varlen_lane_width(platform, order.len(), total_work);
+
+        let mut active_buf = [[0u8; CHAIN_IN_LEN]; 18];
+        let mut active_out = [[0u8; CHAIN_OUT_LEN]; 18];
+        let mut active_rem = [0u32; 18];
+        let mut active_idx = [0usize; 18];
+        let mut active_len = width.min(order.len());
+        let mut pending = order[active_len..].iter().copied();
+
+        for (slot, &idx) in order[..active_len].iter().enumerate() {
+            active_buf[slot] = init[idx];
+            active_rem[slot] = steps[idx];
+            active_idx[slot] = idx;
+        }
+
+        // Keep lanes packed into fused multi-step SIMD bursts while at least
+        // `arch::PAD_SIMD_MIN` chains remain active; drain any smaller tail
+        // serially after the loop.
+        while active_len >= arch::PAD_SIMD_MIN {
+            let d = active_rem[..active_len].iter().copied().min().expect("active_len >= PAD_SIMD_MIN");
+
+            hash_chains_32_trunc16_on(&active_buf[..active_len], d, key, flags, &mut active_out[..active_len], platform);
+
+            // Scan in reverse so swap-removing a finished slot moves an already-
+            // updated slot into `j` without re-visiting it.
+            for j in (0..active_len).rev() {
+                let left = active_rem[j].checked_sub(d).expect("d is min of active_rem");
+                if left == 0 {
+                    out[active_idx[j]] = active_out[j];
+                    if let Some(idx) = pending.next() {
+                        active_buf[j] = init[idx];
+                        active_rem[j] = steps[idx];
+                        active_idx[j] = idx;
+                    } else {
+                        active_len = active_len.checked_sub(1).expect("j < active_len");
+                        active_buf[j] = active_buf[active_len];
+                        active_rem[j] = active_rem[active_len];
+                        active_idx[j] = active_idx[active_len];
+                    }
+                } else {
+                    active_buf[j][16..32].copy_from_slice(&active_out[j]);
+                    advance_step_in_slot(&mut active_buf[j], d);
+                    active_rem[j] = left;
+                }
+            }
+        }
+
+        for j in 0..active_len {
+            out[active_idx[j]] = hash_chain_serial_one(&active_buf[j], active_rem[j], key, flags, platform);
+        }
+    };
 
     for (i, &st) in steps.iter().enumerate() {
         if st == 0 {
             out[i].copy_from_slice(&init[i][16..32]);
         } else {
-            total_work = total_work.saturating_add(u64::from(st));
-            if let Some(slot) = stack_order.get_mut(nonzero) {
-                *slot = i;
-            } else {
-                if heap_order.is_empty() {
-                    heap_order.extend_from_slice(&stack_order);
-                }
-                heap_order.push(i);
-            }
-            nonzero += 1;
-        }
-    }
-    if nonzero == 0 {
-        return;
-    }
-
-    let order: &mut [usize] = if heap_order.is_empty() { &mut stack_order[..nonzero] } else { &mut heap_order[..] };
-    // LPT schedule (longest chains first): depends solely on public `steps`,
-    // keeping SIMD lanes balanced until the final few steps of the wave.
-    order.sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
-
-    let width = varlen_lane_width(platform, nonzero, total_work);
-
-    let mut active_buf = [[0u8; CHAIN_IN_LEN]; 18];
-    let mut active_out = [[0u8; CHAIN_OUT_LEN]; 18];
-    let mut active_rem = [0u32; 18];
-    let mut active_idx = [0usize; 18];
-    let mut active_len = width.min(order.len());
-    let mut pending = order[active_len..].iter().copied();
-
-    for (slot, &idx) in order[..active_len].iter().enumerate() {
-        active_buf[slot] = init[idx];
-        active_rem[slot] = steps[idx];
-        active_idx[slot] = idx;
-    }
-
-    // Keep lanes packed into fused multi-step SIMD bursts while at least
-    // `arch::PAD_SIMD_MIN` chains remain active; drain any smaller tail
-    // serially after the loop.
-    while active_len >= arch::PAD_SIMD_MIN {
-        let d = active_rem[..active_len].iter().copied().min().expect("active_len >= PAD_SIMD_MIN");
-
-        hash_chains_32_trunc16_on(&active_buf[..active_len], d, key, flags, &mut active_out[..active_len], platform);
-
-        // Scan in reverse so swap-removing a finished slot moves an already-
-        // updated slot into `j` without re-visiting it.
-        for j in (0..active_len).rev() {
-            let left = active_rem[j].checked_sub(d).expect("d is min of active_rem");
-            if left == 0 {
-                out[active_idx[j]] = active_out[j];
-                if let Some(idx) = pending.next() {
-                    active_buf[j] = init[idx];
-                    active_rem[j] = steps[idx];
-                    active_idx[j] = idx;
-                } else {
-                    active_len = active_len.checked_sub(1).expect("j < active_len");
-                    active_buf[j] = active_buf[active_len];
-                    active_rem[j] = active_rem[active_len];
-                    active_idx[j] = active_idx[active_len];
-                }
-            } else {
-                active_buf[j][16..32].copy_from_slice(&active_out[j]);
-                advance_step_in_slot(&mut active_buf[j], d);
-                active_rem[j] = left;
+            stack_order[wave_len] = i;
+            wave_len += 1;
+            wave_work = wave_work.saturating_add(u64::from(st));
+            if wave_len == STACK_QUEUE_CAP {
+                run_wave(&mut stack_order[..wave_len], wave_work, out);
+                wave_len = 0;
+                wave_work = 0;
             }
         }
     }
-
-    for j in 0..active_len {
-        out[active_idx[j]] = hash_chain_serial_one(&active_buf[j], active_rem[j], key, flags, platform);
+    if wave_len > 0 {
+        run_wave(&mut stack_order[..wave_len], wave_work, out);
     }
 }
 

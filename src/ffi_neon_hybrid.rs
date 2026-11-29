@@ -610,7 +610,11 @@ pub fn apple_cores() -> bool {
     {
         true
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(target_os = "none")]
+    {
+        false
+    }
+    #[cfg(target_os = "linux")]
     {
         let detected = crate::platform::high_bits();
         if detected & CORES_ASKED == 0 {
@@ -621,12 +625,12 @@ pub fn apple_cores() -> bool {
 }
 
 /// High-byte cache bits stored in `platform::DETECTED` via `platform::{high_bits, set_high_bits}`.
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 const APPLE_CORES: u16 = 1 << 8;
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 const CORES_ASKED: u16 = 1 << 9;
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 #[cold]
 #[inline(never)]
 fn ask_cores() -> bool {
@@ -663,9 +667,62 @@ fn midr_implementer() -> Option<u8> {
 /// True when the CPU has the SHA-3 extension that provides `xar`. Every
 /// Apple M-series core and every Armv8.2+ core with `FEAT_SHA3` does. The
 /// pair kernels rotate with `xar`; the scalar and quad kernels need no
-/// extension.
+/// extension. On bare-metal `aarch64-unknown-none`, falls back to the
+/// compile-time `target_feature = "sha3"` setting (safe default: `false`).
+#[inline]
 pub fn sha3_detected() -> bool {
-    std::arch::is_aarch64_feature_detected!("sha3")
+    #[cfg(target_os = "none")]
+    {
+        cfg!(target_feature = "sha3")
+    }
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    {
+        use core::sync::atomic::{AtomicU8, Ordering};
+
+        // 0 = unknown, 1 = no, 2 = yes.
+        static CACHE: AtomicU8 = AtomicU8::new(0);
+        match CACHE.load(Ordering::Relaxed) {
+            2 => true,
+            1 => false,
+            _ => {
+                let detected = sha3_detect_uncached();
+                CACHE.store(if detected { 2 } else { 1 }, Ordering::Relaxed);
+                detected
+            }
+        }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn sha3_detect_uncached() -> bool {
+    use core::ffi::{c_char, c_int, c_void};
+    #[link(name = "c")]
+    unsafe extern "C" {
+        fn sysctlbyname(name: *const c_char, oldp: *mut c_void, oldlenp: *mut usize, newp: *mut c_void, newlen: usize) -> c_int;
+    }
+    let mut value: u32 = 0;
+    let mut size = core::mem::size_of::<u32>();
+    // Sound: `c"hw.optional.arm.FEAT_SHA3"` is NUL-terminated, `value` and
+    // `size` are live writable stack storage for a 4-byte sysctl query, and
+    // `newp` is null with length 0.
+    let rc = unsafe { sysctlbyname(c"hw.optional.arm.FEAT_SHA3".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
+    rc == 0 && value != 0
+}
+
+#[cfg(target_os = "linux")]
+fn sha3_detect_uncached() -> bool {
+    use core::ffi::c_ulong;
+    #[cfg_attr(all(target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+    unsafe extern "C" {
+        fn getauxval(kind: c_ulong) -> c_ulong;
+    }
+    // AT_HWCAP from <elf.h> and HWCAP_SHA3 from <asm/hwcap.h>.
+    const AT_HWCAP: c_ulong = 16;
+    const HWCAP_SHA3: c_ulong = 1 << 17;
+    // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
+    let hwcap = unsafe { getauxval(AT_HWCAP) };
+    (hwcap & HWCAP_SHA3) != 0
 }
 
 /// Compress `count` whole 64-byte blocks of one chunk into `cv`, all with

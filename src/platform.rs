@@ -167,7 +167,7 @@ static DETECTED: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::
 
 /// Read the high-byte auxiliary cache bits (`bits 8..15`) of `DETECTED`
 /// without exposing the low platform byte.
-#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 #[inline]
 pub(crate) fn high_bits() -> u16 {
     DETECTED.load(core::sync::atomic::Ordering::Relaxed) & 0xff00
@@ -175,7 +175,7 @@ pub(crate) fn high_bits() -> u16 {
 
 /// Set auxiliary cache bits inside the high byte (`bits 8..15`) of `DETECTED`
 /// without ever touching the low platform byte that licenses unsafe kernels.
-#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 #[inline]
 pub(crate) fn set_high_bits(bits: u16) {
     assert_eq!(bits & 0x00ff, 0, "high-byte cache write must not touch low platform byte");
@@ -916,6 +916,11 @@ fn sme2_reported() -> bool {
     // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
     let hwcap2 = unsafe { getauxval(AT_HWCAP2) };
     hwcap2 & HWCAP2_SME2 != 0
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+fn sme2_reported() -> bool {
+    false
 }
 
 #[cfg(test)]

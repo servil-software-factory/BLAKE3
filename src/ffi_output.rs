@@ -557,10 +557,8 @@ mod tests {
         for &(count, expected_entry, expected_kernels) in cases {
             let mut out = std::vec![[0u8; OUT_LEN]; count];
             for len in [1, 33, 63] {
-                let mut batch = crate::throughput::Batch::new(len, count);
-                for i in 0..count {
-                    batch.message_mut(i).fill(i as u8);
-                }
+                let mut storage = std::vec![crate::throughput::Block::ZERO; count];
+                let batch = crate::throughput::Batch::from_blocks_with(&mut storage, len, |i, msg| msg.fill(i as u8));
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_many(crate::Mode::Plain, &batch, &mut out);
                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
@@ -619,15 +617,15 @@ mod tests {
         let key = [0x42u8; crate::KEY_LEN];
         for plat in crate::test::every_platform() {
             let pw = lanes(plat);
-            for len in [65, 100, 200, 500, 1000] {
+            for len in [65usize, 100, 200, 500, 1000] {
+                let per = len.div_ceil(crate::BLOCK_LEN);
                 for count in [3, 4, 7, 8, 9, 15, 16, 17, 18, 19, 24, 33, 129, 130, 131, 132] {
-                    let mut batch = crate::throughput::Batch::new(len, count);
-                    for i in 0..count {
-                        let msg = batch.message_mut(i);
+                    let mut storage = std::vec![crate::throughput::Block::ZERO; per * count];
+                    let batch = crate::throughput::Batch::from_blocks_with(&mut storage, len, |i, msg| {
                         for (j, b) in msg.iter_mut().enumerate() {
                             *b = ((i * 31 + j * 17 + len) & 0xff) as u8;
                         }
-                    }
+                    });
                     let mut out = std::vec![[0u8; OUT_LEN]; count];
                     let slot = batch.slot();
                     for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("x86-short-last")] {

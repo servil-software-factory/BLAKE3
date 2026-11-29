@@ -357,7 +357,6 @@ pub(crate) fn prepare_thread() {
         s.cvs.reserve(PREPARED_PIECES);
     });
     let _ = sources::try_job_source();
-    crate::prepare_collection_thread();
     #[cfg(target_arch = "aarch64")]
     if crate::has_sme2() {
         blake3_servil_core::thread_support::prepare_sme2_scratch();
@@ -4374,9 +4373,6 @@ fn worker_main(me: usize) {
     let _ = std::panic::catch_unwind(move || {
         let pool = pool();
         pool.park.register(me);
-        // Before the first piece: a collection's range then allocates
-        // nothing here.
-        crate::prepare_collection_thread();
         pool.serve(me)
     });
     std::process::abort()

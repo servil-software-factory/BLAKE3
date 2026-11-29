@@ -131,27 +131,25 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
         assert_eq!(d, &official(Mode::Plain, &payloads[i]), "hash_each {i}");
     }
 
-    let mut batch = Batch::new(1024, 33);
-    for i in 0..33 {
-        let mut msg = vec![0u8; 1024];
+    let mut batch_storage = vec![Block::ZERO; 16 * 33];
+    let batch = Batch::from_blocks_with(&mut batch_storage, 1024, |i, msg| {
         for (j, b) in msg.iter_mut().enumerate() {
             *b = low_byte(i * 19 + j);
         }
-        batch.set(i, &msg);
-    }
+    });
     let mut batch_out = vec![[0u8; 32]; batch.len()];
     hash_many(Mode::Plain, &batch, &mut batch_out);
     for i in 0..batch.len() {
         let expected: Vec<u8> = (0..1024).map(|j| low_byte(i * 19 + j)).collect();
         assert_eq!(batch_out[i], official(Mode::Plain, &expected), "batch {i}");
     }
-    let mut packed = Packed::<32>::new(33);
+    let mut packed = vec![[0u8; 32]; 33];
     for i in 0..33 {
         let expected: [u8; 32] = core::array::from_fn(|j| low_byte(i * 19 + j));
         packed[i].copy_from_slice(&expected);
     }
     let mut packed_out = vec![[0u8; 32]; packed.len()];
-    hash_many(Mode::Plain, &packed, &mut packed_out);
+    hash_many(Mode::Plain, packed.as_slice(), &mut packed_out);
     for i in 0..packed.len() {
         let expected: [u8; 32] = core::array::from_fn(|j| low_byte(i * 19 + j));
         assert_eq!(packed_out[i], official(Mode::Plain, &expected), "packed {i}");
