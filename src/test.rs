@@ -735,38 +735,13 @@ fn test_xof_seek() {
     let mut out2 = [0; 102];
     reader.fill(&mut out2);
     assert_eq!(&out[303..][..102], &out2[..]);
-
-    {
-        use std::io::prelude::*;
-        let mut reader = hasher.finalize_xof();
-        reader.seek(std::io::SeekFrom::Start(303)).unwrap();
-        let mut out3 = Vec::new();
-        reader.by_ref().take(102).read_to_end(&mut out3).unwrap();
-        assert_eq!(&out[303..][..102], &out3[..]);
-
-        assert_eq!(reader.seek(std::io::SeekFrom::Current(0)).unwrap(), 303 + 102);
-        reader.seek(std::io::SeekFrom::Current(-5)).unwrap();
-        assert_eq!(reader.seek(std::io::SeekFrom::Current(0)).unwrap(), 303 + 102 - 5);
-        let mut out4 = [0; 17];
-        assert_eq!(reader.read(&mut out4).unwrap(), 17);
-        assert_eq!(&out[303 + 102 - 5..][..17], &out4[..]);
-        assert_eq!(reader.seek(std::io::SeekFrom::Current(0)).unwrap(), 303 + 102 - 5 + 17);
-        assert!(reader.seek(std::io::SeekFrom::End(0)).is_err());
-        assert!(reader.seek(std::io::SeekFrom::Current(-1000)).is_err());
-        // Back to the start exactly, and one byte before it; past the end
-        // of u64 stops at its end.
-        let at = reader.position() as i64;
-        assert_eq!(reader.seek(std::io::SeekFrom::Current(-at)).unwrap(), 0);
-        assert!(reader.seek(std::io::SeekFrom::Current(-1)).is_err());
-        reader.seek(std::io::SeekFrom::Start(u64::MAX - 1)).unwrap();
-        assert_eq!(reader.seek(std::io::SeekFrom::Current(2)).unwrap(), u64::MAX);
-        assert_eq!(std::format!("{reader:?}"), "OutputReader { position: 18446744073709551615 }");
-    }
+    assert_eq!(reader.position(), 303 + 102);
+    reader.set_position(u64::MAX);
+    assert_eq!(std::format!("{reader:?}"), "OutputReader { position: 18446744073709551615 }");
 }
 
 /// The output's last bytes are read, and none past them: the position
-/// stays at the end, where it wrapped to 0 before and a seek relative to
-/// it gave the first bytes again (BLAKE3 #423).
+/// stays at the end, where it wrapped to 0 before (BLAKE3 #423).
 #[test]
 fn test_xof_ends_at_its_last_byte() {
     crate::initialize();
@@ -787,16 +762,6 @@ fn test_xof_ends_at_its_last_byte() {
     reader.fill(b);
     assert_eq!(last, again);
     assert_eq!(reader.position(), u64::MAX);
-    {
-        use std::io::prelude::*;
-        assert_eq!(reader.read(&mut [0u8; 9]).unwrap(), 0, "the end, as a file's");
-        assert_eq!(reader.seek(std::io::SeekFrom::Current(0)).unwrap(), u64::MAX, "and no way back to the start");
-        reader.set_position(u64::MAX - 5);
-        let mut tail = [0u8; 9];
-        assert_eq!(reader.read(&mut tail).unwrap(), 5);
-        assert_eq!(tail[..5], last[65..]);
-        assert_eq!(reader.stream_position().unwrap(), u64::MAX);
-    }
 }
 
 #[test]
@@ -976,79 +941,6 @@ fn test_block_buffer_alignment() {
     assert_eq!(0, core::mem::offset_of!(crate::Output, block));
     assert_eq!(64, core::mem::align_of::<crate::ChunkState>());
     // ChunkState.buf offset == 0 is asserted at compile time in src/hasher.rs.
-}
-
-#[test]
-fn test_update_reader_keeps_every_byte_across_errors() {
-    // A reader that fails (WouldBlock) after given offsets, in short reads,
-    // and a caller that retries until the end: every byte read before each
-    // error is hashed, inside the first 64 KiB and inside the 1 MiB buffer.
-    use std::io;
-    struct Failing<'a> {
-        slice: &'a [u8],
-        at: usize,
-        fail_at: Vec<usize>,
-    }
-    impl io::Read for Failing<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.fail_at.first() == Some(&self.at) {
-                self.fail_at.remove(0);
-                return Err(io::Error::from(io::ErrorKind::WouldBlock));
-            }
-            let next = self.fail_at.first().copied().unwrap_or(usize::MAX);
-            let take = buf.len().min(self.slice.len()).min(next - self.at).min(50_000);
-            buf[..take].copy_from_slice(&self.slice[..take]);
-            self.slice = &self.slice[take..];
-            self.at += take;
-            Ok(take)
-        }
-    }
-    let mut input = vec![0; (3 << 20) + 12345];
-    paint_test_input(&mut input);
-    for fail_at in [vec![], vec![1000], vec![65536], vec![70_000, 1 << 20], vec![10, 2_000_000, 3_000_000]] {
-        let mut reader = Failing { slice: &input, at: 0, fail_at: fail_at.clone() };
-        let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
-        let mut errors = 0;
-        while let Err(e) = hasher.update_reader(&mut reader) {
-            assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
-            errors += 1;
-        }
-        assert_eq!(errors, fail_at.len());
-        assert_eq!(hasher.finalize(), crate::convenience::hash(&input), "failing at {fail_at:?}");
-    }
-}
-
-#[test]
-fn test_update_reader_interrupted() -> std::io::Result<()> {
-    use std::io;
-    struct InterruptingReader<'a> {
-        already_interrupted: bool,
-        slice: &'a [u8],
-    }
-    impl<'a> InterruptingReader<'a> {
-        fn new(slice: &'a [u8]) -> Self {
-            Self { already_interrupted: false, slice }
-        }
-    }
-    impl<'a> io::Read for InterruptingReader<'a> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if !self.already_interrupted {
-                self.already_interrupted = true;
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
-            }
-            let take = std::cmp::min(self.slice.len(), buf.len());
-            buf[..take].copy_from_slice(&self.slice[..take]);
-            self.slice = &self.slice[take..];
-            Ok(take)
-        }
-    }
-
-    let input = b"hello world";
-    let mut reader = InterruptingReader::new(input);
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
-    hasher.update_reader(&mut reader)?;
-    assert_eq!(hasher.finalize(), crate::convenience::hash(input));
-    Ok(())
 }
 
 // BLAKE3-Servil's unsafe paths on small inputs: the batch tables and padded
@@ -1688,20 +1580,6 @@ fn test_debug_leaves_out_the_bytes() {
     let shown = std::format!("{hasher:?}");
     assert!(shown.starts_with("Hasher {") && shown.contains("flags: 16") && shown.contains("platform"), "{shown}");
     assert!(!shown.contains("171"), "{shown}");
-}
-
-/// A Hasher as an io::Write: write takes the whole input, and the digest
-/// is update's.
-#[test]
-fn test_hasher_io_write() {
-    use std::io::Write;
-    let mut input = [0u8; 3000];
-    paint_test_input(&mut input);
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
-    assert_eq!(hasher.write(&input[..1000]).unwrap(), 1000);
-    hasher.write_all(&input[1000..]).unwrap();
-    hasher.flush().unwrap();
-    assert_eq!(hasher.finalize(), crate::convenience::hash(&input));
 }
 
 /// The dispatch, pinned by the kernels each call runs: for a one-shot

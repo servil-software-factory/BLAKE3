@@ -20,11 +20,11 @@ fn after_initialize_each_kind_of_call_hashes() {
     let key = [7u8; 32];
     assert_eq!(*convenience::hash_with(Mode::Keyed(&key), &input).as_bytes(), *blake3::keyed_hash(&key, &input).as_bytes(), "the keyed hash");
     {
-        use blake3_servil_core::throughput;
-        let mut batch = throughput::Batch::new(100, 5);
-        for i in 0..5 {
-            batch.set(i, &input[i * 100..(i + 1) * 100]);
-        }
+        use blake3_servil_core::throughput::{self, Batch, Block};
+        let mut storage = [Block::ZERO; 10];
+        let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| {
+            msg.copy_from_slice(&input[i * 100..(i + 1) * 100]);
+        });
         let mut out = [[0u8; 32]; 5];
         throughput::hash_many(Mode::Plain, &batch, &mut out);
         for (i, digest) in out.iter().enumerate() {

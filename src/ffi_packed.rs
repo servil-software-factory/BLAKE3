@@ -303,25 +303,25 @@ mod ffi_neon {
 mod tests {
     use super::*;
     use crate::Mode;
-    use crate::throughput::{Packed, hash_many};
+    use crate::throughput::hash_many;
 
     fn check_width<const N: usize>()
     where
-        Packed<N>: crate::block::Prepared,
+        [[u8; N]]: crate::block::Prepared,
     {
         crate::initialize();
         let key = [0x42u8; 32];
         let ctx = "blake3-servil packed direct-load test";
         for (m_idx, mode) in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)].into_iter().enumerate() {
             for count in [0usize, 1, 7, 8, 9, 10, 11, 12, 15, 16, 17, 22, 24, 27, 32, 33, 43] {
-                let mut packed = Packed::<N>::new(count);
+                let mut packed = std::vec![[0u8; N]; count];
                 for (i, slot) in packed.iter_mut().enumerate() {
                     for (j, b) in slot.iter_mut().enumerate() {
                         *b = ((i.wrapping_mul(257).wrapping_add(j.wrapping_mul(31))) ^ 0x5c).to_le_bytes()[0];
                     }
                 }
                 let mut out = std::vec![[0u8; OUT_LEN]; count];
-                hash_many(mode, &packed, &mut out);
+                hash_many(mode, packed.as_slice(), &mut out);
                 for (i, (slot, got)) in packed.iter().zip(&out).enumerate() {
                     let want = crate::test::official::hash(mode, slot);
                     assert_eq!(*got, want, "Packed<{N}> count={count} i={i} mode={m_idx}");

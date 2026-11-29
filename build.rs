@@ -233,17 +233,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target_env = var("CARGO_CFG_TARGET_ENV");
     let target_abi = var("CARGO_CFG_TARGET_ABI");
     let supported_linux_env = matches!(target_env.as_str(), "gnu" | "musl") && target_abi.is_empty();
+    let supported_bare_metal = os == "none" && target_env.is_empty() && target_abi.is_empty();
     let supported = var("CARGO_CFG_TARGET_ENDIAN") == "little"
         && var("CARGO_CFG_TARGET_POINTER_WIDTH") == "64"
         && !target.starts_with("arm64e-")
         && match arch.as_str() {
-            "x86_64" => os == "linux" && supported_linux_env,
-            "aarch64" => (os == "linux" && supported_linux_env) || (os == "macos" && target_abi.is_empty()),
+            "x86_64" => (os == "linux" && supported_linux_env) || supported_bare_metal,
+            "aarch64" => (os == "linux" && supported_linux_env) || (os == "macos" && target_abi.is_empty()) || supported_bare_metal,
             _ => false,
         };
     assert!(
         supported,
-        "blake3-servil runs on std-capable x86-64 Linux and on 64-bit Arm Linux and macOS; for {target}, use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)",
+        "blake3-servil-core runs on 64-bit little-endian x86-64 (Linux GNU/musl and bare-metal) and AArch64 (Linux GNU/musl, macOS, and bare-metal); for {target}, use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)",
     );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);

@@ -24,7 +24,7 @@
 //! let hash2 = hasher.finalize();
 //! assert_eq!(hash1, hash2);
 //!
-//! // Extended output. OutputReader also implements Read and Seek.
+//! // Extended output.
 //! let mut output = [0; 1000];
 //! let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
 //! hasher.update(b"foobarbaz");
@@ -35,12 +35,10 @@
 //! // Print a hash as hex.
 //! println!("{}", hash1);
 //!
-//! // Many short messages in one call: a Batch lays them out in Blocks.
-//! use blake3_servil_core::{throughput::{self, Batch}, Mode};
-//! let mut batch = Batch::new(64, 3);
-//! for i in 0..3 {
-//!     batch.set(i, &[i as u8; 64]);
-//! }
+//! // Many short messages in one call: a Batch borrows aligned Blocks.
+//! use blake3_servil_core::{throughput::{self, Batch, Block}, Mode};
+//! let blocks = [Block([0u8; 64]), Block([1u8; 64]), Block([2u8; 64])];
+//! let batch = Batch::from_blocks(&blocks, 64);
 //! let mut hashes = [[0u8; 32]; 3];
 //! throughput::hash_many(Mode::Plain, &batch, &mut hashes);
 //! assert_eq!(hashes[2], *blake3_servil_core::convenience::hash(&[2u8; 64]).as_bytes());
@@ -80,7 +78,7 @@
 //! | One message in memory, repeated call after call | [`throughput::hash`] (on aligned [`Block`](throughput::Block)s), or [`throughput::TreeHasher::hash`] directly on caller-owned `&[u8]` slices without copying into aligned blocks |
 //! | One message arriving in pieces | [`convenience::Hasher`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many`] over a [`throughput::Batch`] |
-//! | Many 16-, 32-, or 48-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX2, AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::Batch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
+//! | Many 16-, 32-, or 48-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many`] over `&[[u8; N]]` (zero-copy direct loads on AVX2, AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or [`throughput::Batch::from_blocks_with`] (`blake3-servil` also provides owning `Packed<N>` and `Batch::new`) |
 //! | Many messages of different lengths, in memory | [`throughput::hash_each`] |
 //! | Many messages arriving at once (a server's uploads) | [`throughput::update_each`], then [`throughput::finalize_each`] |
 //!
@@ -130,48 +128,35 @@
 //!
 //! # Memory
 //!
-//! - **A [`Hasher`] is 26 KiB**; box it where that matters.
-//! - **These single-threaded calls allocate nothing** (except on 512-bit SME2
-//!   CPUs, where the first flat-walk tree of 32 KiB or more on each thread
-//!   lazily allocates one reusable 64 KiB thread-local scratch block; during
-//!   thread-local teardown after that block is destroyed, a bounded stack
-//!   scratch is used instead — 8 KiB up to 64 KiB inputs, 64 KiB above):
-//!   [`convenience::hash`], [`throughput::hash`], [`throughput::hash_many`],
+//! - **Strictly `#![no_std]`, zero `alloc`, zero threads**: this crate never
+//!   links `std` or `alloc`, never spawns threads, and never allocates from a
+//!   Rust global allocator.
+//! - **A [`Hasher`] is 26 KiB**; place it statically or box it in an outer
+//!   crate where stack size matters.
+//! - **Every call uses bounded stack buffers only**: [`convenience::hash`],
+//!   [`throughput::hash`], [`throughput::hash_many`], [`throughput::hash_each`],
+//!   [`throughput::update_each`], [`throughput::finalize_each`],
 //!   [`throughput::hash_counter_range`], [`throughput::hash_chains_32_trunc16`],
-//!   [`Hasher::update`](convenience::Hasher::update) and
+//!   [`throughput::hash_chains_varlen_32_trunc16`],
+//!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].
-//!   [`throughput::hash_chains_varlen_32_trunc16`] uses stack storage when at
-//!   most 128 chains have nonzero step counts, and allocates a call-local
-//!   `Vec<usize>` (freed on return) when more than 128 chains have nonzero
-//!   steps.
-//!   `Hasher::update_reader` uses a 64 KiB stack buffer for the first read
-//!   (even on immediate EOF), and promotes to a 1 MiB heap buffer once
-//!   65,536 bytes or more are read before EOF, freed when it returns.
-//!   `throughput::hash_each` keeps reusable per-thread `Vec` storage for
-//!   messages of 2 to 15 chunks (16 bytes per message and 32 bytes per chunk
-//!   of payload, plus `Vec` capacity): its first such collection and a larger
-//!   one grow that storage, and a repeated collection on a live thread
-//!   allocates nothing; during thread-local teardown after that storage is
-//!   destroyed, a collection with multi-chunk items falls back to call-local
-//!   `Vec`s.
-//! - **Grouped incremental calls** use bounded stack tables and tree buffers.
-//!   `throughput::update_each` allocates and frees nothing beyond the one-time
-//!   per-thread SME2 flat-walk scratch noted above if a fresh thread hashes a
-//!   whole 32 KiB+ piece on a 512-bit SME2 CPU.
+//!   On AArch64 Linux/macOS hosts with 512-bit SME2, the first post-init whole
+//!   32 KiB+ flat walk on a thread lazily maps a 64 KiB page-aligned anonymous
+//!   POSIX region via `mmap`/`pthread_key` and unmaps it on thread exit
+//!   (falling back to a bounded stack scratch if unavailable or on bare-metal
+//!   targets — 8 KiB up to 64 KiB inputs, 64 KiB above).
 //! - **Once per process**: the startup self-test uses stack buffers on the
-//!   calling thread while it runs (it does not touch the thread-local SME2
-//!   flat-walk scratch, which is initialized on a thread's first post-init
-//!   whole 32 KiB+ walk — or when `blake3-servil`'s `initialize_multithreaded`
-//!   prepares the calling thread, even with `Some(1)`, or starts the SME2
-//!   worker — on a 512-bit SME2 CPU).
+//!   calling thread while it runs (it does not touch the per-thread SME2
+//!   flat-walk scratch, which is mapped on a thread's first post-init whole
+//!   32 KiB+ walk — or when `blake3-servil`'s `initialize_multithreaded`
+//!   prepares the calling thread or starts the SME2 worker — on a 512-bit SME2
+//!   CPU).
 //! - **Nothing is wiped**: this crate does not clear what it held from
 //!   memory, and offers no call that does. A key, the message bytes a
 //!   [`Hasher`] holds and the chaining values made from them stay in the
-//!   value, in the copies the kernels leave on the stack, and in the
-//!   storage a thread keeps (`hash_each`'s, above; on CPUs with SME2,
-//!   a 64 KiB block for the chaining values of the inputs the thread
-//!   hashes, keyed ones included), until something else overwrites
-//!   them. Official BLAKE3 offers `Zeroize` for its types.
+//!   value, in the copies the kernels leave on the stack, and on SME2 hosts in
+//!   the thread's 64 KiB flat-walk scratch block, until something else
+//!   overwrites them. Official BLAKE3 offers `Zeroize` for its types.
 //!
 //! # Panics
 //!
@@ -201,31 +186,35 @@
 //! on the host CPU). Individual unrolled static assembly variants are proved by
 //! Z3 and verified by unit tests rather than exercised on every process start.
 //! A mismatch stops the process, which no
-//! caller can catch: it attempts a best-effort diagnostic directly to file
-//! descriptor 2 (bypassing Rust's stderr lock, arming a best-effort `alarm(1)`
-//! watchdog around `poll(0)` and `write`, skipping already-full or
-//! already-closed pipes, and disarming `alarm(0)` before aborting) and calls
-//! `std::process::abort` when control returns. Arming and disarming `alarm`
-//! takes over (and clears) any pre-existing process real-time alarm even when
-//! the write to fd 2 is skipped. Other threads that call `initialize` meanwhile wait
-//! for it (parked via `std::sync::Once`; programs that `fork` should finish
-//! `initialize` before forking).
+//! caller can catch: on Linux and macOS it attempts a best-effort diagnostic
+//! directly to file descriptor 2 (arming a best-effort `alarm(1)` watchdog
+//! around `poll(0)` and `write`, skipping already-full or already-closed pipes,
+//! and disarming `alarm(0)` before aborting) and calls `abort()` (`SIGABRT`);
+//! on bare-metal targets (`target_os = "none"`) it executes a hardware trap
+//! (`ud2` / `brk #1`). Arming and disarming `alarm` takes over (and clears)
+//! any pre-existing process real-time alarm on Linux/macOS even when the write
+//! to fd 2 is skipped. Concurrent callers of `initialize` wait on a lock-free
+//! atomic barrier until verification completes (programs that `fork` should
+//! finish `initialize` before forking).
 //!
 //! # Build requirements
 //!
-//! This crate requires `std` (it has no `std` Cargo feature and no `no_std`
-//! mode; callers upgrading from `0.11.0` should drop `features = ["std"]` or
-//! `blake3-servil-core/std`, and `default-features = false` does not opt out
-//! of `std`). It runs on 64-bit little-endian x86-64 Linux and AArch64
-//! Linux/macOS. All kernels are assembled directly by `rustc` via
+//! This crate is strictly `#![no_std]` with zero `alloc` usage and zero Cargo
+//! features (no `std` or `alloc` feature flags). `std::io` adapters
+//! (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`),
+//! heap-allocated batch helpers (`Batch::new`, `Packed<N>`), and
+//! multithreading live in `blake3-servil`.
+//!
+//! It runs on 64-bit little-endian x86-64 (Linux GNU/musl and bare-metal
+//! `x86_64-unknown-none`) and AArch64 (Linux GNU/musl, macOS, and bare-metal
+//! `aarch64-unknown-none`). All kernels are assembled directly by `rustc` via
 //! `core::arch::global_asm!` (no external C compiler or `cc` build dependency
-//! is required for the Rust libraries). This crate runs its assembly or not at
-//! all: for `no_std`, portable Rust, or other targets, use official BLAKE3.
+//! is required). This crate runs its assembly or not at all: for portable Rust
+//! or other targets, use official BLAKE3.
 //!
 //! [BLAKE3]: https://blake3.io
-//! [`Read`]: https://doc.rust-lang.org/std/io/trait.Read.html
-//! [`Write`]: https://doc.rust-lang.org/std/io/trait.Write.html
-//! [`Seek`]: https://doc.rust-lang.org/std/io/trait.Seek.html
+
+#![cfg_attr(not(test), no_std)]
 
 #[cfg(test)]
 mod lifecycle_counts;
@@ -280,7 +269,6 @@ mod ffi_partial;
 #[path = "ffi_sse41.rs"]
 mod sse41;
 
-mod io;
 mod many;
 mod output_common;
 #[cfg(target_arch = "x86_64")]
@@ -860,7 +848,7 @@ impl fmt::Display for HexError {
     }
 }
 
-impl std::error::Error for HexError {}
+impl core::error::Error for HexError {}
 
 /// Whether `hash_many` increments the chunk counter across inputs (`Yes` for
 /// chunks, `No` for parent nodes and root blocks).
@@ -1207,7 +1195,6 @@ pub fn initialize() {
 /// ```
 #[doc(hidden)]
 pub mod thread_support {
-    pub use crate::each::prepare_thread as prepare_collection_thread;
     pub use crate::many::assert_slots;
     pub use crate::platform::Sme2Turn;
     #[cfg(target_arch = "aarch64")]
@@ -1220,8 +1207,8 @@ pub mod thread_support {
     }
 
     /// Best-effort diagnostic to fd 2 (delegates to `self_test::fail_stop_bytes`),
-    /// then `std::process::abort()`. Shared with `blake3-servil` so both crates
-    /// use one fail-stop implementation.
+    /// then `abort()` (`SIGABRT`) on Linux/macOS or a hardware trap on bare-metal.
+    /// Shared with `blake3-servil` so both crates use one fail-stop implementation.
     #[cold]
     pub fn fail_stop(why: &str) -> ! {
         crate::self_test::fail_stop_bytes(why.as_bytes())
@@ -1504,13 +1491,12 @@ pub(crate) use incremental::*;
 /// security.
 ///
 /// Avoid relying on the secrecy of the output offset, that is, the number of output bytes read or
-/// the arguments to [`seek`](struct.OutputReader.html#method.seek) or
-/// [`set_position`](struct.OutputReader.html#method.set_position). [_Block-Cipher-Based Tree
-/// Hashing_ by Aldo Gunsing](https://eprint.iacr.org/2022/283) shows that an attacker who knows
-/// both the message and the key (if any) can easily determine the offset of an extended output.
-/// For comparison, AES-CTR has a similar property: if you know the key, you can decrypt a block
-/// from an unknown position in the output stream to recover its block index. Callers with strong
-/// secret keys aren't affected in practice, but secret offsets are a [design
+/// the argument to [`set_position`](struct.OutputReader.html#method.set_position).
+/// [_Block-Cipher-Based Tree Hashing_ by Aldo Gunsing](https://eprint.iacr.org/2022/283) shows
+/// that an attacker who knows both the message and the key (if any) can easily determine the offset
+/// of an extended output. For comparison, AES-CTR has a similar property: if you know the key, you
+/// can decrypt a block from an unknown position in the output stream to recover its block index.
+/// Callers with strong secret keys aren't affected in practice, but secret offsets are a [design
 /// smell](https://en.wikipedia.org/wiki/Design_smell) in any case.
 ///
 /// # Trait implementations
@@ -1518,9 +1504,6 @@ pub(crate) use incremental::*;
 /// - `Clone` reads the same output from the same position, with an
 ///   independent cursor.
 /// - `Debug` reports the position without disclosing the output or key.
-/// - `Read` advances by the bytes returned, stopping at position `u64::MAX`.
-/// - `Seek` moves within the same output, clamping past its end and refusing
-///   negative positions and seeks relative to the end.
 #[derive(Clone)]
 pub struct OutputReader {
     inner: Output,
@@ -1556,10 +1539,7 @@ impl OutputReader {
     }
 
     /// Fill a buffer with output bytes and advance the position of the
-    /// `OutputReader`. It always fills the entire buffer. [`Read::read`]
-    /// does the same up to the output's end, and differs there: it reads
-    /// the bytes that are left and after them 0 bytes, where this call
-    /// panics (below).
+    /// `OutputReader`. It always fills the entire buffer.
     ///
     /// A partial output block is retained for subsequent short reads, so
     /// sequential reads don't recompute that block. Whole blocks continue
@@ -1571,10 +1551,7 @@ impl OutputReader {
     /// # Panics
     ///
     /// If `buf` asks for bytes past that end (after seeking near it), in
-    /// every build: the position cannot count them. [`Read::read`] reads
-    /// up to the end instead, and then gives 0 bytes.
-    ///
-    /// [`Read::read`]: #method.read
+    /// every build: the position cannot count them.
     pub fn fill(&mut self, mut buf: &mut [u8]) {
         if buf.is_empty() {
             return;
@@ -1620,15 +1597,11 @@ impl OutputReader {
         }
     }
 
-    /// Return the current read position in the output stream. This is
-    /// equivalent to [`Seek::stream_position`], except that it doesn't return
-    /// a `Result`. The position of a new `OutputReader` starts at 0, and each
-    /// call to [`fill`] or [`Read::read`] moves the position forward by the
-    /// number of bytes read.
+    /// Return the current read position in the output stream. The position of a
+    /// new `OutputReader` starts at 0, and each call to [`fill`] moves the
+    /// position forward by the number of bytes read.
     ///
-    /// [`Seek::stream_position`]: #method.stream_position
     /// [`fill`]: #method.fill
-    /// [`Read::read`]: #method.read
     pub fn position(&self) -> u64 {
         self.inner.counter * BLOCK_LEN as u64 + self.position_within_block as u64
     }
@@ -1639,12 +1612,7 @@ impl OutputReader {
         u64::MAX - self.position()
     }
 
-    /// Seek to a new read position in the output stream. This is equivalent to
-    /// calling [`Seek::seek`] with [`SeekFrom::Start`], except that it doesn't
-    /// return a `Result`.
-    ///
-    /// [`Seek::seek`]: #method.seek
-    /// [`SeekFrom::Start`]: https://doc.rust-lang.org/std/io/enum.SeekFrom.html
+    /// Seek to a new read position in the output stream.
     pub fn set_position(&mut self, position: u64) {
         self.position_within_block = u8::try_from(position % BLOCK_LEN as u64).expect("remainder < 64");
         self.inner.counter = position / BLOCK_LEN as u64;
@@ -1656,34 +1624,5 @@ impl OutputReader {
 impl fmt::Debug for OutputReader {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("OutputReader").field("position", &self.position()).finish()
-    }
-}
-
-impl std::io::Read for OutputReader {
-    #[inline]
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        // Up to the output's end, where a read gives 0 bytes as a file's
-        // does.
-        let len = usize::try_from(cmp::min(buf.len() as u64, self.remaining())).expect("bounded by buf.len()");
-        self.fill(&mut buf[..len]);
-        Ok(len)
-    }
-}
-
-impl std::io::Seek for OutputReader {
-    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        let max_position = u64::MAX as i128;
-        let target_position: i128 = match pos {
-            std::io::SeekFrom::Start(x) => x as i128,
-            std::io::SeekFrom::Current(x) => self.position() as i128 + x as i128,
-            std::io::SeekFrom::End(_) => {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek from end not supported"));
-            }
-        };
-        if target_position < 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before start"));
-        }
-        self.set_position(u64::try_from(cmp::min(target_position, max_position)).expect("non-negative and <= u64::MAX"));
-        Ok(self.position())
     }
 }
