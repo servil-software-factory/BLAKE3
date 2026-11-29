@@ -23,7 +23,6 @@
 //! For one call per hash, any slice, the result returned, see the
 //! [`convenience`](crate::convenience) API.
 
-pub use crate::block::Packed;
 pub use crate::block::{Batch, Block, Part, Prepared};
 pub use crate::each::{finalize_each, hash_each, update_each};
 
@@ -37,9 +36,9 @@ use crate::{CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, Mode, OUT_LEN};
 ///
 /// ```
 /// # blake3_servil_core::initialize();
-/// use blake3_servil_core::{Mode, convenience, throughput::{self, Batch}};
-/// let mut message = Batch::new(100, 1);
-/// message.set(0, &[7u8; 100]);
+/// use blake3_servil_core::{Mode, convenience, throughput::{self, Batch, Block}};
+/// let mut storage = [Block::ZERO; 2];
+/// let message = Batch::from_blocks_with(&mut storage, 100, |_, m| m.fill(7));
 /// assert_eq!(throughput::hash(Mode::Plain, message.blocks(), 100), convenience::hash(&[7u8; 100]));
 /// ```
 // Inlined, so a constant mode folds to its constants (as
@@ -70,12 +69,10 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 ///
 /// ```
 /// # blake3_servil_core::initialize();
-/// use blake3_servil_core::{Mode, convenience, throughput::{self, Batch}};
-/// let mut leaves = Batch::new(256, 1000);
-/// for i in 0..1000 {
-///     leaves.set(i, &[7u8; 256]);
-/// }
-/// let mut hashes = vec![[0u8; 32]; 1000];
+/// use blake3_servil_core::{Mode, convenience, throughput::{self, Batch, Block}};
+/// let blocks = [Block([7u8; 64]); 16]; // 4 messages of 256 bytes (4 blocks each)
+/// let leaves = Batch::from_blocks(&blocks, 256);
+/// let mut hashes = [[0u8; 32]; 4];
 /// throughput::hash_many(Mode::Plain, &leaves, &mut hashes);
 /// assert_eq!(hashes[3], *convenience::hash(&[7u8; 256]).as_bytes());
 /// ```
@@ -87,19 +84,20 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 /// same hashes over several cores, the crate `blake3-servil` has
 /// `hash_many_multithreaded`.
 ///
-/// A `Packed` of 16-, 32-, or 48-byte messages (or a borrowed `&[[u8; N]]`
-/// slice) is a batch too, hashed directly from
-/// contiguous caller memory on full SIMD groups with no copy into [`Block`]s:
+/// A borrowed `&[[u8; N]]` slice of 16-, 32-, or 48-byte messages is a batch
+/// too, hashed directly from contiguous caller memory on full SIMD groups with
+/// no copy into [`Block`]s (and `blake3-servil` provides heap-allocated
+/// 128-byte-aligned `Packed<N>` storage):
 ///
 /// ```
 /// # blake3_servil_core::initialize();
-/// use blake3_servil_core::{Mode, convenience, throughput::{self, Packed}};
-/// let mut leaves = Packed::<32>::new(1000);
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut leaves = [[0u8; 32]; 64];
 /// for (i, leaf) in leaves.iter_mut().enumerate() {
 ///     leaf[0] = i as u8;
 /// }
-/// let mut digests = Packed::<32>::new(1000); // the next layer's input
-/// throughput::hash_many(Mode::Plain, &leaves, &mut digests);
+/// let mut digests = [[0u8; 32]; 64];
+/// throughput::hash_many(Mode::Plain, &leaves[..], &mut digests);
 /// assert_eq!(digests[3], *convenience::hash(&leaves[3]).as_bytes());
 /// ```
 // Inlined, so a constant mode folds to its constants (as
@@ -286,17 +284,15 @@ fn hash_chains_32_trunc16_checked(init: &[[u8; 32]], steps: u32, key: &crate::CV
 
 /// Variable-step counterpart to [`hash_chains_32_trunc16`] that advances chain
 /// `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state
-/// to `out[i]` (uses stack storage up to 128 nonzero chains; allocates a
-/// call-local `Vec<usize>` above 128; #584).
+/// to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero
+/// heap allocation; #584).
 ///
 /// Internally schedules a longest-processing-time-first (LPT) continuous
 /// lane-refilling work queue over fused multi-step SIMD bursts at the
 /// platform's native width, keeping SIMD lanes busy across heterogeneous
-/// verification chains without exposing ISA lane widths to callers. Uses stack
-/// storage when at most 128 chains have `steps[i] > 0`, and spills to a
-/// call-local `Vec<usize>` sized by the nonzero count (freed on return) above
-/// 128 nonzero chains. Work depends only on `init.len()` and `steps`, never on
-/// keys or chain values.
+/// verification chains without exposing ISA lane widths to callers. Processes
+/// nonzero chains in stack waves of up to 128 chains with zero heap allocation.
+/// Work depends only on `init.len()` and `steps`, never on keys or chain values.
 ///
 /// Panics if `init.len() != steps.len()` or `init.len() != out.len()`.
 #[inline(always)]
@@ -1415,23 +1411,22 @@ mod tree_test {
                 }
                 // Batches: one message and many, a block or less, a chunk
                 // or less, several chunks, and the accelerator's size.
-                for (len, count) in [(1, 1), (32, 300), (64, 3), (64, 40), (100, 17), (1024, 9), (5000, 4), (5000, 20), (16 * 1024, 2)] {
-                    let mut batch = Batch::new(len, count);
-                    for i in 0..count {
-                        batch.set(i, &input[i..i + len]);
-                    }
+                for (len, count) in [(1usize, 1), (32, 300), (64, 3), (64, 40), (100, 17), (1024, 9), (5000, 4), (5000, 20), (16 * 1024, 2)] {
+                    let per = len.div_ceil(crate::BLOCK_LEN).max(1);
+                    let mut storage = std::vec![Block::ZERO; per * count];
+                    let batch = Batch::from_blocks_with(&mut storage, len, |i, msg| msg.copy_from_slice(&input[i..i + len]));
                     let mut out = std::vec![[0u8; 32]; count];
                     tree.hash_many(&batch, &mut out);
                     for (i, digest) in out.iter().enumerate() {
                         assert_eq!(*digest, want(&input[i..i + len]), "message {i} of {count} of {len} bytes");
                     }
                 }
-                let mut packed = Packed::<32>::new(50);
+                let mut packed = [[0u8; 32]; 50];
                 for (i, message) in packed.iter_mut().enumerate() {
                     message.copy_from_slice(&input[i..i + 32]);
                 }
                 let mut out = std::vec![[0u8; 32]; 50];
-                tree.hash_many(&packed, &mut out);
+                tree.hash_many(&packed[..], &mut out);
                 for (i, digest) in out.iter().enumerate() {
                     assert_eq!(*digest, want(&input[i..i + 32]), "packed message {i}");
                 }
@@ -1473,22 +1468,22 @@ mod tree_test {
         crate::initialize();
         let input = painted(64 * 1024);
         let tree = TreeHasher::new(Mode::Keyed(&KEY));
-        let mut batch = Batch::new(100, 9);
-        let mut packed = Packed::<16>::new(9);
+        let mut storage = [Block::ZERO; 18];
+        let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| msg.copy_from_slice(&input[i..i + 100]));
+        let mut packed = [[0u8; 16]; 9];
         for i in 0..9 {
-            batch.set(i, &input[i..i + 100]);
             packed[i].copy_from_slice(&input[i..i + 16]);
         }
         let (mut whole, mut whole_packed) = ([[0u8; 32]; 9], [[0u8; 32]; 9]);
         tree.hash_many(&batch, &mut whole);
-        tree.hash_many(&packed, &mut whole_packed);
+        tree.hash_many(&packed[..], &mut whole_packed);
         for cut in 0..=9 {
             let (mut parts, mut parts_packed) = ([[0u8; 32]; 9], [[0u8; 32]; 9]);
             tree.hash_many(&batch.part(0..cut), &mut parts[..cut]);
             tree.hash_many(&batch.part(cut..9), &mut parts[cut..]);
-            tree.hash_many(&packed.part(0..cut), &mut parts_packed[..cut]);
+            tree.hash_many(&packed[..].part(0..cut), &mut parts_packed[..cut]);
             // A part of a part counts from the part's first message.
-            tree.hash_many(&packed.part(1.min(cut)..9).part(cut - 1.min(cut)..9 - 1.min(cut)), &mut parts_packed[cut..]);
+            tree.hash_many(&packed[..].part(1.min(cut)..9).part(cut - 1.min(cut)..9 - 1.min(cut)), &mut parts_packed[cut..]);
             assert_eq!((whole, whole_packed), (parts, parts_packed), "cut at {cut}");
         }
         for level in [0, 1, 4, 6] {
@@ -1540,14 +1535,16 @@ mod tree_test {
     #[test]
     #[should_panic(expected = "lies within the batch")]
     fn a_part_lies_within_its_batch() {
-        let batch = Batch::new(100, 9);
+        let mut storage = [Block::ZERO; 18];
+        let batch = Batch::from_blocks_with(&mut storage, 100, |_, _| {});
         let _ = batch.part(3..10);
     }
 
     #[test]
     #[should_panic(expected = "lies within the batch")]
     fn a_part_runs_forward() {
-        let batch = Batch::new(100, 9);
+        let mut storage = [Block::ZERO; 18];
+        let batch = Batch::from_blocks_with(&mut storage, 100, |_, _| {});
         #[allow(clippy::reversed_empty_ranges)]
         let _ = batch.part(3..2);
     }
@@ -1567,10 +1564,10 @@ mod tree_test {
         tree.clone().on_this_core().parent_cvs(&children, &mut expected_parents);
 
         // 16 distinct two-chunk messages -> one full SME2 message group per round.
-        let mut blocks = Batch::new(2 * CHUNK_LEN, 16);
-        for i in 0..16 {
-            blocks.message_mut(i).copy_from_slice(&input[i * 37..i * 37 + 2 * CHUNK_LEN]);
-        }
+        let mut block_storage = std::vec![Block::ZERO; 32 * 16];
+        let blocks = Batch::from_blocks_with(&mut block_storage, 2 * CHUNK_LEN, |i, msg| {
+            msg.copy_from_slice(&input[i * 37..i * 37 + 2 * CHUNK_LEN]);
+        });
         let items: std::vec::Vec<(&[Block], usize)> = (0..16).map(|i| (&blocks.blocks()[i * 32..(i + 1) * 32], 2 * CHUNK_LEN)).collect();
         let mut expected_each = std::vec![[0u8; OUT_LEN]; 16];
         tree.clone().on_this_core().hash_each(&items, &mut expected_each);

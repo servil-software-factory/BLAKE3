@@ -532,17 +532,13 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     let bytes = Block::bytes(&input);
     let mut out = [0u8; 100];
     for len in [0, 1, 64, 1024, 1025, 16 * 1024, 64 * 1024] {
-        // On SME2, the very first flat walk (>= 32 KiB) on a thread allocates
-        // its one-time 64 KiB aligned scratch box; every call thereafter
-        // allocates nothing.
+        // Every single-threaded core call allocates zero bytes from the Rust
+        // global allocator (on SME2 hosts, the one-time 64 KiB flat-walk
+        // scratch is mapped directly via POSIX `mmap`/`pthread_key`).
         let first = allocated(|| {
             std::hint::black_box(convenience::hash(&bytes[..len]));
         });
-        if len >= 32 * 1024 && blake3_servil_core::thread_support::has_sme2() {
-            assert!(first <= 64 * 1024 + 4096, "first SME2 flat walk allocated {first} B");
-        } else {
-            assert_eq!(first, 0, "convenience::hash of {len} B");
-        }
+        assert_eq!(first, 0, "convenience::hash of {len} B");
         assert_eq!(
             allocated(|| {
                 std::hint::black_box(convenience::hash(&bytes[..len]));
@@ -572,11 +568,8 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     let mut digests = vec![[0u8; 32]; batch.len()];
     assert_eq!(allocated(|| throughput::hash_many(Mode::Plain, &batch, &mut digests)), 0, "hash_many");
 
-    // A collection of items of up to a chunk allocates nothing (they go by
-    // their blocks). Messages of 2 to 15 chunks keep their chunk values in
-    // the thread's storage: the first such collection grows it (32 bytes a
-    // chunk, 16 a message, at most doubled), and the same collection again,
-    // or a smaller one, allocates nothing.
+    // Every collection call — both short items and multi-chunk middle items —
+    // uses bounded stack waves and allocates zero bytes on the heap.
     let lens = [0usize, 1, 63, 64, 65, 300, 700, 1000, 1024];
     let small: Vec<Vec<Block>> = (0..100).map(|i| blocks(lens[i % lens.len()], i as u8)).collect();
     let items: Vec<(&[Block], usize)> = small.iter().zip((0..100).map(|i| lens[i % lens.len()])).map(|(b, l)| (&b[..], l)).collect();
@@ -584,10 +577,12 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     assert_eq!(allocated(|| throughput::hash_each(Mode::Plain, &items, &mut digests)), 0, "hash_each of 100 items of up to a chunk");
     let long = blocks(20 * 1024, 9);
     let longs: Vec<(&[Block], usize)> = (0..150).map(|i| (&long[..], [2 * 1024, 5 * 1024 + 1, 15 * 1024, 20 * 1024, 1024 + 1][i % 5])).collect();
-    let chunks: usize = longs.iter().map(|l| l.1.div_ceil(1024)).filter(|c| (2..16).contains(c)).sum();
     let mut digests = vec![[0u8; 32]; longs.len()];
-    let first = allocated(|| throughput::hash_each(Mode::Plain, &longs, &mut digests));
-    assert!(first > 0 && first <= 2 * (32 * chunks + 16 * longs.len()), "the first collection of 150 messages of 2 to 20 chunks grows the storage: {first} B");
+    assert_eq!(
+        counts(|| throughput::hash_each(Mode::Plain, &longs, &mut digests)),
+        Counts::default(),
+        "first collection of 150 messages of 2 to 20 chunks allocates nothing"
+    );
     assert_eq!(counts(|| throughput::hash_each(Mode::Plain, &longs, &mut digests)), Counts::default(), "the same collection again");
     let mut mixed = items.clone();
     mixed.push((&long[..5 * 16], 5 * 1024));
@@ -596,6 +591,15 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     for (item, digest) in longs.iter().zip(&digests).take(5) {
         assert_eq!(*digest, *blake3::hash(&Block::bytes(item.0)[..item.1]).as_bytes());
     }
+    // Variable-length hash chains > 128 nonzero chains also allocate nothing.
+    let chain_in = vec![[0x3au8; 32]; 200];
+    let chain_steps: Vec<u32> = (0..200).map(|i| (i as u32 % 7) + 1).collect();
+    let mut chain_out = vec![[0u8; 16]; 200];
+    assert_eq!(
+        counts(|| throughput::hash_chains_varlen_32_trunc16(Mode::Plain, &chain_in, &chain_steps, &mut chain_out)),
+        Counts::default(),
+        "200 variable-length chains allocate nothing"
+    );
 }
 
 #[test]

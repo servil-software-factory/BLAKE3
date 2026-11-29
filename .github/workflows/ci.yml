@@ -110,6 +110,26 @@ jobs:
     - name: test vectors
       run: sh tools/ci-locked.sh nextest run -p test_vectors
 
+    # Bare-metal no_std targets (#595): verify both x86_64-unknown-none and
+    # aarch64-unknown-none build cleanly with -D warnings and zero undefined
+    # libc/std/alloc symbols.
+    - name: bare-metal no_std targets (x86_64-unknown-none, aarch64-unknown-none)
+      run: |
+        rustup target add x86_64-unknown-none aarch64-unknown-none
+        rustup component add llvm-tools
+        llvm_nm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin/llvm-nm"
+        test -x "$llvm_nm"
+        for target in x86_64-unknown-none aarch64-unknown-none; do
+          rlib=$(sh tools/ci-locked.sh build -p blake3-servil-core --release --lib --target "$target" --message-format=json \
+            | python3 -c 'import json,sys; print([f for line in sys.stdin if (m:=json.loads(line)).get("reason")=="compiler-artifact" and m.get("target",{}).get("name")=="blake3_servil_core" for f in m.get("filenames",[]) if f.endswith(".rlib")][-1])')
+          test -f "$rlib" || { echo "missing $rlib" >&2; exit 1; }
+          syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
+          test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
+          bad=$(printf '%s\n' "$syms" \
+            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+          test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target: $bad" >&2; exit 1; }
+        done
+
   aarch64_without_sme2:
     # The AArch64 paths our machines (an M4 Max and a VM on it) never run:
     # a CPU without SME2 (this runner, a Neoverse N2), and one without the

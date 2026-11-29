@@ -56,20 +56,18 @@ impl Drop for PoisonOnUnwind<'_> {
 /// panic too. If [`update_with`](Hasher::update_with) unwinds after passing
 /// length preflight — including a panic in its `halves` callback or rejection
 /// of the returned chaining values' positions — this `Hasher` is poisoned:
-/// later hashing operations (`update`, `update_with`, `update_reader`,
-/// `Write::write`, `finalize`, `finalize_xof`, `update_each`, `finalize_each`)
-/// panic instead of silently hashing a truncated message, and `finalize_each`
-/// refuses rather than resetting it. `Clone` and `clone_from` propagate the
-/// poisoned state (`clone_from` from a healthy source replaces it); `Debug`
-/// and `Write::flush` still succeed. Other panics (such as an out-of-range
-/// index mid-way through `update_each`) may leave some pieces incorporated
-/// and others not: replace such a hasher with a new one before its next
-/// message.
+/// later hashing operations (`update`, `update_with`, `finalize`,
+/// `finalize_xof`, `update_each`, `finalize_each`) panic instead of silently
+/// hashing a truncated message, and `finalize_each` refuses rather than
+/// resetting it. `Clone` and `clone_from` propagate the poisoned state
+/// (`clone_from` from a healthy source replaces it); `Debug` still succeeds.
+/// Other panics (such as an out-of-range index mid-way through `update_each`)
+/// may leave some pieces incorporated and others not: replace such a hasher
+/// with a new one before its next message.
 ///
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// # blake3_servil_core::initialize();
 /// // Hash an input incrementally.
 /// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
@@ -79,15 +77,13 @@ impl Drop for PoisonOnUnwind<'_> {
 /// // finalize borrows the Hasher: more updates may follow it.
 /// assert_eq!(hasher.finalize(), blake3_servil_core::convenience::hash(b"foobarbaz"));
 ///
-/// // Extended output. OutputReader also implements Read and Seek.
+/// // Extended output.
 /// let mut output = [0; 1000];
 /// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
 /// hasher.update(b"foobarbaz");
 /// let mut output_reader = hasher.finalize_xof();
 /// output_reader.fill(&mut output);
 /// assert_eq!(&output[..32], blake3_servil_core::convenience::hash(b"foobarbaz").as_bytes());
-/// # Ok(())
-/// # }
 /// ```
 ///
 /// # Trait implementations
@@ -98,8 +94,6 @@ impl Drop for PoisonOnUnwind<'_> {
 ///   is dropped.
 /// - `Debug` shows the mode flags and platform, keeping the key and message
 ///   private.
-/// - `Write` feeds every written byte in order; flushing leaves the message
-///   unchanged.
 pub struct Hasher {
     core: HasherCore,
     stage: stage::Stage,
@@ -673,16 +667,14 @@ impl Hasher {
     ///
     /// Panics if the cumulative input length would exceed BLAKE3's maximum
     /// message length of `2^64 - 1` bytes (this limit applies equally through
-    /// [`update_with`](Hasher::update_with), `update_reader`, `std::io::Write`,
-    /// and grouped updates).
+    /// [`update_with`](Hasher::update_with) and grouped updates).
     ///
     /// **Speed**: pieces of any size hash at nearly the speed of whole
     /// buffers: short pieces are copied into the `Hasher` until it holds
     /// 16 KiB, which then hash at once. Pieces of 16 KiB and more, starting
     /// at a multiple of 16 KiB of the message, skip the copy (about 5% of the
     /// time on an Apple M4). For a whole message in memory, [`hash`](convenience::hash) is a
-    /// little faster; for a file or reader, see
-    /// [`update_reader`](#method.update_reader).
+    /// little faster.
     #[inline]
     pub fn update(&mut self, input: &[u8]) -> &mut Self {
         // A block or less into an empty stage (a Hasher per short message,
@@ -785,52 +777,6 @@ impl Hasher {
     /// The number of bytes passed to [`update`](Hasher::update) so far.
     pub(crate) fn count(&self) -> u64 {
         self.core.count() + self.stage.len() as u64
-    }
-
-    /// As [`update`](Hasher::update), but reading from a
-    /// [`std::io::Read`](https://doc.rust-lang.org/std/io/trait.Read.html) implementation.
-    ///
-    /// [`Hasher`] implements
-    /// [`std::io::Write`](https://doc.rust-lang.org/std/io/trait.Write.html), so it's possible to
-    /// use [`std::io::copy`](https://doc.rust-lang.org/std/io/fn.copy.html) to update a [`Hasher`]
-    /// from any reader. Unfortunately, this standard approach can limit performance, because
-    /// `copy` currently uses an internal 8 KiB buffer that isn't big enough to take advantage of
-    /// all SIMD instruction sets. (In particular, [AVX-512](https://en.wikipedia.org/wiki/AVX-512)
-    /// needs a 16 KiB buffer.) `update_reader` avoids this performance problem and is slightly
-    /// more convenient.
-    ///
-    /// The internal buffer size this method uses may change at any time, and it may be different
-    /// for different targets. The only guarantee is that it will be large enough for all of this
-    /// crate's SIMD implementations on the current platform. On the current implementation the
-    /// initial read allocates and zero-initializes a 64 KiB stack buffer before promoting to 1 MiB
-    /// on the heap if the stream fills it, so very small readers pay that fixed stack-zeroing cost.
-    ///
-    /// The most common implementer of
-    /// [`std::io::Read`](https://doc.rust-lang.org/std/io/trait.Read.html) might be
-    /// [`std::fs::File`](https://doc.rust-lang.org/std/fs/struct.File.html).
-    ///
-    /// The buffer holds the message's last bytes when the call returns, and
-    /// is not cleared. For a secret message, read into a buffer of your
-    /// own, call [`update`](Hasher::update), and clear the buffer.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use std::fs::File;
-    /// # use std::io;
-    /// # fn main() -> io::Result<()> {
-    /// # blake3_servil_core::initialize();
-    /// // Hash standard input.
-    /// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
-    /// hasher.update_reader(std::io::stdin().lock())?;
-    /// println!("{}", hasher.finalize());
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn update_reader(&mut self, reader: impl std::io::Read) -> std::io::Result<&mut Self> {
-        self.assert_not_poisoned();
-        io::copy_wide(reader, self)?;
-        Ok(self)
     }
 }
 
@@ -958,20 +904,6 @@ impl HasherCore {
 impl fmt::Debug for Hasher {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Hasher").field("flags", &self.core.domain.flags()).field("platform", &self.core.chunk_state.platform()).finish()
-    }
-}
-
-impl std::io::Write for Hasher {
-    /// This is equivalent to [`update`](#method.update).
-    #[inline]
-    fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
-        self.update(input);
-        Ok(input.len())
-    }
-
-    #[inline]
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
     }
 }
 
@@ -1674,7 +1606,6 @@ mod test {
     #[test]
     fn update_with_callback_panic_poisons_hasher_fail_stop() {
         use core::panic::AssertUnwindSafe;
-        use std::io::{Read, Write as _};
 
         fn panic_message(res: std::thread::Result<()>) -> String {
             let payload = res.expect_err("expected panic");
@@ -1683,12 +1614,6 @@ mod test {
         fn assert_poison_panic(label: &str, f: impl FnOnce()) {
             let msg = panic_message(std::panic::catch_unwind(AssertUnwindSafe(f)));
             assert!(msg.contains("Hasher was poisoned"), "{label}: expected poison panic, got {msg:?}");
-        }
-        struct MustNotRead;
-        impl Read for MustNotRead {
-            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-                panic!("read must not be invoked on poisoned Hasher");
-            }
         }
 
         crate::initialize();
@@ -1744,12 +1669,6 @@ mod test {
         });
         assert_poison_panic("short update", || {
             h.update(b"short");
-        });
-        assert_poison_panic("Write::write", || {
-            let _ = h.write(b"abc");
-        });
-        assert_poison_panic("update_reader before read", || {
-            let _ = h.update_reader(MustNotRead);
         });
         assert_poison_panic("subsequent update_with", || {
             h.update_with(b"more", STAGE_LEN, &|t, l, i, b| t.subtree_halves(l, i, b));

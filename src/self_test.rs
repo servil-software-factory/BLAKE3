@@ -346,6 +346,7 @@ pub(crate) fn unsupported(why: core::fmt::Arguments) -> ! {
 /// - Writing directly to fd 2 preserves regular-file offsets and `O_APPEND`
 ///   without reopening `/proc/self/fd/2`, and works in chroots, sandboxes,
 ///   after privilege drops, and at `EMFILE`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cold]
 pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
     #[repr(C)]
@@ -359,13 +360,16 @@ pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
     type Nfds = core::ffi::c_uint;
     #[cfg(not(target_os = "macos"))]
     type Nfds = core::ffi::c_ulong;
+    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
     unsafe extern "C" {
         fn alarm(seconds: u32) -> u32;
         fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
         fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
+        fn abort() -> !;
     }
     let mut pfd = PollFd { fd: 2, events: POLLOUT, revents: 0 };
-    // Sound: valid PollFd pointer and readable byte slice `bytes`.
+    // Sound: valid PollFd pointer and readable byte slice `bytes`; `abort` terminates the process.
     unsafe {
         let _ = alarm(1);
         let ready = poll(&mut pfd, 1, 0);
@@ -373,8 +377,25 @@ pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
             let _ = write(2, bytes.as_ptr().cast(), bytes.len());
         }
         let _ = alarm(0);
+        abort()
     }
-    std::process::abort()
+}
+
+#[cfg(target_os = "none")]
+#[cold]
+pub(crate) fn fail_stop_bytes(_bytes: &[u8]) -> ! {
+    #[cfg(target_arch = "x86_64")]
+    // Sound: bare-metal fail-stop executes an architectural trap instruction
+    // so execution halts immediately and cannot be caught or continued.
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn, nomem, nostack));
+    }
+    #[cfg(target_arch = "aarch64")]
+    // Sound: bare-metal fail-stop executes an architectural trap instruction
+    // so execution halts immediately and cannot be caught or continued.
+    unsafe {
+        core::arch::asm!("brk #1", options(noreturn, nomem, nostack));
+    }
 }
 
 #[cold]
@@ -402,7 +423,9 @@ fn stop(why: core::fmt::Arguments) -> ! {
     fail_stop_bytes(&buf.bytes[..buf.len])
 }
 
-static INIT: std::sync::Once = std::sync::Once::new();
+/// Process-wide initialization state for `ensure_slow()`:
+/// 0 = uninitialized, 1 = running, 2 = initialized.
+static INIT_STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// Test-only rendezvous hooks so a subprocess test can hold the real winner
 /// inside `run()` while real contending callers park in `INIT.call_once`.
@@ -443,17 +466,24 @@ impl Drop for Failed {
 #[cold]
 #[inline(never)]
 fn ensure_slow() {
-    // `std::sync::Once` allocates nothing on macOS or Linux (its waiter
-    // nodes live on contending threads' stacks) and parks waiters in the
-    // OS kernel rather than spinning. `run()` records the exact tested
-    // platform once inside this winning run so later `initialize()` calls
-    // on other threads never promote an untested backend or overwrite the
-    // verified process selection.
-    INIT.call_once(|| {
-        let failed = Failed;
-        run();
-        core::mem::forget(failed);
-    });
+    use core::sync::atomic::Ordering::{Acquire, Release};
+
+    // Pure `no_std` once-barrier: allocates nothing, runs `run()` exactly once
+    // on the winning caller (publishing the verified platform before storing
+    // state `2`), and holds any concurrent callers until verification completes.
+    loop {
+        match INIT_STATE.compare_exchange(0, 1, Acquire, Acquire) {
+            Ok(_) => {
+                let failed = Failed;
+                run();
+                core::mem::forget(failed);
+                INIT_STATE.store(2, Release);
+                return;
+            }
+            Err(2) => return,
+            Err(_) => core::hint::spin_loop(),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -254,33 +254,50 @@
 //!
 //! # Build requirements
 //!
-//! Both `blake3-servil` and `blake3-servil-core` require the standard library
-//! (neither defines a `std` Cargo feature or `no_std` mode; callers upgrading
-//! from `0.11.0` should drop `features = ["std"]`, and `default-features =
-//! false` does not opt out of `std`).
+//! `blake3-servil` requires the standard library (for its worker pool,
+//! `std::io` adapters, and owning `Batch`/`Packed` storage; it has no `std`
+//! Cargo feature). For `#![no_std]` with zero `alloc` or bare-metal
+//! `x86_64-unknown-none` / `aarch64-unknown-none`, use `blake3-servil-core`
+//! directly.
 //!
 //! All kernels are assembled directly by `rustc` via
 //! `core::arch::global_asm!` (no external C compiler or `cc` build dependency
 //! is required for the Rust libraries). This crate runs its assembly or not at
-//! all: for `no_std`, portable Rust, or other targets, use official BLAKE3.
+//! all: for portable Rust or other targets, use official BLAKE3.
 //!
 //! [BLAKE3]: https://blake3.io
 
 #![allow(clippy::too_many_arguments)]
 
-pub use blake3_servil_core::{
-    BLOCK_LEN, BUILD_VERSION, CHUNK_LEN, ContextKey, Hash, HexError, HexHash, KEY_LEN, Mode, OUT_LEN, OutputReader, convenience, initialize,
-};
+pub use blake3_servil_core::{BLOCK_LEN, BUILD_VERSION, CHUNK_LEN, ContextKey, Hash, HexError, HexHash, KEY_LEN, Mode, OUT_LEN, initialize};
 
-pub(crate) use blake3_servil_core::convenience::Hasher;
-pub(crate) use blake3_servil_core::thread_support::{Sme2Turn, assert_slots, has_sme2, prepare_collection_thread};
+mod block;
+mod io;
+mod wrappers;
+
+pub(crate) use wrappers::Hasher;
+pub use wrappers::OutputReader;
+
+/// The convenience API: one call per hash, every feature of BLAKE3, and a
+/// [`Hasher`] with [`Hasher::update_reader`] and [`std::io::Write`].
+pub mod convenience {
+    pub use crate::wrappers::Hasher;
+    pub use blake3_servil_core::convenience::{hash, hash_with};
+
+    use crate::{Mode, OutputReader};
+
+    /// The extended output of `input` in `mode`: an [`OutputReader`] that
+    /// gives as many bytes as the program reads and implements `Read` and `Seek`.
+    #[inline]
+    pub fn hash_xof(mode: Mode<'_>, input: &[u8]) -> OutputReader {
+        OutputReader::from_core(blake3_servil_core::convenience::hash_xof(mode, input))
+    }
+}
+
+pub(crate) use blake3_servil_core::thread_support::{Sme2Turn, assert_slots, has_sme2};
 #[cfg(test)]
 pub(crate) fn slot_len(len: usize) -> usize {
     len.checked_next_multiple_of(BLOCK_LEN).expect("batch slot length overflow").max(BLOCK_LEN)
-}
-#[allow(unused_imports)]
-pub(crate) mod block {
-    pub use blake3_servil_core::throughput::{Batch, Block};
 }
 
 /// The primitives src/action_ring.rs runs on: the standard library's here, and
@@ -572,11 +589,37 @@ pub fn __is_forked() -> bool {
     lanes::is_forked()
 }
 
-/// The throughput API: the core's, and the calls that use other cores.
+/// The throughput API: the core's, the owning batch helpers, and the calls that use other cores.
 pub mod throughput {
+    pub use crate::block::{Batch, Block, Packed, Part, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
+    pub use crate::wrappers::TreeHasher;
+    pub use blake3_servil_core::throughput::{
+        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_varlen_32_trunc16, hash_counter_range,
+        hash_counter_range_trunc16, hash_each, left_len, level_of,
+    };
+
     use crate::{Hash, Hasher, Mode, OUT_LEN};
-    pub use blake3_servil_core::throughput::*;
+
+    /// The hashes of a [`Prepared`] batch's messages, in `mode`, on the calling thread.
+    #[inline(always)]
+    pub fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; OUT_LEN]]) {
+        // Sound: `batch` is a sealed `Prepared` batch whose slot width and padding invariants hold.
+        let part = unsafe { Part::from_checked_slots(batch.bytes(), batch.message_len(), batch.slot()) };
+        blake3_servil_core::throughput::hash_many(mode, &part, out);
+    }
+
+    /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.
+    #[inline]
+    pub fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
+        blake3_servil_core::throughput::update_each(Hasher::as_core_slice_mut(hashers), pieces);
+    }
+
+    /// The hash of each message `which` names, resetting each finished [`Hasher`].
+    #[inline]
+    pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
+        blake3_servil_core::throughput::finalize_each(Hasher::as_core_slice_mut(hashers), which, out);
+    }
 
     /// [`Hasher::update`](crate::convenience::Hasher::update), eligible to use
     /// other CPU cores above the split threshold (512 KiB per eligible aligned
