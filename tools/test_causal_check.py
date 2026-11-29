@@ -179,16 +179,25 @@ class CausalCheckControls(unittest.TestCase):
             split = {"rust_tests": {".": ["test_alpha"]}, "rust_doctests": [], "py_tests": []}
             seen = []
 
-            def fake_run(cmd, **kwargs):
+            def fake_run(cmd, cwd=None, env=None, timeout=None, **kwargs):
                 seen.append(cmd)
-                return subprocess.CompletedProcess(
-                    cmd,
-                    0,
-                    stdout="",
-                    stderr="     Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n",
+                return (
+                    subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="",
+                        stderr="     Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n",
+                    ),
+                    False,
                 )
 
-            with mock.patch.object(cc.subprocess, "run", side_effect=fake_run):
+            if hasattr(cc, "run_with_timeout"):
+                patcher = mock.patch.object(cc, "run_with_timeout", side_effect=fake_run)
+            else:
+                patcher = mock.patch.object(
+                    cc.subprocess, "run", side_effect=lambda cmd, **kw: fake_run(cmd, **kw)[0]
+                )
+            with patcher:
                 res = cc.run_targets(root, split, target_dir=None, use_nextest=True)
             self.assertEqual(res["outcome"], "green", res)
             self.assertEqual(len(seen), 1)
@@ -210,6 +219,92 @@ class CausalCheckControls(unittest.TestCase):
             self.assertEqual(oc, "runner_error", f"stderr={stderr!r} got {oc}")
             self.assertEqual((ran, failed), (0, 1))
 
+    def test_nextest_exit_110_with_zero_failed_is_runner_error(self):
+        # Nextest reporting/setup error (exit 110) with 1 passed and 0 failed
+        # must NEVER classify as red_runtime.
+        proc = subprocess.CompletedProcess(
+            ["cargo", "nextest", "run"],
+            110,
+            stdout="",
+            stderr="     Summary [   0.012s] 1 test run: 1 passed, 0 skipped\n",
+        )
+        oc, _, _ = cc.classify_rust_run(proc)
+        self.assertEqual(oc, "runner_error")
+
+    def test_linker_not_found_is_runner_error_not_compile_error(self):
+        stderr = (
+            "error: linker `cc` not found\n"
+            "  |\n"
+            "  = note: No such file or directory (os error 2)\n"
+            "error: could not compile `blake3-servil` (lib test) due to 1 previous error\n"
+        )
+        proc = subprocess.CompletedProcess(["cargo", "test"], 101, stdout="", stderr=stderr)
+        oc, _, _ = cc.classify_rust_run(proc)
+        self.assertEqual(oc, "runner_error")
+
+    def test_unittest_loader_failed_test_rejected_in_fix_mode(self):
+        # When BASE lacks a newly added module, `python3 -m unittest` reports
+        # `unittest.loader._FailedTest` with `Ran 1 test`. In --mode fix that
+        # import failure is a compile_error, NOT a runtime behavioral witness.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            run = self.make_py_repo(root)
+            (root / "tools" / "brand_new.py").write_text("VAL = 42\n")
+            (root / "tools" / "test_calc.py").write_text(
+                "import unittest\nimport brand_new\nclass T(unittest.TestCase):\n"
+                "    def test_val(self):\n        self.assertEqual(brand_new.VAL, 42)\n"
+            )
+            run("add", "-A")
+            run("commit", "-q", "-m", "add new module")
+            res = cc.evaluate(root, "HEAD~1", "HEAD", mode_arg="fix")
+            self.assertFalse(res["ok"], res)
+            self.assertEqual(res["base_run"]["outcome"], "compile_error", res)
+
+    def test_unittest_zero_tests_ok_is_zero_tests(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tools").mkdir()
+            (root / "tools" / "test_empty.py").write_text("import unittest\n")
+            split = {"rust_tests": {}, "rust_doctests": [], "py_tests": ["tools/test_empty.py"]}
+            res = cc.run_targets(root, split, target_dir=None, use_nextest=False)
+            self.assertEqual(res["outcome"], "zero_tests", res)
+
+    def test_timeout_reaps_process_group_and_returns_runner_error(self):
+        from unittest import mock
+        import time as _time
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tools").mkdir()
+            pid_file = root / "grandchild.pid"
+            (root / "tools" / "test_hang.py").write_text(
+                "import subprocess, sys, time, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_hang(self):\n"
+                f"        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                f"        open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+                "        time.sleep(30)\n"
+            )
+            split = {"rust_tests": {}, "rust_doctests": [], "py_tests": ["tools/test_hang.py"]}
+            with mock.patch.object(cc, "RUN_TIMEOUT_SECS", 0.35):
+                res = cc.run_targets(root, split, target_dir=None, use_nextest=False)
+            self.assertEqual(res["outcome"], "runner_error", res)
+            self.assertTrue(res["details"][0].get("timed_out"), res)
+            if pid_file.exists():
+                gpid = int(pid_file.read_text().strip())
+                # Give the OS a moment to reap the killed grandchild.
+                alive = True
+                for _ in range(20):
+                    try:
+                        os.kill(gpid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    _time.sleep(0.05)
+                if alive:
+                    os.kill(gpid, 9)
+                self.assertFalse(alive, f"grandchild pid {gpid} survived timeout")
+
     def test_parse_mode_reads_head_commit_only(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -226,6 +321,24 @@ class CausalCheckControls(unittest.TestCase):
             self.assertIsNone(cc.parse_mode_from_commits(root, "HEAD~2", "HEAD"))
             run("commit", "--amend", "-q", "-m", "latest\n\nCausal-Mode: fix")
             self.assertEqual(cc.parse_mode_from_commits(root, "HEAD~2", "HEAD"), "fix")
+
+    def test_quoted_causal_mode_in_commit_body_does_not_override_trailer(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            run = init_repo(root)
+            (root / "a.txt").write_text("0\n")
+            run("add", "-A")
+            run("commit", "-q", "-m", "base")
+            (root / "a.txt").write_text("1\n")
+            run("add", "-A")
+            msg = (
+                "fix: explain trailers in body\n\n"
+                "Example quoted in the body:\n"
+                "Causal-Mode: refactor\n\n"
+                "This paragraph follows the quote so it is NOT a git trailer.\n"
+            )
+            run("commit", "-q", "-m", msg)
+            self.assertIsNone(cc.parse_mode_from_commits(root, "HEAD~1", "HEAD"))
 
 
 if __name__ == "__main__":

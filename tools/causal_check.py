@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,9 +29,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 FN_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-CAUSAL_TRAILER_RE = re.compile(r"(?im)^Causal-Mode:\s*(auto|fix|api|perf|refactor)\s*$")
+VALID_MODES = frozenset(("auto", "fix", "api", "perf", "refactor"))
 NEXTEST_SUMMARY_RE = re.compile(r"(\d+)\s+tests?\s+run:\s*(\d+)\s+passed(?:,\s*(\d+)\s+failed)?")
 CARGO_TEST_SUMMARY_RE = re.compile(r"test result:\s*(ok|FAILED)\.\s*(\d+)\s+passed;\s*(\d+)\s+failed;")
+RUSTC_ERROR_RE = re.compile(r"\berror\[E\d+\]:|\berror:\s+aborting due to \d+ previous error")
+TOOLCHAIN_ERROR_RE = re.compile(
+    r"linker `[^`]+` not found|error:\s+linking with\b|failed to run custom build command|error:\s+no default toolchain"
+)
+PY_LOADER_ERROR_RE = re.compile(
+    r"unittest\.loader\._FailedTest|Failed to import test module|ModuleNotFoundError|ImportError|SyntaxError|AttributeError:\s+module\b"
+)
 
 
 def git(cwd, *args, check=True, input_text=None):
@@ -380,36 +388,83 @@ def touched_new_lines(hunks):
 
 
 def parse_mode_from_commits(repo, base, head):
-    """Read `Causal-Mode:` from the HEAD commit being checked (not an older
-    ancestor in a multi-commit range)."""
-    msg = git(repo, "log", "-1", "--format=%B", head).stdout
-    matches = CAUSAL_TRAILER_RE.findall(msg)
-    return matches[-1].lower() if matches else None
+    """Read `Causal-Mode:` git trailer from the HEAD commit being checked.
+    Uses git's native trailer parser so quoted examples in commit bodies cannot
+    override the actual trailer."""
+    raw = git(repo, "log", "-1", "--format=%(trailers:key=Causal-Mode,valueonly)", head).stdout
+    vals = [line.strip().lower() for line in raw.splitlines() if line.strip()]
+    for val in reversed(vals):
+        if val in VALID_MODES:
+            return val
+    return None
 
 
-def has_nextest():
-    return subprocess.run(["cargo", "nextest", "--version"], capture_output=True).returncode == 0
+def has_nextest(timeout=10):
+    try:
+        return subprocess.run(
+            ["cargo", "nextest", "--version"],
+            capture_output=True,
+            timeout=timeout,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 RUN_TIMEOUT_SECS = 300
 
 
+def run_with_timeout(cmd, cwd, env, timeout=RUN_TIMEOUT_SECS):
+    """Run a command in its own process group so timeouts cleanly terminate and
+    reap every descendant process without leaking or aborting JSON output.
+    Returns (CompletedProcess-like SimpleNamespace, timed_out: bool)."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr), False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            stdout, stderr = proc.communicate()
+        msg = f"timed out after {timeout}s running: {' '.join(map(str, cmd))}"
+        stderr = ((stderr or "") + "\n" + msg).strip()
+        return subprocess.CompletedProcess(cmd, -1, stdout or "", stderr), True
+
+
 def classify_rust_run(proc):
     """Distinguish clean pass, runtime test failure (RED), compile error,
-    zero-tests, and unrecognized runner/environment errors (never counted as RED)."""
+    zero-tests, and unrecognized runner/toolchain errors (never counted as RED)."""
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    # Nextest summary
+    # Nextest summary: require explicit failed > 0 (do not treat exit 110 with 0 failed as RED)
     m_nx = NEXTEST_SUMMARY_RE.findall(combined)
     if m_nx:
         ran = sum(int(a) for a, _, _ in m_nx)
         passed = sum(int(b) for _, b, _ in m_nx)
         failed = sum(int(c or 0) for _, _, c in m_nx)
         if proc.returncode == 0 and ran > 0 and failed == 0:
-            return "green", ran, failed
-        if failed > 0 or (ran > 0 and proc.returncode != 0):
-            return "red_runtime", ran, max(failed, ran - passed)
-        if ran == 0:
+            return "green", ran, 0
+        if failed > 0:
+            return "red_runtime", ran, failed
+        if ran == 0 and proc.returncode == 0:
             return "zero_tests", 0, 0
+        # Non-zero exit with 0 failed tests (e.g. nextest reporting/setup error): runner_error
+        return "runner_error", ran, 1
     # Standard cargo test / doctest summary
     m_ct = CARGO_TEST_SUMMARY_RE.findall(combined)
     if m_ct:
@@ -420,18 +475,43 @@ def classify_rust_run(proc):
             return "green", ran, 0
         if failed > 0:
             return "red_runtime", ran, failed
-        if ran == 0:
+        if ran == 0 and proc.returncode == 0:
             return "zero_tests", 0, 0
-    if proc.returncode != 0 and ("error[E" in combined or "could not compile" in combined):
-        return "compile_error", 0, 0
+        return "runner_error", ran, 1
+    if proc.returncode != 0:
+        if TOOLCHAIN_ERROR_RE.search(combined):
+            return "runner_error", 0, 1
+        if RUSTC_ERROR_RE.search(combined):
+            return "compile_error", 0, 0
+        return "runner_error", 0, 1
+    return "zero_tests", 0, 0
+
+
+def classify_py_run(proc):
+    """Classify a `python3 -m unittest` invocation, separating loader/import
+    errors (`compile_error`) and `Ran 0 tests` (`zero_tests`) from genuine
+    runtime assertion failures (`red_runtime`)."""
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    m = re.search(r"Ran (\d+) tests?", combined)
+    ran = int(m.group(1)) if m else 0
     if proc.returncode == 0:
-        return "green", 0, 0
+        if ran > 0:
+            return "green", ran, 0
+        return "zero_tests", 0, 0
+    if ran == 0 and proc.returncode == 5 and "NO TESTS RAN" in combined:
+        return "zero_tests", 0, 0
+    if PY_LOADER_ERROR_RE.search(combined):
+        return "compile_error", 0, 0
+    if ran > 0:
+        return "red_runtime", ran, 1
     return "runner_error", 0, 1
 
 
-def run_targets(workdir, split, target_dir, use_nextest):
+def run_targets(workdir, split, target_dir, use_nextest, timeout=None):
     """Run ONLY the affected Rust tests, Rust doctests, and Python unit tests in `workdir`.
-    Returns dict: {outcome: green|red_runtime|compile_error|zero_tests, ran, failed, details}."""
+    Returns dict: {outcome: green|red_runtime|compile_error|zero_tests|runner_error, ran, failed, details}."""
+    if timeout is None:
+        timeout = RUN_TIMEOUT_SECS
     env = dict(os.environ)
     if target_dir:
         env["CARGO_TARGET_DIR"] = str(target_dir)
@@ -453,12 +533,15 @@ def run_targets(workdir, split, target_dir, use_nextest):
             cmd = ["cargo", "nextest", "run", "--no-fail-fast", "--ignore-default-filter", "-E", expr]
         else:
             cmd = ["cargo", "test", "--no-fail-fast", "--", *names]
-        proc = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECS)
-        oc, ran, failed = classify_rust_run(proc)
+        proc, timed_out = run_with_timeout(cmd, cwd=crate_dir, env=env, timeout=timeout)
+        oc, ran, failed = ("runner_error", 0, 1) if timed_out else classify_rust_run(proc)
         outcomes.append(oc)
         total_ran += ran
         total_failed += failed
         entry = {"kind": "rust_tests", "crate": crate, "tests": names, "outcome": oc, "ran": ran, "failed": failed}
+        if timed_out:
+            entry["timed_out"] = True
+            entry["timeout_secs"] = timeout
         if oc != "green":
             tail = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()][-8:]
             if tail:
@@ -471,12 +554,20 @@ def run_targets(workdir, split, target_dir, use_nextest):
         if not (crate_dir / "Cargo.toml").exists():
             continue
         cmd = ["cargo", "test", "--doc", "--all-features"]
-        proc = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECS)
-        oc, ran, failed = classify_rust_run(proc)
+        proc, timed_out = run_with_timeout(cmd, cwd=crate_dir, env=env, timeout=timeout)
+        oc, ran, failed = ("runner_error", 0, 1) if timed_out else classify_rust_run(proc)
         outcomes.append(oc)
         total_ran += ran
         total_failed += failed
-        details.append({"kind": "rust_doctests", "crate": crate, "outcome": oc, "ran": ran, "failed": failed})
+        entry = {"kind": "rust_doctests", "crate": crate, "outcome": oc, "ran": ran, "failed": failed}
+        if timed_out:
+            entry["timed_out"] = True
+            entry["timeout_secs"] = timeout
+        if oc != "green":
+            tail = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()][-8:]
+            if tail:
+                entry["stderr_tail"] = tail
+        details.append(entry)
 
     # 3. Python unit tests
     for py_path in split["py_tests"]:
@@ -489,22 +580,20 @@ def run_targets(workdir, split, target_dir, use_nextest):
         extra_pp = os.pathsep.join([str(full.parent), str(Path(workdir) / "tools")])
         py_env["PYTHONPATH"] = extra_pp + (os.pathsep + py_env["PYTHONPATH"] if py_env.get("PYTHONPATH") else "")
         cmd = [sys.executable, "-m", "unittest", str(full.name)]
-        proc = subprocess.run(cmd, cwd=full.parent, env=py_env, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECS)
-        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        m = re.search(r"Ran (\d+) tests?", combined)
-        ran = int(m.group(1)) if m else 0
-        if proc.returncode == 0 and ran > 0:
-            oc, failed = "green", 0
-        elif "ImportError" in combined or "AttributeError: module" in combined or "SyntaxError" in combined:
-            oc, failed = ("compile_error" if ran == 0 else "red_runtime"), (0 if ran == 0 else 1)
-        elif ran > 0:
-            oc, failed = "red_runtime", 1
-        else:
-            oc, failed = "runner_error", 1
+        proc, timed_out = run_with_timeout(cmd, cwd=full.parent, env=py_env, timeout=timeout)
+        oc, ran, failed = ("runner_error", 0, 1) if timed_out else classify_py_run(proc)
         outcomes.append(oc)
         total_ran += ran
         total_failed += failed
-        details.append({"kind": "py_test", "file": py_path, "outcome": oc, "ran": ran, "failed": failed})
+        entry = {"kind": "py_test", "file": py_path, "outcome": oc, "ran": ran, "failed": failed}
+        if timed_out:
+            entry["timed_out"] = True
+            entry["timeout_secs"] = timeout
+        if oc != "green":
+            tail = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()][-8:]
+            if tail:
+                entry["stderr_tail"] = tail
+        details.append(entry)
 
     if not outcomes:
         return {"outcome": "zero_tests", "ran": 0, "failed": 0, "details": details}
