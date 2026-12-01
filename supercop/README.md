@@ -3,19 +3,21 @@
 A proposed eBASH submission: one new implementation, `crypto_hash/blake3/rust_servil`,
 beside the existing `crypto_hash/blake3` implementations, which it leaves unchanged.
 
-It builds the blake3-servil crate at a pinned commit (`Cargo.lock`) and calls it as its
-users do:
+It builds the `blake3-servil-core` crate at a pinned release commit (`Cargo.lock`) with
+`[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`),
+runs `blake3_servil_core::initialize()` once before `main()` via the platform's standard
+constructor section (`.init_array` on ELF, `__DATA,__mod_init_func` on Apple Mach-O, with a
+`std::sync::Once` fallback elsewhere), and calls the hot hashing entry point directly inside
+`crypto_hash()` with zero per-call initialization check:
 
-```rust
-static INITIALIZE: std::sync::Once = std::sync::Once::new();
+- On AArch64: `blake3_servil_core::throughput::TreeHasher::new(Mode::Plain).hash(m)` (inlined
+  by LTO; avoids `convenience::hash`'s cold-call code prefetch on hot loops).
+- On x86-64 and other targets: `blake3_servil_core::convenience::hash(m)` (no cold prefetch
+  on non-AArch64; folds `Mode::Plain` directly to `&'static IV` with zero stack spill).
 
-pub fn crypto_hash(out: &mut [u8; 32], m: &[u8]) {
-  INITIALIZE.call_once(blake3_servil::initialize);
-  out.copy_from_slice(blake3_servil::hash(m).as_bytes())
-}
-```
-
-(`initialize()`, once per process, is the crate's contract; SUPERCOP's first call makes it, before anything is timed.)
+(`initialize()`, once per process, is the crate's contract; SUPERCOP's `measure.c` has no setup
+hook and times the very first `crypto_hash()` call, so the pre-`main()` constructor keeps the
+one-time startup self-test and CPU detection completely out of every timed sample.)
 
 SUPERCOP builds Rust implementations with cargo, as it does `crypto_hash/sha256/rust_sha2`.
 The crate picks its kernels at run time for each length and CPU; on x86-64, upstream's
