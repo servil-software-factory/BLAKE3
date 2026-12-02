@@ -1514,9 +1514,10 @@ mod test {
     }
 
     /// `hash_chunks_with_partial` for `n == 1` (`k2` + `c1` pair path across every
-    /// boundary partial length `65..=1023`, plain & keyed, including high 64-bit
-    /// chunk counters) and `n in 2..=15` (`!= 10`, zero-copy whole-block partials
-    /// and tail-padded partials on `q2..q9`), verified against `ChunkState`.
+    /// partial length `65..=1023`, plain, keyed, and derive-key, including 32-bit
+    /// counter carry at `0xffff_ffff`) and `n in 2..=15` (`!= 10`, zero-copy
+    /// whole-block partials and tail-padded partials on `q2..q9`, plain & keyed,
+    /// with 32-bit counter carry), verified against `ChunkState`.
     #[test]
     fn test_hash_chunks_with_partial_pair_and_q2_q9() {
         if !sha3_detected() {
@@ -1536,13 +1537,26 @@ mod test {
         let key_bytes: [u8; 32] = core::array::from_fn(|_| next() as u8);
         let keyed = crate::platform::words_from_le_bytes_32(&key_bytes);
 
-        // 1) n == 1 (`k2` + `c1` pair path): every boundary length in 65..=1023,
-        // plain and keyed, low and > 32-bit counters.
+        // 1) n == 1 (`k2` + `c1` pair path): full sweep of all 959 lengths in
+        // 65..=1023 (plain, keyed, and derive-key), plus 32-bit counter carry
+        // (`0xffff_ffff` -> `0x1_0000_0000`) and high 64-bit counters.
         let chunk0: &[u8; CHUNK_LEN] = data[..CHUNK_LEN].try_into().unwrap();
-        let part_lens = [65, 66, 127, 128, 129, 255, 256, 257, 476, 511, 512, 513, 959, 960, 961, 1022, 1023];
-        for (key, flags) in [(*crate::IV, 0u8), (keyed, crate::KEYED_HASH)] {
-            for &counter in &[0u64, 0x0000_0001_ffff_fffeu64] {
-                for &plen in &part_lens {
+        for plen in (BLOCK_LEN + 1)..CHUNK_LEN {
+            let partial = &data[CHUNK_LEN..CHUNK_LEN + plen];
+            let mut out = [0u8; 2 * OUT_LEN];
+            // Sound: `sha3_detected()` checked above, `plen` in 65..=1023, `out` holds 2 CVs.
+            unsafe {
+                hash_chunks_with_partial(&[chunk0], partial, crate::IV, 0xffff_ffff, 0, crate::CHUNK_START, crate::CHUNK_END, &mut out);
+            }
+            let want0 = crate::hasher::ChunkState::new(crate::IV, 0xffff_ffff, 0, crate::platform::Platform::NEON).update(chunk0).output().chaining_value();
+            let want1 = crate::hasher::ChunkState::new(crate::IV, 0x1_0000_0000, 0, crate::platform::Platform::NEON).update(partial).output().chaining_value();
+            assert_eq!(&out[..OUT_LEN], &want0, "n=1 full-sweep chunk0 plen={plen}");
+            assert_eq!(&out[OUT_LEN..], &want1, "n=1 full-sweep partial plen={plen}");
+        }
+        let boundary_lens = [65, 66, 127, 128, 129, 255, 256, 257, 476, 511, 512, 513, 959, 960, 961, 1022, 1023];
+        for (key, flags) in [(*crate::IV, 0u8), (keyed, crate::KEYED_HASH), (keyed, crate::DERIVE_KEY_MATERIAL)] {
+            for &counter in &[0u64, 0xffff_ffffu64, 0x0000_0001_ffff_fffeu64] {
+                for &plen in &boundary_lens {
                     let partial = &data[CHUNK_LEN..CHUNK_LEN + plen];
                     let mut out = [0u8; 2 * OUT_LEN];
                     // Sound: `sha3_detected()` checked above, `plen` in 65..=1023, `out` holds 2 CVs.
@@ -1558,28 +1572,135 @@ mod test {
             }
         }
 
-        // 2) n in 2..=15 (`!= 10`, `q2..q9` zero-copy and tail-padded partials).
+        // 2) n in 2..=15 (`!= 10`, `q2..q9` zero-copy and tail-padded partials):
+        // plain and keyed, with 32-bit counter carry across the batch.
         for n in (2..GROUP).filter(|&n| n != 10) {
             let chunks: std::vec::Vec<&[u8; CHUNK_LEN]> = (0..n).map(|i| data[i * CHUNK_LEN..(i + 1) * CHUNK_LEN].try_into().unwrap()).collect();
-            for &plen in &[1usize, 63, 64, 65, 512, 767, 1023] {
-                let partial = &data[n * CHUNK_LEN..n * CHUNK_LEN + plen];
-                let mut out = std::vec![0u8; (n + 1) * OUT_LEN];
-                // Sound: `sha3_detected()` checked above, `n` covered by `partial_covers`, `out` holds `n + 1` CVs.
-                unsafe {
-                    hash_chunks_with_partial(&chunks, partial, &keyed, 0x1_0000_0003, crate::KEYED_HASH, crate::CHUNK_START, crate::CHUNK_END, &mut out);
-                }
-                for (i, &c) in chunks.iter().enumerate() {
-                    let want = crate::hasher::ChunkState::new(&keyed, 0x1_0000_0003 + i as u64, crate::KEYED_HASH, crate::platform::Platform::NEON)
-                        .update(c)
+            let carry_counter = 0xffff_ffffu64 - (n as u64) + 1;
+            for (key, flags, counter) in [(*crate::IV, 0u8, carry_counter), (keyed, crate::KEYED_HASH, 0x1_0000_0003u64)] {
+                for &plen in &[1usize, 63, 64, 65, 512, 767, 1023] {
+                    let partial = &data[n * CHUNK_LEN..n * CHUNK_LEN + plen];
+                    let mut out = std::vec![0u8; (n + 1) * OUT_LEN];
+                    // Sound: `sha3_detected()` checked above, `n` covered by `partial_covers`, `out` holds `n + 1` CVs.
+                    unsafe {
+                        hash_chunks_with_partial(&chunks, partial, &key, counter, flags, crate::CHUNK_START, crate::CHUNK_END, &mut out);
+                    }
+                    for (i, &c) in chunks.iter().enumerate() {
+                        let want = crate::hasher::ChunkState::new(&key, counter + i as u64, flags, crate::platform::Platform::NEON)
+                            .update(c)
+                            .output()
+                            .chaining_value();
+                        assert_eq!(&out[i * OUT_LEN..][..OUT_LEN], &want, "n={n} chunk {i} plen={plen} flags={flags}");
+                    }
+                    let want_p = crate::hasher::ChunkState::new(&key, counter + n as u64, flags, crate::platform::Platform::NEON)
+                        .update(partial)
                         .output()
                         .chaining_value();
-                    assert_eq!(&out[i * OUT_LEN..][..OUT_LEN], &want, "n={n} chunk {i} plen={plen}");
+                    assert_eq!(&out[n * OUT_LEN..][..OUT_LEN], &want_p, "n={n} partial plen={plen} flags={flags}");
                 }
-                let want_p = crate::hasher::ChunkState::new(&keyed, 0x1_0000_0003 + n as u64, crate::KEYED_HASH, crate::platform::Platform::NEON)
-                    .update(partial)
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "more than one block")]
+    fn test_hash_chunks_with_partial_rejects_n1_single_block() {
+        let chunk = [0u8; CHUNK_LEN];
+        let partial = [0u8; BLOCK_LEN];
+        let mut out = [0u8; 2 * OUT_LEN];
+        // Sound: panics on the entry length guard before any kernel call.
+        unsafe {
+            hash_chunks_with_partial(&[&chunk], &partial, crate::IV, 0, 0, crate::CHUNK_START, crate::CHUNK_END, &mut out);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "1 to 1023 bytes")]
+    fn test_hash_chunks_with_partial_rejects_empty_partial() {
+        let chunk = [0u8; CHUNK_LEN];
+        let mut out = [0u8; 3 * OUT_LEN];
+        // Sound: panics on the entry length guard before any kernel call.
+        unsafe {
+            hash_chunks_with_partial(&[&chunk, &chunk], &[], crate::IV, 0, 0, crate::CHUNK_START, crate::CHUNK_END, &mut out);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "1 to 1023 bytes")]
+    fn test_hash_chunks_with_partial_rejects_full_chunk_partial() {
+        let chunk = [0u8; CHUNK_LEN];
+        let mut out = [0u8; 3 * OUT_LEN];
+        // Sound: panics on the entry length guard before any kernel call.
+        unsafe {
+            hash_chunks_with_partial(&[&chunk, &chunk], &chunk, crate::IV, 0, 0, crate::CHUNK_START, crate::CHUNK_END, &mut out);
+        }
+    }
+
+    /// Guard-page bounds verification on real silicon: place `chunk` and `partial`
+    /// flush against `PROT_NONE` pages at both ends so any over-read past
+    /// `paired * 64` (`k2`), `partial.len()` (`c1`), or `blocks * 64` (`q2`) faults.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[test]
+    fn test_hash_chunks_with_partial_guard_pages() {
+        use crate::test::guard::Guarded;
+        if !sha3_detected() {
+            return;
+        }
+        for at_end in [true, false] {
+            let mut g_c0 = Guarded::new(CHUNK_LEN, at_end);
+            let mut g_c1 = Guarded::new(CHUNK_LEN, at_end);
+            for (i, b) in g_c0.bytes().iter_mut().enumerate() {
+                *b = ((i.wrapping_mul(37) ^ 0x5a) & 0xff) as u8;
+            }
+            for (i, b) in g_c1.bytes().iter_mut().enumerate() {
+                *b = ((i.wrapping_mul(53) ^ 0xa5) & 0xff) as u8;
+            }
+            let c0: &[u8; CHUNK_LEN] = g_c0.as_bytes().try_into().unwrap();
+            let c1: &[u8; CHUNK_LEN] = g_c1.as_bytes().try_into().unwrap();
+
+            // 1) n == 1 (`k2` + `c1`) across odd, even, whole-block, and max partial lengths.
+            for plen in [65usize, 66, 127, 128, 129, 476, 512, 959, 960, 1023] {
+                let mut g_part = Guarded::new(plen, at_end);
+                for (i, b) in g_part.bytes().iter_mut().enumerate() {
+                    *b = ((i.wrapping_mul(29) ^ plen ^ 0x33) & 0xff) as u8;
+                }
+                let mut g_out = Guarded::new(2 * OUT_LEN, at_end);
+                // Sound: `sha3_detected()` verified above; guarded buffers match exact lengths.
+                unsafe {
+                    hash_chunks_with_partial(&[c0], g_part.as_bytes(), crate::IV, 0xffff_ffff, 0, crate::CHUNK_START, crate::CHUNK_END, g_out.bytes());
+                }
+                let want0 = crate::hasher::ChunkState::new(crate::IV, 0xffff_ffff, 0, crate::platform::Platform::NEON).update(c0).output().chaining_value();
+                let want1 = crate::hasher::ChunkState::new(crate::IV, 0x1_0000_0000, 0, crate::platform::Platform::NEON)
+                    .update(g_part.as_bytes())
                     .output()
                     .chaining_value();
-                assert_eq!(&out[n * OUT_LEN..][..OUT_LEN], &want_p, "n={n} partial plen={plen}");
+                assert_eq!(&g_out.as_bytes()[..OUT_LEN], &want0, "guard n=1 c0 plen={plen} at_end={at_end}");
+                assert_eq!(&g_out.as_bytes()[OUT_LEN..], &want1, "guard n=1 partial plen={plen} at_end={at_end}");
+            }
+
+            // 2) n == 2 (`q2`) for both zero-copy whole-block and tail-padded partials.
+            for plen in [1usize, 63, 64, 65, 128, 476, 512, 960, 1023] {
+                let mut g_part = Guarded::new(plen, at_end);
+                for (i, b) in g_part.bytes().iter_mut().enumerate() {
+                    *b = ((i.wrapping_mul(19) ^ plen ^ 0x77) & 0xff) as u8;
+                }
+                let mut g_out = Guarded::new(3 * OUT_LEN, at_end);
+                // Sound: `sha3_detected()` verified above; guarded buffers match exact lengths.
+                unsafe {
+                    hash_chunks_with_partial(&[c0, c1], g_part.as_bytes(), crate::IV, 0xffff_fffe, 0, crate::CHUNK_START, crate::CHUNK_END, g_out.bytes());
+                }
+                for (idx, chunk) in [c0, c1].iter().enumerate() {
+                    let want = crate::hasher::ChunkState::new(crate::IV, 0xffff_fffe + idx as u64, 0, crate::platform::Platform::NEON)
+                        .update(*chunk)
+                        .output()
+                        .chaining_value();
+                    assert_eq!(&g_out.as_bytes()[idx * OUT_LEN..][..OUT_LEN], &want, "guard n=2 c{idx} plen={plen} at_end={at_end}");
+                }
+                let want_p = crate::hasher::ChunkState::new(crate::IV, 0x1_0000_0000, 0, crate::platform::Platform::NEON)
+                    .update(g_part.as_bytes())
+                    .output()
+                    .chaining_value();
+                assert_eq!(&g_out.as_bytes()[2 * OUT_LEN..], &want_p, "guard n=2 partial plen={plen} at_end={at_end}");
             }
         }
     }
