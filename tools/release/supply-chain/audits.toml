@@ -43,8 +43,8 @@ notes = "Full line-by-line review of src/{lib,classic,generic,sse2,neon,dit}.rs 
 [[audits.find-msvc-tools]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-run"
-version = "0.1.11"
-notes = "Full line-by-line review of Cargo.toml and all 10 src/*.rs files (2,809 LOC, build = false, zero external deps). Build-time MSVC/SDK discovery only: non-Windows path is pure safe Rust checking VCINSTALLDIR/VSINSTALLDIR/PATH; Windows path wraps read-only HKLM registry queries (KEY_READ, checked even UTF-16 lengths), VS SetupConfiguration COM/vswhere discovery, and compile-time-checked kernel32 GetMachineTypeAttributes. Zero network, zero FS writes. Minor non-blocking notes: BStr::to_osstring omits null check on len==0, and LibraryHandle intentionally does not FreeLibrary kernel32.dll."
+version = "0.1.16"
+notes = "Full line-by-line review of Cargo.toml (build = false, zero dependencies) and all 11 src/*.rs files (2,956 LOC) with independent cross-family adversarial review (claude-fable-5.2). Fixes the 0.1.11 null empty BSTR UB (src/com.rs) and COM IEnumSetupInstances::Next infinite loop (src/setup_config.rs, src/vs_instances.rs; cc-rs#2119). Zero memory unsafety, UB, or security vulnerabilities. Non-blocking caveat noted: legacy HKLM RegEnumKeyExW iterator in src/registry.rs can spin up to 2^32 calls if a key vanishes mid-enumeration in find_old_msbuild."
 
 [[audits.funty]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
@@ -57,12 +57,6 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.4.29 -> 0.4.35"
 notes = "Shipped-code delta review off Mozilla 0.4.29 safe-to-deploy: adds alloc feature for Box<dyn Log>/set_boxed_logger, Key::from_str_static/to_static_str via value-comparing MaybeStaticStr, Display-based ToValue for std::net address types, and typo fixes; zero new unsafe."
-
-[[audits.owo-colors]]
-who = "Devon Jonte <devonjonte@users.noreply.github.com>"
-criteria = "agent-safe-to-run"
-version = "3.5.0"
-notes = "Full review of Cargo.toml and all 14 src/**/*.rs files (3,807 LOC, #![no_std], no build.rs). Pure ANSI terminal color/style formatting wrappers with zero network/FS/env/process calls. Only four unsafe lines exist in the crate (src/colors/custom.rs), transmuting const-computed ASCII RGB escape byte arrays to &'static str; verified all 256 U8_TO_STR entries are exact ASCII digits 000..=255."
 
 [[audits.pin-project-lite]]
 who = "Devon Jonte (AI coding agent)"
@@ -130,12 +124,6 @@ criteria = "agent-safe-to-run"
 version = "1.0.24"
 notes = "Full review of src/lib.rs (no_std, no build.rs) and static table bounds verification on src/tables.rs: CHUNK=64, LEAF.len()=7808, max(TRIE_START)=max(TRIE_CONTINUE)=242, giving max get_unchecked offset 242*32+63=7807 < 7808."
 
-[[audits.wasi]]
-who = "Devon Jonte <devonjonte@users.noreply.github.com>"
-criteria = "agent-safe-to-run"
-version = "0.11.0+wasi-snapshot-preview1"
-notes = "Full line-by-line review of Cargo.toml and src/{lib,lib_generated}.rs (identical Rust source to 0.11.1+wasi-snapshot-preview1; #![no_std], no build.rs, zero native execution/network/FS logic). Generated wasi_snapshot_preview1 unsafe fn syscall wrappers with MaybeUninit out-params read only on ret == 0 and private-field transparent enum wrappers."
-
 [[audits.windows-implement]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-run"
@@ -153,21 +141,3 @@ who = "Devon Jonte (AI coding agent)"
 criteria = "agent-safe-to-run"
 version = "0.100.0"
 notes = "Line-by-line review of Cargo.toml and src/lib.rs (63 lines, Edition 2024, #![no_std], no build script, zero dependencies, no binary artifacts). Single declarative macro_rules! link! expanding to unsafe extern declarations and matching function-pointer type aliases."
-
-[[audits.windows-result]]
-who = "Devon Jonte <devonjonte@users.noreply.github.com>"
-criteria = "agent-safe-to-run"
-version = "0.100.0"
-notes = "Full line-by-line review of Cargo.toml and all 11 src/*.rs files (1,137 LOC, build = false, #![no_std]+alloc, only dep windows-link). Microsoft windows-rs error/status wrappers (HRESULT, BOOL, NTSTATUS, RPC_STATUS, WIN32_ERROR, Error, null-checked BasicString BSTR, HeapString with HeapFree Drop, NonNull ComPtr). Zero network, FS, or process spawning."
-
-[[audits.windows-strings]]
-who = "Devon Jonte <devonjonte@users.noreply.github.com>"
-criteria = "agent-safe-to-run"
-version = "0.100.0"
-notes = "Full line-by-line review of Cargo.toml and all 13 src/*.rs files (1,469 LOC, build = false, #![no_std]+alloc, only dep windows-link). Microsoft windows-rs BSTR, HSTRING, HStringBuilder, PCSTR/PSTR/PCWSTR/PWSTR, literal macros, and Release/Acquire RefCount. Zero network, FS, or process spawning. Non-blocking note: on non-Windows hosts, HStringHeader::free passes updated len to GlobalAlloc::dealloc if shrunk below allocated UTF-8 byte count (benign on Windows HeapFree, the only target where BLAKE3 dev-deps pull this crate)."
-
-[[audits.wyz]]
-who = "Devon Jonte <devonjonte@users.noreply.github.com>"
-criteria = "agent-safe-to-run"
-version = "0.5.1"
-notes = "Full line-by-line review of Cargo.toml and all 7 src/*.rs files (2,094 LOC, #![no_std], no build.rs). Default/no_std modules (bidi, fmt, range, comu) have zero network/FS/env/process calls; comu exposes NonNull<T> mutability type-state wrappers keeping all deref/offset/read/write methods pub unsafe fn. Non-blocking note: optional feature 'garbage' (src/wm.rs, disabled here) has unsound BgDrop::into_inner double-drop and Send bypass."
