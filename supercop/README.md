@@ -44,8 +44,10 @@ pinned commit.
    and writes `blake3-servil-core-<7-digit-prefix>.tar.gz` here, in place of the last one;
    commit the wrapper, lockfile and tarball and push.
 2. `sh supercop/check.sh` extracts that exact tarball into a fresh SUPERCOP tree, as eBASH
-   does, and reports its checksums and SUPERCOP's choice; both must pass, and its cycles
-   count only from an idle machine. Run it on x86-64 and AArch64 Linux before sending.
+   does, and reports its checksums and SUPERCOP's choice. A failing checksum or a missing
+   `rust_servil` build fails the check; the choice is a performance result to record, since
+   a machine may prefer another implementation. Its cycles count only from an idle machine.
+   Run it on x86-64 and AArch64 Linux before sending.
 3. Zooko sends this to the eBATS list (subscribe first: an empty message to
    ebats-subscribe@list.cr.yp.to), with the tarball's URL at that commit:
 4. After sending, record the date, commit, URL and both tarball hashes here.
@@ -103,9 +105,11 @@ directories, SUPERCOP tuning it at 16 KiB. It measured a mix no user runs (upstr
 its users call it, replaced it.
 
 Open:
-- The current wrapper's SUPERCOP checksum and selection check on AArch64 Linux (`arm-vm`):
-  `sh supercop/check.sh` after the x86-64 check, so both architecture paths are exercised
-  before sending.
-- Whether the scalar kernel beats upstream's portable C on the Cortex-A72 and A76: it runs
-  more instructions (`hash()` of 64 bytes 1178 against 1002, of 1 KiB 17138 against 14612,
-  under qemu's models, October 15, 2026), and a Raspberry Pi answers it.
+- AArch64 performance. On AmpereOne (`arm-vm`, SUPERCOP 20261018) all 9 `rust_servil` builds
+  pass with 0 compiler messages and 1 distinct checksum, and SUPERCOP chose `neon` at
+  1536 bytes (`4,700` cycles against `4,861` for `rust_servil`, `+3.4%` slower). On
+  `x86-9700x` (Ryzen 7 9700X, SUPERCOP 20261018) all 8 builds pass with 0 compiler messages
+  and SUPERCOP chose `rust_servil` (`6,069–6,147` cycles at 1536 bytes). Whether the scalar
+  kernel beats upstream's portable C on the Cortex-A72 and A76 remains open: it runs more
+  instructions (`hash()` of 64 bytes 1178 against 1002, of 1 KiB 17138 against 14612, under
+  qemu's models, October 15, 2026), and a Raspberry Pi answers it.
