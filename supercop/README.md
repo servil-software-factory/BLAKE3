@@ -42,7 +42,8 @@ pinned commit.
 
 1. `sh supercop/make-tarball.sh FULL_RELEASE_COMMIT` pins `rust_servil` to the release
    and writes `blake3-servil-core-<7-digit-prefix>.tar.gz` here, in place of the last one;
-   commit the wrapper, lockfile and tarball and push.
+   commit the wrapper, lockfile and tarball and push. GNU tar makes the tarball
+   byte-reproducible; other tar implementations still produce a valid tarball.
 2. `sh supercop/check.sh` extracts that exact tarball into a fresh SUPERCOP tree, as eBASH
    does, and reports its checksums and SUPERCOP's choice. A failing checksum or a missing
    `rust_servil` build fails the check; the choice is a performance result to record, since

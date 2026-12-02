@@ -22,5 +22,10 @@ for f in $payload; do
   [ -f "$d/$f" ] || { echo "missing $d/$f" >&2; exit 1; }
 done
 files=$(for f in $payload; do echo "$d/$f"; done)
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -czf "$tarball" $files
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -czf "$tarball" $files
+else
+  echo "non-GNU tar: writing a valid tarball without reproducible metadata" >&2
+  tar -czf "$tarball" $files
+fi
 echo "$tarball:"; tar -tzf "$tarball"
