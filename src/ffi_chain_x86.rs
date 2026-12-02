@@ -19,6 +19,32 @@ pub(super) fn varlen_lane_width(platform: Platform, active_count: usize, total_w
     }
 }
 
+#[inline]
+pub(super) unsafe fn try_hash_chains_varlen_slice(
+    _init: &[[u8; CHAIN_IN_LEN]],
+    _steps: &[u32],
+    _key: &CVWords,
+    _rflags: u32,
+    _out: &mut [[u8; CHAIN_OUT_LEN]],
+    _platform: Platform,
+) -> bool {
+    false
+}
+
+#[inline]
+pub(super) unsafe fn try_hash_chains_varlen_wave(
+    _init: &[[u8; CHAIN_IN_LEN]],
+    _steps: &[u32],
+    _order: &[usize],
+    _total_work: u64,
+    _key: &CVWords,
+    _rflags: u32,
+    _out: &mut [[u8; CHAIN_OUT_LEN]],
+    _platform: Platform,
+) -> bool {
+    false
+}
+
 pub(super) fn hash_chain_groups(
     init: &[[u8; CHAIN_IN_LEN]],
     steps: u32,

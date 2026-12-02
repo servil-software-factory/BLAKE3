@@ -31,7 +31,7 @@ mod arch;
 mod arch;
 
 #[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) use arch::{call_sme2_chain, entries_neon, entries_sme2};
+pub(crate) use arch::{call_sme2_chain, call_sme2_chain_varlen, entries_neon, entries_sme2};
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) use arch::{entries_avx2, entries_avx512};
 
@@ -39,6 +39,8 @@ pub(crate) use arch::{entries_avx2, entries_avx512};
 pub(crate) const CHAIN_IN_LEN: usize = 32;
 /// Width of each 16-byte truncated chain state / digest.
 pub(crate) const CHAIN_OUT_LEN: usize = 16;
+/// Maximum nonzero chains scheduled in one fixed-stack variable-length wave.
+pub(super) const STACK_QUEUE_CAP: usize = 128;
 
 const ROOT_BLOCK_FLAGS: u8 = CHUNK_START + CHUNK_END + ROOT;
 
@@ -168,15 +170,27 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(
         return;
     }
 
-    const STACK_QUEUE_CAP: usize = 128;
+    let rflags = root_flags_u32(flags);
+    // Sound: the assertions at entry guarantee `init.len() == steps.len() == out.len()`.
+    if unsafe { arch::try_hash_chains_varlen_slice(init, steps, key, rflags, out, platform) } {
+        return;
+    }
+
+    const COUNT_MAX: usize = 64;
     let mut stack_order = [0usize; STACK_QUEUE_CAP];
+    let mut wave_start = 0usize;
     let mut wave_len = 0usize;
     let mut wave_work = 0u64;
+    let mut wave_max = 0u32;
+    let mut counts = [0u8; COUNT_MAX + 1];
 
-    let run_wave = |order: &mut [usize], total_work: u64, out: &mut [[u8; CHAIN_OUT_LEN]]| {
-        // LPT schedule (longest chains first): depends solely on public `steps`,
-        // keeping SIMD lanes balanced until the final few steps of the wave.
-        order.sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
+    let run_wave = |order: &[usize], total_work: u64, out: &mut [[u8; CHAIN_OUT_LEN]]| {
+        // Sound: `init.len() == steps.len() == out.len()` was asserted at entry,
+        // and `flush_wave` populates `order` with distinct indices `< init.len()`
+        // whose `steps[idx] > 0`.
+        if unsafe { arch::try_hash_chains_varlen_wave(init, steps, order, total_work, key, rflags, out, platform) } {
+            return;
+        }
 
         let width = varlen_lane_width(platform, order.len(), total_work);
 
@@ -230,22 +244,77 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(
         }
     };
 
+    // Build LPT (longest-processing-time-first) order directly into `stack_order`.
+    // When every step count in the wave fits in `1..=64` (covering W <= 64
+    // Winternitz chains such as BLINCS, WOTS+C, and U-PORS), a single-pass
+    // counting sort avoids `sort_unstable_by`'s indirect comparisons and
+    // branch/SIMD overhead (saving ~1.5 us per 24-chain wave on Apple M6).
+    let flush_wave = |wave_end: usize,
+                      wave_start: &mut usize,
+                      wave_len: &mut usize,
+                      wave_work: &mut u64,
+                      wave_max: &mut u32,
+                      counts: &mut [u8; COUNT_MAX + 1],
+                      stack_order: &mut [usize; STACK_QUEUE_CAP],
+                      out: &mut [[u8; CHAIN_OUT_LEN]]| {
+        let n = *wave_len;
+        if *wave_max as usize <= COUNT_MAX {
+            let mut pos = 0u8;
+            let mut s = *wave_max as usize;
+            while s >= 1 {
+                let c = counts[s];
+                counts[s] = pos;
+                pos += c;
+                s -= 1;
+            }
+            for (idx, &st) in steps[*wave_start..wave_end].iter().enumerate() {
+                if st != 0 {
+                    let b = st as usize;
+                    let dst = usize::from(counts[b]);
+                    counts[b] += 1;
+                    stack_order[dst] = *wave_start + idx;
+                }
+            }
+        } else {
+            let mut pos = 0usize;
+            for (idx, &st) in steps[*wave_start..wave_end].iter().enumerate() {
+                if st != 0 {
+                    stack_order[pos] = *wave_start + idx;
+                    pos += 1;
+                }
+            }
+            stack_order[..n].sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
+        }
+        run_wave(&stack_order[..n], *wave_work, out);
+        counts[..=(*wave_max as usize).min(COUNT_MAX)].fill(0);
+        *wave_start = wave_end;
+        *wave_len = 0;
+        *wave_work = 0;
+        *wave_max = 0;
+    };
+
     for (i, &st) in steps.iter().enumerate() {
         if st == 0 {
             out[i].copy_from_slice(&init[i][16..32]);
         } else {
-            stack_order[wave_len] = i;
+            if wave_len == 0 {
+                wave_start = i;
+            }
             wave_len += 1;
             wave_work = wave_work.saturating_add(u64::from(st));
+            if st > wave_max {
+                wave_max = st;
+            }
+            if (st as usize) <= COUNT_MAX {
+                counts[st as usize] += 1;
+            }
             if wave_len == STACK_QUEUE_CAP {
-                run_wave(&mut stack_order[..wave_len], wave_work, out);
-                wave_len = 0;
-                wave_work = 0;
+                flush_wave(i + 1, &mut wave_start, &mut wave_len, &mut wave_work, &mut wave_max, &mut counts, &mut stack_order, out);
             }
         }
     }
     if wave_len > 0 {
-        run_wave(&mut stack_order[..wave_len], wave_work, out);
+        flush_wave(steps.len(), &mut wave_start, &mut wave_len, &mut wave_work, &mut wave_max, &mut counts, &mut stack_order, out);
     }
 }
 
@@ -523,9 +592,19 @@ mod tests {
         {
             assert_eq!(varlen_lane_width(Platform::neon().expect("NEON platform"), 18, 1152), 11);
             if let Some(sme2) = Platform::sme2() {
-                assert_eq!(varlen_lane_width(sme2, 17, 2000), 11);
-                assert_eq!(varlen_lane_width(sme2, 18, 1151), 11);
-                assert_eq!(varlen_lane_width(sme2, 18, 1152), 18);
+                assert_eq!(varlen_lane_width(sme2, 18, 1152), 11);
+                assert!(!arch::fixed_use_sme2(sme2, 11, 63));
+                assert!(!arch::fixed_use_sme2(sme2, 12, 1));
+                assert!(!arch::fixed_use_sme2(sme2, 24, 1));
+                assert!(!arch::fixed_use_sme2(sme2, 71, 1));
+                assert!(arch::fixed_use_sme2(sme2, 72, 1));
+                assert!(arch::fixed_use_sme2(sme2, 18, 1));
+                assert!(arch::fixed_use_sme2(sme2, 36, 1));
+                assert!(!arch::fixed_use_sme2(sme2, 12, 2));
+                assert!(!arch::fixed_use_sme2(sme2, 24, 2));
+                assert!(arch::fixed_use_sme2(sme2, 12, 3));
+                assert!(arch::fixed_use_sme2(sme2, 24, 3));
+                assert!(arch::fixed_use_sme2(sme2, 48, 2));
             }
         }
     }
@@ -580,8 +659,10 @@ mod tests {
         {
             let neon = entries_neon()[0].1 as usize;
             let sme2 = entries_sme2()[0].1 as usize;
+            let sme2_varlen = entries_sme2()[1].1 as usize;
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)));
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)));
+            assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)));
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_chains_32_trunc16_on(&init[..at_pad], 2, &crate::IV, 0, &mut out[..at_pad], platform);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "PAD_SIMD_MIN chains must pad into NEON p11");
@@ -595,11 +676,64 @@ mod tests {
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_chains_32_trunc16_on(&init[..11], 2, &crate::IV, 0, &mut out[..11], platform);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "11 chains must run NEON p11");
+            assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)));
             if matches!(platform, Platform::SME2 { .. }) {
+                // 24 x 1-step (BLINCS active-24 capture) stays on pure NEON (avoids SME2->NEON stall).
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                hash_chains_32_trunc16_on(&init[..18], 2, &crate::IV, 0, &mut out[..18], platform);
-                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "18 chains must run SME2 18-lane");
+                hash_chains_32_trunc16_on(&init[..24], 1, &crate::IV, 0, &mut out[..24], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "24 x 1-step must stay on NEON");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "24 x 1-step must not enter SME2");
+                // 12 x 3-step pads directly into one SME2 group with no NEON transition.
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_32_trunc16_on(&init[..12], 3, &crate::IV, 0, &mut out[..12], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "12 x 3-step must pad into SME2");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)));
+                // 24 x 3-step runs 1 full + 1 padded SME2 group with NO NEON fallback.
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_32_trunc16_on(&init[..24], 3, &crate::IV, 0, &mut out[..24], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "24 x 3-step must run SME2");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "24 x 3-step must not transition to NEON");
+                // 18 x 1-step exact multiple enters SME2 cleanly.
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_32_trunc16_on(&init[..18], 1, &crate::IV, 0, &mut out[..18], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "18 x 1-step must run SME2");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)));
+                // Varlen N=24 with st == 0 gaps (order == NULL csort path) enters SME2 varlen.
+                let mut vsteps = [5u32; 24];
+                vsteps[0] = 0;
+                vsteps[13] = 0;
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init[..24], &vsteps, &crate::IV, 0, &mut out[..24], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "varlen N=24 must run streaming SME2 varlen");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "varlen N=24 must not transition to NEON");
+                assert_eq!(out[0], init[0][16..32]);
+                assert_eq!(out[13], init[13][16..32]);
+                // Varlen with max_step > 64 (lone >20-step outlier path + external order) enters SME2 varlen cleanly.
+                let mut outlier_steps = [2u32; 18];
+                outlier_steps[5] = 80;
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init[..18], &outlier_steps, &crate::IV, 0, &mut out[..18], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "varlen outlier >64 must run streaming SME2 varlen");
+                assert_eq!(out[5], official_chain(Mode::Plain, &init[5], 80));
+                assert_eq!(out[0], official_chain(Mode::Plain, &init[0], 2));
+                // Phase-1 refill producing a lone integer-lane-17 outlier (17x60, 50, 50).
+                let mut l17_steps = [60u32; 19];
+                l17_steps[17] = 50;
+                l17_steps[18] = 50;
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init[..19], &l17_steps, &crate::IV, 0, &mut out[..19], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "lane-17 refill outlier must run SME2 varlen");
+                for (i, &st) in l17_steps.iter().enumerate() {
+                    assert_eq!(out[i], official_chain(Mode::Plain, &init[i], st), "lane-17 refill outlier mismatch at {i}");
+                }
+                // Multi-wave (>128 chains) crosses STACK_QUEUE_CAP cleanly on SME2 varlen.
+                let init150 = make_init(150);
+                let steps150: std::vec::Vec<u32> = (0..150u32).map(|i| (i * 17) % 64).collect();
+                let mut out150 = std::vec![[0u8; CHAIN_OUT_LEN]; 150];
+                hash_chains_varlen_32_trunc16_on(&init150, &steps150, &crate::IV, 0, &mut out150, platform);
+                for (i, &st) in steps150.iter().enumerate() {
+                    assert_eq!(out150[i], official_chain(Mode::Plain, &init150[i], st), "multi-wave mismatch at {i}");
+                }
             }
         }
     }

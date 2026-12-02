@@ -172,6 +172,23 @@ def step(m, pc, mnem, ops):
         a, b = m.v[d], m.v[zreg(ops[2])[0]]
         m.v[d] = [a[shift + i] if shift + i < LANES else b[shift + i - LANES] for i in range(LANES)]
         return True
+    if mnem == "mov" and size == "s" and len(ops) == 3 and ops[1].endswith("/m") and not ops[0].startswith("za"):
+        src_r, src_sz = zreg(ops[2])
+        if src_r is None or src_sz != "s":
+            return False
+        g = m.p[preg(ops[1].split("/")[0])]
+        a, b = m.v[src_r], m.v[d]
+        m.v[d] = [x if gi is True else (y if gi is False else If(gi, x, y)) for gi, x, y in zip(g, a, b)]
+        return True
+    if mnem == "sel" and size == "s" and len(ops) == 4:
+        r1, sz1 = zreg(ops[2])
+        r2, sz2 = zreg(ops[3])
+        if r1 is None or r2 is None or sz1 != "s" or sz2 != "s":
+            return False
+        g = m.p[preg(ops[1])]
+        a, b = m.v[r1], m.v[r2]
+        m.v[d] = [x if gi is True else (y if gi is False else If(gi, x, y)) for gi, x, y in zip(g, a, b)]
+        return True
     if mnem in ("zip1", "zip2") and size in ("s", "d") and len(ops) == 3:
         a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
         half = 0 if mnem == "zip1" else LANES // 2
@@ -231,9 +248,21 @@ def step(m, pc, mnem, ops):
             elif active:
                 m.store(addr + 4 * i, m.za[t][row][i], 4)
         return True
+    if mnem == "ld1w" and not ops[0].lstrip("{ ").startswith("za"):
+        if not m.streaming:
+            raise Unproved("streaming ld1w outside streaming mode")
+        assert ".s" in ops[0] and ops[1].endswith("/z")
+        zs = zlist(ops[0])
+        assert len(zs) == 1
+        g = m.p[preg(ops[1].split("/")[0])]
+        addr, wb, new = aarch64.mem_operand(m, ops, 2)
+        assert wb is None
+        m.v[zs[0]] = [m.load(addr + 4 * i, 4) if concrete_bool(g[i]) else ZERO for i in range(LANES)]
+        return True
     if mnem == "st1w" and not ops[0].lstrip("{ ").startswith("za"):
         if not m.streaming:
             raise Unproved("streaming st1w outside streaming mode")
+        assert ".s" in ops[0]
         zs = zlist(ops[0])
         assert len(zs) == 1
         g = m.p[preg(ops[1].split("/")[0])]

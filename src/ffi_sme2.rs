@@ -1575,6 +1575,77 @@ mod test {
         let h2 = blake3::hash(&ref_slot);
         assert_eq!(chain_out[0], h2.as_bytes()[..16]);
 
+        // Single-entry streaming variable-length 18-lane SME2 chain kernel (#607).
+        let mut varlen_steps = [2u32; 18];
+        varlen_steps[17] = 1;
+        let varlen_order: [usize; 18] = core::array::from_fn(|i| i);
+        chain_out.fill([0u8; 16]);
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain_varlen(
+                    chain_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    varlen_order.as_ptr(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            0
+        );
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain_varlen(
+                    chain_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    varlen_order.as_ptr(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            16
+        );
+        assert_eq!(chain_out[0], h2.as_bytes()[..16]);
+        assert_eq!(chain_out[17], blake3::hash(&chain_in[17]).as_bytes()[..16]);
+
+        // Also test order == NULL (in-assembly counting sort + st == 0 copy) against TPIDR2_EL0.
+        varlen_steps[16] = 0;
+        chain_out.fill([0u8; 16]);
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 0, 0, 1], false, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain_varlen(
+                    chain_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    core::ptr::null(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            0
+        );
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain_varlen(
+                    chain_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    core::ptr::null(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            16
+        );
+        assert_eq!(chain_out[0], h2.as_bytes()[..16]);
+        assert_eq!(chain_out[16], chain_in[16][16..32]);
+        assert_eq!(chain_out[17], blake3::hash(&chain_in[17]).as_bytes()[..16]);
+
         // Multi-group keyed SME2 chunk kernel (#336): blake3_servil_sme2_chunks_keyed.
         let keyed_keys: [[u32; 8]; 1] = [[0x2468_ace0, 0x1357_9bdf, 0xfedc_ba98, 0x7654_3210, 0x89ab_cdef, 0x0123_4567, 0x55aa_33cc, 0xaa55_cc33]];
         let keyed_flags = [crate::KEYED_HASH];

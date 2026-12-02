@@ -1598,14 +1598,14 @@ mod tree_test {
         let tmpl = [0x5au8; 52];
         let mut expected_counter = std::vec![[0u8; OUT_LEN]; 18];
         tree.clone().on_this_core().hash_counter_range(&tmpl, 12, 7, &mut expected_counter);
-        let chain_init: [[u8; 32]; 18] = core::array::from_fn(|i| [0x33u8.wrapping_add(i as u8); 32]);
-        let mut got_chain = [[0u8; 16]; 18];
-        let mut expected_chain = [[0u8; 16]; 18];
-        tree.clone().on_this_core().hash_chains_32_trunc16(&chain_init, 3, &mut expected_chain);
-        let chain_steps_small = [63u32; 18]; // 1134 < 1152 (SME2_VARLEN_MIN_WORK)
-        let chain_steps_large = [64u32; 18]; // 1152 == SME2_VARLEN_MIN_WORK
+        let chain_init: [[u8; 32]; 24] = core::array::from_fn(|i| [0x33u8.wrapping_add(i as u8); 32]);
+        let mut got_chain = [[0u8; 16]; 24];
+        let mut expected_chain = [[0u8; 16]; 24];
+        tree.clone().on_this_core().hash_chains_32_trunc16(&chain_init[..18], 3, &mut expected_chain[..18]);
+        let chain_steps_small = [3u32; 18]; // 54 < 64 (SME2_VARLEN_MIN_WORK)
+        let chain_steps_large = [4u32; 18]; // 72 >= 64 (SME2_VARLEN_MIN_WORK)
         let mut expected_chain_large = [[0u8; 16]; 18];
-        tree.clone().on_this_core().hash_chains_varlen_32_trunc16(&chain_init, &chain_steps_large, &mut expected_chain_large);
+        tree.clone().on_this_core().hash_chains_varlen_32_trunc16(&chain_init[..18], &chain_steps_large, &mut expected_chain_large);
 
         // Hold the SME2 turn: neither parent_cvs, hash_each, nor counter-range/find may enter SME2.
         let mut held = None;
@@ -1656,11 +1656,15 @@ mod tree_test {
         assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher find counters must not try to take the SME2 turn");
         let _ = find_counter_range(Mode::Plain, &tmpl, 12, 7, 17, u32::MAX, 0, &mut got_find);
         assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 free find counters must not try to take the SME2 turn");
-        tree.hash_chains_32_trunc16(&chain_init[..17], 3, &mut got_chain[..17]);
-        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 fixed chains must not try to take the SME2 turn");
-        tree.hash_chains_32_trunc16(&chain_init, 0, &mut got_chain);
+        tree.hash_chains_32_trunc16(&chain_init[..11], 3, &mut got_chain[..11]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "11 fixed chains must not try to take the SME2 turn");
+        tree.hash_chains_32_trunc16(&chain_init[..24], 1, &mut got_chain[..24]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "24 x 1-step fixed chains must not try to take the SME2 turn");
+        tree.hash_chains_32_trunc16(&chain_init[..18], 0, &mut got_chain[..18]);
         assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "0-step fixed chains must not try to take the SME2 turn");
-        tree.hash_chains_varlen_32_trunc16(&chain_init, &chain_steps_small, &mut got_chain);
+        tree.hash_chains_varlen_32_trunc16(&chain_init[..11], &[10u32; 11], &mut got_chain[..11]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "11 varlen chains must not try to take the SME2 turn");
+        tree.hash_chains_varlen_32_trunc16(&chain_init[..18], &chain_steps_small, &mut got_chain[..18]);
         assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "subthreshold varlen chains must not try to take the SME2 turn");
         assert_eq!(&got_parents[..15], &expected_parents[..15]);
         assert_eq!(&got_each[..15], &expected_each[..15]);
@@ -1688,17 +1692,20 @@ mod tree_test {
         assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 TreeHasher counters must consult the SME2 turn");
         assert_eq!(got_counter, expected_counter);
         crate::RAN.with(|r| r.set(0));
-        tree.hash_chains_32_trunc16(&chain_init, 3, &mut got_chain);
+        tree.hash_chains_32_trunc16(&chain_init[..12], 3, &mut got_chain[..12]);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "12 x 3-step fixed chains must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        tree.hash_chains_32_trunc16(&chain_init[..18], 3, &mut got_chain[..18]);
         assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 fixed chains must consult the SME2 turn");
-        assert_eq!(got_chain, expected_chain);
+        assert_eq!(&got_chain[..18], &expected_chain[..18]);
         crate::RAN.with(|r| r.set(0));
-        hash_chains_32_trunc16(Mode::Plain, &chain_init, 3, &mut got_chain);
+        hash_chains_32_trunc16(Mode::Plain, &chain_init[..18], 3, &mut got_chain[..18]);
         assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free fixed chains must consult the SME2 turn");
-        assert_eq!(got_chain, expected_chain);
+        assert_eq!(&got_chain[..18], &expected_chain[..18]);
         crate::RAN.with(|r| r.set(0));
-        tree.hash_chains_varlen_32_trunc16(&chain_init, &chain_steps_large, &mut got_chain);
+        tree.hash_chains_varlen_32_trunc16(&chain_init[..18], &chain_steps_large, &mut got_chain[..18]);
         assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "eligible varlen chains must consult the SME2 turn");
-        assert_eq!(got_chain, expected_chain_large);
+        assert_eq!(&got_chain[..18], &expected_chain_large);
         crate::RAN.with(|r| r.set(0));
         hash_counter_range(Mode::Plain, &tmpl, 12, 7, &mut got_counter);
         assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free counters must consult the SME2 turn");

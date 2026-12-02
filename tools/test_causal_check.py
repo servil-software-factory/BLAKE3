@@ -343,6 +343,64 @@ class CausalCheckControls(unittest.TestCase):
             run("commit", "-q", "-m", msg)
             self.assertIsNone(cc.parse_mode_from_commits(root, "HEAD~1", "HEAD"))
 
+    def test_split_test_hunks_recomputes_new_start_when_prod_lines_added_above(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            run = init_repo(root)
+            base_rs = (
+                "pub fn f(x: u32) -> u32 {\n"
+                "    x + 1\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n\n"
+                "    #[test]\n"
+                "    fn check_f() {\n"
+                "        assert_eq!(f(1), 2);\n"
+                "    }\n"
+                "}\n"
+            )
+            (root / "lib.rs").write_text(base_rs)
+            run("add", "-A")
+            run("commit", "-q", "-m", "base")
+
+            # Add 30 production lines above mod tests AND a pure-insertion test hunk
+            # inside check_f(), so the raw diff's +new_start exceeds BASE's line count.
+            pad = "".join(f"#[allow(dead_code)] fn helper_{i}() -> u32 {{ {i} }}\n" for i in range(30))
+            head_rs = (
+                pad
+                + "pub fn f(x: u32) -> u32 {\n"
+                "    x + 1\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n\n"
+                "    #[test]\n"
+                "    fn check_f() {\n"
+                "        assert_eq!(f(1), 2);\n"
+                "        let extra = f(2);\n"
+                "        assert_eq!(extra, 3);\n"
+                "    }\n"
+                "}\n"
+            )
+            (root / "lib.rs").write_text(head_rs)
+            run("add", "-A")
+            run("commit", "-q", "-m", "head")
+
+            split = cc.split_commit(root, "HEAD~1", "HEAD")
+            self.assertIn("lib.rs", split["test_patches"])
+            # Apply the extracted test patch onto BASE and verify `let extra` stays inside check_f!
+            run("checkout", "-q", "HEAD~1")
+            ap = subprocess.run(
+                ["git", "-C", str(root), "apply", "--unidiff-zero"],
+                input=split["test_patches"]["lib.rs"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(ap.returncode, 0, ap.stderr)
+            patched = (root / "lib.rs").read_text()
+            self.assertIn("        let extra = f(2);\n        assert_eq!(extra, 3);\n    }\n}\n", patched)
+
 
 if __name__ == "__main__":
     unittest.main()

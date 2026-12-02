@@ -25,7 +25,7 @@ Commands:
     python3 tools/verify/prove_counter_x86.py           # zero-word-pruned counter-range (32 B/16 B) & early-exit find on AVX2/AVX-512
     python3 tools/verify/prove_counter_aarch64.py       # zero-word-pruned counter-range (32 B/16 B) & early-exit find on NEON/SME2
     python3 tools/verify/prove_chain_x86.py             # fused multi-step 32 B hash-chain kernels on AVX2/AVX-512
-    python3 tools/verify/prove_chain_aarch64.py         # fused multi-step 32 B hash-chain kernels on NEON/SME2 (12 cases)
+    python3 tools/verify/prove_chain_aarch64.py         # fused multi-step 32 B hash-chain kernels on NEON/SME2 (26 cases)
     python3 tools/verify/cross_check_x86.py             # the x86-64 model against the CPU (needs an x86-64 CPU; AVX-512 forms need one with AVX-512)
     sh tools/verify/long-proofs.sh [COMMIT]             # all proof drivers above, the Arm CPU cross-check and the controls together (Isla and the x86 CPU check apart); posts the commit's "long proofs" status, from an earlier run when the proofs' inputs (c/, c2sp/, tools/verify/, the checked generators, and the executing driver's contents) are the same
 

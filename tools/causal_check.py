@@ -357,7 +357,22 @@ def split_commit(repo, base, head):
                     file_has_code = True
             if file_test_hunks:
                 has_test_diff = True
-                test_patches[path] = "".join(fd["header"] + [l for h in file_test_hunks for l in h[4]])
+                delta = 0
+                rewritten = []
+                for o_s, o_l, _n_s, n_l, hlines in file_test_hunks:
+                    if o_l == 0 and n_l > 0:
+                        adj_n_s = o_s + delta + 1
+                    elif n_l == 0 and o_l > 0:
+                        adj_n_s = o_s + delta - 1
+                    else:
+                        adj_n_s = o_s + delta
+                    delta += n_l - o_l
+                    old_rng = f"{o_s}" if o_l == 1 else f"{o_s},{o_l}"
+                    new_rng = f"{adj_n_s}" if n_l == 1 else f"{adj_n_s},{n_l}"
+                    tail = hlines[0].split("@@", 2)[2]
+                    rewritten.append(f"@@ -{old_rng} +{new_rng} @@{tail}")
+                    rewritten.extend(hlines[1:])
+                test_patches[path] = "".join(fd["header"] + rewritten)
             if file_has_code:
                 code_files.add(path)
             continue
