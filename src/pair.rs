@@ -10,7 +10,7 @@
 //! falls from 25 blocks to 18 (llvm-mca: a paired block costs 0.92-1.09
 //! times a single one on Skylake to Zen 4). SSE4.1 hashes two inputs one
 //! after the other, and the NEON and SME2 platforms have their own kernels
-//! for a partial chunk (q1), so [`takes`] admits AVX2 and AVX-512 alone.
+//! for a partial chunk (`k2` + `c1` / `q2..q9`), so [`takes`] admits AVX2 and AVX-512 alone.
 
 use crate::platform::{Platform, words_from_le_bytes_32};
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, CVWords, OUT_LEN};

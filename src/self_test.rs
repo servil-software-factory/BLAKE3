@@ -19,7 +19,7 @@
 //!   this check.
 //!
 //! Individual unrolled static `global_asm!` lane-count variants (`k2..k10`,
-//! `q1..q9`, `p2..p9`, `packed`, `counter`, `chain`, `output`, `partial`,
+//! `q2..q9`, `p2..p9`, `packed`, `counter`, `chain`, `output`, `partial`,
 //! `avx512_32`) are formally proved by Z3 and verified by unit tests rather
 //! than faulted into `.text` on every process start (#375).
 //!

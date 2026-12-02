@@ -198,7 +198,7 @@ execution unit or microcode erratum (scalar ALU, active vector unit
 matrix unit plus live 512-bit `rdsvl` check), an OS/hypervisor/VM/emulator
 vector or ZA state-save bug, a wrong compilation target, or a Rust/LLVM
 miscompilation or corrupted `.rodata` IV. Individual unrolled static
-`global_asm!` lane-count variants (`k2..k10`, `q1..q9`, `p2..p9`, `packed`,
+`global_asm!` lane-count variants (`k2..k10`, `q2..q9`, `p2..p9`, `packed`,
 `counter`, `chain`, `output`, `partial`, `avx512_32`) are formally proved
 and unit-tested rather than faulted into `.text` on every process start.
 Each case's output feeds the next input (and keys the keyed case),

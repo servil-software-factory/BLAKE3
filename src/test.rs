@@ -1753,9 +1753,11 @@ mod dispatch {
             })
         };
         let lane = crate::sme2::LANE_MIN_CHUNKS * CHUNK_LEN;
-        let cases: [(usize, &[&str]); 8] = [
+        let cases: [(usize, &[&str]); 10] = [
             (CHUNK_LEN, &["c1"]),
             (CHUNK_LEN + 1, &["c1", "k1", "p1"]),
+            (CHUNK_LEN + crate::BLOCK_LEN, &["c1", "k1", "p1"]),
+            (CHUNK_LEN + crate::BLOCK_LEN + 1, &["c1", "k2"]),
             (2 * CHUNK_LEN, &["c1", "k2"]),
             // Fifteen chunks and a part: Apple's cores take nine at
             // once and six, others (SME2 under emulation) five at a time.
