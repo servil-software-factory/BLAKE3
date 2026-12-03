@@ -26,8 +26,7 @@ The gates of a commit, from what it changes against next:
                             version/src/, version/Cargo.toml)
                                    cells as well
   shipped code (src/, c/, build.rs, threads/src/, threads/build.rs,
-                capi/src/, capi/b3.h, version/src/,
-                the crates' Cargo.toml)
+                version/src/, the crates' Cargo.toml)
                                    review as well
   proof inputs (c/, c2sp/, tools/verify/, the generators)
                                    long proofs as well
@@ -76,7 +75,6 @@ PERF_CODE = (
 SHIPPED_CODE = (
     "src/", "c/", "build.rs", "Cargo.toml",
     "threads/src/", "threads/build.rs", "threads/Cargo.toml",
-    "capi/src/", "capi/b3.h", "capi/Cargo.toml",
     "version/src/", "version/Cargo.toml",
 )
 PROOF_INPUTS = ("c/", "c2sp/", "tools/verify/", "tools/gen_neon_hybrid.py", "tools/gen_sme2_hybrid.py", "tools/gen_x86.py", "tools/gen_x86_chunk_root.py",

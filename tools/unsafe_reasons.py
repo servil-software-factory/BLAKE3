@@ -28,7 +28,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIPPED_GLOBS = (
     "src/**/*.rs",
     "threads/src/**/*.rs",
-    "capi/src/**/*.rs",
     "version/src/**/*.rs",
 )
 SHIPPED_SINGLE = (
@@ -72,7 +71,7 @@ def is_shipped_path(rel):
         return True
     if not rel.endswith(".rs"):
         return False
-    if not any(rel.startswith(p) for p in ("src/", "threads/src/", "capi/src/", "version/src/")):
+    if not any(rel.startswith(p) for p in ("src/", "threads/src/", "version/src/")):
         return False
     return not is_test_file(rel)
 

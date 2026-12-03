@@ -78,7 +78,7 @@ pub unsafe fn hash_many<const N: usize>(
             };
             (&inputs[done..], counter.wrapping_add(if increment_counter.yes() { done as u64 } else { 0 }), &mut out[done * OUT_LEN..])
         };
-        crate::ran_kernel(ffi::blake3_servil_hash_many_avx512 as *const ());
+        crate::ran_kernel_width(ffi::blake3_servil_hash_many_avx512 as *const (), inputs.len());
         ffi::blake3_servil_hash_many_avx512(
             inputs.as_ptr() as *const *const u8,
             inputs.len(),

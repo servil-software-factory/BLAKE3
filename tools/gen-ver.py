@@ -103,12 +103,11 @@ def current():
     return m.group(1), m.group(2)
 
 
-# Dependency order for the published crates; the C package ships as libraries.
+# Dependency order for the published crates.
 PACKAGES = {
     "blake3-servil-version": "version/Cargo.toml",
     "blake3-servil-core": "Cargo.toml",
     "blake3-servil": "threads/Cargo.toml",
-    "blake3-servil-c": "capi/Cargo.toml",
 }
 PINS = {
     "Cargo.toml": "blake3-servil-version",
@@ -143,10 +142,6 @@ def check_copies(full):
     # or to an older release's would go out over the new release's notes.
     if not full.endswith("+dev") and not title.startswith((f"# blake3-servil {full} ", f"# blake3-servil {full},", f"# blake3-servil {full}\t")) and title != f"# blake3-servil {full}":
         sys.exit(f"CHANGELOG.md: its title names the release {full} on its version commit (found {title!r})")
-    with open("capi/b3.h", newline="") as f:
-        header_lines = f.read().split("\n")
-    if f'#define B3_VERSION "{full}"' not in header_lines:
-        sys.exit(f"capi/b3.h: B3_VERSION must be {full}")
     release = tomllib.loads(Path(RELEASE_LOCK).read_text())
     for name in PACKAGES:
         versions = [p["version"] for p in release["package"] if p["name"] == name]
@@ -157,7 +152,7 @@ def check_copies(full):
 def stamp_files(notes=True):
     """The files a stamp writes, and no others: what it commits, and what
     it puts back where it stops."""
-    return [*PACKAGES.values(), *(["CHANGELOG.md"] if notes else []), RELEASE_LOCK, "capi/b3.h"]
+    return [*PACKAGES.values(), *(["CHANGELOG.md"] if notes else []), RELEASE_LOCK]
 
 
 def put_back(files, snapshot=None):
@@ -240,8 +235,7 @@ def set_version(full, notes=True):
     lines += [(path, rf'^({dependency} = \{{ version = ")[^"]*', rf"\g<1>={full}") for path, dependency in PINS.items()]
     if notes:
         lines.append(("CHANGELOG.md", r"\A" + TITLED + r"(?=[ \t,\n]|\Z)", f"# blake3-servil {full}"))
-    lines.append(("capi/b3.h", r'^#define B3_VERSION ".*"$', f'#define B3_VERSION "{full}"'))
-    # The release lock names all five versioned packages as its
+    # The release lock names all three versioned packages as its
     # workspace's members: no workspace of theirs is in the repository for
     # Cargo to update it by.
     lines += [(RELEASE_LOCK, rf'^(name = "{re.escape(name)}"\nversion = ")[^"]*', rf"\g<1>{full}") for name in PACKAGES]

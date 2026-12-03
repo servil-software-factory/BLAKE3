@@ -15,15 +15,12 @@ class Gates(unittest.TestCase):
 
     def test_code_needs_every_gate_and_proof_inputs_the_proofs(self):
         base = ("CI", "check-builds", "causal", "tests aarch64", "tests arm64")
-        shipped_non_perf = base + ("review",)
         shipped_perf = base + ("cells", "review")
         self.assertEqual(land.required(["src/lib.rs", "README.md"]), shipped_perf)
         for path in ("threads/src/pipeline.rs", "build.rs", "Cargo.toml", "threads/Cargo.toml", "version/src/lib.rs"):
             self.assertEqual(land.required([path]), shipped_perf, path)
         for path in ("Cargo.lock", "threads/Cargo.lock"):
             self.assertEqual(land.required([path]), base + ("cells",), f"perf lockfile only: {path}")
-        for path in ("capi/b3.h", "capi/src/lib.rs", "capi/Cargo.toml"):
-            self.assertEqual(land.required([path]), shipped_non_perf, f"shipped but not benchmarked lib: {path}")
         for path in ("tools/land.py", "tools/runner/runner.py", "tools/causal_check.py", ".github/workflows/ci.yml", "tests/lifecycle.rs"):
             self.assertEqual(land.required([path]), base, f"not shipped code: {path}")
         self.assertEqual(land.required(["c/blake3_neon_hybrid_aarch64.S"]), shipped_perf + ("long proofs",))

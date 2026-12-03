@@ -19,7 +19,7 @@
 //!   this check.
 //!
 //! Individual unrolled static `global_asm!` lane-count variants (`k2..k10`,
-//! `q1..q9`, `p2..p9`, `packed`, `counter`, `chain`, `output`, `partial`,
+//! `q2..q9`, `p2..p9`, `packed`, `counter`, `chain`, `output`, `partial`,
 //! `avx512_32`) are formally proved by Z3 and verified by unit tests rather
 //! than faulted into `.text` on every process start (#375).
 //!
@@ -346,6 +346,7 @@ pub(crate) fn unsupported(why: core::fmt::Arguments) -> ! {
 /// - Writing directly to fd 2 preserves regular-file offsets and `O_APPEND`
 ///   without reopening `/proc/self/fd/2`, and works in chroots, sandboxes,
 ///   after privilege drops, and at `EMFILE`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cold]
 pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
     #[repr(C)]
@@ -359,13 +360,16 @@ pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
     type Nfds = core::ffi::c_uint;
     #[cfg(not(target_os = "macos"))]
     type Nfds = core::ffi::c_ulong;
+    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
     unsafe extern "C" {
         fn alarm(seconds: u32) -> u32;
         fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
         fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
+        fn abort() -> !;
     }
     let mut pfd = PollFd { fd: 2, events: POLLOUT, revents: 0 };
-    // Sound: valid PollFd pointer and readable byte slice `bytes`.
+    // Sound: valid PollFd pointer and readable byte slice `bytes`; `abort` terminates the process.
     unsafe {
         let _ = alarm(1);
         let ready = poll(&mut pfd, 1, 0);
@@ -373,8 +377,35 @@ pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
             let _ = write(2, bytes.as_ptr().cast(), bytes.len());
         }
         let _ = alarm(0);
+        abort()
     }
-    std::process::abort()
+}
+
+#[cfg(target_os = "none")]
+#[cold]
+pub(crate) fn fail_stop_bytes(_bytes: &[u8]) -> ! {
+    #[cfg(target_arch = "x86_64")]
+    // Sound: bare-metal fail-stop loops over an architectural trap instruction
+    // so even an exception handler that advances PC retraps and can never fall
+    // through the `noreturn` assembly block.
+    unsafe {
+        core::arch::asm!("2:", "ud2", "jmp 2b", options(noreturn, nomem, nostack));
+    }
+    #[cfg(target_arch = "aarch64")]
+    // Sound: bare-metal fail-stop loops over an architectural trap instruction
+    // so even an exception handler that advances PC retraps and can never fall
+    // through the `noreturn` assembly block.
+    unsafe {
+        core::arch::asm!("2:", "brk #1", "b 2b", options(noreturn, nomem, nostack));
+    }
+    #[cfg(target_arch = "riscv64")]
+    // Sound: bare-metal fail-stop loops over an uncompressed 4-byte `ebreak`
+    // (`.option norvc` prevents compressing `ebreak` + `j` into 4 total bytes)
+    // so an exception handler advancing `mepc` by 2 or 4 retraps and can never
+    // fall through the `noreturn` assembly block.
+    unsafe {
+        core::arch::asm!(".option push", ".option norvc", "2:", "ebreak", "j 2b", ".option pop", options(noreturn, nomem, nostack));
+    }
 }
 
 #[cold]
@@ -402,7 +433,9 @@ fn stop(why: core::fmt::Arguments) -> ! {
     fail_stop_bytes(&buf.bytes[..buf.len])
 }
 
-static INIT: std::sync::Once = std::sync::Once::new();
+/// Process-wide initialization state for `ensure_slow()`:
+/// 0 = uninitialized, 1 = running, 2 = initialized.
+static INIT_STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// Test-only rendezvous hooks so a subprocess test can hold the real winner
 /// inside `run()` while real contending callers park in `INIT.call_once`.
@@ -443,17 +476,44 @@ impl Drop for Failed {
 #[cold]
 #[inline(never)]
 fn ensure_slow() {
-    // `std::sync::Once` allocates nothing on macOS or Linux (its waiter
-    // nodes live on contending threads' stacks) and parks waiters in the
-    // OS kernel rather than spinning. `run()` records the exact tested
-    // platform once inside this winning run so later `initialize()` calls
-    // on other threads never promote an untested backend or overwrite the
-    // verified process selection.
-    INIT.call_once(|| {
-        let failed = Failed;
-        run();
-        core::mem::forget(failed);
-    });
+    use core::sync::atomic::Ordering::{Acquire, Release};
+
+    #[cfg(unix)]
+    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+    unsafe extern "C" {
+        fn usleep(usec: u32) -> core::ffi::c_int;
+    }
+
+    // Pure `no_std` once-barrier: allocates nothing, runs `run()` exactly once
+    // on the winning caller (publishing the verified platform before storing
+    // state `2`), and holds any concurrent callers until verification completes.
+    // On hosted Unix, contending waiters sleep briefly in the kernel (`usleep`)
+    // so a higher-priority `SCHED_FIFO` waiter cannot starve the initializer on
+    // a single CPU. On bare metal (`target_os = "none"`), callers must invoke
+    // `initialize()` before enabling preemptive scheduling of other hashing tasks.
+    loop {
+        match INIT_STATE.compare_exchange(0, 1, Acquire, Acquire) {
+            Ok(_) => {
+                let failed = Failed;
+                run();
+                core::mem::forget(failed);
+                INIT_STATE.store(2, Release);
+                return;
+            }
+            Err(2) => return,
+            Err(_) => {
+                #[cfg(unix)]
+                // Sound: POSIX `usleep(50)` takes a plain `u32` microsecond count
+                // and has no pointer or lifetime preconditions.
+                unsafe {
+                    let _ = usleep(50);
+                }
+                #[cfg(not(unix))]
+                core::hint::spin_loop();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -492,7 +552,7 @@ mod test {
     fn test_self_test_run_checks_every_case() {
         crate::RAN.with(|r| r.set(0));
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-        crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow_mut().clear());
+        crate::RAN_KERNEL_WIDTHS.with(|v| v.borrow_mut().clear());
         let checked = run();
         assert_eq!(CASES.len(), 6, "startup self-test must stay at the minimal 6-case table (#375)");
         assert_eq!(checked, 6, "startup self-test must run only the 6 minimal cases, not per-kernel passes (#375)");
@@ -516,27 +576,29 @@ mod test {
         }
         #[cfg(target_arch = "x86_64")]
         {
-            let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-            let calls = crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow().clone());
+            let widths = crate::RAN_KERNEL_WIDTHS.with(|v| v.borrow().clone());
             match Platform::detect_unchecked() {
                 Platform::AVX512 => {
                     let legacy = crate::avx512::ffi::blake3_servil_hash_many_avx512 as *const () as usize;
                     let wide: std::vec::Vec<usize> = crate::avx512_32::entries().into_iter().map(|(_, p)| p as usize).collect();
                     assert!(
-                        ran.contains(&legacy) || ran.iter().any(|p| wide.contains(p)),
-                        "startup self-test must exercise an AVX-512 kernel on AVX-512 hosts"
+                        widths.iter().any(|&(entry, count)| (entry == legacy || wide.contains(&entry)) && count >= 16),
+                        "startup self-test must reach the 16-lane AVX-512 FFI entry directly, saw {widths:?}"
                     );
-                    assert!(calls.iter().any(|&(_, count)| count >= 16), "startup self-test must reach the 16-lane AVX-512 loop, saw {calls:?}");
                 }
                 Platform::AVX2 => {
                     let avx2 = crate::avx2::ffi::blake3_servil_hash_many_avx2 as *const () as usize;
-                    assert!(ran.contains(&avx2), "startup self-test must exercise AVX2 on AVX2 hosts");
-                    assert!(calls.iter().any(|&(_, count)| count >= 8), "startup self-test must reach the 8-lane AVX2 loop, saw {calls:?}");
+                    assert!(
+                        widths.iter().any(|&(entry, count)| entry == avx2 && count >= 8),
+                        "startup self-test must reach the 8-lane AVX2 FFI entry directly, saw {widths:?}"
+                    );
                 }
                 Platform::SSE41 => {
                     let sse41 = crate::sse41::ffi::blake3_servil_hash_many_sse41 as *const () as usize;
-                    assert!(ran.contains(&sse41), "startup self-test must exercise SSE4.1 on SSE4.1 hosts");
-                    assert!(calls.iter().any(|&(_, count)| count >= 4), "startup self-test must reach the 4-lane SSE4.1 loop, saw {calls:?}");
+                    assert!(
+                        widths.iter().any(|&(entry, count)| entry == sse41 && count >= 4),
+                        "startup self-test must reach the 4-lane SSE4.1 FFI entry directly, saw {widths:?}"
+                    );
                 }
             }
         }
@@ -644,9 +706,10 @@ mod test {
     }
 
     /// On an SME2 host, if the SME2 kernel declines during startup (e.g., due
-    /// to an unexpected SVL or TPIDR2 state), `run_checks()` must downgrade the
-    /// verified platform to `Platform::NEON` rather than publishing an untested
-    /// `Platform::SME2`; without decline it verifies and returns `Platform::SME2`.
+    /// to an unexpected SVL or TPIDR2 state), public `initialize()` (`Once`)
+    /// must downgrade the verified platform to `Platform::NEON` and keep it
+    /// downgraded on subsequent `initialize()` calls. Runs in its own nextest
+    /// process on both native Arm and QEMU.
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn test_declined_sme2_startup_publishes_neon_not_sme2() {
@@ -654,35 +717,27 @@ mod test {
         if !crate::platform::sme2_detected() {
             return;
         }
-        const CHILD: &str = "BLAKE3_SERVIL_TEST_SME2_DECLINE";
-        // Under QEMU (`BLAKE3_EMULATED`) nextest runs each test in its own
-        // process and spawning `current_exe()` would escape the emulator;
-        // natively, spawn an isolated child so parallel `cargo test` threads
-        // cannot observe `PLANTED_SME2_DECLINE`.
-        if std::env::var_os(CHILD).is_none() && !under_emulator!() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "self_test::test::test_declined_sme2_startup_publishes_neon_not_sme2", "--nocapture", "--test-threads", "1"])
-                .env(CHILD, "1")
-                .output()
-                .expect("spawn child");
-            assert!(out.status.success(), "child failed: {:?}\n{}", out.status, std::string::String::from_utf8_lossy(&out.stderr));
-            return;
-        }
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                crate::sme2::PLANTED_SME2_DECLINE.store(false, Relaxed);
-            }
-        }
-        let _reset = Reset;
         crate::sme2::PLANTED_SME2_DECLINE.store(true, Relaxed);
-        let declined_checked = run();
-        assert_eq!(declined_checked, CASES.len());
+        crate::initialize();
         assert_eq!(Platform::detect(), Platform::NEON, "declined SME2 startup must publish verified NEON");
         assert!(!crate::thread_support::has_sme2(), "has_sme2() must be false after declined SME2 startup");
+        // Clearing the decline flag and calling `initialize()` again must NOT
+        // promote the already-published NEON selection back to SME2.
         crate::sme2::PLANTED_SME2_DECLINE.store(false, Relaxed);
-        let ok_checked = run();
-        assert_eq!(ok_checked, CASES.len());
+        crate::initialize();
+        assert_eq!(Platform::detect(), Platform::NEON, "Once must not promote NEON back to SME2");
+        assert!(!crate::thread_support::has_sme2(), "has_sme2() must stay false after Once");
+    }
+
+    /// On an SME2 host without a declined kernel, public `initialize()` (`Once`)
+    /// verifies and publishes `Platform::SME2`. Separate nextest test process.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn test_accepted_sme2_startup_publishes_sme2() {
+        if !crate::platform::sme2_detected() {
+            return;
+        }
+        crate::initialize();
         assert_eq!(Platform::detect(), Platform::SME2, "accepted SME2 startup must publish SME2");
         assert!(crate::thread_support::has_sme2(), "has_sme2() must be true after accepted SME2 startup");
     }

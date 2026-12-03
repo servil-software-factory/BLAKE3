@@ -60,7 +60,7 @@ if [ -n "$relock" ]; then
 	# Copy the working tree's manifests into the staged clone so editing a
 	# manifest and running `--relock` updates tools/release/Cargo.lock directly,
 	# seeded from the current lock so untouched dependencies stay pinned.
-	for m in Cargo.toml version/Cargo.toml threads/Cargo.toml capi/Cargo.toml test_vectors/Cargo.toml tools/release/workspace.toml; do
+	for m in Cargo.toml version/Cargo.toml threads/Cargo.toml test_vectors/Cargo.toml tools/release/workspace.toml; do
 		cp "$root/$m" "$stage/checkout/$m"
 	done
 	cp "$stage/checkout/tools/release/workspace.toml" "$stage/Cargo.toml"

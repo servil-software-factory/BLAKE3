@@ -103,17 +103,24 @@ pub fn children<K: Kernels>(k: &K, input: &[u8], ahead: usize, counter: u64, cvs
 /// Inputs of at most this many chunks condense in arrays of this size.
 pub const SMALL: usize = 16;
 
+/// Inputs of at most four chunks (4 KiB) condense in minimal stack arrays
+/// without zero-initializing 768 bytes of scratch space.
+const TINY: usize = 4;
+
 /// The chaining values of the root's two children, for `input` of more
 /// than one chunk, its first chunk numbered `counter`; `ahead` bytes of the
 /// caller's input follow it. Out of line: its arrays (6 KiB at a degree of
-/// 128) stay out of its callers' frames, and an input of SMALL chunks or
-/// fewer gets arrays of that size.
+/// 128) stay out of its callers' frames, and short trees use smaller arrays.
 #[inline(never)]
 pub fn root_children<K: Kernels>(k: &K, input: &[u8], ahead: usize, counter: u64) -> [Cv; 2] {
     if let Some(c) = k.children(input, ahead, counter) {
         return c;
     }
-    if input.len() <= SMALL * CHUNK_LEN {
+    if input.len() <= TINY * CHUNK_LEN {
+        let mut cvs = [[0u8; OUT_LEN]; TINY];
+        let mut next = [[0u8; OUT_LEN]; TINY / 2];
+        children(k, input, ahead, counter, &mut cvs, &mut next)
+    } else if input.len() <= SMALL * CHUNK_LEN {
         let mut cvs = [[0u8; OUT_LEN]; SMALL];
         let mut next = [[0u8; OUT_LEN]; SMALL / 2];
         children(k, input, ahead, counter, &mut cvs, &mut next)
@@ -197,7 +204,7 @@ impl Kernels for PlatformKernels<'_> {
     #[inline(always)]
     fn chunk_root(&self, input: &[u8]) -> Cv {
         // The scalar kernel, on every AArch64 core (crate::hash_one_chunk_root).
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
         return crate::hash_one_chunk_root(input, self.key, self.flags).0;
         // One kernel call that keeps off the stack (src/ffi_chunk_root.rs):
         // a caller's just-written message has none of our loads to hold back.
@@ -207,7 +214,12 @@ impl Kernels for PlatformKernels<'_> {
 
     #[inline(always)]
     fn parent_root(&self, children: &[Cv; 2]) -> Cv {
-        crate::hasher::parent_output(&children[0], &children[1], self.key, self.flags, self.platform).root_bytes()
+        // `children` is already 64 contiguous bytes (`2 * OUT_LEN == BLOCK_LEN`);
+        // compress directly without copying into a temporary `Output` block.
+        let mut cv = *self.key;
+        let block: &[u8; crate::BLOCK_LEN] = children.as_flattened().try_into().expect("2 * OUT_LEN == BLOCK_LEN");
+        self.platform.compress_in_place(&mut cv, block, u8::try_from(crate::BLOCK_LEN).unwrap(), 0, self.flags | crate::PARENT | crate::ROOT);
+        crate::hasher::le_bytes(&cv)
     }
 }
 
@@ -260,7 +272,9 @@ mod test {
     fn test_root_children_arrays_are_the_smallest_that_hold_the_walk() {
         let input = [0u8; (SMALL + 1) * CHUNK_LEN];
         for (chunks, rooms, parents) in [
-            (2, std::vec![SMALL], std::vec![]),
+            (2, std::vec![TINY], std::vec![]),
+            (TINY, std::vec![TINY], std::vec![TINY / 2]),
+            (TINY + 1, std::vec![SMALL], std::vec![SMALL / 2; 2]),
             (SMALL, std::vec![SMALL], std::vec![SMALL / 2; 3]),
             // Past SMALL the walk splits: SMALL chunks (the left subtree,
             // in its own room) and one more, then their parents into MAX.

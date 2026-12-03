@@ -40,6 +40,12 @@ criteria = "agent-safe-to-deploy"
 version = "0.4.2"
 notes = "Full line-by-line review of src/{lib,classic,generic,sse2,neon,dit}.rs (no build.rs, deny(clippy::undocumented_unsafe_blocks)). All unaligned/SIMD loads assert exact slice lengths, inline asm uses pure/nomem/nostack/preserves_flags behind matching target_feature guards, and aarch64 DIT uses RAII restoration with valid AtomicU8 discriminant caching."
 
+[[audits.find-msvc-tools]]
+who = "Devon Jonte <devonjonte@users.noreply.github.com>"
+criteria = "agent-safe-to-run"
+version = "0.1.16"
+notes = "Full line-by-line review of Cargo.toml (build = false, zero dependencies) and all 11 src/*.rs files (2,956 LOC) with independent cross-family adversarial review (claude-fable-5.2). Fixes the 0.1.11 null empty BSTR UB (src/com.rs) and COM IEnumSetupInstances::Next infinite loop (src/setup_config.rs, src/vs_instances.rs; cc-rs#2119). Zero memory unsafety, UB, or security vulnerabilities. Non-blocking caveat noted: legacy HKLM RegEnumKeyExW iterator in src/registry.rs can spin up to 2^32 calls if a key vanishes mid-enumeration in find_old_msbuild."
+
 [[audits.funty]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-run"
@@ -51,12 +57,6 @@ who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 delta = "0.4.29 -> 0.4.35"
 notes = "Shipped-code delta review off Mozilla 0.4.29 safe-to-deploy: adds alloc feature for Box<dyn Log>/set_boxed_logger, Key::from_str_static/to_static_str via value-comparing MaybeStaticStr, Display-based ToValue for std::net address types, and typo fixes; zero new unsafe."
-
-[[audits.pin-project-lite]]
-who = "Devon Jonte (AI coding agent)"
-criteria = "agent-safe-to-run"
-version = "0.2.18"
-notes = "Line-by-line review of Cargo.toml and src/lib.rs (1,772 lines, no build script, no runtime dependencies, #![no_std]). Pure declarative macro_rules! generating Pin projections with #[forbid(unaligned_references, safe_packed_borrows)], MustNotImplDrop, PinnedFieldsOf negative-impl workaround, __drop_inner double-drop guard, and panic-safe UnsafeOverwriteGuard/UnsafeDropInPlaceGuard in project_replace."
 
 [[audits.proc-macro2]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"

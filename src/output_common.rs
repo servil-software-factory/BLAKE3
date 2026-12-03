@@ -28,6 +28,7 @@ const _: () = {
 /// padded by `ChunkState` (a turn's messages, `update_each`); or a block or
 /// less waiting in the stage, padded there (`Stage::first_block`). Other
 /// states keep `Hasher`'s existing finalization path.
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 pub(crate) fn input(hasher: &Hasher) -> Option<Input<'_>> {
     let c = hasher.chunk_state();
     // Its first chunk, from the message's start: the counter counts every

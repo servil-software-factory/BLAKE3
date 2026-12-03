@@ -19,16 +19,21 @@ mod arch;
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_counter_x86.rs"]
 mod arch;
+#[cfg(target_arch = "riscv64")]
+#[path = "ffi_counter_riscv.rs"]
+mod arch;
 
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) use arch::{call_sme2_counter, call_sme2_find};
 
 /// Output length in bytes of [`crate::throughput::hash_counter_range_trunc16`].
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 pub(crate) const TRUNC16_LEN: usize = 16;
 
 /// Cap per FFI `find` call so `groups_done << 18` stays well below `u64::MAX`
 /// (SME2's declined sentinel) while running up to `18 * 2^40` compressions per
 /// call.
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 const MAX_FIND_GROUPS: u64 = 1 << 40;
 
 /// A validated single-block counter-range template and counter-word index.
@@ -94,18 +99,67 @@ fn wrapping_add_u64(start: u32, delta: u64) -> u32 {
 }
 
 #[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 fn base_and_word(base: u32, counter_word: usize) -> u64 {
     u64::from(base) + ((counter_word as u64) << 32)
 }
 
 #[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 fn mask_and_target_u64(mask: u32, target: u32) -> u64 {
     u64::from(mask) + (u64::from(target) << 32)
 }
 
 #[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
+pub(super) fn pack_flags_and_len(root_flags: u8, blen_u8: u8, trunc16: bool) -> u64 {
+    u64::from_le_bytes([root_flags, blen_u8, u8::from(trunc16), 0, 0, 0, 0, 0])
+}
+
+#[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 fn find_chunk_groups(remaining: u64, lanes: u64) -> u64 {
     (remaining / lanes).min(MAX_FIND_GROUPS)
+}
+
+/// Drive a `LANES`-wide SIMD `find` kernel across remaining groups, recording
+/// hits in ascending counter order until `matches` is full, fewer than `LANES`
+/// counters remain, or `call_kernel` declines (returning `None`).
+#[inline(always)]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_find_loop<const LANES: u64>(
+    off: &mut u64,
+    count: u64,
+    start: u32,
+    block: &mut [u8; BLOCK_LEN],
+    ctx: &FindHitCtx<'_>,
+    matches: &mut [(u32, [u8; OUT_LEN])],
+    found: &mut usize,
+    mut call_kernel: impl FnMut(u32, u64) -> Option<u64>,
+) {
+    while *found != matches.len() {
+        let rem = count.checked_sub(*off).expect("off <= count");
+        if rem < LANES {
+            break;
+        }
+        let groups = find_chunk_groups(rem, LANES);
+        let cur = wrapping_add_u64(start, *off);
+        let Some(res) = call_kernel(cur, groups) else {
+            break;
+        };
+        let hit_mask = res & ((1u64 << LANES) - 1);
+        let g_idx = res >> LANES;
+        let next_off = if hit_mask != 0 {
+            let base_off = *off + g_idx * LANES;
+            record_find_hits(base_off, hit_mask, start, block, ctx, matches, found);
+            base_off + LANES
+        } else {
+            *off + g_idx * LANES
+        };
+        assert!(next_off > *off, "find kernel failed to advance");
+        *off = next_off;
+    }
 }
 
 /// Hash `out.len()` single-block messages derived from a validated template on
@@ -145,6 +199,7 @@ pub(crate) fn hash_counter_range_on<const OUT: usize>(
 }
 
 /// Shared immutable context for recording matching counters inside `find`.
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 pub(super) struct FindHitCtx<'a> {
     pub(super) counter_word: usize,
     pub(super) cw_off: usize,
@@ -159,6 +214,7 @@ pub(super) struct FindHitCtx<'a> {
 /// Record every matching lane in `hit_mask` (ascending lane order) into
 /// `matches[*found..]`, computing each matching counter's full 32-byte digest
 /// and verifying the predicate fail-stop before recording.
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 pub(super) fn record_find_hits(
     base_off: u64,
     mut hit_mask: u64,
@@ -225,7 +281,7 @@ pub(crate) fn find_counter_range_on(
         FindHitCtx { counter_word, cw_off: counter_word * 4, blen_u8: template.len_u8(), key, root_flags: flags + ROOT_BLOCK_FLAGS, mask, target, platform };
 
     let mut found = 0usize;
-    let off = arch::find_counter_groups(&tmpl_words, &ctx, start, count, mask, target, &mut block, matches, &mut found);
+    let off = arch::find_counter_groups(&tmpl_words, &ctx, start, count, &mut block, matches, &mut found);
 
     // Serial tail (< 18 / < 11 / < 16 / < 8, or SSE4.1).
     for tail_off in off..count {
@@ -472,11 +528,11 @@ mod tests {
                 platform: avx2,
             };
             let mut found = 0usize;
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, u32::MAX, miss_t, &mut block, &mut got, &mut found), 32);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, &mut block, &mut got, &mut found), 32);
             assert_eq!(found, 0);
             // Single exact group (`count == 8`) must run AVX2 `find`.
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 8, u32::MAX, miss_t, &mut block, &mut got, &mut found), 8);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 8, &mut block, &mut got, &mut found), 8);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(arch::avx2_find_kernel(36) as *const () as usize))));
         }
         #[cfg(target_arch = "aarch64")]
@@ -503,12 +559,44 @@ mod tests {
             };
             let mut got = [(0u32, [0u8; OUT_LEN]); 1];
             let mut found = 0usize;
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, u32::MAX, miss_t, &mut block, &mut got, &mut found), 33);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, &mut block, &mut got, &mut found), 33);
             assert_eq!(found, 0);
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 11, u32::MAX, miss_t, &mut block, &mut got, &mut found), 11);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 11, &mut block, &mut got, &mut found), 11);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(arch::neon_find_kernel(36) as *const () as usize))));
         }
+    }
+
+    #[test]
+    fn record_find_hits_panics_when_hit_mask_disagrees_with_serial_digest() {
+        crate::initialize();
+        let tmpl = [0x33u8; 36];
+        let start = 7u32;
+        let expected = official_counter_range(Mode::Plain, &tmpl, 4, start, 1)[0];
+        let actual_w0 = u32::from_le_bytes([expected[0], expected[1], expected[2], expected[3]]);
+        let mut block = [0u8; BLOCK_LEN];
+        block[..36].copy_from_slice(&tmpl);
+        let ctx = FindHitCtx {
+            counter_word: 4,
+            cw_off: 16,
+            blen_u8: 36,
+            key: &crate::IV,
+            root_flags: CHUNK_START + CHUNK_END + ROOT,
+            mask: u32::MAX,
+            target: !actual_w0,
+            platform: Platform::detect(),
+        };
+        let canary = (0xdead_beefu32, [0xa5u8; OUT_LEN]);
+        let mut matches = [canary; 1];
+        let mut found = 0usize;
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            record_find_hits(0, 1u64, start, &mut block, &ctx, &mut matches, &mut found);
+        }))
+        .expect_err("disagreeing hit_mask must panic before recording");
+        let msg = err.downcast_ref::<&str>().copied().or_else(|| err.downcast_ref::<std::string::String>().map(|s| s.as_str())).unwrap_or("");
+        assert!(msg.contains("find_counter_range kernel hit disagreed with serial digest"), "unexpected panic message: {msg:?}");
+        assert_eq!(found, 0, "rejected hit must not increment found");
+        assert_eq!(matches[0], canary, "rejected hit must not overwrite caller matches slot");
     }
 
     #[test]
@@ -564,7 +652,9 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             Platform::AVX2 { .. } => 8,
             #[cfg(target_arch = "x86_64")]
-            Platform::SSE41 { .. } => return,
+            Platform::SSE41 { .. } => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV { .. } => return, // Tier 2 scalar: no counter kernel dispatch
         };
 
         // Independent literal symbol table (never calling the production

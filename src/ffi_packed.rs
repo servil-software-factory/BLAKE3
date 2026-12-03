@@ -108,6 +108,7 @@ fn neon_packed_tail<const N: usize>(input: &[u8], key: &CVWords, root_flags: u32
 /// `one_block_groups` so it finishes in one padded `output16` call.
 ///
 /// Requires `input.len() == len * outputs.len()`.
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
 pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> usize {
     assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
@@ -303,25 +304,25 @@ mod ffi_neon {
 mod tests {
     use super::*;
     use crate::Mode;
-    use crate::throughput::{Packed, hash_many};
+    use crate::throughput::hash_many;
 
     fn check_width<const N: usize>()
     where
-        Packed<N>: crate::block::Prepared,
+        [[u8; N]]: crate::block::Prepared,
     {
         crate::initialize();
         let key = [0x42u8; 32];
         let ctx = "blake3-servil packed direct-load test";
         for (m_idx, mode) in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)].into_iter().enumerate() {
             for count in [0usize, 1, 7, 8, 9, 10, 11, 12, 15, 16, 17, 22, 24, 27, 32, 33, 43] {
-                let mut packed = Packed::<N>::new(count);
+                let mut packed = std::vec![[0u8; N]; count];
                 for (i, slot) in packed.iter_mut().enumerate() {
                     for (j, b) in slot.iter_mut().enumerate() {
                         *b = ((i.wrapping_mul(257).wrapping_add(j.wrapping_mul(31))) ^ 0x5c).to_le_bytes()[0];
                     }
                 }
                 let mut out = std::vec![[0u8; OUT_LEN]; count];
-                hash_many(mode, &packed, &mut out);
+                hash_many(mode, packed.as_slice(), &mut out);
                 for (i, (slot, got)) in packed.iter().zip(&out).enumerate() {
                     let want = crate::test::official::hash(mode, slot);
                     assert_eq!(*got, want, "Packed<{N}> count={count} i={i} mode={m_idx}");
@@ -379,7 +380,9 @@ mod tests {
                 ],
             ),
             #[cfg(target_arch = "x86_64")]
-            Platform::SSE41 { .. } => return,
+            Platform::SSE41 { .. } => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV { .. } => return, // Tier 2 scalar: no packed kernel dispatch
         };
 
         for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {

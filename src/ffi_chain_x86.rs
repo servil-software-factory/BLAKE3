@@ -1,47 +1,13 @@
 //! x86-64 AVX-512 (16-lane) and AVX2 (8-lane) fused multi-step 32-byte
 //! hash-chain FFI wrappers (#584).
 
-use super::{CHAIN_IN_LEN, CHAIN_OUT_LEN};
+use super::{CHAIN_IN_LEN, CHAIN_OUT_LEN, hash_chain_padded};
 use crate::{CVWords, platform::Platform};
 
 /// Minimum chain remainder padded into one 8-lane AVX2 call instead of serial
 /// loops (on AVX-512/AVX2, 2 serial chains cost ~6.4 us/59 steps vs ~4.5 us
 /// for an 8-lane padded AVX2 burst).
 pub(super) const PAD_SIMD_MIN: usize = 2;
-
-#[inline(never)]
-fn avx512_chain_padded(init: &[[u8; CHAIN_IN_LEN]], steps: u32, key: &CVWords, rflags: u32, out: &mut [[u8; CHAIN_OUT_LEN]]) {
-    assert!((1..16).contains(&init.len()), "AVX-512 padded chain count must be in 1..16");
-    assert_eq!(init.len(), out.len());
-    let mut pad_in = [[0u8; CHAIN_IN_LEN]; 16];
-    pad_in[..init.len()].copy_from_slice(init);
-    let mut pad_out = [[0u8; CHAIN_OUT_LEN]; 16];
-    crate::ran_kernel(ffi_x86::blake3_servil_avx512_chain32_trunc16 as *const ());
-    // Sound: caller verified `Platform::AVX512`; `pad_in` holds 16 initialized
-    // 32-byte chain slots, `key` holds 8 `u32` words, and `pad_out` holds 16
-    // writable 16-byte output slots.
-    unsafe {
-        ffi_x86::blake3_servil_avx512_chain32_trunc16(pad_in.as_ptr().cast(), 1, key.as_ptr(), rflags, pad_out.as_mut_ptr().cast(), steps);
-    }
-    out.copy_from_slice(&pad_out[..out.len()]);
-}
-
-#[inline(never)]
-fn avx2_chain_padded(init: &[[u8; CHAIN_IN_LEN]], steps: u32, key: &CVWords, rflags: u32, out: &mut [[u8; CHAIN_OUT_LEN]]) {
-    assert!((1..8).contains(&init.len()), "AVX2 padded chain count must be in 1..8");
-    assert_eq!(init.len(), out.len());
-    let mut pad_in = [[0u8; CHAIN_IN_LEN]; 8];
-    pad_in[..init.len()].copy_from_slice(init);
-    let mut pad_out = [[0u8; CHAIN_OUT_LEN]; 8];
-    crate::ran_kernel(ffi_x86::blake3_servil_avx2_chain32_trunc16 as *const ());
-    // Sound: caller verified `Platform::AVX2`/`AVX512`; `pad_in` holds 8
-    // initialized 32-byte chain slots, `key` holds 8 `u32` words, and `pad_out`
-    // holds 8 writable 16-byte output slots.
-    unsafe {
-        ffi_x86::blake3_servil_avx2_chain32_trunc16(pad_in.as_ptr().cast(), 1, key.as_ptr(), rflags, pad_out.as_mut_ptr().cast(), steps);
-    }
-    out.copy_from_slice(&pad_out[..out.len()]);
-}
 
 #[inline]
 pub(super) fn varlen_lane_width(platform: Platform, active_count: usize, total_work: u64) -> usize {
@@ -51,6 +17,32 @@ pub(super) fn varlen_lane_width(platform: Platform, active_count: usize, total_w
         Platform::AVX2 { .. } => 8,
         Platform::SSE41 { .. } => 1,
     }
+}
+
+#[inline]
+pub(super) unsafe fn try_hash_chains_varlen_slice(
+    _init: &[[u8; CHAIN_IN_LEN]],
+    _steps: &[u32],
+    _key: &CVWords,
+    _rflags: u32,
+    _out: &mut [[u8; CHAIN_OUT_LEN]],
+    _platform: Platform,
+) -> bool {
+    false
+}
+
+#[inline]
+pub(super) unsafe fn try_hash_chains_varlen_wave(
+    _init: &[[u8; CHAIN_IN_LEN]],
+    _steps: &[u32],
+    _order: &[usize],
+    _total_work: u64,
+    _key: &CVWords,
+    _rflags: u32,
+    _out: &mut [[u8; CHAIN_OUT_LEN]],
+    _platform: Platform,
+) -> bool {
+    false
 }
 
 pub(super) fn hash_chain_groups(
@@ -79,7 +71,15 @@ pub(super) fn hash_chain_groups(
         }
         let rem = init.len() - done;
         if rem >= 9 {
-            avx512_chain_padded(&init[done..], steps, key, rflags, &mut out[done..]);
+            hash_chain_padded::<16>(&init[done..], &mut out[done..], |pin, pout| {
+                crate::ran_kernel(ffi_x86::blake3_servil_avx512_chain32_trunc16 as *const ());
+                // Sound: `Platform::AVX512` verified AVX-512F+VL; `pin` holds
+                // 16 initialized 32-byte chain slots, `key` holds 8 `u32`
+                // words, and `pout` holds 16 writable 16-byte output slots.
+                unsafe {
+                    ffi_x86::blake3_servil_avx512_chain32_trunc16(pin, 1, key.as_ptr(), rflags, pout, steps);
+                }
+            });
             done += rem;
         }
     }
@@ -101,7 +101,15 @@ pub(super) fn hash_chain_groups(
         }
         let rem = init.len() - done;
         if rem >= PAD_SIMD_MIN {
-            avx2_chain_padded(&init[done..], steps, key, rflags, &mut out[done..]);
+            hash_chain_padded::<8>(&init[done..], &mut out[done..], |pin, pout| {
+                crate::ran_kernel(ffi_x86::blake3_servil_avx2_chain32_trunc16 as *const ());
+                // Sound: `Platform::AVX2`/`AVX512` guarantee AVX2; `pin` holds
+                // 8 initialized 32-byte chain slots, `key` holds 8 `u32` words,
+                // and `pout` holds 8 writable 16-byte output slots.
+                unsafe {
+                    ffi_x86::blake3_servil_avx2_chain32_trunc16(pin, 1, key.as_ptr(), rflags, pout, steps);
+                }
+            });
             done += rem;
         }
     }

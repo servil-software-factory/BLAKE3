@@ -2,18 +2,18 @@
 
 *An overview. The full rustdoc of the latest release is at <https://servil-software-factory.github.io/BLAKE3/>; signatures below reflect the code at this commit.*
 
-`blake3-servil-core` is a fast, single-threaded BLAKE3 library for 64-bit Arm (Linux GNU/musl, macOS) and x86-64 (Linux GNU/musl; requires SSSE3 + SSE4.1 at run time). Every call runs on the calling thread, spawns zero background threads, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is tested.
+`blake3-servil-core` is a fast, single-threaded, strictly `#![no_std]` BLAKE3 library (zero `std`, zero `alloc`, zero Cargo features) for 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl and bare-metal `x86_64-unknown-none`; requires SSSE3 + SSE4.1 at run time). Every call runs on the calling thread, spawns zero background threads, allocates zero bytes from a Rust allocator, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is tested.
 
 ## Using the API
 
 Call `initialize()` once at startup before hashing. Hashing functions live in two modules:
 
 - `convenience` takes ordinary `&[u8]` slices and is tuned for occasional calls amid other work.
-- `throughput` is tuned for sustained back-to-back calls, writing into caller-supplied buffers and taking 64-byte-aligned `Block`s / `Batch`es (as well as plain `&[u8]` slices on `TreeHasher::hash`, `update_each`, `hash_counter_range`, and `&[[u8; N]]` helpers).
+- `throughput` is tuned for sustained back-to-back calls, writing into caller-supplied buffers and taking 64-byte-aligned `Block`s / borrowed `Batch`es (`Batch::from_blocks`, `Batch::from_blocks_with`), plain `&[u8]` slices on `TreeHasher::hash`, `update_each`, `hash_counter_range`, and `&[[u8; N]]` slices.
 
-Requires `std` (neither `blake3-servil-core` nor `blake3-servil` defines a `std` Cargo feature or a `no_std` mode; for `no_std`, use official BLAKE3). The crate does not wipe what it held from memory.
+This crate is strictly `#![no_std]` with zero `alloc` and zero Cargo features. The crate does not wipe what it held from memory.
 
-`blake3-servil` re-exports this crate and adds multithreading via a shared thread pool. [`capi/b3.h`](../capi/b3.h) provides the convenience API for C and C++.
+`blake3-servil` wraps this crate with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), heap-allocated `Batch::new` and `Packed<N>`, and multithreading via a shared thread pool.
 
 ## Crate root
 
@@ -94,7 +94,7 @@ fn position(&self) -> u64
 fn set_position(&mut self, position: u64)
 ```
 
-Implements: `Clone`, `Debug`, `Read`, `Seek`.
+Implements: `Clone`, `Debug`.
 
 
 ## Module `convenience`
@@ -120,10 +120,9 @@ fn update(&mut self, input: &[u8]) -> &mut Self
 fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self
 fn finalize(&self) -> Hash
 fn finalize_xof(&self) -> OutputReader
-fn update_reader(&mut self, reader: impl Read) -> Result<&mut Self>
 ```
 
-Implements: `Clone`, `Debug`, `Write`.
+Implements: `Clone`, `Debug`.
 
 
 ## Module `throughput`
@@ -150,7 +149,7 @@ The throughput API, for power users.
 - `fn hash_chains_32_trunc16(mode: Mode<'_>, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]])`  
   Evaluate `init.len()` independent 32-byte iterated hash chains in `mode`, advancing each chain by `steps` iterations and writing its final 16-byte state to `out[i]` (#584).
 - `fn hash_chains_varlen_32_trunc16(mode: Mode<'_>, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]])`  
-  Variable-step counterpart to `hash_chains_32_trunc16` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state to `out[i]` (uses stack storage up to 128 nonzero chains; allocates a call-local `Vec<usize>` above 128; #584).
+  Variable-step counterpart to `hash_chains_32_trunc16` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero heap allocation; #584).
 - `fn context_key(context: &str) -> ContextKey`  
   Hash a key-derivation context string and return a `ContextKey`.
 - `const fn level_of(len: u64) -> u32`  
@@ -159,37 +158,20 @@ The throughput API, for power users.
   The bytes of the left subtree of a message, or of a subtree, of `len` bytes.
 
 
-### `struct Packed<const N: usize>`
-
-`count` messages of `N` bytes each, packed end to end with nothing between them, on a 128-byte boundary.
-
-```rust
-fn new(count: usize) -> Self
-fn as_blocks(&self) -> &[Block]  // Packed<32>
-```
-
-Implements: `Deref`, `DerefMut`, `Prepared`.
-
-
 ### `struct Batch<'a>`
 
-Messages of one length in `Block`s, the batch calls' input.
+Messages of one length borrowed in `Block`s, the batch calls' block-aligned input.
 
 ```rust
-fn new(message_len: usize, count: usize) -> Self
 fn from_blocks(blocks: &'a [Block], message_len: usize) -> Self
+fn from_blocks_with(blocks: &'a mut [Block], message_len: usize, write_message: impl FnMut(usize, &mut [u8])) -> Self
 fn message_len(&self) -> usize
 fn len(&self) -> usize
 fn is_empty(&self) -> bool
-fn blocks(&self) -> &[Block]
-fn message_mut(&mut self, i: usize) -> &mut [u8]
-fn set(&mut self, i: usize, message: &[u8])
-fn messages_mut(&mut self) -> impl ExactSizeIterator<Item = &mut [u8]>
-fn blocks_mut(&mut self) -> &mut [Block]
-fn digests_mut(&mut self) -> &mut [[u8; 32]]
+fn blocks(&self) -> &'a [Block]
 ```
 
-Implements: `Clone`, `Prepared`.
+Implements: `Clone`, `Copy`, `Prepared`.
 
 
 ### `struct Block`

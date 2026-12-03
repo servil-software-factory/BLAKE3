@@ -88,17 +88,24 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
         return;
     }
     assert_slots(input, len, slot, outputs.len());
+    // Empty and single-message batches finish directly without checking packed
+    // SIMD group paths, empty-message fill, or out-of-line multi-chunk dispatch.
+    if outputs.len() <= 1 {
+        if let Some(first) = outputs.first_mut() {
+            crate::ran(crate::Ran::MessageAlone);
+            *first = *crate::hash_serial_on(&input[..len], key, flags, platform).as_bytes();
+        }
+        return;
+    }
     if packed(len, slot) {
         return hash_packed(input, len, key, flags, outputs, platform);
     }
     // Empty messages: the NEON plans take a last block of 1 to 64 bytes
     // (hash_many_in's contract), so without this arm a batch of them stops
     // there (#251: CI's Cortex-A72, and every NEON machine since the pair
-    // kernels left). Skip hashing altogether when no outputs are requested.
+    // kernels left).
     if len == 0 {
-        if !outputs.is_empty() {
-            outputs.fill(*crate::hash_serial_on(&[], key, flags, platform).as_bytes());
-        }
+        outputs.fill(*crate::hash_serial_on(&[], key, flags, platform).as_bytes());
         return;
     }
     #[cfg(target_arch = "aarch64")]
@@ -106,10 +113,10 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
         return hash_chunked(input, len, key, flags, outputs, platform);
     }
     #[cfg(target_arch = "aarch64")]
-    if (CHUNK_LEN + 1..=2 * CHUNK_LEN).contains(&len) && outputs.len() >= 2 {
+    if (CHUNK_LEN + 1..=2 * CHUNK_LEN).contains(&len) {
         return hash_two_chunks(input, len, key, flags, outputs);
     }
-    if outputs.len() < 2 || len > CHUNK_LEN {
+    if len > CHUNK_LEN {
         #[cfg(target_arch = "x86_64")]
         return hash_long_or_single(input, len, key, flags, outputs, platform);
         #[cfg(not(target_arch = "x86_64"))]
@@ -140,6 +147,10 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
         crate::sse41::hash_blocks_x86(messages, blocks, key, flags, digests, platform, last_len);
         #[cfg(target_arch = "aarch64")]
         hash_blocks(messages, blocks, key, flags, digests, platform, last_len);
+        #[cfg(target_arch = "riscv64")]
+        for (j, digest) in digests.iter_mut().enumerate() {
+            *digest = *crate::hash_serial_on(&messages[j * slot..][..len], key, flags, platform).as_bytes();
+        }
     }
 }
 
@@ -1519,7 +1530,11 @@ mod test {
                 #[cfg(target_arch = "x86_64")]
                 crate::sse41::hash_blocks_x86(&input, 4, crate::IV, 0, &mut out[..count], platform, BLOCK_LEN);
                 #[cfg(target_arch = "aarch64")]
-                hash_blocks(&input, 4, crate::IV, 0, &mut out[..count], platform, BLOCK_LEN);
+                hash_blocks(&input, 4, crate::IV, 0, &mut out[..count], platform, BLOCK_LEN); // (riscv64 loop follows; kept adjacent so the diff hunk stays anchored)
+                #[cfg(target_arch = "riscv64")]
+                for i in 0..count {
+                    out[i] = *crate::hash_serial_on(message(&input, 256, i), crate::IV, 0, platform).as_bytes();
+                }
                 assert!(out[count..].iter().all(|d| *d == [0xAA; OUT_LEN]), "{platform:?}, {count}: a store past the last output");
                 for (i, digest) in out[..count].iter().enumerate() {
                     assert_eq!(*digest, *crate::convenience::hash(message(&input, 256, i)).as_bytes(), "{platform:?}, message {i} of {count}");
@@ -1631,5 +1646,57 @@ mod test {
         }
         assert!(std::panic::catch_unwind(|| slot_len(usize::MAX)).is_err(), "slot_len(usize::MAX) must panic instead of wrapping");
         assert!(std::panic::catch_unwind(|| slot_len(usize::MAX - 62)).is_err(), "slot_len near usize::MAX must panic");
+    }
+
+    /// Empty and single-message batches (`outputs.len() <= 1`) match official
+    /// BLAKE3 across empty, partial, whole-block, full-chunk, multi-chunk, and
+    /// packed shapes in every mode.
+    #[test]
+    fn test_single_message_batch_all_shapes_and_modes() {
+        crate::initialize();
+        let platform = Platform::detect();
+        let key_bytes = [0x5Au8; 32];
+        let keyed = crate::platform::words_from_le_bytes_32(&key_bytes);
+        let ctx = "single batch";
+        let derive_key = crate::throughput::context_key(ctx);
+        let derive = crate::platform::words_from_le_bytes_32(&derive_key);
+        let modes = [
+            (crate::Mode::Plain, crate::IV, 0u8),
+            (crate::Mode::Keyed(&key_bytes), &keyed, crate::KEYED_HASH),
+            (crate::Mode::DeriveKey(ctx), &derive, crate::DERIVE_KEY_MATERIAL),
+        ];
+        // Empty output slices do no hashing.
+        for (len, slot) in [(0usize, BLOCK_LEN), (32, 32), (64, BLOCK_LEN)] {
+            crate::RAN.with(|r| r.set(0));
+            hash_many_on(&[], len, slot, crate::IV, 0, &mut [], platform);
+            assert_eq!(crate::RAN.with(|r| r.get()), 0, "empty batch len={len} slot={slot} should record no path");
+        }
+        for len in [0usize, 1, 16, 32, 48, 63, 64, 65, 128, 1023, 1024, 1025, 4096] {
+            let buf = messages(len, 1);
+            let slot = slot_len(len);
+            for &(mode, key, flags) in &modes {
+                let mut out = [[0u8; OUT_LEN]; 1];
+                crate::RAN.with(|r| r.set(0));
+                hash_many_on(&buf, len, slot, key, flags, &mut out, platform);
+                let ran = crate::RAN.with(|r| r.get());
+                assert!(ran & crate::Ran::MessageAlone as u32 != 0, "len={len} should record MessageAlone");
+                let expected = crate::test::official::hash(mode, &buf[..len]);
+                assert_eq!(out[0], expected, "single batch len={len} flags={flags}");
+            }
+        }
+        // Packed single-message batches (`slot == len` for 16/32/48 B).
+        for len in [16usize, 32, 48] {
+            let mut msg = vec![0u8; len];
+            crate::test::paint_test_input(&mut msg);
+            for &(mode, key, flags) in &modes {
+                let mut out = [[0u8; OUT_LEN]; 1];
+                crate::RAN.with(|r| r.set(0));
+                hash_many_on(&msg, len, len, key, flags, &mut out, platform);
+                let ran = crate::RAN.with(|r| r.get());
+                assert!(ran & crate::Ran::MessageAlone as u32 != 0, "packed len={len} should record MessageAlone");
+                let expected = crate::test::official::hash(mode, &msg);
+                assert_eq!(out[0], expected, "packed single batch len={len} flags={flags}");
+            }
+        }
     }
 }

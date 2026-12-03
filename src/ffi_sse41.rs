@@ -33,7 +33,7 @@ pub unsafe fn hash_many<const N: usize>(
         // Check `out` capacity before calling assembly without multiplying
         // `inputs.len()`.
         assert!(inputs.len() <= out.len() / OUT_LEN);
-        crate::ran_kernel(ffi::blake3_servil_hash_many_sse41 as *const ());
+        crate::ran_kernel_width(ffi::blake3_servil_hash_many_sse41 as *const (), inputs.len());
         ffi::blake3_servil_hash_many_sse41(
             inputs.as_ptr() as *const *const u8,
             inputs.len(),

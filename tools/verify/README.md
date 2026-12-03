@@ -6,7 +6,7 @@ input, key, counter, and flags value under its harness's contract.
 
 Commands:
 
-    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, k2-k10, p2-p9, q1-q9, l2-l9, kn, pn, x1, x4, x8 (527 cases, about 6 minutes on 16 CPUs)
+    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, k2-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (511 cases, about 6 minutes on 16 CPUs)
     python3 tools/verify/prove_sme2.py [KERNEL...]     # c/blake3_sme2_aarch64.S: chunks, chunks_at, messages, parents, xof, and the chunk and parent kernels at every group count (36 cases, minutes); c/blake3_sme2_hybrid_aarch64.S: chunks_x2 (2 cases, 2 min)
     python3 tools/verify/prove_sme2.py xof_every messages_every x2_every  # the other kernels at every group count (x2_every about 12 minutes)
     python3 tools/verify/lean/emit.py                   # the definition, from the Lean specification (needs Lean)
@@ -25,7 +25,7 @@ Commands:
     python3 tools/verify/prove_counter_x86.py           # zero-word-pruned counter-range (32 B/16 B) & early-exit find on AVX2/AVX-512
     python3 tools/verify/prove_counter_aarch64.py       # zero-word-pruned counter-range (32 B/16 B) & early-exit find on NEON/SME2
     python3 tools/verify/prove_chain_x86.py             # fused multi-step 32 B hash-chain kernels on AVX2/AVX-512
-    python3 tools/verify/prove_chain_aarch64.py         # fused multi-step 32 B hash-chain kernels on NEON/SME2 (12 cases)
+    python3 tools/verify/prove_chain_aarch64.py         # fused multi-step 32 B hash-chain kernels on NEON/SME2 (26 cases)
     python3 tools/verify/cross_check_x86.py             # the x86-64 model against the CPU (needs an x86-64 CPU; AVX-512 forms need one with AVX-512)
     sh tools/verify/long-proofs.sh [COMMIT]             # all proof drivers above, the Arm CPU cross-check and the controls together (Isla and the x86 CPU check apart); posts the commit's "long proofs" status, from an earlier run when the proofs' inputs (c/, c2sp/, tools/verify/, the checked generators, and the executing driver's contents) are the same
 

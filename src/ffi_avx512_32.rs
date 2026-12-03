@@ -29,7 +29,7 @@ pub(crate) unsafe fn hash32<const N: usize>(
     type Kernel = unsafe extern "C" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8);
     let kernel: Kernel = if increment.yes() { blake3_servil_avx512_k32 } else { blake3_servil_avx512_p32 };
     let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24;
-    crate::ran_kernel(kernel as *const ());
+    crate::ran_kernel_width(kernel as *const (), 32);
     // Sound: every input points at N readable bytes, the key has 8 words,
     // and the bounds above provide 32 outputs. The caller detected AVX-512.
     unsafe { kernel(inputs.as_ptr().cast(), (N / BLOCK_LEN) as u64, key.as_ptr(), counter, packed, out.as_mut_ptr()) };
@@ -45,7 +45,7 @@ pub(crate) unsafe fn hash16<const N: usize>(inputs: &[&[u8; N]], key: &CVWords, 
     assert_eq!(inputs.len(), 16);
     assert!(out.len() >= 16 * OUT_LEN);
     let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24;
-    crate::ran_kernel(blake3_servil_avx512_p16 as *const ());
+    crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
     // Sound: exactly sixteen readable inputs and room for sixteen CVs;
     // the caller supplies the ISA and the key's eight words.
     unsafe { blake3_servil_avx512_p16(inputs.as_ptr().cast(), (N / BLOCK_LEN) as u64, key.as_ptr(), counter, packed, out.as_mut_ptr()) };

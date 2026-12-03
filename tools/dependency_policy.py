@@ -38,7 +38,6 @@ OURS = {
     "blake3-servil-version": "version",
     "blake3-servil-core": ".",
     "blake3-servil": "threads",
-    "blake3-servil-c": "capi",
     "test_vectors": "test_vectors",
 }
 

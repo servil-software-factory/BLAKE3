@@ -109,11 +109,74 @@ jobs:
     # Test vectors.
     - name: test vectors
       run: sh tools/ci-locked.sh nextest run -p test_vectors
-    # The C API (capi/: b3.h over the crate).
-    - name: C API
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-c --release
+
+    # Bare-metal no_std targets (#595): verify both x86_64-unknown-none and
+    # aarch64-unknown-none build cleanly with -D warnings and zero undefined
+    # libc/std/alloc symbols.
+    - name: bare-metal no_std targets (x86_64-unknown-none, aarch64-unknown-none)
+      run: |
+        rustup target add x86_64-unknown-none aarch64-unknown-none
+        rustup component add llvm-tools
+        llvm_nm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin/llvm-nm"
+        test -x "$llvm_nm"
+        for target in x86_64-unknown-none aarch64-unknown-none; do
+          rlib=$(sh tools/ci-locked.sh build -p blake3-servil-core --release --lib --target "$target" --message-format=json \
+            | python3 -c 'import json,sys; print([f for line in sys.stdin if (m:=json.loads(line)).get("reason")=="compiler-artifact" and m.get("target",{}).get("name")=="blake3_servil_core" for f in m.get("filenames",[]) if f.endswith(".rlib")][-1])')
+          test -f "$rlib" || { echo "missing $rlib" >&2; exit 1; }
+          syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
+          test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
+          bad=$(printf '%s\n' "$syms" \
+            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+          test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target: $bad" >&2; exit 1; }
+        done
+
+  riscv64_tier2:
+    # Tier 2 (#598): RISC-V correctness under QEMU user emulation plus the
+    # bare-metal no_std build, on every PR. Correctness only, never timing:
+    # Tier 2 carries the same proof/test/audit bar as Tier 1 with honest
+    # best-effort speed and no native timing gate. The scalar kernel is
+    # pure RV64I (rotates emulated), so no extension detection is required.
+    name: "RISC-V Tier 2 (QEMU rv64 + bare-metal no_std)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - run: sh tools/ci-rust.sh stable
+    - run: sh tools/ci-tools.sh nextest
+    # QEMU 11.1.2, Debian's static build, pinned by its SHA-256 and BLAKE3
+    # hashes (same pin as the AArch64 jobs, amd64 host build).
+    - name: QEMU 11.1.2
+      run: |
+        curl -sSfLO --retry 3 https://snapshot.debian.org/archive/debian/20261115T000000Z/pool/main/q/qemu/qemu-user_11.1.2+ds-3_amd64.deb
+        echo "4bacc2bf647f1756c5f08e7f146161d3eeef9d9f53e5d6412d1b3daca0c93655  qemu-user_11.1.2+ds-3_amd64.deb" | sha256sum -c
+        test "$(python3 tools/blake3_ref.py qemu-user_11.1.2+ds-3_amd64.deb)" = "fcd22eae98b56cbaecc5453e3907b84e4cf5710dd714f71148157328a7f286a2  qemu-user_11.1.2+ds-3_amd64.deb"
+        ar x qemu-user_11.1.2+ds-3_amd64.deb data.tar.xz && tar xJf data.tar.xz ./usr/bin/qemu-riscv64
+        sudo install usr/bin/qemu-riscv64 /usr/local/bin/qemu-riscv64 && qemu-riscv64 --version
+    - run: rustup target add riscv64gc-unknown-linux-musl riscv64imac-unknown-none-elf
+    # The self_test::stops subprocess tests re-exec the test binary directly
+    # (Command::new(current_exe)), which an x86-64 host cannot do for a riscv64
+    # ELF without binfmt; that stop behavior is architecture-independent and is
+    # exercised natively by the x86-64 and AArch64 jobs, so it is filtered here.
+    - name: core lib tests, as rv64 (QEMU)
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
       env:
-        CARGO_PROFILE_RELEASE_PANIC: abort
+        RUSTFLAGS: "-C target-feature=+crt-static"
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64"
+        BLAKE3_EMULATED: 1
+    - name: bare-metal no_std target (riscv64imac-unknown-none-elf)
+      run: |
+        rustup component add llvm-tools
+        llvm_nm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin/llvm-nm"
+        test -x "$llvm_nm"
+        rlib=$(sh tools/ci-locked.sh build -p blake3-servil-core --release --lib --target riscv64imac-unknown-none-elf --message-format=json \
+          | python3 -c 'import json,sys; print([f for line in sys.stdin if (m:=json.loads(line)).get("reason")=="compiler-artifact" and m.get("target",{}).get("name")=="blake3_servil_core" for f in m.get("filenames",[]) if f.endswith(".rlib")][-1])')
+        test -f "$rlib" || { echo "missing $rlib" >&2; exit 1; }
+        syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
+        test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
+        bad=$(printf '%s\n' "$syms" \
+          | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+        test -z "$bad" || { echo "unexpected undefined bare-metal symbols for riscv64imac-unknown-none-elf: $bad" >&2; exit 1; }
 
   aarch64_without_sme2:
     # The AArch64 paths our machines (an M4 Max and a VM on it) never run:
@@ -159,10 +222,6 @@ jobs:
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu cortex-a72
         BLAKE3_EMULATED: 1
-    - name: C API
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-c --release
-      env:
-        CARGO_PROFILE_RELEASE_PANIC: abort
 
   aarch64_sme2_qemu:
     # Exercise Linux AArch64 SME2 detection, startup self-test, assembly
@@ -225,22 +284,6 @@ jobs:
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
         BLAKE3_EMULATED: 1
-
-  capi_macos:
-    name: "C API on macOS (installed consumers)"
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-    - run: sh tools/ci-rust.sh stable
-    - run: sh tools/ci-tools.sh nextest cargo-c
-    # --lib check on Apple Silicon under -D warnings (without #[cfg(test)]).
-    - run: sh tools/ci-locked.sh check -p blake3-servil-core --lib
-    # The same installed-consumer test as on Linux: shared and static
-    # installations, pkg-config flags, C11 and C++11 callers.
-    - name: C API
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-c --release
-      env:
-        CARGO_PROFILE_RELEASE_PANIC: abort
 
   # The oldest GCC supported (CONTRIBUTING.md): Debian 12's, the oldest in a
   # supported distribution (Debian 11's support ended in August 2026). Older compilers are unsupported (GCC 5.4's
@@ -334,21 +377,18 @@ jobs:
     # GitHub's runners vary: the AVX-512 forms are checked on those that
     # have AVX-512, and this line says which this one is.
     - run: grep -o -w 'avx512f\|avx512vl\|avx2\|sse4_1' /proc/cpuinfo | sort -u
-    # In the container releases are built in, with LLVM 18 from the day of
-    # Ubuntu's archive the toolchain file names (GitHub's image has no
-    # llvm-objdump): what the check installs is the same on every run.
-    # ca-certificates comes first, from the archive of the day: the snapshot
-    # is served over HTTPS.
-    # Cache the downloaded .deb archives and z3 wheel across runs so slow
-    # snapshot.ubuntu.com fetches do not push this job near its 30-minute
-    # timeout. apt still verifies every cached .deb against the signed
-    # snapshot Packages index, and pip --require-hashes verifies the wheel.
+    # In the digest-pinned Ubuntu 26.04 container from tools/release.toolchain
+    # (GitHub's image has no llvm-objdump). Install packages from signed
+    # archive.ubuntu.com rather than snapshot.ubuntu.com (which throttles to
+    # ~60 KB/s with 503s and repeatedly timed out this 30-minute job on
+    # cold-cache branches). apt still verifies every package against Ubuntu's
+    # signed Release/Packages indexes, and pip --require-hashes verifies z3.
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           /tmp/x86-model-apt
           /tmp/x86-model-pip
-        key: x86-model-v1-${{ hashFiles('tools/release.toolchain') }}-z3-5.4.1.0
+        key: x86-model-v2-${{ hashFiles('tools/release.toolchain') }}-z3-5.4.1.0
     - run: |
         mkdir -p /tmp/x86-model-apt /tmp/x86-model-pip
         printf '%s\n' \
@@ -363,7 +403,6 @@ jobs:
           -v /tmp/x86-model-pip:/root/.cache/pip \
           -w /src "$(sed -n 's/^image //p' tools/release.toolchain)" sh -euc '
           rm -f /etc/apt/apt.conf.d/docker-clean
-          snapshot=$(sed -n "s/^apt-snapshot //p" tools/release.toolchain)
           export DEBIAN_FRONTEND=noninteractive
           apt="apt-get -q -o Acquire::Retries=5 -o Acquire::http::Timeout=30"
           retry() {
@@ -376,9 +415,7 @@ jobs:
             done
           }
           retry $apt update
-          retry $apt install -y --no-install-recommends ca-certificates
-          retry $apt update --snapshot "$snapshot"
-          retry $apt install -y --no-install-recommends --snapshot "$snapshot" python3 python3-pip gcc libc6-dev llvm-18 lld-18 clang-18
+          retry $apt install -y --no-install-recommends ca-certificates python3 python3-pip gcc libc6-dev llvm-18 lld-18 clang-18
           pip install --break-system-packages --require-hashes -r /tmp/z3.req
           rm -rf /var/cache/apt/archives/partial /var/cache/apt/archives/lock
           chmod -R a+rX /var/cache/apt/archives /root/.cache/pip

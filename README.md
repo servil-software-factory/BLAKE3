@@ -67,9 +67,8 @@ blake3-servil = { git = "https://github.com/servil-software-factory/BLAKE3", rev
 `git ls-remote --tags https://github.com/servil-software-factory/BLAKE3` lists each
 release, `vX.Y.Z+<hash>`, with its commit. The hash in a release's
 version names the commit of its code, so the version alone identifies
-what you have (`blake3_servil::BUILD_VERSION` and the C library's
-`b3_version()` expose it; the standalone `servil-software-factory/b3sum`
-tool prints its own repository's build version). The code after a release reads `X.Y.Z+dev`, "newer than
+what you have (`blake3_servil::BUILD_VERSION` exposes it; the standalone
+`servil-software-factory/b3sum` tool prints its own repository's build version). The code after a release reads `X.Y.Z+dev`, "newer than
 X.Y.Z", and a build of it prints its commit too, and from a dirty tree the
 Git tree id of its working tree: `0.12.0+dev.<commit>.dirty.<tree>`. Write
 it whole wherever you write it: tools that check it may come.
@@ -79,16 +78,17 @@ blake3_servil::initialize(); // once, before any other call
 let hash = blake3_servil::convenience::hash(b"foobarbaz");
 ```
 
-`blake3-servil-core` provides everything except multithreading, running on the calling thread with zero background threads and zero third-party runtime or build dependencies (no C compiler needed), including fixed-length `Packed<16/32/48>` batch hashing, fused multi-step `hash_chains_32_trunc16` / `hash_chains_varlen_32_trunc16`, and single-template `hash_counter_range` / `hash_counter_range_trunc16` / `find_counter_range` across all four SIMD backends. `blake3-servil` re-exports `blake3-servil-core` and adds multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::with_owners` + `Pipeline::owned`, fixed-length `Batch`es and `Packed<16/32/48>` batches via `Pipeline::with_batches`, and per-message `Mode` via `Pipeline::message_with`).
+`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `&[[u8; 16/32/48]]` packed batch hashing, zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, stack-waved `hash_each`, fused multi-step `hash_chains_32_trunc16` / `hash_chains_varlen_32_trunc16`, and single-template `hash_counter_range` / `hash_counter_range_trunc16` / `find_counter_range` across all four SIMD backends — and builds for bare-metal `x86_64-unknown-none` and `aarch64-unknown-none` as well as Linux and macOS. `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `Batch::new` and 128-byte-aligned `Packed<16/32/48>`, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::with_owners` + `Pipeline::owned`, fixed-length `Batch`es and `Packed<16/32/48>` batches via `Pipeline::with_batches`, and per-message `Mode` via `Pipeline::message_with`).
 
 The [crate documentation](https://servil-software-factory.github.io/BLAKE3/blake3_servil/) covers the
-calls for programs that hash a lot, and the C library in [`capi/`](capi/).
+calls for programs that hash a lot.
 The command-line tool `b3sum` lives in its own repository,
-[`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum).
+[`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum),
+and the deprecated/experimental C API wrapper was split out into
+[`servil-software-factory/blake3-servil-c`](https://github.com/servil-software-factory/blake3-servil-c)
+(not supported).
 
-It runs on 64-bit Arm (Linux, macOS) and x86-64 (Linux, a CPU with SSSE3 and SSE4.1: Intel since
-2008, AMD since 2011) with the latest stable Rust; [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3)
-serves other platforms.
+`blake3-servil-core` runs on 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl and bare-metal `x86_64-unknown-none`, on a CPU with SSSE3 and SSE4.1: Intel since 2008, AMD since 2011) with the latest stable Rust; `blake3-servil` runs on the OS-backed targets (Linux GNU/musl and macOS); [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) serves other platforms and portable Rust.
 
 ## About BLAKE3
 

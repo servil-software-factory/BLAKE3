@@ -16,7 +16,6 @@ MANIFESTS = {
     "version/Cargo.toml": ("blake3-servil-version", ""),
     "Cargo.toml": ("blake3-servil-core", 'blake3-servil-version = { version = "=0.8.0+dev", path = "version" }'),
     "threads/Cargo.toml": ("blake3-servil", 'blake3-servil-core = { version = "=0.8.0+dev", path = ".." }'),
-    "capi/Cargo.toml": ("blake3-servil-c", 'blake3-servil = { path = "..", package = "blake3-servil-core" }'),
 }
 
 
@@ -40,14 +39,12 @@ class Versions(unittest.TestCase):
         shutil.copyfile(SCRIPT.with_name("release_artifacts.py"), self.root / "tools/release_artifacts.py")
         shutil.copyfile(SCRIPT.with_name("blake3_ref.py"), self.root / "tools/blake3_ref.py")
         (self.root / "CHANGELOG.md").write_text("# blake3-servil 0.8.0+" + "a" * 40 + ", against official BLAKE3\n")
-        (self.root / "capi/b3.h").write_text(f'#define B3_VERSION "{DEV}"\n')
         (self.root / "tools/release").mkdir()
         (self.root / "tools/release/Cargo.lock").write_text(
             f'version = 4\n'
             f'\n[[package]]\nname = "blake3-servil-version"\nversion = "{DEV}"\n'
             f'\n[[package]]\nname = "blake3-servil-core"\nversion = "{DEV}"\ndependencies = [\n "blake3-servil-version",\n]\n'
             f'\n[[package]]\nname = "blake3-servil"\nversion = "{DEV}"\ndependencies = [\n "blake3-servil-core",\n]\n'
-            f'\n[[package]]\nname = "blake3-servil-c"\nversion = "{DEV}"\ndependencies = [\n "blake3-servil-core",\n]\n'
         )
         self.git("init", "-q")
         self.git("config", "user.name", "Version test")
@@ -90,7 +87,7 @@ class Versions(unittest.TestCase):
         self.assertNotIn("a-clone", output)
         for path in MANIFESTS:
             self.assertIn(f'version = "{full}"', (self.root / path).read_text())
-        self.assertEqual((self.root / "tools/release/Cargo.lock").read_text().count(f'version = "{full}"'), 4)
+        self.assertEqual((self.root / "tools/release/Cargo.lock").read_text().count(f'version = "{full}"'), 3)
         notes = (self.root / "CHANGELOG.md").read_text()
         self.assertTrue(notes.startswith(f"# blake3-servil {full},"))
         self.assertEqual(self.git("status", "--porcelain"), "")
@@ -255,15 +252,14 @@ class Versions(unittest.TestCase):
             self.assertEqual(self.git("status", "--porcelain", "--untracked-files=no"), "")
 
     def test_a_stamp_writes_nothing_where_a_line_to_replace_is_missing(self):
-        # The header's line is not as the stamp expects (carriage returns):
-        # both --check and a stamp refuse it consistently (#465), and nothing
-        # is written.
-        (self.root / "capi/b3.h").write_bytes(b'#define B3_VERSION "' + DEV.encode() + b'"\r\n')
-        self.git("commit", "-qam", "a header with carriage returns")
+        # A manifest's line is not as the stamp expects (carriage returns):
+        # a stamp refuses it without writing anything.
+        raw = (self.root / "threads/Cargo.toml").read_bytes().replace(b"\n", b"\r\n")
+        (self.root / "threads/Cargo.toml").write_bytes(raw)
+        self.git("commit", "-qam", "a manifest with carriage returns")
         before = self.files()
-        self.assertIn("capi/b3.h: B3_VERSION must be", self.stamp("--check", succeeds=False))
         said = self.stamp("0.9.0", succeeds=False)
-        self.assertIn("capi/b3.h: no line matches", said)
+        self.assertIn("threads/Cargo.toml: no line matches", said)
         self.assertIn("nothing is written", said)
         self.assertEqual(self.files(), before)
         self.assertEqual(self.git("tag", "-l"), "")
@@ -341,7 +337,7 @@ class Versions(unittest.TestCase):
     def test_check_rejects_each_stale_copy(self):
         cases = [(path, f'version = "{DEV}"') for path in MANIFESTS if path != "Cargo.toml"]
         cases += [(path, f'version = "={DEV}"') for path in ("Cargo.toml", "threads/Cargo.toml")]
-        cases += [("capi/b3.h", DEV), ("tools/release/Cargo.lock", DEV)]
+        cases += [("tools/release/Cargo.lock", DEV)]
         for path, old in cases:
             with self.subTest(path=path, old=old):
                 file = self.root / path

@@ -2,7 +2,7 @@
 //! (11-lane, `w4/w9/w16`) zero-word-pruned counter-range and early-exit `find`
 //! FFI wrappers (#511, #585).
 
-use super::{FindHitCtx, TRUNC16_LEN, base_and_word, find_chunk_groups, mask_and_target_u64, record_find_hits, wrapping_add_u64, wrapping_add_usize};
+use super::{FindHitCtx, TRUNC16_LEN, base_and_word, mask_and_target_u64, pack_flags_and_len, run_find_loop, wrapping_add_usize};
 use crate::{BLOCK_LEN, CVWords, OUT_LEN, platform::Platform};
 
 type Sme2CounterFn = unsafe extern "C" fn(*const u32, *const u32, u64, u64, *mut u8, u64) -> u64;
@@ -61,7 +61,7 @@ pub(super) fn hash_counter_groups<const OUT: usize>(
     const {
         assert!(OUT == OUT_LEN || OUT == TRUNC16_LEN);
     }
-    let flags_and_len = u64::from_le_bytes([root_flags, blen_u8, u8::from(OUT == TRUNC16_LEN), 0, 0, 0, 0, 0]);
+    let flags_and_len = pack_flags_and_len(root_flags, blen_u8, OUT == TRUNC16_LEN);
     let mut done = 0usize;
 
     if matches!(platform, Platform::SME2 { .. }) {
@@ -112,55 +112,35 @@ pub(super) fn hash_counter_groups<const OUT: usize>(
     done
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn find_counter_groups(
     tmpl_words: &[u32; 16],
     ctx: &FindHitCtx<'_>,
     start: u32,
     count: u64,
-    mask: u32,
-    target: u32,
     block: &mut [u8; BLOCK_LEN],
     matches: &mut [(u32, [u8; OUT_LEN])],
     found: &mut usize,
 ) -> u64 {
-    let flags_and_len = u64::from_le_bytes([ctx.root_flags, ctx.blen_u8, 0, 0, 0, 0, 0, 0]);
-    let mt = mask_and_target_u64(mask, target);
+    let flags_and_len = pack_flags_and_len(ctx.root_flags, ctx.blen_u8, false);
+    let mt = mask_and_target_u64(ctx.mask, ctx.target);
     let mut off = 0u64;
 
     if matches!(ctx.platform, Platform::SME2 { .. }) && count >= 18 && *found != matches.len() {
         let turn = crate::platform::Sme2Turn::take(ctx.platform, true);
         if matches!(turn.platform(), Platform::SME2 { .. }) {
             let kernel = sme2_find_kernel(ctx.blen_u8);
-            while *found != matches.len() {
-                let rem = count.checked_sub(off).expect("off <= count");
-                if rem < 18 {
-                    break;
-                }
-                let groups = find_chunk_groups(rem, 18);
-                let cur = wrapping_add_u64(start, off);
+            run_find_loop::<18>(&mut off, count, start, block, ctx, matches, found, |cur, groups| {
                 // Sound: `Platform::SME2` verified SME2 support; `tmpl_words` holds
                 // 16 readable `u32` words with zero words past the tier width,
                 // `key` holds 8 readable `u32` words, `counter_word < tier_words`,
                 // and `groups <= MAX_FIND_GROUPS`. The kernel checks SVL == 16 and
                 // `TPIDR2_EL0` reserved bytes and returns `u64::MAX` if declined.
                 let res = unsafe { kernel(tmpl_words.as_ptr(), ctx.key.as_ptr(), base_and_word(cur, ctx.counter_word), flags_and_len, mt, groups) };
-                if res == u64::MAX {
-                    break;
-                }
-                crate::ran_kernel(kernel as *const ());
-                let hit_mask = res & ((1u64 << 18) - 1);
-                let g_idx = res >> 18;
-                let next_off = if hit_mask != 0 {
-                    let base_off = off + g_idx * 18;
-                    record_find_hits(base_off, hit_mask, start, block, ctx, matches, found);
-                    base_off + 18
-                } else {
-                    off + g_idx * 18
-                };
-                assert!(next_off > off, "SME2 find kernel failed to advance");
-                off = next_off;
-            }
+                (res != u64::MAX).then(|| {
+                    crate::ran_kernel(kernel as *const ());
+                    res
+                })
+            });
         }
         // Drop `turn` before NEON or scalar tail runs so concurrent callers
         // are never blocked on SME2 while this call drains a scalar tail.
@@ -168,31 +148,14 @@ pub(super) fn find_counter_groups(
 
     if matches!(ctx.platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
         let kernel = neon_find_kernel(ctx.blen_u8);
-        while *found != matches.len() {
-            let rem = count.checked_sub(off).expect("off <= count");
-            if rem < 11 {
-                break;
-            }
-            let groups = find_chunk_groups(rem, 11);
-            let cur = wrapping_add_u64(start, off);
+        run_find_loop::<11>(&mut off, count, start, block, ctx, matches, found, |cur, groups| {
             crate::ran_kernel(kernel as *const ());
             // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
             // `tmpl_words` holds 16 readable `u32` words with zero words past
             // the tier width, `key` holds 8 readable `u32` words, and
             // `counter_word < tier_words`.
-            let res = unsafe { kernel(tmpl_words.as_ptr(), ctx.key.as_ptr(), base_and_word(cur, ctx.counter_word), flags_and_len, mt, groups) };
-            let hit_mask = res & ((1u64 << 11) - 1);
-            let g_idx = res >> 11;
-            let next_off = if hit_mask != 0 {
-                let base_off = off + g_idx * 11;
-                record_find_hits(base_off, hit_mask, start, block, ctx, matches, found);
-                base_off + 11
-            } else {
-                off + g_idx * 11
-            };
-            assert!(next_off > off, "NEON find kernel failed to advance");
-            off = next_off;
-        }
+            Some(unsafe { kernel(tmpl_words.as_ptr(), ctx.key.as_ptr(), base_and_word(cur, ctx.counter_word), flags_and_len, mt, groups) })
+        });
     }
 
     off

@@ -10,7 +10,7 @@
 //! falls from 25 blocks to 18 (llvm-mca: a paired block costs 0.92-1.09
 //! times a single one on Skylake to Zen 4). SSE4.1 hashes two inputs one
 //! after the other, and the NEON and SME2 platforms have their own kernels
-//! for a partial chunk (q1), so [`takes`] admits AVX2 and AVX-512 alone.
+//! for a partial chunk (`k2` + `c1` / `q2..q9`), so [`takes`] admits AVX2 and AVX-512 alone.
 
 use crate::platform::{Platform, words_from_le_bytes_32};
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, CVWords, OUT_LEN};
@@ -52,12 +52,17 @@ pub(crate) fn parent(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8,
     unsafe {
         hash_many_blocks(platform, &[rest], CHUNK_LEN / BLOCK_LEN - paired, &cv, chunk_counter, false, flags, 0, CHUNK_END, &mut out[..OUT_LEN]);
     }
-    // The partial chunk's last block, zero-padded.
+    // The partial chunk's last block, zero-padded with 16-byte stores to avoid
+    // store-to-load forwarding stalls on x86-64 (as in `chunk_root::pad_block`).
     let mut cv = words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
     let last = &partial[paired * BLOCK_LEN..];
-    let mut block = [0u8; BLOCK_LEN];
-    block[..last.len()].copy_from_slice(last);
-    platform.compress_in_place(&mut cv, &block, u8::try_from(last.len()).expect("last block <= 64"), chunk_counter + 1, flags | CHUNK_END);
+    #[repr(align(64))]
+    struct Padded([core::mem::MaybeUninit<u8>; BLOCK_LEN]);
+    let mut padded = Padded([core::mem::MaybeUninit::uninit(); BLOCK_LEN]);
+    crate::chunk_root::pad_block(&mut padded.0, last);
+    // Sound: `pad_block` initialized all 64 bytes of `padded.0`.
+    let block: &[u8; BLOCK_LEN] = unsafe { &*(padded.0.as_ptr().cast::<[u8; BLOCK_LEN]>()) };
+    platform.compress_in_place(&mut cv, block, u8::try_from(last.len()).expect("last block <= 64"), chunk_counter + 1, flags | CHUNK_END);
     out[OUT_LEN..].copy_from_slice(&crate::hasher::le_bytes(&cv));
     out
 }
@@ -102,7 +107,7 @@ pub(crate) unsafe fn hash_many_blocks(
     };
     #[cfg(test)]
     crate::record_hash_many_call(blocks, n);
-    crate::ran_kernel(entry as *const ());
+    crate::ran_kernel_width(entry as *const (), n);
     // Sound: `platform` proves ISA support for `entry`; `inputs` holds valid `blocks`-block pointers and `out` was asserted to hold `n * OUT_LEN` bytes.
     unsafe { entry(input, n, blocks, key_ptr, counter, increment, flags, flags_start, flags_end, out_ptr) }
 }
