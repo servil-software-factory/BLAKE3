@@ -730,11 +730,22 @@ mod tests {
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
             assert!(ran.contains(&entry_counter) && ran.len() == 1, "counter32 len={len}: {ran:?}");
 
+            let out16_expected_counter = match (platform, len) {
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX512 { .. }, 16) => arch::ffi_x86::blake3_servil_avx512_counter_w4_x32 as *const () as usize,
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX512 { .. }, 17 | 36) => arch::ffi_x86::blake3_servil_avx512_counter_w9_x32 as *const () as usize,
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX512 { .. }, 37 | 52) => arch::ffi_x86::blake3_servil_avx512_counter_w13_x32 as *const () as usize,
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX512 { .. }, 53 | 64) => arch::ffi_x86::blake3_servil_avx512_counter_w16_x32 as *const () as usize,
+                _ => entry_counter,
+            };
             let mut out16 = std::vec![[0u8; TRUNC16_LEN]; 2 * group_len];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             TreeHasher::new(Mode::Plain).hash_counter_range_trunc16(&tmpl, cw, 100, &mut out16);
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-            assert!(ran.contains(&entry_counter) && ran.len() == 1, "counter16 len={len}: {ran:?}");
+            assert!(ran.contains(&out16_expected_counter) && ran.len() == 1, "counter16 len={len}: {ran:?}");
 
             let mut hits = [(0u32, [0u8; OUT_LEN]); 1];
             for find_count in [group_len, 2 * group_len] {

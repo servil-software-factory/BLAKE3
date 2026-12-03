@@ -1,6 +1,6 @@
 [package]
 name = "blake3-servil"
-version = "0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df"
+version = "0.14.0+e639307ba389f1531b964764405094269eee6373"
 authors = ["John Servil", "Devon Jonte", "Sam Shackleton"]
 description = "the BLAKE3 hash function on every core: blake3-servil-core's kernels behind a shared thread pool"
 repository = "https://github.com/servil-software-factory/BLAKE3"
@@ -13,7 +13,7 @@ include = ["/src", "/LICENSE-*"]
 [dependencies]
 # The one-thread library: the kernels and their proofs, the Hasher, the
 # direct and grouped calls. This crate re-exports it whole.
-blake3-servil-core = { version = "=0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df", path = ".." }
+blake3-servil-core = { version = "=0.14.0+e639307ba389f1531b964764405094269eee6373", path = ".." }
 
 [target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dev-dependencies]
 libc = { version = "0.2", default-features = false }

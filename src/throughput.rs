@@ -111,6 +111,82 @@ pub fn hash_many<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OU
     crate::hash_many_serial(batch.bytes(), batch.message_len(), batch.slot(), key, flags, out);
 }
 
+/// The first 16 bytes of each digest in a batch, in `mode`.
+///
+/// `out[i]` becomes the first 16 bytes of `hash(message i)`. For packed 16-,
+/// 32-, and 48-byte batches (`&[[u8; 16]]`, `&[[u8; 32]]`, `&[[u8; 48]]`, or
+/// `Packed` in `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and
+/// AArch64 NEON packed kernels write 16-byte digests directly without a
+/// caller-side 32-to-16 byte scratch buffer or copy.
+///
+/// Requires one output a message (`out.len() == batch.count()`).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut leaves = [[0u8; 32]; 64];
+/// for (i, leaf) in leaves.iter_mut().enumerate() {
+///     leaf[0] = i as u8;
+/// }
+/// let mut digests = [[0u8; 16]; 64];
+/// throughput::hash_many_trunc16(Mode::Plain, &leaves[..], &mut digests);
+/// assert_eq!(digests[3], convenience::hash(&leaves[3]).as_bytes()[..16]);
+/// ```
+#[inline(always)]
+pub fn hash_many_trunc16<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; 16]]) {
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::hash_many_trunc16_serial(batch.bytes(), batch.message_len(), batch.slot(), key, flags, out);
+}
+
+/// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests
+/// in `mode`, with a shared 12-byte domain prefix and an auto-incrementing
+/// 32-bit little-endian counter `start_u.wrapping_add(i)` for `i in 0..out.len()`.
+///
+/// Each output `out[i]` is the first 16 bytes of the BLAKE3 digest of the
+/// 48-byte message:
+/// `[prefix (12 B) || start_u.wrapping_add(i as u32).to_le_bytes() (4 B) || children[2*i] (16 B) || children[2*i+1] (16 B)]`.
+///
+/// On AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON, full SIMD groups
+/// broadcast `prefix` once, increment the counter in registers, and read
+/// `children` directly without assembling an intermediate 48-byte packing
+/// buffer.
+///
+/// Panics if `children.len() != 2 * out.len()` (checked in every build).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let prefix = *b"merkle-lvl01";
+/// let mut children = [[0u8; 16]; 64];
+/// for (i, c) in children.iter_mut().enumerate() {
+///     c[0] = i as u8;
+/// }
+/// let mut parents = [[0u8; 16]; 32];
+/// throughput::hash_pairs_16_trunc16(Mode::Plain, &prefix, 100, &children, &mut parents);
+/// let mut msg = [0u8; 48];
+/// msg[..12].copy_from_slice(&prefix);
+/// msg[12..16].copy_from_slice(&103u32.to_le_bytes());
+/// msg[16..32].copy_from_slice(&children[6]);
+/// msg[32..48].copy_from_slice(&children[7]);
+/// assert_eq!(parents[3], convenience::hash(&msg).as_bytes()[..16]);
+/// ```
+#[inline(always)]
+pub fn hash_pairs_16_trunc16(mode: Mode, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]]) {
+    assert_eq!(children.len(), out.len().checked_mul(2).expect("pairs children count overflow"), "children.len() must equal 2 * out.len()",);
+    let platform = crate::Platform::detect();
+    if out.is_empty() {
+        return;
+    }
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::ffi_pairs::hash_pairs_16_trunc16_on(prefix, start_u, children, key, flags, out, platform);
+}
+
 /// Hash `out.len()` single-block messages derived from `template` (`4..=64`
 /// bytes) in `mode`, replacing the 4-byte little-endian word at byte offset
 /// `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for
@@ -856,6 +932,30 @@ impl TreeHasher {
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
         let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
         crate::many::hash_many_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
+    }
+
+    /// The first 16 bytes of each digest in a batch, as [`hash_many_trunc16`]
+    /// gives them, in this `TreeHasher`'s mode: `out[i]` becomes the first 16
+    /// bytes of the hash of message `i`.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Requires
+    /// one output a message.
+    pub fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]]) {
+        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+        crate::many::hash_many_trunc16_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
+    }
+
+    /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent
+    /// digests in this `TreeHasher`'s mode. See [`hash_pairs_16_trunc16`].
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `children.len() != 2 * out.len()` (checked in every build).
+    pub fn hash_pairs_16_trunc16(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]]) {
+        assert_eq!(children.len(), out.len().checked_mul(2).expect("pairs children count overflow"), "children.len() must equal 2 * out.len()",);
+        if out.is_empty() {
+            return;
+        }
+        crate::ffi_pairs::hash_pairs_16_trunc16_on(prefix, start_u, children, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
     /// Hash `out.len()` single-block messages derived from `template`
@@ -1805,6 +1905,115 @@ mod tree_test {
                 assert_eq!(TREE_HASH_LONG_CALLS.with(|c| c.get()), 1, "{label} len=65 must enter hash_long");
             }
         }
+    }
+
+    #[test]
+    fn hash_many_trunc16_matches_full_hash_many_across_widths_counts_and_modes() {
+        crate::initialize();
+        let key = [0x5au8; crate::KEY_LEN];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("trunc16-test-context")];
+        for mode in modes {
+            let tree = TreeHasher::new(mode);
+            let on_core = TreeHasher::new(mode).on_this_core();
+            // Packed 16, 32, 48 across all critical SIMD group + tail boundaries.
+            for count in [0usize, 1, 2, 7, 8, 9, 10, 11, 15, 16, 17, 22, 31, 32, 33, 47, 48, 63, 64, 65, 70] {
+                let msgs16: Vec<[u8; 16]> = (0..count).map(|i| core::array::from_fn(|j| ((i * 31 + j * 13 + 1) & 0xff) as u8)).collect();
+                let mut full = vec![[0u8; OUT_LEN]; count];
+                let mut t16 = vec![[0u8; 16]; count];
+                let mut t16_tree = vec![[0u8; 16]; count];
+                let mut t16_core = vec![[0u8; 16]; count];
+                hash_many(mode, &msgs16[..], &mut full);
+                hash_many_trunc16(mode, &msgs16[..], &mut t16);
+                tree.hash_many_trunc16(&msgs16[..], &mut t16_tree);
+                on_core.hash_many_trunc16(&msgs16[..], &mut t16_core);
+                for i in 0..count {
+                    assert_eq!(t16[i], full[i][..16], "packed16 count={count} i={i}");
+                    assert_eq!(t16_tree[i], full[i][..16], "packed16 tree count={count} i={i}");
+                    assert_eq!(t16_core[i], full[i][..16], "packed16 core count={count} i={i}");
+                }
+
+                let msgs32: Vec<[u8; 32]> = (0..count).map(|i| core::array::from_fn(|j| ((i * 37 + j * 17 + 3) & 0xff) as u8)).collect();
+                hash_many(mode, &msgs32[..], &mut full);
+                hash_many_trunc16(mode, &msgs32[..], &mut t16);
+                tree.hash_many_trunc16(&msgs32[..], &mut t16_tree);
+                on_core.hash_many_trunc16(&msgs32[..], &mut t16_core);
+                for i in 0..count {
+                    assert_eq!(t16[i], full[i][..16], "packed32 count={count} i={i}");
+                    assert_eq!(t16_tree[i], full[i][..16], "packed32 tree count={count} i={i}");
+                    assert_eq!(t16_core[i], full[i][..16], "packed32 core count={count} i={i}");
+                }
+
+                let msgs48: Vec<[u8; 48]> = (0..count).map(|i| core::array::from_fn(|j| ((i * 41 + j * 19 + 5) & 0xff) as u8)).collect();
+                hash_many(mode, &msgs48[..], &mut full);
+                hash_many_trunc16(mode, &msgs48[..], &mut t16);
+                tree.hash_many_trunc16(&msgs48[..], &mut t16_tree);
+                on_core.hash_many_trunc16(&msgs48[..], &mut t16_core);
+                for i in 0..count {
+                    assert_eq!(t16[i], full[i][..16], "packed48 count={count} i={i}");
+                    assert_eq!(t16_tree[i], full[i][..16], "packed48 tree count={count} i={i}");
+                    assert_eq!(t16_core[i], full[i][..16], "packed48 core count={count} i={i}");
+                }
+            }
+            // Non-packed batch (empty messages & 64-byte blocks) through fallback path.
+            for msg_len in [0usize, 20, 64] {
+                let mut blocks = [crate::block::Block::ZERO; 19];
+                let batch = Batch::from_blocks_with(&mut blocks, msg_len, |i, dst| {
+                    for (j, b) in dst.iter_mut().enumerate() {
+                        *b = ((i * 23 + j * 7 + 9) & 0xff) as u8;
+                    }
+                });
+                let mut full = [[0u8; OUT_LEN]; 19];
+                let mut t16 = [[0u8; 16]; 19];
+                hash_many(mode, &batch, &mut full);
+                tree.hash_many_trunc16(&batch, &mut t16);
+                for i in 0..19 {
+                    assert_eq!(t16[i], full[i][..16], "non-packed len={msg_len} i={i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hash_pairs_16_trunc16_matches_reference_across_counts_modes_and_u32_wrap() {
+        crate::initialize();
+        let key = [0xa5u8; crate::KEY_LEN];
+        let prefix = *b"BLINCS-node!";
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("pairs16-test-context")];
+        for mode in modes {
+            let tree = TreeHasher::new(mode);
+            let on_core = TreeHasher::new(mode).on_this_core();
+            for start_u in [0u32, 42, u32::MAX - 3] {
+                for pairs in [0usize, 1, 2, 7, 8, 9, 10, 11, 15, 16, 17, 22, 31, 32, 33, 47, 48, 63, 64, 65, 70] {
+                    let children: Vec<[u8; 16]> = (0..2 * pairs).map(|i| core::array::from_fn(|j| ((i * 29 + j * 11 + 7) & 0xff) as u8)).collect();
+                    let mut out_free = vec![[0u8; 16]; pairs];
+                    let mut out_tree = vec![[0u8; 16]; pairs];
+                    let mut out_core = vec![[0u8; 16]; pairs];
+                    hash_pairs_16_trunc16(mode, &prefix, start_u, &children, &mut out_free);
+                    tree.hash_pairs_16_trunc16(&prefix, start_u, &children, &mut out_tree);
+                    on_core.hash_pairs_16_trunc16(&prefix, start_u, &children, &mut out_core);
+                    for i in 0..pairs {
+                        let mut msg = [0u8; 48];
+                        msg[..12].copy_from_slice(&prefix);
+                        msg[12..16].copy_from_slice(&start_u.wrapping_add(i as u32).to_le_bytes());
+                        msg[16..32].copy_from_slice(&children[2 * i]);
+                        msg[32..48].copy_from_slice(&children[2 * i + 1]);
+                        let expected = tree.hash(&msg);
+                        assert_eq!(out_free[i], expected.as_bytes()[..16], "free start_u={start_u} pairs={pairs} i={i}");
+                        assert_eq!(out_tree[i], expected.as_bytes()[..16], "tree start_u={start_u} pairs={pairs} i={i}");
+                        assert_eq!(out_core[i], expected.as_bytes()[..16], "core start_u={start_u} pairs={pairs} i={i}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "children.len() must equal 2 * out.len()")]
+    fn hash_pairs_16_trunc16_rejects_mismatched_children_len() {
+        crate::initialize();
+        let children = [[0u8; 16]; 3];
+        let mut out = [[0u8; 16]; 2];
+        hash_pairs_16_trunc16(Mode::Plain, &[0u8; 12], 0, &children, &mut out);
     }
 }
 

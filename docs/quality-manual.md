@@ -343,7 +343,7 @@ scope includes:
 - ownership and publication across workers, loans and kernel I/O;
 - wrong hashes or false verification success on errors, malformed input
   and resource exhaustion;
-- secret-dependent behavior, untrusted paths, release provenance,
+- secret-dependent behavior, caller-supplied paths, release provenance,
   dependencies and the build chain.
 
 Retain each report with the release evidence and link it from the
@@ -386,7 +386,7 @@ The full version string identifies a source commit; it does not identify
 who authorized it. The release procedure keeps evidence on the exact
 version commit and retains packaged sources and dependency resolution
 from the publish dry-run. Install binaries from an authenticated source;
-verify SHA-256 with a trusted implementation before executing a downloaded
+verify SHA-256 with an independently verified implementation before executing a downloaded
 hasher. An attacker who can replace a binary and its checksum file passes
 that check; the rebuild below is the check that does not rest on the
 release's own files.
@@ -413,23 +413,23 @@ differs from your rebuild was not built from the source, whatever its
 checksums say. 0.9.0's binaries predate this: they were built in
 checkouts that held untracked files (#435).
 
-What this does not cover: the C library's archive is not reproducible
-and is checked by its build version alone (#436), so for the C library
-build from source. A rebuild trusts the compiler, the C library and the
-container image it starts from. Releases are not signed: what a release
-is rests on GitHub's and crates.io's accounts and on the rebuild.
+What this does not cover: the deprecated C library lives in
+`servil-software-factory/blake3-servil-c` (not supported). A rebuild relies on
+the compiler, the C library and the container image it starts from. Releases
+are not signed: what a release is rests on GitHub's and crates.io's accounts
+and on the rebuild.
 
 Reproducing a proof checks the machine code assembled by that run's
 toolchain under its harness. A user's compiler or assembler may emit
 different bytes. Startup checks exercise the user's resulting build on
 fixed inputs, not all inputs, and cannot defeat a compiler or binary that
 deliberately lies. Keep the source, toolchain and dependency origins in
-the trust assessment. `cargo tree -e normal` (and `-e build`) in each
+your reliance assessment. `cargo tree -e normal` (and `-e build`) in each
 crate shows which packages enter that build; a dependency inventory is
 not a security review of those packages.
 
-For `b3sum --check`, expected digests must arrive through a trusted
-channel. It checks listed files, not absence of additional files or
+For `b3sum --check`, expected digests must arrive through a channel you rely
+on. It checks listed files, not absence of additional files or
 presence of omitted entries. An empty checkfile now fails, but a
 partially deleted manifest may still pass. See
 [`what_does_check_do.md`](https://github.com/servil-software-factory/b3sum/blob/main/what_does_check_do.md).
@@ -523,7 +523,7 @@ proposed to C2SP as the standard's definitive Lean specification
 | The proofs' definition of the compression is the standard's | `tools/verify/lean/Sound.lean`: `symbolic_is_the_specifications` | Lean |
 | Each completed kernel case computes that definition under its harness's contract | `tools/verify/prove_hybrid.py`, `prove_sme2.py` (with `prove_block_loop.py` and `prove_hybrid_loop.py` for the SME2 block loops), and on x86-64 `prove_x86.py`: every output word equal to the definition's, which `lean_spec.py` reads from Lean's `compress.json` | Z3 |
 
-**What the proofs take on trust.** Lean rests on its kernel and three
+**What the proofs rely on.** Lean rests on its kernel and three
 standard axioms (`propext`, `Classical.choice`, `Quot.sound`). The kernel
 proofs prove the assembled machine code, and rest on Z3, on our model of
 each AArch64 instruction they meet, on the assembler and disassembler,

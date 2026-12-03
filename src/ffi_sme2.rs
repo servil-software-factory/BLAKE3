@@ -1541,12 +1541,12 @@ mod test {
             1u64 << 17
         );
 
-        // Fused 18-lane (16 SME2 + 2 integer) hash-chain kernel (#584).
-        let mut chain_in = [[0u8; 32]; 18];
+        // Fused 19-lane (16 SME2 + 3 integer) hash-chain kernel (#584).
+        let mut chain_in = [[0u8; 32]; 19];
         for (i, slot) in chain_in.iter_mut().enumerate() {
             slot[..32].copy_from_slice(&chunks_buf[i * 32..(i + 1) * 32]);
         }
-        let mut chain_out = [[0u8; 16]; 18];
+        let mut chain_out = [[0u8; 16]; 19];
         assert_eq!(
             run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
                 crate::ffi_chain::call_sme2_chain(
@@ -1580,6 +1580,13 @@ mod test {
         ref_slot[16..32].copy_from_slice(&h1.as_bytes()[..16]);
         let h2 = blake3::hash(&ref_slot);
         assert_eq!(chain_out[0], h2.as_bytes()[..16]);
+        let mut ref18 = chain_in[18];
+        let s18 = u32::from_le_bytes(ref18[12..16].try_into().unwrap());
+        let h18_1 = blake3::hash(&ref18);
+        ref18[12..16].copy_from_slice(&s18.wrapping_add(1).to_le_bytes());
+        ref18[16..32].copy_from_slice(&h18_1.as_bytes()[..16]);
+        let h18_2 = blake3::hash(&ref18);
+        assert_eq!(chain_out[18], h18_2.as_bytes()[..16]);
 
         // Single-entry streaming variable-length 18-lane SME2 chain kernel (#607).
         let mut varlen_steps = [2u32; 18];
@@ -1616,6 +1623,48 @@ mod test {
         );
         assert_eq!(chain_out[0], h2.as_bytes()[..16]);
         assert_eq!(chain_out[17], blake3::hash(&chain_in[17]).as_bytes()[..16]);
+
+        // Direct-load 16-lane SME2 16-byte Merkle pair-folding kernel.
+        let pairs_prefix = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc];
+        let pairs_start_flags = u64::from(100u32) | (u64::from(packed_flags) << 32);
+        let mut pairs_out = [[0u8; 16]; 16];
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 0, 1, 0], false, &mut || unsafe {
+                crate::ffi_pairs::call_sme2_pairs(
+                    chunks_buf.as_ptr(),
+                    pairs_prefix.as_ptr(),
+                    crate::IV.as_ptr(),
+                    pairs_start_flags,
+                    pairs_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            0
+        );
+        assert!(pairs_out.iter().all(|s| *s == [0u8; 16]), "declined SME2 pairs call must leave output untouched");
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_pairs::call_sme2_pairs(
+                    chunks_buf.as_ptr(),
+                    pairs_prefix.as_ptr(),
+                    crate::IV.as_ptr(),
+                    pairs_start_flags,
+                    pairs_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            16
+        );
+        let mut pair0_msg = [0u8; 48];
+        for (i, &w) in pairs_prefix.iter().enumerate() {
+            pair0_msg[4 * i..4 * (i + 1)].copy_from_slice(&w.to_le_bytes());
+        }
+        pair0_msg[12..16].copy_from_slice(&100u32.to_le_bytes());
+        pair0_msg[16..48].copy_from_slice(&chunks_buf[..32]);
+        assert_eq!(pairs_out[0], blake3::hash(&pair0_msg).as_bytes()[..16]);
+        pair0_msg[12..16].copy_from_slice(&115u32.to_le_bytes());
+        pair0_msg[16..48].copy_from_slice(&chunks_buf[15 * 32..16 * 32]);
+        assert_eq!(pairs_out[15], blake3::hash(&pair0_msg).as_bytes()[..16]);
 
         // Also test order == NULL (in-assembly counting sort + st == 0 copy) against TPIDR2_EL0.
         varlen_steps[16] = 0;

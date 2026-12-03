@@ -238,6 +238,18 @@ impl TreeHasher {
         self.0.hash_many(&batch.part(0..batch.bytes().len() / batch.slot()), out);
     }
 
+    /// The first 16 bytes of each digest in `batch`, on the calling thread.
+    #[inline]
+    pub fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]]) {
+        self.0.hash_many_trunc16(&batch.part(0..batch.bytes().len() / batch.slot()), out);
+    }
+
+    /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests in this mode.
+    #[inline]
+    pub fn hash_pairs_16_trunc16(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]]) {
+        self.0.hash_pairs_16_trunc16(prefix, start_u, children, out);
+    }
+
     /// Hash `out.len()` single-block counter-range messages in this mode.
     #[inline]
     pub fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; OUT_LEN]]) {

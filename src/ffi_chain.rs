@@ -598,8 +598,9 @@ mod tests {
                 assert!(!arch::fixed_use_sme2(sme2, 24, 1));
                 assert!(!arch::fixed_use_sme2(sme2, 71, 1));
                 assert!(arch::fixed_use_sme2(sme2, 72, 1));
-                assert!(arch::fixed_use_sme2(sme2, 18, 1));
-                assert!(arch::fixed_use_sme2(sme2, 36, 1));
+                assert!(arch::fixed_use_sme2(sme2, 19, 1));
+                assert!(arch::fixed_use_sme2(sme2, 38, 1));
+                assert!(!arch::fixed_use_sme2(sme2, 18, 1));
                 assert!(!arch::fixed_use_sme2(sme2, 12, 2));
                 assert!(!arch::fixed_use_sme2(sme2, 24, 2));
                 assert!(arch::fixed_use_sme2(sme2, 12, 3));
@@ -626,23 +627,37 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         {
             let avx2 = entries_avx2()[0].1 as usize;
-            let avx512 = entries_avx512()[0].1 as usize;
+            let avx2_varlen = entries_avx2()[1].1 as usize;
+            let avx512_x32 = entries_avx512()[0].1 as usize;
+            let avx512 = entries_avx512()[1].1 as usize;
+            let avx512_varlen = entries_avx512()[2].1 as usize;
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx2)));
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512)));
+            assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)));
             if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+                let want_varlen = if matches!(platform, Platform::AVX512 { .. }) { avx512_varlen } else { avx2_varlen };
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_32_trunc16_on(&init[..at_pad], 2, &crate::IV, 0, &mut out[..at_pad], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx2)), "PAD_SIMD_MIN chains must pad into AVX2");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512)));
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_varlen_32_trunc16_on(&init[..at_pad], &at_steps, &crate::IV, 0, &mut out[..at_pad], platform);
-                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx2)), "PAD_SIMD_MIN varlen chains must pad into AVX2");
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_varlen)), "PAD_SIMD_MIN varlen chains must run single-entry varlen");
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_varlen_32_trunc16_on(&init[..below_pad], &below_steps, &crate::IV, 0, &mut out[..below_pad], platform);
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx2)), "below-PAD_SIMD_MIN varlen chains stay serial");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_varlen)), "below-PAD_SIMD_MIN varlen chains stay serial");
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_32_trunc16_on(&init[..8], 2, &crate::IV, 0, &mut out[..8], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx2)), "8 chains must run AVX2");
+                // External-order varlen wave (max_step > 64) on AVX2 / AVX-512 varlen.
+                let mut hi_steps = [2u32; 12];
+                hi_steps[5] = 80;
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init[..12], &hi_steps, &crate::IV, 0, &mut out[..12], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_varlen)), "external-order wave must run single-entry varlen");
+                assert_eq!(out[5], official_chain(Mode::Plain, &init[5], 80));
+                assert_eq!(out[0], official_chain(Mode::Plain, &init[0], 2));
             }
             if matches!(platform, Platform::AVX512 { .. }) {
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -652,7 +667,11 @@ mod tests {
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_32_trunc16_on(&init[..16], 2, &crate::IV, 0, &mut out[..16], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512)), "16 chains must run AVX-512");
-                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx2)));
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)));
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_32_trunc16_on(&init[..32], 2, &crate::IV, 0, &mut out[..32], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)), "32 chains must run 32-lane AVX-512");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512)));
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -717,10 +736,10 @@ mod tests {
                 hash_chains_32_trunc16_on(&init[..24], 3, &crate::IV, 0, &mut out[..24], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "24 x 3-step must run SME2");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "24 x 3-step must not transition to NEON");
-                // 18 x 1-step exact multiple enters SME2 cleanly.
+                // 19 x 1-step exact multiple enters SME2 cleanly.
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                hash_chains_32_trunc16_on(&init[..18], 1, &crate::IV, 0, &mut out[..18], platform);
-                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "18 x 1-step must run SME2");
+                hash_chains_32_trunc16_on(&init[..19], 1, &crate::IV, 0, &mut out[..19], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "19 x 1-step must run SME2");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)));
                 // Large varlen N=24 with st == 0 gaps (22 x 56 = 1,232 >= SME2_VARLEN_MIN_WORK) enters SME2 varlen.
                 let mut vsteps = [56u32; 24];

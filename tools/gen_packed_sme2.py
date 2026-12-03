@@ -168,7 +168,8 @@ def emit_kernel(name, nbytes):
     e("mov z12.s, #0")
     e("mov z13.s, #0")
     e(f"mov z14.s, #{nbytes}")
-    e("dup z15.s, w2")
+    e("and w8, w2, #0xff")
+    e("dup z15.s, w8")
 
     e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
     if nwords >= 8:
@@ -198,7 +199,10 @@ def emit_kernel(name, nbytes):
             L.extend(emit_half_round(quads, sched, base, nwords))
 
     L.append(f"{ff_lbl}:")
-    for i in range(8):
+    for i in range(4):
+        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    e(f"tbnz w2, #8, L_{name}_t16")
+    for i in range(4, 8):
         e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
 
     # Mirror z0..z7 into both halves of ZA1 (cols 0..7 and 8..15), pack
@@ -220,8 +224,30 @@ def emit_kernel(name, nbytes):
             e("st1w { z0.s }, p0, [x8]")
         e(f"add x8, x3, #{off0 + 64}")
         e("st1w { z2.s }, p0, [x8]")
-
     e("add x3, x3, #512")
+    e(f"b L_{name}_next")
+
+    # 16-byte truncated output (256 B/group): in-register transpose z0..z3
+    # into 4 full-line 64-byte `st1w p0` stores (zero ZA tile traffic).
+    L.append(f"L_{name}_t16:")
+    e("zip1 z4.s, z0.s, z1.s")
+    e("zip2 z5.s, z0.s, z1.s")
+    e("zip1 z6.s, z2.s, z3.s")
+    e("zip2 z7.s, z2.s, z3.s")
+    e("zip1 z0.d, z4.d, z6.d")
+    e("zip2 z1.d, z4.d, z6.d")
+    e("zip1 z2.d, z5.d, z7.d")
+    e("zip2 z3.d, z5.d, z7.d")
+    e("st1w { z0.s }, p0, [x3]")
+    e("add x8, x3, #64")
+    e("st1w { z1.s }, p0, [x8]")
+    e("add x8, x3, #128")
+    e("st1w { z2.s }, p0, [x8]")
+    e("add x8, x3, #192")
+    e("st1w { z3.s }, p0, [x8]")
+    e("add x3, x3, #256")
+
+    L.append(f"L_{name}_next:")
     e("subs x4, x4, #1")
     e(f"b.ne {loop_lbl}")
 

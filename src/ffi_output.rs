@@ -577,14 +577,16 @@ mod tests {
             }
         }
         // Verify Packed<16/32/48> remainder dispatch on AVX-512 vs AVX2:
-        // on AVX-512 Linux std, 8..=9 remainders take `avx2_packed`, while
-        // 10..=15 remainders bypass `avx2_packed` and finish in one `output16`.
+        // direct-load packed kernels handle exact groups and padded/overlapping
+        // tails down to `3` messages (never expanding into `output16`/`output8`),
+        // while `1..=2` remainders stay serial.
         let avx2_packed = crate::ffi_packed::entries_avx2();
         let avx512_packed = crate::ffi_packed::entries_avx512();
+        let wide512 = crate::platform::wide_avx512();
         for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {
             let p2 = avx2_packed[idx].1 as usize;
             let p512 = avx512_packed[idx].1 as usize;
-            for count in [8usize, 9, 10, 11, 15, 24, 25, 26, 27, 31] {
+            for count in [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 24, 25, 26, 27, 31] {
                 let mut bytes = std::vec![0u8; count * len];
                 for i in 0..count {
                     for j in 0..len {
@@ -595,15 +597,15 @@ mod tests {
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 crate::many::hash_many_on(&bytes, len, len, crate::IV, 0, &mut out, platform);
                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(!ran.contains(&e16) && !ran.contains(&e8), "Packed<{len}> count={count} must not expand into output16/output8: {ran:?}");
                 if width == 16 {
                     let rem = count % 16;
-                    assert_eq!(ran.contains(&p512), count >= 16, "Packed<{len}> count={count} avx512_packed");
-                    assert_eq!(ran.contains(&p2), (8..=9).contains(&rem), "Packed<{len}> count={count} avx2_packed");
-                    assert_eq!(ran.contains(&e16), (10..=15).contains(&rem), "Packed<{len}> count={count} output16");
+                    let want_p512 = count >= 16 || (wide512 && rem >= 3) || (!wide512 && rem >= 9);
+                    let want_p2 = !wide512 && (3..=8).contains(&rem);
+                    assert_eq!(ran.contains(&p512), want_p512, "Packed<{len}> count={count} avx512_packed");
+                    assert_eq!(ran.contains(&p2), want_p2, "Packed<{len}> count={count} avx2_packed");
                 } else {
-                    assert!(ran.contains(&p2), "AVX2 Packed<{len}> count={count} avx2_packed");
-                    let rem = count % 8;
-                    assert_eq!(ran.contains(&e8), rem >= 4, "AVX2 Packed<{len}> count={count} output8");
+                    assert_eq!(ran.contains(&p2), count >= 3, "AVX2 Packed<{len}> count={count} avx2_packed");
                 }
                 for i in 0..count {
                     assert_eq!(out[i], *blake3::hash(&bytes[i * len..][..len]).as_bytes(), "Packed<{len}> count={count} msg {i}");

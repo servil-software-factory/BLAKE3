@@ -19,7 +19,32 @@ import subprocess
 import terms
 from z3 import (BitVec, BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt,
                 SignExt, ULT, simplify, is_bv_value, BoolRef, Not, And, Or, If, UGE, ULE, Solver, unsat,
-                is_true, is_false, Z3_OP_UNINTERPRETED)
+                is_true, is_false, is_app_of, Z3_OP_EXTRACT, Z3_OP_UNINTERPRETED)
+
+
+def _rejoin_bytes(parts):
+    """Collapse little-endian byte Extracts of one BitVec back to the BitVec
+    itself (`Concat(x[8n-1:8n-8], ..., x[7:0]) == x`), and fold all-concrete
+    bytes directly to a BitVecVal. Prevents exponential AST growth when an
+    iterative kernel (e.g. AVX2 varlen chains) spills and reloads counters or
+    multi-step arithmetic through stack slots without calling simplify."""
+    n = len(parts)
+    if n == 1:
+        return parts[0]
+    if all(is_bv_value(p) for p in parts):
+        v = 0
+        for i, p in enumerate(parts):
+            v |= p.as_long() << (8 * i)
+        return BitVecVal(v, 8 * n)
+    p0 = parts[0]
+    if is_app_of(p0, Z3_OP_EXTRACT) and p0.params() == [7, 0]:
+        x = p0.arg(0)
+        if x.size() == 8 * n and all(
+            is_app_of(p, Z3_OP_EXTRACT) and p.arg(0).eq(x) and p.params() == [8 * i + 7, 8 * i]
+            for i, p in enumerate(parts)
+        ):
+            return x
+    return Concat(*reversed(parts))
 
 
 class Unproved(Exception):
@@ -344,7 +369,7 @@ class Machine:
                 return parts[0][0]
         if any(isinstance(p, tuple) for p in parts):
             raise Unproved(f"partial read of a stored pointer at {addr}")
-        return Concat(*reversed(parts)) if n > 1 else parts[0]
+        return _rejoin_bytes(parts)
 
     def load_words(self, addr, words):
         """Load `words` 32-bit lanes from `addr` with one bounds check."""
@@ -352,7 +377,7 @@ class Machine:
         parts = self._read_bytes(r, addr, 4 * words)
         if any(isinstance(p, tuple) for p in parts):
             raise Unproved(f"partial read of a stored pointer at {addr}")
-        return [Concat(parts[4 * i + 3], parts[4 * i + 2], parts[4 * i + 1], parts[4 * i]) for i in range(words)]
+        return [_rejoin_bytes(parts[4 * i : 4 * i + 4]) for i in range(words)]
 
     def load_raw(self, addr):
         """The byte at `addr` as memory holds it: data, or a stored pointer's piece."""
@@ -380,6 +405,8 @@ class Machine:
                     r.offset_terms[k] = t
                 r.bytes[k] = (val, i)
             return
+        is_const = is_bv_value(val)
+        v_int = val.as_long() if is_const else 0
         for i in range(n):
             if base_int:
                 k = addr.offset + i
@@ -387,7 +414,7 @@ class Machine:
             else:
                 k, t = key_and_term((addr + i).offset)
                 r.offset_terms[k] = t
-            r.bytes[k] = Extract(8 * i + 7, 8 * i, val)
+            r.bytes[k] = BitVecVal((v_int >> (8 * i)) & 0xFF, 8) if is_const else Extract(8 * i + 7, 8 * i, val)
 
 
 import platform

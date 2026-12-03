@@ -121,7 +121,8 @@ L_blake3_servil_sme2_packed16_loop:
     mov z12.s, #0
     mov z13.s, #0
     mov z14.s, #16
-    dup z15.s, w2
+    and w8, w2, #0xff
+    dup z15.s, w8
     mov { z16.s - z19.s }, za0v.s[w12, 0:3]
     add x0, x0, #256
     cmp x4, #1
@@ -1116,6 +1117,7 @@ L_blake3_servil_sme2_packed16_ff:
     eor z1.d, z1.d, z9.d
     eor z2.d, z2.d, z10.d
     eor z3.d, z3.d, z11.d
+    tbnz w2, #8, L_blake3_servil_sme2_packed16_t16
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
     eor z6.d, z6.d, z14.d
@@ -1152,6 +1154,25 @@ L_blake3_servil_sme2_packed16_ff:
     add x8, x3, #448
     st1w { z2.s }, p0, [x8]
     add x3, x3, #512
+    b L_blake3_servil_sme2_packed16_next
+L_blake3_servil_sme2_packed16_t16:
+    zip1 z4.s, z0.s, z1.s
+    zip2 z5.s, z0.s, z1.s
+    zip1 z6.s, z2.s, z3.s
+    zip2 z7.s, z2.s, z3.s
+    zip1 z0.d, z4.d, z6.d
+    zip2 z1.d, z4.d, z6.d
+    zip1 z2.d, z5.d, z7.d
+    zip2 z3.d, z5.d, z7.d
+    st1w { z0.s }, p0, [x3]
+    add x8, x3, #64
+    st1w { z1.s }, p0, [x8]
+    add x8, x3, #128
+    st1w { z2.s }, p0, [x8]
+    add x8, x3, #192
+    st1w { z3.s }, p0, [x8]
+    add x3, x3, #256
+L_blake3_servil_sme2_packed16_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed16_loop
     mov x0, #16
@@ -1289,7 +1310,8 @@ L_blake3_servil_sme2_packed32_loop:
     mov z12.s, #0
     mov z13.s, #0
     mov z14.s, #32
-    dup z15.s, w2
+    and w8, w2, #0xff
+    dup z15.s, w8
     mov { z16.s - z19.s }, za0v.s[w12, 0:3]
     mov { z20.s - z23.s }, za0v.s[w13, 0:3]
     add x0, x0, #512
@@ -2341,6 +2363,7 @@ L_blake3_servil_sme2_packed32_ff:
     eor z1.d, z1.d, z9.d
     eor z2.d, z2.d, z10.d
     eor z3.d, z3.d, z11.d
+    tbnz w2, #8, L_blake3_servil_sme2_packed32_t16
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
     eor z6.d, z6.d, z14.d
@@ -2377,6 +2400,25 @@ L_blake3_servil_sme2_packed32_ff:
     add x8, x3, #448
     st1w { z2.s }, p0, [x8]
     add x3, x3, #512
+    b L_blake3_servil_sme2_packed32_next
+L_blake3_servil_sme2_packed32_t16:
+    zip1 z4.s, z0.s, z1.s
+    zip2 z5.s, z0.s, z1.s
+    zip1 z6.s, z2.s, z3.s
+    zip2 z7.s, z2.s, z3.s
+    zip1 z0.d, z4.d, z6.d
+    zip2 z1.d, z4.d, z6.d
+    zip1 z2.d, z5.d, z7.d
+    zip2 z3.d, z5.d, z7.d
+    st1w { z0.s }, p0, [x3]
+    add x8, x3, #64
+    st1w { z1.s }, p0, [x8]
+    add x8, x3, #128
+    st1w { z2.s }, p0, [x8]
+    add x8, x3, #192
+    st1w { z3.s }, p0, [x8]
+    add x3, x3, #256
+L_blake3_servil_sme2_packed32_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed32_loop
     mov x0, #16
@@ -2514,7 +2556,8 @@ L_blake3_servil_sme2_packed48_loop:
     mov z12.s, #0
     mov z13.s, #0
     mov z14.s, #48
-    dup z15.s, w2
+    and w8, w2, #0xff
+    dup z15.s, w8
     mov { z16.s - z19.s }, za0v.s[w12, 0:3]
     mov { z20.s - z23.s }, za0v.s[w13, 0:3]
     mov { z24.s - z27.s }, za0v.s[w14, 0:3]
@@ -3623,6 +3666,7 @@ L_blake3_servil_sme2_packed48_ff:
     eor z1.d, z1.d, z9.d
     eor z2.d, z2.d, z10.d
     eor z3.d, z3.d, z11.d
+    tbnz w2, #8, L_blake3_servil_sme2_packed48_t16
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
     eor z6.d, z6.d, z14.d
@@ -3659,6 +3703,25 @@ L_blake3_servil_sme2_packed48_ff:
     add x8, x3, #448
     st1w { z2.s }, p0, [x8]
     add x3, x3, #512
+    b L_blake3_servil_sme2_packed48_next
+L_blake3_servil_sme2_packed48_t16:
+    zip1 z4.s, z0.s, z1.s
+    zip2 z5.s, z0.s, z1.s
+    zip1 z6.s, z2.s, z3.s
+    zip2 z7.s, z2.s, z3.s
+    zip1 z0.d, z4.d, z6.d
+    zip2 z1.d, z4.d, z6.d
+    zip1 z2.d, z5.d, z7.d
+    zip2 z3.d, z5.d, z7.d
+    st1w { z0.s }, p0, [x3]
+    add x8, x3, #64
+    st1w { z1.s }, p0, [x8]
+    add x8, x3, #128
+    st1w { z2.s }, p0, [x8]
+    add x8, x3, #192
+    st1w { z3.s }, p0, [x8]
+    add x3, x3, #256
+L_blake3_servil_sme2_packed48_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed48_loop
     mov x0, #16

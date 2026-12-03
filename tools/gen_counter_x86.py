@@ -456,11 +456,224 @@ def emit_avx2(name, n_words, mode):
     return "\n".join(L)
 
 
+def emit_avx512_x32(name, n_words):
+    """Double-pumped 32-lane (2x16 interleaved) AVX-512 counter kernel.
+
+    Holds Wave A's 16-word state in zmm0..zmm15 and Wave B's 16-word state in
+    zmm16..zmm31 (zero state spills!), with both waves' broadcast message
+    vectors stored in L1-resident aligned stack slots and added directly via
+    memory operands (`vpaddd zmm{a}, zmm{a}, zmmword ptr [rsp + off]`).
+    """
+    L = [
+        f".globl {name}",
+        f".hidden {name}",
+        f".type {name}, @function",
+        ".p2align 6",
+        f"{name}:",
+        ".cfi_startproc",
+    ]
+    e = lambda s: L.append(f"    {s}")
+
+    done_lbl = f".L_{name}_done"
+    loop_lbl = f".L_{name}_loop"
+    f_msg_b = 64 * n_words
+    f_step32 = 128 * n_words
+    frame = f_step32 + 64  # 576 B (w4), 1216 B (w9), 1728 B (w13), 2112 B (w16)
+
+    e("endbr64")
+    e("test rsi, rsi")
+    e(f"jz {done_lbl}")
+
+    e("push rbp")
+    L.append(".cfi_def_cfa_offset 16")
+    L.append(".cfi_offset rbp, -16")
+    e("mov rbp, rsp")
+    L.append(".cfi_def_cfa_register rbp")
+    e("and rsp, -64")
+    e(f"sub rsp, {frame}")
+
+    # Build zmm0 = [base + 4*(i%4) + (i//4)] and zmm16 = zmm0 + 16.
+    for i in range(16):
+        off = 4 * (i % 4) + (i // 4)
+        e(f"mov dword ptr [rsp + {4 * i}], {off}")
+    e("vmovdqa32 zmm0, zmmword ptr [rsp]")
+    e("vpbroadcastd zmm1, ecx")
+    e("vpaddd zmm0, zmm0, zmm1")
+    e("mov eax, 16")
+    e("vpbroadcastd zmm2, eax")
+    e("vpaddd zmm16, zmm0, zmm2")
+    e("mov eax, 32")
+    e("vpbroadcastd zmm3, eax")
+    e(f"vmovdqa32 zmmword ptr [rsp + {f_step32}], zmm3")
+
+    # Unpack scalar parameters:
+    #   r10  = &rsp[64 * counter_word] (pointer to Wave A's counter vector;
+    #          Wave B's counter vector sits at [r10 + f_msg_b])
+    #   r11d = flags (bits 0..7)
+    #   r8d  = block_len (bits 8..15)
+    #   ecx  = trunc16 bit (bit 16)
+    e("mov r10, rcx")
+    e("shr r10, 32")
+    e("shl r10, 6")
+    e("add r10, rsp")
+    e("mov ecx, r8d")
+    e("shr ecx, 16")
+    e("and ecx, 1")
+    e("mov r11d, r8d")
+    e("and r11d, 0xff")
+    e("shr r8d, 8")
+    e("and r8d, 0xff")
+
+    # Broadcast all static template words 0..n_words-1 into Wave A & Wave B slots,
+    # then overwrite counter_word with zmm0 (Wave A) and zmm16 (Wave B).
+    for w in range(n_words):
+        e(f"vpbroadcastd zmm4, dword ptr [rdi + {4 * w}]")
+        e(f"vmovdqa32 zmmword ptr [rsp + {64 * w}], zmm4")
+        e(f"vmovdqa32 zmmword ptr [rsp + {f_msg_b + 64 * w}], zmm4")
+    e("vmovdqa32 zmmword ptr [r10], zmm0")
+    e(f"vmovdqa32 zmmword ptr [r10 + {f_msg_b}], zmm16")
+
+    L.append(f"{loop_lbl}:")
+
+    for i in range(8):
+        e(f"vpbroadcastd zmm{i}, dword ptr [rdx + {4 * i}]")
+        e(f"vmovdqa32 zmm{16 + i}, zmm{i}")
+    for i in range(4):
+        e(f"mov eax, {IV[i]}")
+        e(f"vpbroadcastd zmm{8 + i}, eax")
+        e(f"vmovdqa32 zmm{24 + i}, zmm{8 + i}")
+    e("vpxord zmm12, zmm12, zmm12")
+    e("vpxord zmm28, zmm28, zmm28")
+    e("vpxord zmm13, zmm13, zmm13")
+    e("vpxord zmm29, zmm29, zmm29")
+    e("vpbroadcastd zmm14, r8d")
+    e("vmovdqa32 zmm30, zmm14")
+    e("vpbroadcastd zmm15, r11d")
+    e("vmovdqa32 zmm31, zmm15")
+
+    for r in range(7):
+        sched = SCHEDULE[r]
+        for quads, base in ((COLS, 0), (DIAGS, 8)):
+            cols_a = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
+                      for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
+            cols_b = [(f"zmm{16 + ai}", f"zmm{16 + bi}", f"zmm{16 + ci}", f"zmm{16 + di}", sched[base + k], sched[base + k + 1])
+                      for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
+            # Half 1
+            for (aa, _, _, _, mx, _), (ab, _, _, _, _, _) in zip(cols_a, cols_b):
+                if mx < n_words:
+                    e(f"vpaddd {aa}, {aa}, zmmword ptr [rsp + {64 * mx}]")
+                    e(f"vpaddd {ab}, {ab}, zmmword ptr [rsp + {f_msg_b + 64 * mx}]")
+            for (aa, ba, _, _, _, _), (ab, bb, _, _, _, _) in zip(cols_a, cols_b):
+                e(f"vpaddd {aa}, {aa}, {ba}")
+                e(f"vpaddd {ab}, {ab}, {bb}")
+            for (aa, _, _, da, _, _), (ab, _, _, db, _, _) in zip(cols_a, cols_b):
+                e(f"vpxord {da}, {da}, {aa}")
+                e(f"vpxord {db}, {db}, {ab}")
+            for (_, _, _, da, _, _), (_, _, _, db, _, _) in zip(cols_a, cols_b):
+                e(f"vprord {da}, {da}, 16")
+                e(f"vprord {db}, {db}, 16")
+            for (_, _, ca, da, _, _), (_, _, cb, db, _, _) in zip(cols_a, cols_b):
+                e(f"vpaddd {ca}, {ca}, {da}")
+                e(f"vpaddd {cb}, {cb}, {db}")
+            for (_, ba, ca, _, _, _), (_, bb, cb, _, _, _) in zip(cols_a, cols_b):
+                e(f"vpxord {ba}, {ba}, {ca}")
+                e(f"vpxord {bb}, {bb}, {cb}")
+            for (_, ba, _, _, _, _), (_, bb, _, _, _, _) in zip(cols_a, cols_b):
+                e(f"vprord {ba}, {ba}, 12")
+                e(f"vprord {bb}, {bb}, 12")
+            # Half 2
+            for (aa, _, _, _, _, my), (ab, _, _, _, _, _) in zip(cols_a, cols_b):
+                if my < n_words:
+                    e(f"vpaddd {aa}, {aa}, zmmword ptr [rsp + {64 * my}]")
+                    e(f"vpaddd {ab}, {ab}, zmmword ptr [rsp + {f_msg_b + 64 * my}]")
+            for (aa, ba, _, _, _, _), (ab, bb, _, _, _, _) in zip(cols_a, cols_b):
+                e(f"vpaddd {aa}, {aa}, {ba}")
+                e(f"vpaddd {ab}, {ab}, {bb}")
+            for (aa, _, _, da, _, _), (ab, _, _, db, _, _) in zip(cols_a, cols_b):
+                e(f"vpxord {da}, {da}, {aa}")
+                e(f"vpxord {db}, {db}, {ab}")
+            for (_, _, _, da, _, _), (_, _, _, db, _, _) in zip(cols_a, cols_b):
+                e(f"vprord {da}, {da}, 8")
+                e(f"vprord {db}, {db}, 8")
+            for (_, _, ca, da, _, _), (_, _, cb, db, _, _) in zip(cols_a, cols_b):
+                e(f"vpaddd {ca}, {ca}, {da}")
+                e(f"vpaddd {cb}, {cb}, {db}")
+            for (_, ba, ca, _, _, _), (_, bb, cb, _, _, _) in zip(cols_a, cols_b):
+                e(f"vpxord {ba}, {ba}, {ca}")
+                e(f"vpxord {bb}, {bb}, {cb}")
+            for (_, ba, _, _, _, _), (_, bb, _, _, _, _) in zip(cols_a, cols_b):
+                e(f"vprord {ba}, {ba}, 7")
+                e(f"vprord {bb}, {bb}, 7")
+
+    for i in range(4):
+        e(f"vpxord zmm{i}, zmm{i}, zmm{8 + i}")
+        e(f"vpxord zmm{16 + i}, zmm{16 + i}, zmm{24 + i}")
+    e("test ecx, ecx")
+    e(f"jnz .L_{name}_store16")
+    for i in range(4, 8):
+        e(f"vpxord zmm{i}, zmm{i}, zmm{8 + i}")
+        e(f"vpxord zmm{16 + i}, zmm{16 + i}, zmm{24 + i}")
+    L.extend(transpose4x4("zmm0", "zmm1", "zmm2", "zmm3", "zmm8", "zmm9", "zmm10", "zmm11"))
+    L.extend(transpose4x4("zmm4", "zmm5", "zmm6", "zmm7", "zmm8", "zmm9", "zmm10", "zmm11"))
+    for p in range(4):
+        e(f"vshufi32x4 zmm8, zmm{p}, zmm{4 + p}, 0x44")
+        e("vshufi32x4 zmm8, zmm8, zmm8, 0xd8")
+        e(f"vmovdqu32 zmmword ptr [r9 + {128 * p}], zmm8")
+        e(f"vshufi32x4 zmm9, zmm{p}, zmm{4 + p}, 0xee")
+        e("vshufi32x4 zmm9, zmm9, zmm9, 0xd8")
+        e(f"vmovdqu32 zmmword ptr [r9 + {128 * p + 64}], zmm9")
+    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm24", "zmm25", "zmm26", "zmm27"))
+    L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm24", "zmm25", "zmm26", "zmm27"))
+    for p in range(4):
+        e(f"vshufi32x4 zmm24, zmm{16 + p}, zmm{20 + p}, 0x44")
+        e("vshufi32x4 zmm24, zmm24, zmm24, 0xd8")
+        e(f"vmovdqu32 zmmword ptr [r9 + {512 + 128 * p}], zmm24")
+        e(f"vshufi32x4 zmm25, zmm{16 + p}, zmm{20 + p}, 0xee")
+        e("vshufi32x4 zmm25, zmm25, zmm25, 0xd8")
+        e(f"vmovdqu32 zmmword ptr [r9 + {512 + 128 * p + 64}], zmm25")
+    e("add r9, 1024")
+    e(f"jmp .L_{name}_next")
+
+    L.append(f".L_{name}_store16:")
+    L.extend(transpose4x4("zmm0", "zmm1", "zmm2", "zmm3", "zmm8", "zmm9", "zmm10", "zmm11"))
+    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm24", "zmm25", "zmm26", "zmm27"))
+    for p in range(4):
+        e(f"vmovdqu32 zmmword ptr [r9 + {64 * p}], zmm{p}")
+    for p in range(4):
+        e(f"vmovdqu32 zmmword ptr [r9 + {256 + 64 * p}], zmm{16 + p}")
+    e("add r9, 512")
+
+    L.append(f".L_{name}_next:")
+    e("dec rsi")
+    e(f"jz .L_{name}_epilogue")
+    e("vmovdqa32 zmm0, zmmword ptr [r10]")
+    e(f"vmovdqa32 zmm16, zmmword ptr [r10 + {f_msg_b}]")
+    e(f"vpaddd zmm0, zmm0, zmmword ptr [rsp + {f_step32}]")
+    e(f"vpaddd zmm16, zmm16, zmmword ptr [rsp + {f_step32}]")
+    e("vmovdqa32 zmmword ptr [r10], zmm0")
+    e(f"vmovdqa32 zmmword ptr [r10 + {f_msg_b}], zmm16")
+    e(f"jmp {loop_lbl}")
+
+    L.append(f".L_{name}_epilogue:")
+    e("vzeroupper")
+    e("mov rsp, rbp")
+    e("pop rbp")
+    L.append(".cfi_def_cfa rsp, 8")
+    L.append(".cfi_restore rbp")
+    L.append(f"{done_lbl}:")
+    e("ret")
+    L.append(".cfi_endproc")
+    L.append(f".size {name}, .-{name}")
+    return "\n".join(L)
+
+
 def main():
     parts = [
         "// Generated by tools/gen_counter_x86.py; zero-word-pruned AVX-512 & AVX2 counter & find kernels (#511, #585).",
         ".intel_syntax noprefix\n.text",
     ]
+    for w in (4, 9, 13, 16):
+        parts.append(emit_avx512_x32(f"blake3_servil_avx512_counter_w{w}_x32", w))
     for w in (4, 9, 13, 16):
         parts.append(emit_avx512(f"blake3_servil_avx512_counter_w{w}", w, "counter"))
     for w in (4, 9, 13, 16):

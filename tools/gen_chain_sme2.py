@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Generate c/blake3_chain_sme2_aarch64.S: 18-lane AArch64 SME2 + 2-integer
-hybrid fused multi-step 32-byte hash-chain kernels (#584, #607).
+"""Generate c/blake3_chain_sme2_aarch64.S: AArch64 SME2 + integer hybrid fused
+multi-step 32-byte hash-chain kernels (#584, #607).
 
 Exports two kernels:
-1. `blake3_servil_sme2_chain32_trunc16` — fixed-step multi-group 18-lane kernel.
+1. `blake3_servil_sme2_chain32_trunc16` — fixed-step multi-group 19-lane
+   (16 SME2 + 3 integer) kernel.
 2. `blake3_servil_sme2_chain32_varlen_trunc16` — single-entry zero-copy
    streaming 18-lane variable-length kernel with in-assembly pure-integer
    counting sort (`order == NULL`, `n <= 128`, `steps[i] <= 64`), Phase 1
@@ -19,17 +20,17 @@ exiting SME2 or touching memory:
 
 16 chains run in SME2 streaming vectors (`z16..z18` = prefix, `z19` = step,
 `z20..z23` = state, `z28` = 1; words 8..15 omitted at generation time) while
-2 additional chains run on the P-core integer units interleaved 1-to-1 inside
-the SME2 dependency shadow (18 chains per group, matching `gen_sme2_hybrid.py`).
+3 additional chains (fixed kernel) or 2 additional chains (varlen kernel) run
+on the P-core integer units interleaved inside the SME2 dependency shadow.
 
 Fixed-step ABI (AArch64 AAPCS64):
   fn(
-      init: *const u8,   // x0: 18 * groups * 32 bytes
+      init: *const u8,   // x0: 19 * groups * 32 bytes
       key: *const u32,   // x1: 8 x u32 key words
       flags: u32,        // w2: root block flags (domain | CHUNK_START | CHUNK_END | ROOT)
       steps: u32,        // w3: number of chain iterations (0 returns early without writing out)
-      out: *mut u8,      // x4: 18 * groups * 16 bytes
-      groups: u64,       // x5: number of 18-chain groups (0 returns early without writing out)
+      out: *mut u8,      // x4: 19 * groups * 16 bytes
+      groups: u64,       // x5: number of 19-chain groups (0 returns early without writing out)
   ) -> u64               // SVL in 32-bit lanes (16 when work ran; 0 if TPIDR2 reserved != 0)
 
 Variable-length ABI (AArch64 AAPCS64):
@@ -70,16 +71,19 @@ KEY_REG = "x25"
 FLAGS_REG = "w26"
 STEP_REG = "w27"
 
-# Stack frame (256 B, 16-byte aligned).
-F_D8 = 0         # d8..d15 (64 B)
-F_X19 = 64       # x19..x30 (96 B)
-F_INIT = 160     # running init pointer (8 B)
-F_OUT = 168      # running out pointer (8 B)
-F_GROUPS = 176   # remaining groups (8 B)
-F_STEPS = 184    # steps per group (4 B)
-F_INT0 = 192     # lane 16 32-byte working buffer [prefix12 || step || state16]
-F_INT1 = 224     # lane 17 32-byte working buffer [prefix12 || step || state16]
-FRAME = 256
+# Stack frame (288 B, 16-byte aligned). Place the 3 integer-lane scratch
+# buffers at [0..96) so every 32-bit `stp w, w, [sp, #off]` fits well within
+# AArch64's 252-byte signed 7-bit scaled offset limit.
+F_INT0 = 0       # lane 16 32-byte working buffer [prefix12 || step || state16]
+F_INT1 = 32      # lane 17 32-byte working buffer [prefix12 || step || state16]
+F_INT2 = 64      # lane 18 32-byte working buffer [prefix12 || step || state16]
+F_D8 = 96        # d8..d15 (64 B)
+F_X19 = 160      # x19..x30 (96 B)
+F_INIT = 256     # running init pointer (8 B)
+F_OUT = 264      # running out pointer (8 B)
+F_GROUPS = 272   # remaining groups (8 B)
+F_STEPS = 280    # steps per group (4 B)
+FRAME = 288
 
 
 def interleave(a, b):
@@ -318,7 +322,7 @@ def emit_kernel(name):
     e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
     e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
 
-    # Copy integer lanes 16 & 17 (bytes 512..576) into stack scratch [F_INT0], [F_INT1].
+    # Copy integer lanes 16, 17, 18 (bytes 512..608) into stack scratch [F_INT0..2].
     e("add x8, x0, #512")
     e(f"ldp x1, x2, [x8, #0]")
     e(f"stp x1, x2, [sp, #{F_INT0}]")
@@ -328,21 +332,25 @@ def emit_kernel(name):
     e(f"stp x1, x2, [sp, #{F_INT1}]")
     e(f"ldp x1, x2, [x8, #48]")
     e(f"stp x1, x2, [sp, #{F_INT1 + 16}]")
-    e("add x0, x0, #576")
+    e(f"ldp x1, x2, [x8, #64]")
+    e(f"stp x1, x2, [sp, #{F_INT2}]")
+    e(f"ldp x1, x2, [x8, #80]")
+    e(f"stp x1, x2, [sp, #{F_INT2 + 16}]")
+    e("add x0, x0, #608")
     e(f"str x0, [sp, #{F_INIT}]")
 
     e(f"ldr {STEP_REG}, [sp, #{F_STEPS}]")
 
-    # Fused step loop: 16 SME2 chains interleaved 1-to-1 with 2 integer chains.
+    # Fused step loop: 16 SME2 chains interleaved with 3 integer chains.
     L.append(f"{step_lbl}:")
     sme_insns = sme2_step_insns()
-    int_insns = int_lane_step_insns(F_INT0) + int_lane_step_insns(F_INT1)
+    int_insns = int_lane_step_insns(F_INT0) + int_lane_step_insns(F_INT1) + int_lane_step_insns(F_INT2)
     for ins in interleave(sme_insns, int_insns):
         e(ins)
     e(f"subs {STEP_REG}, {STEP_REG}, #1")
     e(f"b.ne {step_lbl}")
 
-    # Transpose and store 16-byte final states for all 18 chains (288 B):
+    # Transpose and store 16-byte final states for all 19 chains (304 B):
     # transpose z20..z23 in registers into 4 full 64-byte vectors (4 lanes x
     # 16 B each) and emit 4 full-line unmasked `st1w p0` stores (eliminating
     # 16 partial 16-byte ZA-tile `st1w p2` stores).
@@ -366,7 +374,9 @@ def emit_kernel(name):
     e("stp x1, x2, [x4, #256]")
     e(f"ldp x1, x2, [sp, #{F_INT1 + 16}]")
     e("stp x1, x2, [x4, #272]")
-    e("add x4, x4, #288")
+    e(f"ldp x1, x2, [sp, #{F_INT2 + 16}]")
+    e("stp x1, x2, [x4, #288]")
+    e("add x4, x4, #304")
     e(f"str x4, [sp, #{F_OUT}]")
 
     e(f"ldr x5, [sp, #{F_GROUPS}]")

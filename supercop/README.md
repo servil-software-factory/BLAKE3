@@ -95,10 +95,11 @@ measures only that one at every length to 64 KiB. When the crate wins at 1536 by
 its own choice of kernel by length gives every point.
 
 **eBASH's Arm machines** (those that ran SUPERCOP in the past year): Neoverse N1, Cortex-A72
-(Pi 4), Cortex-A76 (Pi 5), Cortex-A53 (Pi 3), with no SHA-3 and no SME2. The 0.12.0 crate
+(Pi 4), Cortex-A76 (Pi 5), Cortex-A53 (Pi 3), with no SHA-3 and no SME2. The 0.13.0 crate
 embeds all assembly kernels directly via `core::arch::global_asm!` (no C compiler needed),
-running its non-SHA3 NEON hybrid kernels (`kn`, `pn`) for whole chunks and its scalar kernel
-(`c1`) for single compressions (messages to 1 KiB, partial chunks, parents, roots).
+running its non-SHA3 NEON hybrid kernels (`kn`, `pn`) for whole chunks, its NEON pair kernel
+for two-chunk/1536-byte inputs, and its scalar kernel (`c1`) for single compressions (messages
+to 1 KiB, partial chunks, parents, roots).
 
 Tried and set aside: a C `crypto_core` of one 16-chunk subtree under the BLAKE3 team's C
 directories, SUPERCOP tuning it at 16 KiB. It measured a mix no user runs (upstream C below
@@ -106,11 +107,12 @@ directories, SUPERCOP tuning it at 16 KiB. It measured a mix no user runs (upstr
 its users call it, replaced it.
 
 Open:
-- AArch64 performance. On AmpereOne (`arm-vm`, SUPERCOP 20261018) all 9 `rust_servil` builds
-  pass with 0 compiler messages and 1 distinct checksum, and SUPERCOP chose `neon` at
-  1536 bytes (`4,700` cycles against `4,861` for `rust_servil`, `+3.4%` slower). On
-  `x86-9700x` (Ryzen 7 9700X, SUPERCOP 20261018) all 8 builds pass with 0 compiler messages
-  and SUPERCOP chose `rust_servil` (`6,069–6,147` cycles at 1536 bytes). Whether the scalar
-  kernel beats upstream's portable C on the Cortex-A72 and A76 remains open: it runs more
-  instructions (`hash()` of 64 bytes 1178 against 1002, of 1 KiB 17138 against 14612, under
-  qemu's models, October 15, 2026), and a Raspberry Pi answers it.
+- AArch64 performance. With 0.13.0 (PR #604 pair-compression kernel), on AmpereOne
+  (`arm-vm`, SUPERCOP 20261018) all 9 `rust_servil` builds pass with 0 failing checksums
+  and 1 distinct checksum, and SUPERCOP selects `rust_servil` at 1536 bytes
+  (`4,187–4,350` cycles). On EPYC 9255 (`x86-epyc-9255`, SUPERCOP 20261018) all 8 builds
+  pass with 0 failing checksums and 1 distinct checksum, and SUPERCOP selects `rust_servil`
+  (`6,034–6,048` cycles at 1536 bytes). Whether the scalar kernel beats upstream's portable C
+  on Cortex-A72 and Cortex-A76 remains open: it runs more instructions (`hash()` of 64 bytes
+  1178 against 1002, of 1 KiB 17138 against 14612, under qemu's models, October 15, 2026),
+  and a Raspberry Pi answers it.

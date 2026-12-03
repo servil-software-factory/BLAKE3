@@ -202,11 +202,11 @@ def main():
     cases = 0
     for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
         tk = time.monotonic()
-        nsteps = prove_kernel(sme2_obj, "blake3_servil_sme2_chain32_trunc16", 18, steps, groups, True)
+        nsteps = prove_kernel(sme2_obj, "blake3_servil_sme2_chain32_trunc16", 19, steps, groups, True)
         cases += 1
         print(
             f"PROVED blake3_servil_sme2_chain32_trunc16     steps={steps} groups={groups} "
-            f"({18 * groups:2d} symbolic lanes, {nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
+            f"({19 * groups:2d} symbolic lanes, {nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
         )
     # Prove single-entry zero-copy streaming varlen kernel across empty, small,
     # non-identity LPT order with skipped 0-step slots (proving unscheduled slots

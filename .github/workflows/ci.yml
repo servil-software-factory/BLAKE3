@@ -284,6 +284,18 @@ jobs:
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
         BLAKE3_EMULATED: 1
+    - name: SME2 instruction model cross-check (QEMU 512-bit SVL)
+      run: |
+        rustup component add llvm-tools
+        llvm_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin"
+        url="https://files.pythonhosted.org/packages/bc/74/b35af120d12a6a6d9f63bb607e0251b15f86f08843e6728c801973925055/z3_solver-5.4.1.0-py3-none-manylinux_2_38_aarch64.whl"
+        curl -sSfL --retry 3 -o "$RUNNER_TEMP/z3.whl" "$url"
+        echo "f056cb9714bb7c56ad7d25d86786b5a42c8a3c80e68b11f39af5f469b5366395  $RUNNER_TEMP/z3.whl" | sha256sum -c
+        test "$(python3 tools/blake3_ref.py "$RUNNER_TEMP/z3.whl")" = "683ae0f58574f325f013a45cb079c8374d9b2920c46ed624b2caca4892f8f7d3  $RUNNER_TEMP/z3.whl"
+        python3 -m zipfile -e "$RUNNER_TEMP/z3.whl" "$RUNNER_TEMP/z3"
+        PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" \
+          CROSS_CHECK_SME_RUNNER="qemu-aarch64 -cpu max,sme-default-vector-length=64" \
+          python3 tools/verify/cross_check_sme.py 40
 
   # The oldest GCC supported (CONTRIBUTING.md): Debian 12's, the oldest in a
   # supported distribution (Debian 11's support ended in August 2026). Older compilers are unsupported (GCC 5.4's

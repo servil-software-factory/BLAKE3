@@ -1,4 +1,89 @@
-# blake3-servil 0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df, against blake3-servil 0.12.0
+# blake3-servil 0.14.0+e639307ba389f1531b964764405094269eee6373, against blake3-servil 0.13.0
+
+What changed since `0.13.0`, each item with its issue or commit. Every
+figure names its machine.
+
+## Added
+
+- **Direct 16-byte truncated batch and Merkle-pair SIMD APIs (`#607`, `#614`, `72ddacd8`):**
+  - `throughput::hash_many_trunc16` and `TreeHasher::hash_many_trunc16`
+    (plus `blake3-servil` wrappers): direct-load `Packed<16/32/48>` kernels
+    across x86-64 AVX-512 (32-lane double-pumped and 16-lane), x86-64 AVX2
+    (8-lane), AArch64 SME2 (16-lane), and AArch64 NEON `8+3` (11-lane),
+    writing 16-byte digests directly without caller-side 32-to-16 byte scratch
+    buffers or copies.
+  - `throughput::hash_pairs_16_trunc16` and `TreeHasher::hash_pairs_16_trunc16`:
+    direct-load in-place 16-byte Merkle-tree layer folding hashing
+    `[prefix(12) || le32(start_u.wrapping_add(i)) || left(16) || right(16)]`
+    directly from `&[[u8; 16]]` into `&mut [[u8; 16]]` with zero intermediate
+    packing buffer across AVX-512 `x32`/`x16`, AVX2 `x8`, SME2 `x16` (with
+    fused `XAR` rotations), and NEON `8+3` (`x11` plus `8..=10` tail).
+
+## Faster
+
+- **Double-pumped 32-lane AVX-512 kernels, x86 variable-length hash chains, and 19-lane SME2 fixed chains (`#612`, `8ab5996d`):**
+  - Added 32-lane AVX-512 fixed 32-byte chain, `Packed<16/32/48>`, and
+    counter-range (`w4`/`w9`/`w13`/`w16`) kernels with zero state spills and
+    L1 memory-folded message adds.
+  - Added single-entry AVX-512 (16-lane) and AVX2 (8-lane) variable-length
+    32-byte hash chain kernels with in-assembly counting sort
+    (`order == NULL`, `n <= 128`, `steps[i] <= 64`), external `order != NULL`
+    support, in-place lane refilling, and inline lone-outlier scalar drain.
+  - Upgraded AArch64 SME2 fixed 32-byte chain kernel from 18 (`16+2`) to 19
+    (`16+3`) lanes (`-3.3%` faster on Apple M6, `-5.3%` on Apple M4).
+- **x86-64 small-batch (`N <= 16`) dispatch tuning (`#617`, `0db4d622`):**
+  - Routes `N = 1..=2` packed/pair remainders directly through serial
+    compression (eliminating 1 KiB `Block::ZERO` staging) and `N = 3..=15`
+    remainders through padded or zero-copy overlapping packed/pair SIMD
+    kernels (`AVX-512` `x16` on wide Zen 5; `AVX2` `x8` for `3..=8` and
+    `AVX-512` `x16` for `9..=15` on `!wide` AVX-512; `AVX2` `x8` for `3..=7`
+    on AVX2).
+  - Measured silicon speedups vs `72ddacd8` (`0%` regression at exact
+    multiples of `8`/`16`/`64`):
+    - AMD EPYC 9255 (Zen 5): `Packed<48>` `-10.4%` to `-49.4%` faster;
+      `pairs16` `-14.4%` to `-64.3%` faster.
+    - Intel Xeon Gold 6330 (Ice Lake): `Packed<48>` `-9.7%` to `-31.8%`
+      faster; `pairs16` `-15.6%` to `-58.7%` faster.
+    - AMD EPYC 7443 (Zen 3): `Packed<48>` `-5.3%` to `-29.9%` faster;
+      `pairs16` `-5.2%` to `-39.0%` faster.
+- **SUPERCOP submission updated to `0.13.0` (`#613`, `9f2d6181`):**
+  updated `supercop/crypto_hash/blake3/rust_servil` to `f3c1bd7673fa` and
+  recorded SUPERCOP 20261018 results (selected on both AMD EPYC 9255 and
+  AmpereOne).
+
+## Verification, Hardening, and Interleaved Workloads
+
+- **ISA model cross-checks wired into CI (`#615`, `#617`, `0db4d622`, `b84bc1fb`):**
+  - Added `"pairs"` to `tools/verify/cross_check_x86.py` (`601` vector forms
+    + `162` memory forms × `200` states + `46` alignment controls on EPYC
+    9255 and CI: all agree).
+  - Wired `tools/verify/cross_check_sme.py` (`114` streaming instruction
+    forms × `40` random states, enforcing runtime `rdsvl == 64` bytes and
+    full 5-tuple comparison including scalar `x9`) into CI's QEMU 512-bit
+    SVL SME2 job.
+- **Cumulative `0.13.0 -> 0.14.0` two-family RC audit (`#615`, `0db4d622`, `b84bc1fb`):**
+  - Fresh-context audits across the entire cumulative diff by both
+    `anthropic/claude-fable-5.2` (Passes A, B1a/b/c, B2) and
+    `openai/gpt-6.2-astra` (3 passes across Rust/CI, x86, AArch64): `0`
+    Critical and `0` shipped-runtime High findings.
+  - Closed every verifier and Rust-polish catch in `b84bc1fb`: hardware-exact
+    immediate shift/rotate count masking and zero-shift flag preservation in
+    `tools/verify/x86.py`, two-group aliased in-place (`children == out`) Z3
+    proofs across all 5 `pairs16_trunc16` kernels (`prove_pairs_{x86,aarch64}.py`),
+    external-order `[0, 2, 0]` and `n=130` (`arg_n=129`) varlen proofs
+    (`prove_chain_x86.py`), full interior `cw` coverage for `counter_w*_x32`
+    (`prove_counter_x86.py`), and overflow-safe chunk slicing in
+    `hash_many_trunc16_on`'s non-packed fallback (`src/many.rs`).
+- **Interleaved real-caller workload (`signet` `BLINCS` + mixed-size `TreeHasher::hash` `64 B..1 MiB`, `#615`):**
+  `31/31` `signet` tests pass with zero cross-workload mode-switch stalls
+  across AMD EPYC 9255 (`Sign` `3.350 -> 3.348 ms`, `Verify` `35.33 -> 35.43 µs`),
+  AMD EPYC 7443 (`Sign` `11.855 -> 11.856 ms`, `Verify` `56.61 -> 56.66 µs`),
+  Intel Xeon Gold 6330 (`Sign` `11.569 -> 11.575 ms`, `Verify` `77.87 -> 78.07 µs`),
+  and AmpereOne VM (`Sign` `31.746 -> 31.887 ms`, `Verify` `138.55 -> 139.63 µs`).
+
+---
+
+# blake3-servil 0.13.0, against blake3-servil 0.12.0
 
 What changed since `0.12.0`, each item with its issue or commit. Every
 figure names its machine.

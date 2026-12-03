@@ -23,15 +23,16 @@ COLS = [(0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15)]
 DIAGS = [(0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
 ROT8_TABLE = [1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]
 
-F_X19 = 0       # x19..x30 (96 B)
-F_D8 = 96       # d8..d15 (64 B)
-F_IVT = 160     # IV[0..4] (16 B)
-F_ROT8 = 176    # ROT8_TABLE (16 B)
-F_DSPILL = 192  # unit 1 spilled d row (64 B)
-F_MSG0 = 256    # unit 0 transposed msg words (up to 12*16 = 192 B; keep 256 B stride)
-F_MSG1 = 512    # unit 1 transposed msg words (256 B)
-F_GROUPS = 768  # remaining groups counter (u64)
-FRAME = 784
+F_SC = 0        # 3 scalar lane digests (3 * 32 = 96 B; offset <= 88 < 252 for stp w!)
+F_IVT = 96      # IV[0..4] (16 B; offset <= 104 < 252 for stp/ldp w!)
+F_ROT8 = 112    # ROT8_TABLE (16 B)
+F_X19 = 128     # x19..x30 (96 B; offset <= 208 < 504 for stp x!)
+F_D8 = 224      # d8..d15 (64 B; offset <= 272 < 504 for stp d!)
+F_DSPILL = 288  # unit 1 spilled d row (64 B)
+F_MSG0 = 352    # unit 0 transposed msg words (up to 12*16 = 192 B; keep 256 B stride)
+F_MSG1 = 608    # unit 1 transposed msg words (256 B)
+F_GROUPS = 864  # remaining groups counter (u64)
+FRAME = 880
 
 SC_REGS = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
 
@@ -69,7 +70,7 @@ def scalar_one(slot, nbytes, nwords):
     e(f"mov {s[12]}, wzr")
     e(f"mov {s[13]}, wzr")
     e(f"mov {s[14]}, #{nbytes}")
-    e(f"mov {s[15]}, w28")
+    e(f"mov {s[15]}, w27")
 
     for r in range(7):
         sched = SCHEDULE[r]
@@ -90,9 +91,9 @@ def scalar_one(slot, nbytes, nwords):
 
     for i in range(8):
         e(f"eor {s[i]}, {s[i]}, {s[i + 8]}")
-    off = 32 * slot
+    off = F_SC + 32 * slot
     for i in range(0, 8, 2):
-        e(f"stp {s[i]}, {s[i + 1]}, [x25, #{off + 4 * i}]")
+        e(f"stp {s[i]}, {s[i + 1]}, [sp, #{off + 4 * i}]")
     return L
 
 
@@ -243,11 +244,12 @@ def emit_kernel(name, nbytes):
     for i, r in enumerate(range(8, 16, 2)):
         e(f"stp d{r}, d{r + 1}, [sp, #{F_D8 + 16 * i}]")
 
-    # x30 = input, x26 = key, w28 = flags, x25 = out, [sp + F_GROUPS] = groups
+    # x30 = input, x26 = key, w28 = flags | (trunc16 << 8), w27 = flags & 0xff, x25 = out
     e("mov x30, x0")
     e(f"str x1, [sp, #{F_GROUPS}]")
     e("mov x26, x2")
     e("mov w28, w3")
+    e("and w27, w3, #0xff")
     e("mov x25, x4")
 
     for i in range(0, 4, 2):
@@ -287,7 +289,7 @@ def emit_kernel(name, nbytes):
     e("movi v13.4s, #0")
     e(f"mov w6, #{nbytes}")
     e("dup v14.4s, w6")
-    e("dup v15.4s, w28")
+    e("dup v15.4s, w27")
     e(f"stp q12, q13, [sp, #{F_DSPILL}]")
     e(f"stp q14, q15, [sp, #{F_DSPILL + 32}]")
 
@@ -304,18 +306,46 @@ def emit_kernel(name, nbytes):
 
     L.extend(interleave(neon_stream, scalar_stream))
 
-    for i in range(8):
+    for i in range(4):
+        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+        e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
+
+    e(f"tbnz w28, #8, L_{name}_t16")
+
+    for s in range(3):
+        e(f"ldp q28, q29, [sp, #{F_SC + 32 * s}]")
+        e(f"stp q28, q29, [x25, #{32 * s}]")
+    for i in range(4, 8):
         e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
     L.extend(neon_store_quad(0, u0_slots))
-    for i in range(4):
-        e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
     for i in range(4):
         e(f"ldr q28, [sp, #{F_DSPILL + 16 * i}]")
         e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
     L.extend(neon_store_quad(16, u1_slots))
-
-    e(f"add x30, x30, #{11 * nbytes}")
     e("add x25, x25, #352")
+    e(f"b L_{name}_next")
+
+    L.append(f"L_{name}_t16:")
+    for s in range(3):
+        e(f"ldr q28, [sp, #{F_SC + 32 * s}]")
+        e(f"str q28, [x25, #{16 * s}]")
+    for base_reg, slots in ((0, u0_slots), (16, u1_slots)):
+        h = [base_reg + i for i in range(4)]
+        t = [8, 9, 10, 11, 12, 13, 14, 15] if base_reg == 0 else [0, 1, 2, 3, 4, 5, 6, 7]
+        e(f"trn1 v{t[0]}.4s, v{h[0]}.4s, v{h[1]}.4s")
+        e(f"trn2 v{t[1]}.4s, v{h[0]}.4s, v{h[1]}.4s")
+        e(f"trn1 v{t[2]}.4s, v{h[2]}.4s, v{h[3]}.4s")
+        e(f"trn2 v{t[3]}.4s, v{h[2]}.4s, v{h[3]}.4s")
+        e(f"trn1 v{t[4]}.2d, v{t[0]}.2d, v{t[2]}.2d")
+        e(f"trn1 v{t[5]}.2d, v{t[1]}.2d, v{t[3]}.2d")
+        e(f"trn2 v{t[6]}.2d, v{t[0]}.2d, v{t[2]}.2d")
+        e(f"trn2 v{t[7]}.2d, v{t[1]}.2d, v{t[3]}.2d")
+        for j in range(4):
+            e(f"str q{t[4 + j]}, [x25, #{16 * slots[j]}]")
+    e("add x25, x25, #176")
+
+    L.append(f"L_{name}_next:")
+    e(f"add x30, x30, #{11 * nbytes}")
     e(f"ldr x6, [sp, #{F_GROUPS}]")
     e("subs x6, x6, #1")
     e(f"str x6, [sp, #{F_GROUPS}]")

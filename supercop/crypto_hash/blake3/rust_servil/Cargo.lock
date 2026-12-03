@@ -4,16 +4,16 @@ version = 4
 
 [[package]]
 name = "blake3-servil-core"
-version = "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
-source = "git+https://github.com/servil-software-factory/BLAKE3?rev=feb3f62cb68891e96d16efa77815289fd19f3de0#feb3f62cb68891e96d16efa77815289fd19f3de0"
+version = "0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df"
+source = "git+https://github.com/servil-software-factory/BLAKE3?rev=f3c1bd7673faca62b8d7d5523fc3e588c5b9ec5d#f3c1bd7673faca62b8d7d5523fc3e588c5b9ec5d"
 dependencies = [
  "blake3-servil-version",
 ]
 
 [[package]]
 name = "blake3-servil-version"
-version = "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
-source = "git+https://github.com/servil-software-factory/BLAKE3?rev=feb3f62cb68891e96d16efa77815289fd19f3de0#feb3f62cb68891e96d16efa77815289fd19f3de0"
+version = "0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df"
+source = "git+https://github.com/servil-software-factory/BLAKE3?rev=f3c1bd7673faca62b8d7d5523fc3e588c5b9ec5d#f3c1bd7673faca62b8d7d5523fc3e588c5b9ec5d"
 
 [[package]]
 name = "crypto_hash_blake3"

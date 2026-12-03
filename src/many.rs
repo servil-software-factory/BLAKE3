@@ -169,6 +169,74 @@ fn hash_packed_expand(input: &[u8], len: usize, key: &CVWords, flags: u8, output
     }
 }
 
+#[inline(never)]
+fn hash_packed_expand_trunc16(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 16]], platform: Platform) {
+    let mut blocks = [crate::block::Block::ZERO; 16];
+    let mut full = [[0u8; OUT_LEN]; 16];
+    for (messages, digests) in input.chunks(len * 16).zip(outputs.chunks_mut(16)) {
+        let bytes = crate::block::Block::bytes_mut(&mut blocks);
+        for (i, message) in messages.chunks_exact(len).enumerate() {
+            bytes[i * BLOCK_LEN..][..len].copy_from_slice(message);
+        }
+        let n = digests.len();
+        hash_run_short(&bytes[..n * BLOCK_LEN], key, flags, &mut full[..n], platform, len);
+        for (dst, src) in digests.iter_mut().zip(&full[..n]) {
+            dst.copy_from_slice(&src[..16]);
+        }
+    }
+}
+
+/// `outputs[i] = hash(input[i * slot..][..len])[..16]` for every message,
+/// writing 16-byte truncated digests directly from the packed SIMD kernels
+/// when `packed(len, slot)` holds (avoiding any caller-side 32->16 byte
+/// scratch buffer or copy). Non-packed message lengths fall back to
+/// `hash_many_on` in stack-bounded `TABLE`-sized chunks.
+pub fn hash_many_trunc16_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 16]], platform: Platform) {
+    assert_slots(input, len, slot, outputs.len());
+    if outputs.len() <= 1 {
+        if let Some(first) = outputs.first_mut() {
+            crate::ran(crate::Ran::MessageAlone);
+            let h = crate::hash_serial_on(&input[..len], key, flags, platform);
+            first.copy_from_slice(&h.as_bytes()[..16]);
+        }
+        return;
+    }
+    if packed(len, slot) {
+        let done = crate::ffi_packed::hash_packed_groups::<16>(input, len, key, flags, outputs, platform);
+        let rem = outputs.len() - done;
+        if rem > 0 {
+            #[cfg(target_arch = "x86_64")]
+            if rem <= 2 && matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) {
+                for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
+                    let h = crate::hash_serial_on(msg, key, flags, platform);
+                    dst.copy_from_slice(&h.as_bytes()[..16]);
+                }
+                return;
+            }
+            hash_packed_expand_trunc16(&input[done * len..], len, key, flags, &mut outputs[done..], platform);
+        }
+        return;
+    }
+    if len == 0 {
+        let digest = crate::hash_serial_on(&[], key, flags, platform);
+        let mut trunc = [0u8; 16];
+        trunc.copy_from_slice(&digest.as_bytes()[..16]);
+        outputs.fill(trunc);
+        return;
+    }
+    let mut full = [[0u8; OUT_LEN]; TABLE];
+    let mut offset = 0usize;
+    for digests in outputs.chunks_mut(TABLE) {
+        let n = digests.len();
+        let bytes = n * slot;
+        hash_many_on(&input[offset..offset + bytes], len, slot, key, flags, &mut full[..n], platform);
+        for (dst, src) in digests.iter_mut().zip(&full[..n]) {
+            dst.copy_from_slice(&src[..16]);
+        }
+        offset += bytes;
+    }
+}
+
 /// Packed messages (`len` bytes each, at a stride of `len`): full SIMD
 /// groups (and on AArch64 NEON, in-place overlapping or size-matched padded
 /// `8..=10`-message remainders; #583) run on the packed kernels in `ffi_packed`
@@ -180,7 +248,15 @@ fn hash_packed(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut
     // here would hash right and slow (a mutant of `packed` did).
     assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
     let done = crate::ffi_packed::hash_packed_groups(input, len, key, flags, outputs, platform);
-    if done == outputs.len() {
+    let rem = outputs.len() - done;
+    if rem == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if rem <= 2 && matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) {
+        for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
+            *dst = *crate::hash_serial_on(msg, key, flags, platform).as_bytes();
+        }
         return;
     }
     hash_packed_expand(&input[done * len..], len, key, flags, &mut outputs[done..], platform);

@@ -397,3 +397,38 @@ fn test_hash_many_multithreaded_whole_blocks() {
         }
     }
 }
+
+#[test]
+fn packed_trunc16_and_pairs_16_trunc16_wrappers_match_core() {
+    crate::initialize_multithreaded(None);
+    let mut packed = throughput::Packed::<32>::new(35);
+    for i in 0usize..35 {
+        packed.as_mut()[i][0] = i as u8;
+        packed.as_mut()[i][31] = (i.wrapping_mul(13) & 0xff) as u8;
+    }
+    let mut full = [[0u8; OUT_LEN]; 35];
+    let mut t16_free = [[0u8; 16]; 35];
+    let mut t16_tree = [[0u8; 16]; 35];
+    let tree = throughput::TreeHasher::new(Mode::Plain);
+    throughput::hash_many(Mode::Plain, &packed, &mut full);
+    throughput::hash_many_trunc16(Mode::Plain, &packed, &mut t16_free);
+    tree.hash_many_trunc16(&packed, &mut t16_tree);
+    for i in 0..35 {
+        assert_eq!(t16_free[i], full[i][..16]);
+        assert_eq!(t16_tree[i], full[i][..16]);
+    }
+
+    let prefix = *b"threads-pair";
+    let children: Vec<[u8; 16]> = (0..66).map(|i| [i as u8; 16]).collect();
+    let mut out_free = [[0u8; 16]; 33];
+    let mut out_tree = [[0u8; 16]; 33];
+    throughput::hash_pairs_16_trunc16(Mode::Plain, &prefix, 7, &children, &mut out_free);
+    tree.hash_pairs_16_trunc16(&prefix, 7, &children, &mut out_tree);
+    assert_eq!(out_free, out_tree);
+    let mut msg = [0u8; 48];
+    msg[..12].copy_from_slice(&prefix);
+    msg[12..16].copy_from_slice(&12u32.to_le_bytes());
+    msg[16..32].copy_from_slice(&children[10]);
+    msg[32..48].copy_from_slice(&children[11]);
+    assert_eq!(out_free[5], tree.hash(&msg).as_bytes()[..16]);
+}

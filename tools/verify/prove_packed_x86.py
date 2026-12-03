@@ -30,21 +30,24 @@ def assemble_so():
     return x86.link(obj)
 
 
-def prove_kernel(so, name, lanes_per_group, nbytes, groups):
+def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
     n = lanes_per_group * groups
+    out_stride = 16 if trunc16 else 32
+    out_words = 4 if trunc16 else 8
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
         "input": Region("input", max(n * nbytes, 1), False, lambda o: raw[o]),
         "key": Region("key", 32, False, lambda o: key[o]),
-        "out": Region("out", max(32 * n, 1), True, None),
+        "out": Region("out", max(out_stride * n, 1), True, None),
     }
     flags = BitVec("flags", 8)
+    flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     args = [
         Ptr("input", 0),
         BitVecVal(groups, 64),
         Ptr("key", 0),
-        ZeroExt(56, flags),
+        flags_arg,
         Ptr("out", 0),
     ]
     s = prove_x86.Setup(so, name, regions, args)
@@ -56,7 +59,7 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups):
             raise Unproved(f"{name}: groups=0 wrote output bytes")
         return m.steps
 
-    if any(i not in out.bytes for i in range(32 * n)):
+    if any(i not in out.bytes for i in range(out_stride * n)):
         raise Unproved(f"{name}: output not wholly written")
 
     key_words = [simplify(w) for w in spec.words(key)]
@@ -67,11 +70,11 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups):
 
     for lane in range(n):
         padded = raw[lane * nbytes:(lane + 1) * nbytes] + [zero] * (64 - nbytes)
-        want = spec.compress(key_words, spec.words(padded), ctr0, bl, f32)[:8]
-        got = spec.words([out.bytes[32 * lane + j] for j in range(32)])
-        for wi in range(8):
+        want = spec.compress(key_words, spec.words(padded), ctr0, bl, f32)[:out_words]
+        got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
+        for wi in range(out_words):
             if not same(got[wi], want[wi]):
-                raise Unproved(f"{name}: lane {lane} word {wi} differs!")
+                raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
     return m.steps
 
 
@@ -79,22 +82,27 @@ def main():
     t0 = time.monotonic()
     so = assemble_so()
     specs = [
-        ("blake3_servil_avx512_packed", 16),
-        ("blake3_servil_avx2_packed", 8),
+        ("blake3_servil_avx512_packed", 32, "_x32"),
+        ("blake3_servil_avx512_packed", 16, ""),
+        ("blake3_servil_avx2_packed", 8, ""),
     ]
     cases = 0
-    for prefix, lpg in specs:
+    for prefix, lpg, suffix in specs:
         for nbytes in (16, 32, 48):
-            name = f"{prefix}{nbytes}"
-            for groups in (0, 1, 2):
-                tk = time.monotonic()
-                steps = prove_kernel(so, name, lpg, nbytes, groups)
-                cases += 1
-                print(
-                    f"PROVED {name:30s} groups={groups} ({lpg * groups:2d} symbolic lanes, "
-                    f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
-                )
+            name = f"{prefix}{nbytes}{suffix}"
+            for trunc16 in (False, True):
+                for groups in (0, 1, 2):
+                    tk = time.monotonic()
+                    steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16)
+                    cases += 1
+                    mode = "t16" if trunc16 else "f32"
+                    print(
+                        f"PROVED {name:30s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
+                        f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+                    )
     print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
+    sys.stdout.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":

@@ -8,32 +8,33 @@
 _blake3_servil_neon_p11_packed16:
 blake3_servil_neon_p11_packed16:
     cbz x1, L_blake3_servil_neon_p11_packed16_done
-    sub sp, sp, #784
-    stp x19, x20, [sp, #0]
-    stp x21, x22, [sp, #16]
-    stp x23, x24, [sp, #32]
-    stp x25, x26, [sp, #48]
-    stp x27, x28, [sp, #64]
-    stp x29, x30, [sp, #80]
-    stp d8, d9, [sp, #96]
-    stp d10, d11, [sp, #112]
-    stp d12, d13, [sp, #128]
-    stp d14, d15, [sp, #144]
+    sub sp, sp, #880
+    stp x19, x20, [sp, #128]
+    stp x21, x22, [sp, #144]
+    stp x23, x24, [sp, #160]
+    stp x25, x26, [sp, #176]
+    stp x27, x28, [sp, #192]
+    stp x29, x30, [sp, #208]
+    stp d8, d9, [sp, #224]
+    stp d10, d11, [sp, #240]
+    stp d12, d13, [sp, #256]
+    stp d14, d15, [sp, #272]
     mov x30, x0
-    str x1, [sp, #768]
+    str x1, [sp, #864]
     mov x26, x2
     mov w28, w3
+    and w27, w3, #0xff
     mov x25, x4
     mov w6, #58983
     movk w6, #27145, lsl #16
     mov w7, #44677
     movk w7, #47975, lsl #16
-    stp w6, w7, [sp, #160]
+    stp w6, w7, [sp, #96]
     mov w6, #62322
     movk w6, #15470, lsl #16
     mov w7, #62778
     movk w7, #42319, lsl #16
-    stp w6, w7, [sp, #168]
+    stp w6, w7, [sp, #104]
     mov x6, #513
     movk x6, #3, lsl #16
     movk x6, #1541, lsl #32
@@ -42,8 +43,8 @@ blake3_servil_neon_p11_packed16:
     movk x7, #2059, lsl #16
     movk x7, #3597, lsl #32
     movk x7, #3087, lsl #48
-    stp x6, x7, [sp, #176]
-    ldr q31, [sp, #176]
+    stp x6, x7, [sp, #112]
+    ldr q31, [sp, #112]
 L_blake3_servil_neon_p11_packed16_loop:
     ldr q0, [x30, #48]
     ldr q1, [x30, #64]
@@ -57,8 +58,8 @@ L_blake3_servil_neon_p11_packed16_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #256]
-    stp q2, q3, [sp, #288]
+    stp q0, q1, [sp, #352]
+    stp q2, q3, [sp, #384]
     ldr q0, [x30, #112]
     ldr q1, [x30, #128]
     ldr q2, [x30, #144]
@@ -71,8 +72,8 @@ L_blake3_servil_neon_p11_packed16_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #512]
-    stp q2, q3, [sp, #544]
+    stp q0, q1, [sp, #608]
+    stp q2, q3, [sp, #640]
     ldr w6, [x26, #0]
     dup v0.4s, w6
     mov v16.16b, v0.16b
@@ -97,44 +98,44 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldr w6, [x26, #28]
     dup v7.4s, w6
     mov v23.16b, v7.16b
-    ldr w6, [sp, #160]
+    ldr w6, [sp, #96]
     dup v8.4s, w6
     mov v24.16b, v8.16b
-    ldr w6, [sp, #164]
+    ldr w6, [sp, #100]
     dup v9.4s, w6
     mov v25.16b, v9.16b
-    ldr w6, [sp, #168]
+    ldr w6, [sp, #104]
     dup v10.4s, w6
     mov v26.16b, v10.16b
-    ldr w6, [sp, #172]
+    ldr w6, [sp, #108]
     dup v11.4s, w6
     mov v27.16b, v11.16b
     movi v12.4s, #0
     movi v13.4s, #0
     mov w6, #16
     dup v14.4s, w6
-    dup v15.4s, w28
-    stp q12, q13, [sp, #192]
-    stp q14, q15, [sp, #224]
-    ldr q28, [sp, #256]
+    dup v15.4s, w27
+    stp q12, q13, [sp, #288]
+    stp q14, q15, [sp, #320]
+    ldr q28, [sp, #352]
     mov x24, x30
     ldp w6, w7, [x26, #0]
     add v0.4s, v0.4s, v28.4s
     ldp w8, w9, [x26, #8]
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ldp w10, w11, [x26, #16]
     add v1.4s, v1.4s, v28.4s
     ldp w12, w13, [x26, #24]
-    ldp w14, w15, [sp, #160]
+    ldp w14, w15, [sp, #96]
     add v0.4s, v0.4s, v4.4s
-    ldp w16, w17, [sp, #168]
+    ldp w16, w17, [sp, #104]
     add v1.4s, v1.4s, v5.4s
     mov w19, wzr
     add v2.4s, v2.4s, v6.4s
     mov w20, wzr
     add v3.4s, v3.4s, v7.4s
     mov w21, #16
-    mov w22, w28
+    mov w22, w27
     eor v12.16b, v12.16b, v0.16b
     ldr w23, [x24, #0]
     eor v13.16b, v13.16b, v1.16b
@@ -189,11 +190,11 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v6.4s, v7.4s, #12
     ldr w23, [x24, #4]
     add w6, w6, w23
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w6, w6, w10
     add v0.4s, v0.4s, v28.4s
     eor w19, w19, w6
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     ror w19, w19, #8
     add w14, w14, w19
     add v1.4s, v1.4s, v28.4s
@@ -261,9 +262,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w8, w8, w13
     sri v4.4s, v30.4s, #7
     eor w20, w20, w8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w20, w20, #16
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     add w14, w14, w20
     add v16.4s, v16.4s, v28.4s
     eor w13, w13, w14
@@ -284,7 +285,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v30.4s, v20.4s, #12
     eor w22, w22, w6
     ror w22, w22, #8
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     add w16, w16, w22
     add v16.4s, v16.4s, v28.4s
     eor w11, w11, w16
@@ -297,7 +298,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w19, w19, #8
     add v24.4s, v24.4s, v29.4s
     add w17, w17, w19
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w12, w12, w17
     eor v30.16b, v30.16b, v24.16b
     ror w12, w12, #7
@@ -306,9 +307,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w20, w20, w8
     sri v20.4s, v30.4s, #7
     ror w20, w20, #8
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w14, w14, w20
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     eor w13, w13, w14
     ror w13, w13, #7
     add v17.4s, v17.4s, v28.4s
@@ -329,7 +330,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v30.4s, v21.4s, #12
     add w6, w6, w10
     eor w19, w19, w6
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w19, w19, #16
     add v17.4s, v17.4s, v28.4s
     add w14, w14, w19
@@ -342,7 +343,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w23
     add v25.4s, v25.4s, v29.4s
     add w7, w7, w11
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w20, w20, w7
     eor v30.16b, v30.16b, v25.16b
     ror w20, w20, #16
@@ -351,7 +352,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w15
     sri v21.4s, v30.4s, #7
     ror w11, w11, #12
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w8, w8, w12
     eor w21, w21, w8
     add v18.4s, v18.4s, v22.4s
@@ -378,7 +379,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w19, w19, w6
     add v26.4s, v26.4s, v29.4s
     ror w19, w19, #8
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w14, w14, w19
     eor w10, w10, w14
     eor v30.16b, v30.16b, v26.16b
@@ -387,7 +388,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w11
     sri v22.4s, v30.4s, #7
     eor w20, w20, w7
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w20, w20, #8
     add w15, w15, w20
     add v19.4s, v19.4s, v23.4s
@@ -414,7 +415,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w22, w22, w9
     add v27.4s, v27.4s, v29.4s
     ror w22, w22, #8
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w17, w17, w22
     eor w13, w13, w17
     eor v30.16b, v30.16b, v27.16b
@@ -550,7 +551,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w22, w22, w9
     sri v5.4s, v30.4s, #7
     ror w22, w22, #16
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w17, w17, w22
     add v16.4s, v16.4s, v21.4s
     eor w13, w13, w17
@@ -577,7 +578,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w15
     add v26.4s, v26.4s, v29.4s
     ror w11, w11, #7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ldr w23, [x24, #8]
     eor v30.16b, v30.16b, v26.16b
     add w8, w8, w23
@@ -586,7 +587,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w21, w21, w8
     sri v21.4s, v30.4s, #7
     ror w21, w21, #8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w16, w16, w21
     add v17.4s, v17.4s, v22.4s
     eor w12, w12, w16
@@ -613,7 +614,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w16
     add v27.4s, v27.4s, v29.4s
     ror w11, w11, #12
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w7, w7, w12
     eor v30.16b, v30.16b, v27.16b
     eor w19, w19, w7
@@ -622,7 +623,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w17, w17, w19
     sri v22.4s, v30.4s, #7
     eor w12, w12, w17
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w12, w12, #12
     add v18.4s, v18.4s, v23.4s
     add w8, w8, w13
@@ -649,7 +650,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w6, w6, w11
     add v24.4s, v24.4s, v29.4s
     eor w22, w22, w6
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w22, w22, #8
     eor v30.16b, v30.16b, v24.16b
     add w16, w16, w22
@@ -658,7 +659,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w11, w11, #7
     sri v23.4s, v30.4s, #7
     ldr w23, [x24, #0]
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w7, w7, w23
     add v19.4s, v19.4s, v20.4s
     add w7, w7, w12
@@ -685,7 +686,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldr w23, [x24, #4]
     add v25.4s, v25.4s, v29.4s
     add w9, w9, w23
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w9, w9, w10
     eor w21, w21, w9
     eor v30.16b, v30.16b, v25.16b
@@ -694,12 +695,12 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w15, w15, w21
     sri v20.4s, v30.4s, #7
     eor w10, w10, w15
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w10, w10, #7
     add w6, w6, w10
     add v0.4s, v0.4s, v28.4s
     eor w19, w19, w6
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     ror w19, w19, #16
     add v1.4s, v1.4s, v28.4s
     add w14, w14, w19
@@ -767,7 +768,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v6.4s, v7.4s, #12
     add w8, w8, w12
     eor w21, w21, w8
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     ror w21, w21, #8
     add v2.4s, v2.4s, v28.4s
     add w16, w16, w21
@@ -834,10 +835,10 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w10, w10, #12
     sri v4.4s, v30.4s, #7
     ldr w23, [x24, #0]
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w6, w6, w23
     add w6, w6, w11
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     eor w22, w22, w6
     add v16.4s, v16.4s, v28.4s
     ror w22, w22, #8
@@ -866,7 +867,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w20, w20, w8
     add v24.4s, v24.4s, v29.4s
     ror w20, w20, #8
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w14, w14, w20
     eor v30.16b, v30.16b, v24.16b
     eor w13, w13, w14
@@ -875,9 +876,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w9, w9, w10
     sri v20.4s, v30.4s, #7
     eor w21, w21, w9
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w21, w21, #8
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w15, w15, w21
     add v17.4s, v17.4s, v28.4s
     eor w10, w10, w15
@@ -907,7 +908,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v25.4s, v25.4s, v29.4s
     add w8, w8, w12
     eor w21, w21, w8
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w21, w21, #16
     eor v30.16b, v30.16b, v25.16b
     add w16, w16, w21
@@ -916,7 +917,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v21.4s, v30.4s, #7
     ror w12, w12, #12
     add w9, w9, w13
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w22, w22, w9
     add v18.4s, v18.4s, v22.4s
     ror w22, w22, #16
@@ -934,7 +935,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v30.4s, v22.4s, #12
     add w14, w14, w19
     eor w10, w10, w14
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w10, w10, #7
     add v18.4s, v18.4s, v28.4s
     add w7, w7, w11
@@ -947,7 +948,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w15
     add v26.4s, v26.4s, v29.4s
     ror w11, w11, #7
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w8, w8, w12
     eor v30.16b, v30.16b, v26.16b
     eor w21, w21, w8
@@ -956,7 +957,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w16, w16, w21
     sri v22.4s, v30.4s, #7
     eor w12, w12, w16
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w12, w12, #7
     add v19.4s, v19.4s, v23.4s
     add w9, w9, w13
@@ -983,7 +984,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w12
     add v27.4s, v27.4s, v29.4s
     eor w19, w19, w7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w19, w19, #16
     add w17, w17, w19
     eor v30.16b, v30.16b, v27.16b
@@ -992,7 +993,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w12, w12, #12
     sri v23.4s, v30.4s, #7
     ldr w23, [x24, #0]
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w8, w8, w23
     add w8, w8, w13
     add v0.4s, v0.4s, v28.4s
@@ -1123,9 +1124,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w10, w10, w14
     sri v5.4s, v30.4s, #7
     ror w10, w10, #7
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w7, w7, w11
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w20, w20, w7
     ror w20, w20, #8
     add v16.4s, v16.4s, v28.4s
@@ -1155,7 +1156,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w22, w22, #8
     add v26.4s, v26.4s, v29.4s
     add w17, w17, w22
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w13, w13, w17
     eor v30.16b, v30.16b, v26.16b
     ror w13, w13, #7
@@ -1164,7 +1165,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w22, w22, w6
     sri v21.4s, v30.4s, #7
     ror w22, w22, #16
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w16, w16, w22
     add v17.4s, v17.4s, v22.4s
     eor w11, w11, w16
@@ -1191,7 +1192,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w8, w8, w13
     add v27.4s, v27.4s, v29.4s
     eor w20, w20, w8
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w20, w20, #16
     eor v30.16b, v30.16b, v27.16b
     add w14, w14, w20
@@ -1200,7 +1201,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w13, w13, #12
     sri v22.4s, v30.4s, #7
     add w9, w9, w10
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w21, w21, w9
     add v18.4s, v18.4s, v23.4s
     ror w21, w21, #16
@@ -1227,7 +1228,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w12
     add v24.4s, v24.4s, v29.4s
     eor w19, w19, w7
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w19, w19, #8
     eor v30.16b, v30.16b, v24.16b
     add w17, w17, w19
@@ -1236,7 +1237,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w12, w12, #7
     sri v23.4s, v30.4s, #7
     add w8, w8, w13
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w20, w20, w8
     add v19.4s, v19.4s, v20.4s
     ror w20, w20, #8
@@ -1263,7 +1264,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w19, w19, #16
     add v25.4s, v25.4s, v29.4s
     add w14, w14, w19
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w10, w10, w14
     eor v30.16b, v30.16b, v25.16b
     ror w10, w10, #12
@@ -1272,7 +1273,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w20, w20, w7
     sri v20.4s, v30.4s, #7
     ror w20, w20, #16
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     add w15, w15, w20
     add v0.4s, v0.4s, v28.4s
     eor w11, w11, w15
@@ -1340,7 +1341,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w12, w12, #7
     sri v6.4s, v7.4s, #12
     add w9, w9, w13
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     eor w22, w22, w9
     add v2.4s, v2.4s, v28.4s
     ror w22, w22, #8
@@ -1408,9 +1409,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v4.4s, v30.4s, #7
     add w16, w16, w22
     eor w11, w11, w16
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w11, w11, #7
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w7, w7, w12
     add v16.4s, v16.4s, v28.4s
     eor w19, w19, w7
@@ -1439,7 +1440,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w21, w21, #8
     add v24.4s, v24.4s, v29.4s
     add w15, w15, w21
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w10, w10, w15
     ror w10, w10, #7
     eor v30.16b, v30.16b, v24.16b
@@ -1448,7 +1449,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w7, w7, w15
     sri v20.4s, v30.4s, #7
     eor w8, w8, w16
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w9, w9, w17
     eor w10, w10, w19
     add v17.4s, v17.4s, v21.4s
@@ -1458,12 +1459,12 @@ L_blake3_servil_neon_p11_packed16_loop:
     rev32 v29.8h, v29.8h
     eor w13, w13, w22
     add v25.4s, v25.4s, v29.4s
-    stp w6, w7, [x25, #0]
-    stp w8, w9, [x25, #8]
+    stp w6, w7, [sp, #0]
+    stp w8, w9, [sp, #8]
     eor v21.16b, v21.16b, v25.16b
-    stp w10, w11, [x25, #16]
+    stp w10, w11, [sp, #16]
     shl v30.4s, v21.4s, #20
-    stp w12, w13, [x25, #24]
+    stp w12, w13, [sp, #24]
     sri v30.4s, v21.4s, #12
     add x24, x30, #16
     add v17.4s, v17.4s, v30.4s
@@ -1474,17 +1475,17 @@ L_blake3_servil_neon_p11_packed16_loop:
     tbl v29.16b, {v29.16b}, v31.16b
     ldp w12, w13, [x26, #24]
     add v25.4s, v25.4s, v29.4s
-    ldp w14, w15, [sp, #160]
-    str q29, [sp, #208]
-    ldp w16, w17, [sp, #168]
+    ldp w14, w15, [sp, #96]
+    str q29, [sp, #304]
+    ldp w16, w17, [sp, #104]
     mov w19, wzr
     eor v30.16b, v30.16b, v25.16b
     mov w20, wzr
     shl v21.4s, v30.4s, #25
     mov w21, #16
     sri v21.4s, v30.4s, #7
-    mov w22, w28
-    ldr q29, [sp, #224]
+    mov w22, w27
+    ldr q29, [sp, #320]
     ldr w23, [x24, #0]
     add w6, w6, w23
     add v18.4s, v18.4s, v22.4s
@@ -1502,7 +1503,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldr w23, [x24, #8]
     sri v30.4s, v22.4s, #12
     add w7, w7, w23
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w7, w7, w11
     eor w20, w20, w7
     add v18.4s, v18.4s, v28.4s
@@ -1516,7 +1517,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w8, w8, w12
     add v26.4s, v26.4s, v29.4s
     eor w21, w21, w8
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w21, w21, #16
     eor v30.16b, v30.16b, v26.16b
     add w16, w16, w21
@@ -1525,7 +1526,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w12, w12, #12
     sri v22.4s, v30.4s, #7
     add w9, w9, w13
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w22, w22, w9
     add v19.4s, v19.4s, v23.4s
     ror w22, w22, #16
@@ -1552,7 +1553,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldr w23, [x24, #12]
     add v27.4s, v27.4s, v29.4s
     add w7, w7, w23
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w7, w7, w11
     eor v30.16b, v30.16b, v27.16b
     eor w20, w20, w7
@@ -1624,12 +1625,12 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w21, w21, #16
     sri v7.4s, v4.4s, #12
     add w15, w15, w21
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     eor w10, w10, w15
     ror w10, w10, #12
     add v1.4s, v1.4s, v28.4s
     add w6, w6, w11
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     eor w22, w22, w6
     add v3.4s, v3.4s, v28.4s
     ror w22, w22, #8
@@ -1697,7 +1698,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v5.4s, v30.4s, #7
     add w15, w15, w20
     eor w11, w11, w15
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w11, w11, #12
     add v16.4s, v16.4s, v21.4s
     add w8, w8, w12
@@ -1724,7 +1725,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v26.4s, v26.4s, v29.4s
     add w6, w6, w10
     eor w19, w19, w6
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w19, w19, #8
     eor v30.16b, v30.16b, v26.16b
     add w14, w14, w19
@@ -1733,7 +1734,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v21.4s, v30.4s, #7
     ror w10, w10, #7
     add w7, w7, w11
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     eor w20, w20, w7
     add v17.4s, v17.4s, v22.4s
     ror w20, w20, #8
@@ -1751,7 +1752,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v30.4s, v22.4s, #12
     eor w21, w21, w8
     ror w21, w21, #8
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     add w16, w16, w21
     add v17.4s, v17.4s, v28.4s
     eor w12, w12, w16
@@ -1764,7 +1765,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w22, w22, #8
     add v27.4s, v27.4s, v29.4s
     add w17, w17, w22
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w13, w13, w17
     ror w13, w13, #7
     eor v30.16b, v30.16b, v27.16b
@@ -1773,7 +1774,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w6, w6, w23
     sri v22.4s, v30.4s, #7
     add w6, w6, w11
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w22, w22, w6
     ror w22, w22, #16
     add v18.4s, v18.4s, v23.4s
@@ -1800,7 +1801,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w20, w20, #16
     add v24.4s, v24.4s, v29.4s
     add w14, w14, w20
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w13, w13, w14
     ror w13, w13, #12
     eor v30.16b, v30.16b, v24.16b
@@ -1809,7 +1810,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w21, w21, w9
     sri v23.4s, v30.4s, #7
     ror w21, w21, #16
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w15, w15, w21
     eor w10, w10, w15
     add v19.4s, v19.4s, v20.4s
@@ -1827,7 +1828,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w11, w11, #7
     sri v30.4s, v20.4s, #12
     add w7, w7, w12
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w19, w19, w7
     ror w19, w19, #8
     add v19.4s, v19.4s, v28.4s
@@ -1841,7 +1842,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w20, w20, w8
     add v25.4s, v25.4s, v29.4s
     ror w20, w20, #8
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w14, w14, w20
     eor v30.16b, v30.16b, v25.16b
     eor w13, w13, w14
@@ -1913,7 +1914,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w14, w14, w19
     sri v6.4s, v7.4s, #12
     eor w10, w10, w14
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     ror w10, w10, #7
     add w7, w7, w11
     add v2.4s, v2.4s, v28.4s
@@ -1981,7 +1982,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w14, w14, w20
     sri v4.4s, v30.4s, #7
     eor w13, w13, w14
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w13, w13, #12
     add v16.4s, v16.4s, v20.4s
     add w9, w9, w10
@@ -2008,7 +2009,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldr w23, [x24, #0]
     add v24.4s, v24.4s, v29.4s
     add w7, w7, w23
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w7, w7, w12
     eor v30.16b, v30.16b, v24.16b
     eor w19, w19, w7
@@ -2017,7 +2018,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w17, w17, w19
     sri v20.4s, v30.4s, #7
     eor w12, w12, w17
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w12, w12, #7
     add v17.4s, v17.4s, v21.4s
     add w8, w8, w13
@@ -2044,7 +2045,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w10, w10, w15
     add v25.4s, v25.4s, v29.4s
     ror w10, w10, #7
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w6, w6, w10
     eor v30.16b, v30.16b, v25.16b
     eor w19, w19, w6
@@ -2053,7 +2054,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w14, w14, w19
     sri v21.4s, v30.4s, #7
     eor w10, w10, w14
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w10, w10, #12
     add v18.4s, v18.4s, v22.4s
     add w7, w7, w11
@@ -2071,7 +2072,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w21, w21, w8
     sri v30.4s, v22.4s, #12
     ror w21, w21, #16
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w16, w16, w21
     eor w12, w12, w16
     add v18.4s, v18.4s, v28.4s
@@ -2085,7 +2086,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w17, w17, w22
     add v26.4s, v26.4s, v29.4s
     eor w13, w13, w17
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w13, w13, #12
     eor v30.16b, v30.16b, v26.16b
     add w6, w6, w10
@@ -2094,7 +2095,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w19, w19, #8
     sri v22.4s, v30.4s, #7
     add w14, w14, w19
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w10, w10, w14
     add v19.4s, v19.4s, v23.4s
     ror w10, w10, #7
@@ -2121,7 +2122,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w16, w16, w21
     add v27.4s, v27.4s, v29.4s
     eor w12, w12, w16
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w12, w12, #7
     eor v30.16b, v30.16b, v27.16b
     add w9, w9, w13
@@ -2130,7 +2131,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w22, w22, #8
     sri v23.4s, v30.4s, #7
     add w17, w17, w22
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     eor w13, w13, w17
     add v3.4s, v3.4s, v28.4s
     ror w13, w13, #7
@@ -2198,11 +2199,11 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v7.4s, v4.4s, #12
     ldr w23, [x24, #8]
     add w7, w7, w23
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     add w7, w7, w12
     add v0.4s, v0.4s, v28.4s
     eor w19, w19, w7
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w19, w19, #8
     add v1.4s, v1.4s, v28.4s
     add w17, w17, w19
@@ -2270,7 +2271,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w22, w22, #16
     sri v5.4s, v30.4s, #7
     add w17, w17, w22
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w13, w13, w17
     add v16.4s, v16.4s, v21.4s
     ror w13, w13, #12
@@ -2288,7 +2289,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w11
     sri v30.4s, v21.4s, #12
     eor w20, w20, w7
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w20, w20, #8
     add v16.4s, v16.4s, v28.4s
     add w15, w15, w20
@@ -2302,7 +2303,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v26.4s, v26.4s, v29.4s
     ror w21, w21, #8
     add w16, w16, w21
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w12, w12, w16
     eor v30.16b, v30.16b, v26.16b
     ror w12, w12, #7
@@ -2311,7 +2312,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v21.4s, v30.4s, #7
     eor w22, w22, w9
     ror w22, w22, #8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w17, w17, w22
     add v17.4s, v17.4s, v22.4s
     eor w13, w13, w17
@@ -2329,7 +2330,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v30.4s, v22.4s, #12
     ror w11, w11, #12
     add w7, w7, w12
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     eor w19, w19, w7
     add v17.4s, v17.4s, v28.4s
     ror w19, w19, #16
@@ -2342,7 +2343,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldr w23, [x24, #0]
     add v27.4s, v27.4s, v29.4s
     add w8, w8, w23
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w8, w8, w13
     eor v30.16b, v30.16b, v27.16b
     eor w20, w20, w8
@@ -2351,7 +2352,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w14, w14, w20
     sri v22.4s, v30.4s, #7
     eor w13, w13, w14
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w13, w13, #12
     add v18.4s, v18.4s, v23.4s
     add w9, w9, w10
@@ -2378,7 +2379,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w16
     add v24.4s, v24.4s, v29.4s
     ror w11, w11, #7
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ldr w23, [x24, #12]
     add w7, w7, w23
     eor v30.16b, v30.16b, v24.16b
@@ -2387,10 +2388,10 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w19, w19, w7
     sri v23.4s, v30.4s, #7
     ror w19, w19, #8
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w17, w17, w19
     eor w12, w12, w17
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     ror w12, w12, #7
     add v19.4s, v19.4s, v28.4s
     ldr w23, [x24, #4]
@@ -2419,7 +2420,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w10, w10, #7
     add v25.4s, v25.4s, v29.4s
     add w6, w6, w10
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w19, w19, w6
     eor v30.16b, v30.16b, v25.16b
     ror w19, w19, #16
@@ -2554,7 +2555,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w21, w21, #16
     sri v4.4s, v30.4s, #7
     add w15, w15, w21
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     eor w10, w10, w15
     ror w10, w10, #12
     add v16.4s, v16.4s, v20.4s
@@ -2581,7 +2582,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w17, w17, w19
     add v24.4s, v24.4s, v29.4s
     eor w12, w12, w17
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w12, w12, #7
     add w8, w8, w13
     eor v30.16b, v30.16b, v24.16b
@@ -2590,7 +2591,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w20, w20, #8
     sri v20.4s, v30.4s, #7
     add w14, w14, w20
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w13, w13, w14
     ror w13, w13, #7
     add v17.4s, v17.4s, v21.4s
@@ -2618,7 +2619,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v25.4s, v25.4s, v29.4s
     add w7, w7, w11
     eor w20, w20, w7
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w20, w20, #16
     eor v30.16b, v30.16b, v25.16b
     add w15, w15, w20
@@ -2627,7 +2628,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v21.4s, v30.4s, #7
     ror w11, w11, #12
     ldr w23, [x24, #4]
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w8, w8, w23
     add v18.4s, v18.4s, v22.4s
     add w8, w8, w12
@@ -2654,7 +2655,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v26.4s, v26.4s, v29.4s
     add w6, w6, w10
     eor w19, w19, w6
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w19, w19, #8
     eor v30.16b, v30.16b, v26.16b
     add w14, w14, w19
@@ -2663,7 +2664,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v22.4s, v30.4s, #7
     ror w10, w10, #7
     ldr w23, [x24, #0]
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w7, w7, w23
     add v19.4s, v19.4s, v23.4s
     add w7, w7, w11
@@ -2690,7 +2691,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w9, w9, w13
     add v27.4s, v27.4s, v29.4s
     eor w22, w22, w9
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w22, w22, #8
     eor v30.16b, v30.16b, v27.16b
     add w17, w17, w22
@@ -2699,7 +2700,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w13, w13, #7
     sri v23.4s, v30.4s, #7
     add w6, w6, w11
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     eor w22, w22, w6
     add v2.4s, v2.4s, v28.4s
     ror w22, w22, #16
@@ -2767,16 +2768,16 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v7.4s, v4.4s, #12
     add w17, w17, w19
     eor w12, w12, w17
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w12, w12, #7
     add v0.4s, v0.4s, v28.4s
     add w8, w8, w13
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w20, w20, w8
     add v1.4s, v1.4s, v28.4s
     ror w20, w20, #8
     add w14, w14, w20
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     eor w13, w13, w14
     add v2.4s, v2.4s, v28.4s
     ror w13, w13, #7
@@ -2806,12 +2807,12 @@ L_blake3_servil_neon_p11_packed16_loop:
     tbl v13.16b, {v13.16b}, v31.16b
     eor w13, w13, w22
     tbl v14.16b, {v14.16b}, v31.16b
-    stp w6, w7, [x25, #32]
+    stp w6, w7, [sp, #32]
     add v10.4s, v10.4s, v15.4s
-    stp w8, w9, [x25, #40]
+    stp w8, w9, [sp, #40]
     add v11.4s, v11.4s, v12.4s
-    stp w10, w11, [x25, #48]
-    stp w12, w13, [x25, #56]
+    stp w10, w11, [sp, #48]
+    stp w12, w13, [sp, #56]
     add v8.4s, v8.4s, v13.4s
     add x24, x30, #32
     add v9.4s, v9.4s, v14.4s
@@ -2822,16 +2823,16 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldp w10, w11, [x26, #16]
     ldp w12, w13, [x26, #24]
     eor v6.16b, v6.16b, v8.16b
-    ldp w14, w15, [sp, #160]
+    ldp w14, w15, [sp, #96]
     eor v7.16b, v7.16b, v9.16b
-    ldp w16, w17, [sp, #168]
+    ldp w16, w17, [sp, #104]
     shl v4.4s, v7.4s, #25
     mov w19, wzr
     sri v4.4s, v7.4s, #7
     mov w20, wzr
     mov w21, #16
     shl v7.4s, v6.4s, #25
-    mov w22, w28
+    mov w22, w27
     sri v7.4s, v6.4s, #7
     ldr w23, [x24, #0]
     shl v6.4s, v5.4s, #25
@@ -2843,7 +2844,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w19, w19, #16
     sri v5.4s, v30.4s, #7
     add w14, w14, w19
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w10, w10, w14
     ror w10, w10, #12
     add v16.4s, v16.4s, v21.4s
@@ -2861,7 +2862,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w15
     sri v30.4s, v21.4s, #12
     ror w11, w11, #12
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w8, w8, w12
     eor w21, w21, w8
     add v16.4s, v16.4s, v28.4s
@@ -2875,7 +2876,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w9, w9, w13
     add v26.4s, v26.4s, v29.4s
     eor w22, w22, w9
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w22, w22, #16
     eor v30.16b, v30.16b, v26.16b
     add w17, w17, w22
@@ -2884,7 +2885,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w13, w13, #12
     sri v21.4s, v30.4s, #7
     ldr w23, [x24, #4]
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w6, w6, w23
     add v17.4s, v17.4s, v22.4s
     add w6, w6, w10
@@ -2902,7 +2903,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w23
     sri v30.4s, v22.4s, #12
     add w7, w7, w11
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     eor w20, w20, w7
     add v17.4s, v17.4s, v28.4s
     ror w20, w20, #8
@@ -2915,7 +2916,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w8, w8, w12
     add v27.4s, v27.4s, v29.4s
     eor w21, w21, w8
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w21, w21, #8
     add w16, w16, w21
     eor v30.16b, v30.16b, v27.16b
@@ -2925,9 +2926,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v22.4s, v30.4s, #7
     add w9, w9, w13
     eor w22, w22, w9
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w22, w22, #8
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     add w17, w17, w22
     add v18.4s, v18.4s, v28.4s
     eor w13, w13, w17
@@ -2947,7 +2948,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w12
     sri v30.4s, v23.4s, #12
     eor w19, w19, w7
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     ror w19, w19, #16
     add v18.4s, v18.4s, v28.4s
     add w17, w17, w19
@@ -2961,7 +2962,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v24.4s, v24.4s, v29.4s
     ror w20, w20, #16
     add w14, w14, w20
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w13, w13, w14
     eor v30.16b, v30.16b, v24.16b
     ror w13, w13, #12
@@ -2970,7 +2971,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v23.4s, v30.4s, #7
     eor w21, w21, w9
     ror w21, w21, #16
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w15, w15, w21
     add v19.4s, v19.4s, v20.4s
     eor w10, w10, w15
@@ -2997,7 +2998,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v25.4s, v25.4s, v29.4s
     eor w12, w12, w17
     ror w12, w12, #7
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w8, w8, w13
     eor v30.16b, v30.16b, v25.16b
     eor w20, w20, w8
@@ -3069,7 +3070,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w13, w13, w17
     sri v6.4s, v7.4s, #12
     ror w13, w13, #12
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w6, w6, w10
     add v3.4s, v3.4s, v28.4s
     eor w19, w19, w6
@@ -3137,7 +3138,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v4.4s, v30.4s, #7
     ror w19, w19, #16
     add w17, w17, w19
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     eor w12, w12, w17
     add v16.4s, v16.4s, v20.4s
     ror w12, w12, #12
@@ -3164,7 +3165,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w10, w10, #12
     add v24.4s, v24.4s, v29.4s
     add w6, w6, w11
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w22, w22, w6
     eor v30.16b, v30.16b, v24.16b
     ror w22, w22, #8
@@ -3173,7 +3174,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w16
     sri v20.4s, v30.4s, #7
     ror w11, w11, #7
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w7, w7, w12
     add v17.4s, v17.4s, v21.4s
     eor w19, w19, w7
@@ -3200,7 +3201,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w21, w21, w9
     add v25.4s, v25.4s, v29.4s
     ror w21, w21, #8
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w15, w15, w21
     eor v30.16b, v30.16b, v25.16b
     eor w10, w10, w15
@@ -3209,7 +3210,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ldr w23, [x24, #12]
     sri v21.4s, v30.4s, #7
     add w6, w6, w23
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w6, w6, w10
     add v18.4s, v18.4s, v22.4s
     eor w19, w19, w6
@@ -3236,7 +3237,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w21, w21, w8
     add v26.4s, v26.4s, v29.4s
     ror w21, w21, #16
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w16, w16, w21
     eor v30.16b, v30.16b, v26.16b
     eor w12, w12, w16
@@ -3245,7 +3246,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w9, w9, w13
     sri v22.4s, v30.4s, #7
     eor w22, w22, w9
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w22, w22, #16
     add v19.4s, v19.4s, v23.4s
     add w17, w17, w22
@@ -3263,7 +3264,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w10, w10, w14
     sri v30.4s, v23.4s, #12
     ror w10, w10, #7
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     add w7, w7, w11
     add v19.4s, v19.4s, v28.4s
     eor w20, w20, w7
@@ -3277,7 +3278,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v27.4s, v27.4s, v29.4s
     ldr w23, [x24, #8]
     add w8, w8, w23
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w8, w8, w12
     eor v30.16b, v30.16b, v27.16b
     eor w21, w21, w8
@@ -3286,11 +3287,11 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v23.4s, v30.4s, #7
     add w16, w16, w21
     eor w12, w12, w16
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     ror w12, w12, #7
     add v1.4s, v1.4s, v28.4s
     add w9, w9, w13
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     eor w22, w22, w9
     add v2.4s, v2.4s, v28.4s
     ror w22, w22, #8
@@ -3358,7 +3359,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w7, w7, w23
     sri v7.4s, v4.4s, #12
     add w7, w7, w12
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w19, w19, w7
     add v0.4s, v0.4s, v28.4s
     ror w19, w19, #8
@@ -3426,7 +3427,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v5.4s, v30.4s, #7
     ror w12, w12, #12
     add w9, w9, w13
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w22, w22, w9
     add v16.4s, v16.4s, v21.4s
     ror w22, w22, #16
@@ -3444,7 +3445,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v30.4s, v21.4s, #12
     add w14, w14, w19
     eor w10, w10, w14
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w10, w10, #7
     add v16.4s, v16.4s, v28.4s
     add w7, w7, w11
@@ -3457,7 +3458,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w15
     add v26.4s, v26.4s, v29.4s
     ror w11, w11, #7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ldr w23, [x24, #12]
     eor v30.16b, v30.16b, v26.16b
     add w8, w8, w23
@@ -3466,10 +3467,10 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w21, w21, w8
     sri v21.4s, v30.4s, #7
     ror w21, w21, #8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w16, w16, w21
     eor w12, w12, w16
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w12, w12, #7
     add v17.4s, v17.4s, v28.4s
     add w9, w9, w13
@@ -3498,7 +3499,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w19, w19, w7
     add v27.4s, v27.4s, v29.4s
     ror w19, w19, #16
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w17, w17, w19
     eor v30.16b, v30.16b, v27.16b
     eor w12, w12, w17
@@ -3507,9 +3508,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w8, w8, w13
     sri v22.4s, v30.4s, #7
     eor w20, w20, w8
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w20, w20, #16
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w14, w14, w20
     add v18.4s, v18.4s, v28.4s
     eor w13, w13, w14
@@ -3538,7 +3539,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w22, w22, w6
     add v24.4s, v24.4s, v29.4s
     ror w22, w22, #8
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w16, w16, w22
     eor w11, w11, w16
     eor v30.16b, v30.16b, v24.16b
@@ -3548,7 +3549,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v23.4s, v30.4s, #7
     add w7, w7, w23
     add w7, w7, w12
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w19, w19, w7
     add v19.4s, v19.4s, v20.4s
     ror w19, w19, #8
@@ -3575,7 +3576,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v25.4s, v25.4s, v29.4s
     ror w21, w21, #8
     add w15, w15, w21
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w10, w10, w15
     eor v30.16b, v30.16b, v25.16b
     ror w10, w10, #7
@@ -3584,7 +3585,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v20.4s, v30.4s, #7
     eor w19, w19, w6
     ror w19, w19, #16
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w14, w14, w19
     add v2.4s, v2.4s, v28.4s
     eor w10, w10, w14
@@ -3651,7 +3652,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w21, w21, #8
     sri v6.4s, v7.4s, #12
     add w16, w16, w21
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     eor w12, w12, w16
     ror w12, w12, #7
     add v1.4s, v1.4s, v28.4s
@@ -3719,7 +3720,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w6, w6, w11
     sri v4.4s, v30.4s, #7
     eor w22, w22, w6
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w22, w22, #8
     add v16.4s, v16.4s, v20.4s
     add w16, w16, w22
@@ -3746,7 +3747,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w8, w8, w23
     add v24.4s, v24.4s, v29.4s
     add w8, w8, w13
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w20, w20, w8
     eor v30.16b, v30.16b, v24.16b
     ror w20, w20, #8
@@ -3755,7 +3756,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w13, w13, w14
     sri v20.4s, v30.4s, #7
     ror w13, w13, #7
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w9, w9, w10
     add v17.4s, v17.4s, v21.4s
     eor w21, w21, w9
@@ -3773,7 +3774,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w19, w19, #16
     sri v30.4s, v21.4s, #12
     add w14, w14, w19
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     eor w10, w10, w14
     ror w10, w10, #12
     add v17.4s, v17.4s, v28.4s
@@ -3787,7 +3788,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w15
     add v25.4s, v25.4s, v29.4s
     ror w11, w11, #12
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w8, w8, w12
     eor v30.16b, v30.16b, v25.16b
     eor w21, w21, w8
@@ -3796,9 +3797,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w16, w16, w21
     sri v21.4s, v30.4s, #7
     eor w12, w12, w16
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w12, w12, #12
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     add w9, w9, w13
     add v18.4s, v18.4s, v28.4s
     eor w22, w22, w9
@@ -3827,7 +3828,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w20, w20, #8
     add v26.4s, v26.4s, v29.4s
     add w15, w15, w20
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w11, w11, w15
     ror w11, w11, #7
     eor v30.16b, v30.16b, v26.16b
@@ -3836,7 +3837,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w21, w21, w8
     sri v22.4s, v30.4s, #7
     ror w21, w21, #8
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w16, w16, w21
     eor w12, w12, w16
     add v19.4s, v19.4s, v23.4s
@@ -3864,7 +3865,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v27.4s, v27.4s, v29.4s
     add w16, w16, w22
     eor w11, w11, w16
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w11, w11, #12
     eor v30.16b, v30.16b, v27.16b
     ldr w23, [x24, #0]
@@ -3873,11 +3874,11 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v23.4s, v30.4s, #7
     add w7, w7, w12
     eor w19, w19, w7
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w19, w19, #16
     add v1.4s, v1.4s, v28.4s
     add w17, w17, w19
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w12, w12, w17
     add v2.4s, v2.4s, v28.4s
     ror w12, w12, #12
@@ -4008,7 +4009,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w14, w14, w19
     sri v5.4s, v30.4s, #7
     eor w10, w10, w14
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w10, w10, #7
     add v16.4s, v16.4s, v21.4s
     ldr w23, [x24, #0]
@@ -4035,7 +4036,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w12, w12, w16
     add v26.4s, v26.4s, v29.4s
     ror w12, w12, #7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w9, w9, w13
     eor v30.16b, v30.16b, v26.16b
     eor w22, w22, w9
@@ -4044,9 +4045,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w17, w17, w22
     sri v21.4s, v30.4s, #7
     eor w13, w13, w17
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w13, w13, #7
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w6, w6, w11
     eor w22, w22, w6
     add v17.4s, v17.4s, v28.4s
@@ -4076,7 +4077,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add v27.4s, v27.4s, v29.4s
     add w8, w8, w23
     add w8, w8, w13
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w20, w20, w8
     eor v30.16b, v30.16b, v27.16b
     ror w20, w20, #16
@@ -4085,9 +4086,9 @@ L_blake3_servil_neon_p11_packed16_loop:
     sri v22.4s, v30.4s, #7
     eor w13, w13, w14
     ror w13, w13, #12
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w9, w9, w10
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     eor w21, w21, w9
     add v18.4s, v18.4s, v28.4s
     ror w21, w21, #16
@@ -4116,7 +4117,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     add w17, w17, w19
     add v24.4s, v24.4s, v29.4s
     eor w12, w12, w17
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w12, w12, #7
     add w8, w8, w13
     eor v30.16b, v30.16b, v24.16b
@@ -4125,7 +4126,7 @@ L_blake3_servil_neon_p11_packed16_loop:
     ror w20, w20, #8
     sri v23.4s, v30.4s, #7
     add w14, w14, w20
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w13, w13, w14
     ror w13, w13, #7
     add v19.4s, v19.4s, v20.4s
@@ -4152,19 +4153,30 @@ L_blake3_servil_neon_p11_packed16_loop:
     eor w11, w11, w20
     add v25.4s, v25.4s, v29.4s
     eor w12, w12, w21
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w13, w13, w22
-    stp w6, w7, [x25, #64]
+    stp w6, w7, [sp, #64]
     eor v30.16b, v30.16b, v25.16b
-    stp w8, w9, [x25, #72]
+    stp w8, w9, [sp, #72]
     shl v20.4s, v30.4s, #25
-    stp w10, w11, [x25, #80]
+    stp w10, w11, [sp, #80]
     sri v20.4s, v30.4s, #7
-    stp w12, w13, [x25, #88]
+    stp w12, w13, [sp, #88]
     eor v0.16b, v0.16b, v8.16b
+    eor v16.16b, v16.16b, v24.16b
     eor v1.16b, v1.16b, v9.16b
+    eor v17.16b, v17.16b, v25.16b
     eor v2.16b, v2.16b, v10.16b
+    eor v18.16b, v18.16b, v26.16b
     eor v3.16b, v3.16b, v11.16b
+    eor v19.16b, v19.16b, v27.16b
+    tbnz w28, #8, L_blake3_servil_neon_p11_packed16_t16
+    ldp q28, q29, [sp, #0]
+    stp q28, q29, [x25, #0]
+    ldp q28, q29, [sp, #32]
+    stp q28, q29, [x25, #32]
+    ldp q28, q29, [sp, #64]
+    stp q28, q29, [x25, #64]
     eor v4.16b, v4.16b, v12.16b
     eor v5.16b, v5.16b, v13.16b
     eor v6.16b, v6.16b, v14.16b
@@ -4193,17 +4205,13 @@ L_blake3_servil_neon_p11_packed16_loop:
     str q13, [x25, #144]
     str q14, [x25, #176]
     str q15, [x25, #208]
-    eor v16.16b, v16.16b, v24.16b
-    eor v17.16b, v17.16b, v25.16b
-    eor v18.16b, v18.16b, v26.16b
-    eor v19.16b, v19.16b, v27.16b
-    ldr q28, [sp, #192]
+    ldr q28, [sp, #288]
     eor v20.16b, v20.16b, v28.16b
-    ldr q28, [sp, #208]
+    ldr q28, [sp, #304]
     eor v21.16b, v21.16b, v28.16b
-    ldr q28, [sp, #224]
+    ldr q28, [sp, #320]
     eor v22.16b, v22.16b, v28.16b
-    ldr q28, [sp, #240]
+    ldr q28, [sp, #336]
     eor v23.16b, v23.16b, v28.16b
     trn1 v0.4s, v16.4s, v17.4s
     trn2 v1.4s, v16.4s, v17.4s
@@ -4229,23 +4237,57 @@ L_blake3_servil_neon_p11_packed16_loop:
     str q5, [x25, #272]
     str q6, [x25, #304]
     str q7, [x25, #336]
-    add x30, x30, #176
     add x25, x25, #352
-    ldr x6, [sp, #768]
+    b L_blake3_servil_neon_p11_packed16_next
+L_blake3_servil_neon_p11_packed16_t16:
+    ldr q28, [sp, #0]
+    str q28, [x25, #0]
+    ldr q28, [sp, #32]
+    str q28, [x25, #16]
+    ldr q28, [sp, #64]
+    str q28, [x25, #32]
+    trn1 v8.4s, v0.4s, v1.4s
+    trn2 v9.4s, v0.4s, v1.4s
+    trn1 v10.4s, v2.4s, v3.4s
+    trn2 v11.4s, v2.4s, v3.4s
+    trn1 v12.2d, v8.2d, v10.2d
+    trn1 v13.2d, v9.2d, v11.2d
+    trn2 v14.2d, v8.2d, v10.2d
+    trn2 v15.2d, v9.2d, v11.2d
+    str q12, [x25, #48]
+    str q13, [x25, #64]
+    str q14, [x25, #80]
+    str q15, [x25, #96]
+    trn1 v0.4s, v16.4s, v17.4s
+    trn2 v1.4s, v16.4s, v17.4s
+    trn1 v2.4s, v18.4s, v19.4s
+    trn2 v3.4s, v18.4s, v19.4s
+    trn1 v4.2d, v0.2d, v2.2d
+    trn1 v5.2d, v1.2d, v3.2d
+    trn2 v6.2d, v0.2d, v2.2d
+    trn2 v7.2d, v1.2d, v3.2d
+    str q4, [x25, #112]
+    str q5, [x25, #128]
+    str q6, [x25, #144]
+    str q7, [x25, #160]
+    add x25, x25, #176
+L_blake3_servil_neon_p11_packed16_next:
+    add x30, x30, #176
+    ldr x6, [sp, #864]
     subs x6, x6, #1
-    str x6, [sp, #768]
+    str x6, [sp, #864]
     b.ne L_blake3_servil_neon_p11_packed16_loop
-    ldp d8, d9, [sp, #96]
-    ldp d10, d11, [sp, #112]
-    ldp d12, d13, [sp, #128]
-    ldp d14, d15, [sp, #144]
-    ldp x19, x20, [sp, #0]
-    ldp x21, x22, [sp, #16]
-    ldp x23, x24, [sp, #32]
-    ldp x25, x26, [sp, #48]
-    ldp x27, x28, [sp, #64]
-    ldp x29, x30, [sp, #80]
-    add sp, sp, #784
+    ldp d8, d9, [sp, #224]
+    ldp d10, d11, [sp, #240]
+    ldp d12, d13, [sp, #256]
+    ldp d14, d15, [sp, #272]
+    ldp x19, x20, [sp, #128]
+    ldp x21, x22, [sp, #144]
+    ldp x23, x24, [sp, #160]
+    ldp x25, x26, [sp, #176]
+    ldp x27, x28, [sp, #192]
+    ldp x29, x30, [sp, #208]
+    add sp, sp, #880
 L_blake3_servil_neon_p11_packed16_done:
     ret
 .globl _blake3_servil_neon_p11_packed16_end
@@ -4259,32 +4301,33 @@ blake3_servil_neon_p11_packed16_end:
 _blake3_servil_neon_p11_packed32:
 blake3_servil_neon_p11_packed32:
     cbz x1, L_blake3_servil_neon_p11_packed32_done
-    sub sp, sp, #784
-    stp x19, x20, [sp, #0]
-    stp x21, x22, [sp, #16]
-    stp x23, x24, [sp, #32]
-    stp x25, x26, [sp, #48]
-    stp x27, x28, [sp, #64]
-    stp x29, x30, [sp, #80]
-    stp d8, d9, [sp, #96]
-    stp d10, d11, [sp, #112]
-    stp d12, d13, [sp, #128]
-    stp d14, d15, [sp, #144]
+    sub sp, sp, #880
+    stp x19, x20, [sp, #128]
+    stp x21, x22, [sp, #144]
+    stp x23, x24, [sp, #160]
+    stp x25, x26, [sp, #176]
+    stp x27, x28, [sp, #192]
+    stp x29, x30, [sp, #208]
+    stp d8, d9, [sp, #224]
+    stp d10, d11, [sp, #240]
+    stp d12, d13, [sp, #256]
+    stp d14, d15, [sp, #272]
     mov x30, x0
-    str x1, [sp, #768]
+    str x1, [sp, #864]
     mov x26, x2
     mov w28, w3
+    and w27, w3, #0xff
     mov x25, x4
     mov w6, #58983
     movk w6, #27145, lsl #16
     mov w7, #44677
     movk w7, #47975, lsl #16
-    stp w6, w7, [sp, #160]
+    stp w6, w7, [sp, #96]
     mov w6, #62322
     movk w6, #15470, lsl #16
     mov w7, #62778
     movk w7, #42319, lsl #16
-    stp w6, w7, [sp, #168]
+    stp w6, w7, [sp, #104]
     mov x6, #513
     movk x6, #3, lsl #16
     movk x6, #1541, lsl #32
@@ -4293,8 +4336,8 @@ blake3_servil_neon_p11_packed32:
     movk x7, #2059, lsl #16
     movk x7, #3597, lsl #32
     movk x7, #3087, lsl #48
-    stp x6, x7, [sp, #176]
-    ldr q31, [sp, #176]
+    stp x6, x7, [sp, #112]
+    ldr q31, [sp, #112]
 L_blake3_servil_neon_p11_packed32_loop:
     ldr q0, [x30, #96]
     ldr q1, [x30, #128]
@@ -4308,8 +4351,8 @@ L_blake3_servil_neon_p11_packed32_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #256]
-    stp q2, q3, [sp, #288]
+    stp q0, q1, [sp, #352]
+    stp q2, q3, [sp, #384]
     ldr q0, [x30, #112]
     ldr q1, [x30, #144]
     ldr q2, [x30, #176]
@@ -4322,8 +4365,8 @@ L_blake3_servil_neon_p11_packed32_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #320]
-    stp q2, q3, [sp, #352]
+    stp q0, q1, [sp, #416]
+    stp q2, q3, [sp, #448]
     ldr q0, [x30, #224]
     ldr q1, [x30, #256]
     ldr q2, [x30, #288]
@@ -4336,8 +4379,8 @@ L_blake3_servil_neon_p11_packed32_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #512]
-    stp q2, q3, [sp, #544]
+    stp q0, q1, [sp, #608]
+    stp q2, q3, [sp, #640]
     ldr q0, [x30, #240]
     ldr q1, [x30, #272]
     ldr q2, [x30, #304]
@@ -4350,8 +4393,8 @@ L_blake3_servil_neon_p11_packed32_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #576]
-    stp q2, q3, [sp, #608]
+    stp q0, q1, [sp, #672]
+    stp q2, q3, [sp, #704]
     ldr w6, [x26, #0]
     dup v0.4s, w6
     mov v16.16b, v0.16b
@@ -4376,44 +4419,44 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w6, [x26, #28]
     dup v7.4s, w6
     mov v23.16b, v7.16b
-    ldr w6, [sp, #160]
+    ldr w6, [sp, #96]
     dup v8.4s, w6
     mov v24.16b, v8.16b
-    ldr w6, [sp, #164]
+    ldr w6, [sp, #100]
     dup v9.4s, w6
     mov v25.16b, v9.16b
-    ldr w6, [sp, #168]
+    ldr w6, [sp, #104]
     dup v10.4s, w6
     mov v26.16b, v10.16b
-    ldr w6, [sp, #172]
+    ldr w6, [sp, #108]
     dup v11.4s, w6
     mov v27.16b, v11.16b
     movi v12.4s, #0
     movi v13.4s, #0
     mov w6, #32
     dup v14.4s, w6
-    dup v15.4s, w28
-    stp q12, q13, [sp, #192]
-    stp q14, q15, [sp, #224]
-    ldr q28, [sp, #256]
+    dup v15.4s, w27
+    stp q12, q13, [sp, #288]
+    stp q14, q15, [sp, #320]
+    ldr q28, [sp, #352]
     mov x24, x30
     ldp w6, w7, [x26, #0]
     add v0.4s, v0.4s, v28.4s
     ldp w8, w9, [x26, #8]
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ldp w10, w11, [x26, #16]
     add v1.4s, v1.4s, v28.4s
     ldp w12, w13, [x26, #24]
-    ldp w14, w15, [sp, #160]
-    ldr q28, [sp, #320]
-    ldp w16, w17, [sp, #168]
+    ldp w14, w15, [sp, #96]
+    ldr q28, [sp, #416]
+    ldp w16, w17, [sp, #104]
     add v2.4s, v2.4s, v28.4s
     mov w19, wzr
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     mov w20, wzr
     add v3.4s, v3.4s, v28.4s
     mov w21, #32
-    mov w22, w28
+    mov w22, w27
     add v0.4s, v0.4s, v4.4s
     ldr w23, [x24, #0]
     add v1.4s, v1.4s, v5.4s
@@ -4477,21 +4520,21 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w6, w6, w23
     sri v6.4s, v7.4s, #12
     add w6, w6, w10
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     eor w19, w19, w6
     ror w19, w19, #8
     add v0.4s, v0.4s, v28.4s
     add w14, w14, w19
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w10, w10, w14
     add v1.4s, v1.4s, v28.4s
     ror w10, w10, #7
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     ldr w23, [x24, #12]
     add w7, w7, w23
     add v2.4s, v2.4s, v28.4s
     add w7, w7, w11
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w20, w20, w7
     add v3.4s, v3.4s, v28.4s
     ror w20, w20, #8
@@ -4559,9 +4602,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w14, w14, w20
     sri v4.4s, v30.4s, #7
     eor w13, w13, w14
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w13, w13, #12
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     add w9, w9, w10
     eor w21, w21, w9
     add v16.4s, v16.4s, v28.4s
@@ -4582,7 +4625,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v20.4s, #12
     eor w11, w11, w16
     ror w11, w11, #7
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     add w7, w7, w12
     add v16.4s, v16.4s, v28.4s
     eor w19, w19, w7
@@ -4595,7 +4638,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w12, w12, #7
     add v24.4s, v24.4s, v29.4s
     add w8, w8, w13
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w20, w20, w8
     ror w20, w20, #8
     eor v30.16b, v30.16b, v24.16b
@@ -4604,10 +4647,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w13, w13, w14
     sri v20.4s, v30.4s, #7
     ror w13, w13, #7
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w9, w9, w10
     eor w21, w21, w9
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     ror w21, w21, #8
     add v17.4s, v17.4s, v28.4s
     add w15, w15, w21
@@ -4627,7 +4670,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w14, w14, w19
     sri v30.4s, v21.4s, #12
     eor w10, w10, w14
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w10, w10, #12
     add v17.4s, v17.4s, v28.4s
     ldr w23, [x24, #12]
@@ -4641,7 +4684,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w20
     add v25.4s, v25.4s, v29.4s
     eor w11, w11, w15
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w11, w11, #12
     eor v30.16b, v30.16b, v25.16b
     ldr w23, [x24, #28]
@@ -4650,9 +4693,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w8, w8, w12
     sri v21.4s, v30.4s, #7
     eor w21, w21, w8
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w21, w21, #16
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     add w16, w16, w21
     add v18.4s, v18.4s, v28.4s
     eor w12, w12, w16
@@ -4673,7 +4716,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v22.4s, #12
     ror w13, w13, #12
     ldr w23, [x24, #24]
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w6, w6, w23
     add v18.4s, v18.4s, v28.4s
     add w6, w6, w10
@@ -4686,7 +4729,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w10, w10, w14
     add v26.4s, v26.4s, v29.4s
     ror w10, w10, #7
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w7, w7, w11
     eor w20, w20, w7
     eor v30.16b, v30.16b, v26.16b
@@ -4695,10 +4738,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w20
     sri v22.4s, v30.4s, #7
     eor w11, w11, w15
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w11, w11, #7
     ldr w23, [x24, #0]
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     add w8, w8, w23
     add v19.4s, v19.4s, v28.4s
     add w8, w8, w12
@@ -4718,7 +4761,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w22, w22, #8
     sri v30.4s, v23.4s, #12
     add w17, w17, w22
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     eor w13, w13, w17
     add v19.4s, v19.4s, v28.4s
     ror w13, w13, #7
@@ -4732,7 +4775,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v27.4s, v27.4s, v29.4s
     ror w22, w22, #16
     add w16, w16, w22
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w11, w11, w16
     eor v30.16b, v30.16b, v27.16b
     ror w11, w11, #12
@@ -4868,7 +4911,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #16]
     sri v5.4s, v30.4s, #7
     add w6, w6, w23
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w6, w6, w10
     add v16.4s, v16.4s, v21.4s
     eor w19, w19, w6
@@ -4895,7 +4938,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w8, w8, w23
     add v26.4s, v26.4s, v29.4s
     add w8, w8, w12
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w21, w21, w8
     ror w21, w21, #8
     eor v30.16b, v30.16b, v26.16b
@@ -4904,7 +4947,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w12, w12, w16
     sri v21.4s, v30.4s, #7
     ror w12, w12, #7
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w9, w9, w13
     eor w22, w22, w9
     add v17.4s, v17.4s, v22.4s
@@ -4932,7 +4975,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v27.4s, v27.4s, v29.4s
     add w7, w7, w12
     eor w19, w19, w7
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w19, w19, #16
     eor v30.16b, v30.16b, v27.16b
     add w17, w17, w19
@@ -4941,7 +4984,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v22.4s, v30.4s, #7
     ror w12, w12, #12
     add w8, w8, w13
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w20, w20, w8
     add v18.4s, v18.4s, v23.4s
     ror w20, w20, #16
@@ -4968,7 +5011,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w6, w6, w11
     add v24.4s, v24.4s, v29.4s
     eor w22, w22, w6
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w22, w22, #8
     eor v30.16b, v30.16b, v24.16b
     add w16, w16, w22
@@ -4977,7 +5020,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w11, w11, #7
     sri v23.4s, v30.4s, #7
     ldr w23, [x24, #0]
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w7, w7, w23
     add v19.4s, v19.4s, v20.4s
     add w7, w7, w12
@@ -5004,7 +5047,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #4]
     add v25.4s, v25.4s, v29.4s
     add w9, w9, w23
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w9, w9, w10
     eor w21, w21, w9
     eor v30.16b, v30.16b, v25.16b
@@ -5013,21 +5056,21 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w21
     sri v20.4s, v30.4s, #7
     eor w10, w10, w15
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w10, w10, #7
     add w6, w6, w10
     add v0.4s, v0.4s, v28.4s
     eor w19, w19, w6
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     ror w19, w19, #16
     add v1.4s, v1.4s, v28.4s
     add w14, w14, w19
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w10, w10, w14
     ror w10, w10, #12
     add v2.4s, v2.4s, v28.4s
     add w7, w7, w11
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     eor w20, w20, w7
     add v3.4s, v3.4s, v28.4s
     ror w20, w20, #16
@@ -5095,12 +5138,12 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w16, w16, w21
     sri v6.4s, v7.4s, #12
     eor w12, w12, w16
+    ldr q28, [sp, #448]
+    ror w12, w12, #7
+    add v0.4s, v0.4s, v28.4s
+    add w9, w9, w13
+    eor w22, w22, w9
     ldr q28, [sp, #352]
-    ror w12, w12, #7
-    add v0.4s, v0.4s, v28.4s
-    add w9, w9, w13
-    eor w22, w22, w9
-    ldr q28, [sp, #256]
     ror w22, w22, #8
     add v2.4s, v2.4s, v28.4s
     add w17, w17, w22
@@ -5168,9 +5211,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w6, w6, w11
     sri v4.4s, v30.4s, #7
     eor w22, w22, w6
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w22, w22, #8
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w16, w16, w22
     add v16.4s, v16.4s, v28.4s
     eor w11, w11, w16
@@ -5191,7 +5234,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v20.4s, #12
     ror w12, w12, #7
     add w8, w8, w13
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     eor w20, w20, w8
     add v16.4s, v16.4s, v28.4s
     ror w20, w20, #8
@@ -5204,7 +5247,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #24]
     add v24.4s, v24.4s, v29.4s
     add w9, w9, w23
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w9, w9, w10
     eor v30.16b, v30.16b, v24.16b
     eor w21, w21, w9
@@ -5213,10 +5256,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w21
     sri v20.4s, v30.4s, #7
     eor w10, w10, w15
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w10, w10, #7
     add w6, w6, w10
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     eor w19, w19, w6
     add v17.4s, v17.4s, v28.4s
     ror w19, w19, #16
@@ -5245,7 +5288,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w16, w16, w21
     add v25.4s, v25.4s, v29.4s
     eor w12, w12, w16
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w12, w12, #12
     eor v30.16b, v30.16b, v25.16b
     add w9, w9, w13
@@ -5254,9 +5297,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w22, w22, #16
     sri v21.4s, v30.4s, #7
     add w17, w17, w22
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w13, w13, w17
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     ror w13, w13, #12
     add w6, w6, w10
     add v18.4s, v18.4s, v28.4s
@@ -5277,7 +5320,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w20
     sri v30.4s, v22.4s, #12
     eor w11, w11, w15
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w11, w11, #7
     add v18.4s, v18.4s, v28.4s
     add w8, w8, w12
@@ -5290,7 +5333,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w12, w12, w16
     add v26.4s, v26.4s, v29.4s
     ror w12, w12, #7
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w9, w9, w13
     eor w22, w22, w9
     eor v30.16b, v30.16b, v26.16b
@@ -5300,9 +5343,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v22.4s, v30.4s, #7
     eor w13, w13, w17
     ror w13, w13, #7
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ldr w23, [x24, #28]
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     add w6, w6, w23
     add v19.4s, v19.4s, v28.4s
     add w6, w6, w11
@@ -5331,7 +5374,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w12, w12, #12
     add v27.4s, v27.4s, v29.4s
     ldr w23, [x24, #0]
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w8, w8, w23
     add w8, w8, w13
     eor v30.16b, v30.16b, v27.16b
@@ -5340,7 +5383,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w20, w20, #16
     sri v23.4s, v30.4s, #7
     add w14, w14, w20
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     eor w13, w13, w14
     ror w13, w13, #12
     add v0.4s, v0.4s, v28.4s
@@ -5409,7 +5452,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v7.4s, v4.4s, #12
     eor w21, w21, w9
     ror w21, w21, #8
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     add w15, w15, w21
     add v1.4s, v1.4s, v28.4s
     eor w10, w10, w15
@@ -5477,9 +5520,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v5.4s, v30.4s, #7
     eor w20, w20, w7
     ror w20, w20, #8
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w15, w15, w20
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w11, w11, w15
     add v16.4s, v16.4s, v28.4s
     ror w11, w11, #7
@@ -5509,7 +5552,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v26.4s, v26.4s, v29.4s
     ror w13, w13, #7
     add w6, w6, w11
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w22, w22, w6
     eor v30.16b, v30.16b, v26.16b
     ror w22, w22, #16
@@ -5518,7 +5561,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v21.4s, v30.4s, #7
     eor w11, w11, w16
     ror w11, w11, #12
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ldr w23, [x24, #0]
     add v17.4s, v17.4s, v22.4s
     add w7, w7, w23
@@ -5536,7 +5579,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #8]
     sri v30.4s, v22.4s, #12
     add w8, w8, w23
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w8, w8, w13
     add v17.4s, v17.4s, v28.4s
     eor w20, w20, w8
@@ -5549,7 +5592,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w13, w13, #12
     add v27.4s, v27.4s, v29.4s
     ldr w23, [x24, #16]
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w9, w9, w23
     add w9, w9, w10
     eor v30.16b, v30.16b, v27.16b
@@ -5559,7 +5602,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v22.4s, v30.4s, #7
     add w15, w15, w21
     eor w10, w10, w15
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w10, w10, #12
     add v18.4s, v18.4s, v23.4s
     ldr w23, [x24, #12]
@@ -5586,7 +5629,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w12, w12, w17
     add v24.4s, v24.4s, v29.4s
     ror w12, w12, #7
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ldr w23, [x24, #24]
     eor v30.16b, v30.16b, v24.16b
     add w8, w8, w23
@@ -5595,7 +5638,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w20, w20, w8
     sri v23.4s, v30.4s, #7
     ror w20, w20, #8
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w14, w14, w20
     add v19.4s, v19.4s, v20.4s
     eor w13, w13, w14
@@ -5622,7 +5665,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w19, w19, #16
     add v25.4s, v25.4s, v29.4s
     add w14, w14, w19
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w10, w10, w14
     eor v30.16b, v30.16b, v25.16b
     ror w10, w10, #12
@@ -5631,12 +5674,12 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w7, w7, w23
     sri v20.4s, v30.4s, #7
     add w7, w7, w11
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w20, w20, w7
     add v0.4s, v0.4s, v28.4s
     ror w20, w20, #16
     add w15, w15, w20
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w11, w11, w15
     add v3.4s, v3.4s, v28.4s
     ror w11, w11, #12
@@ -5704,11 +5747,11 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #24]
     sri v6.4s, v7.4s, #12
     add w9, w9, w23
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     add w9, w9, w13
     add v0.4s, v0.4s, v28.4s
     eor w22, w22, w9
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w22, w22, #8
     add w17, w17, w22
     add v2.4s, v2.4s, v28.4s
@@ -5777,9 +5820,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v4.4s, v30.4s, #7
     add w16, w16, w22
     eor w11, w11, w16
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w11, w11, #7
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w7, w7, w12
     add v16.4s, v16.4s, v28.4s
     eor w19, w19, w7
@@ -5799,7 +5842,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w20, w20, w8
     sri v30.4s, v20.4s, #12
     ror w20, w20, #8
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     add w14, w14, w20
     eor w13, w13, w14
     add v16.4s, v16.4s, v28.4s
@@ -5813,7 +5856,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w21
     add v24.4s, v24.4s, v29.4s
     eor w10, w10, w15
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w10, w10, #7
     eor v30.16b, v30.16b, v24.16b
     eor w6, w6, w14
@@ -5822,7 +5865,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w8, w8, w16
     sri v20.4s, v30.4s, #7
     eor w9, w9, w17
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w10, w10, w19
     add v17.4s, v17.4s, v21.4s
     eor w11, w11, w20
@@ -5830,12 +5873,12 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor v29.16b, v29.16b, v17.16b
     eor w13, w13, w22
     rev32 v29.8h, v29.8h
-    stp w6, w7, [x25, #0]
+    stp w6, w7, [sp, #0]
     add v25.4s, v25.4s, v29.4s
-    stp w8, w9, [x25, #8]
+    stp w8, w9, [sp, #8]
     eor v21.16b, v21.16b, v25.16b
-    stp w10, w11, [x25, #16]
-    stp w12, w13, [x25, #24]
+    stp w10, w11, [sp, #16]
+    stp w12, w13, [sp, #24]
     shl v30.4s, v21.4s, #20
     add x24, x30, #32
     sri v30.4s, v21.4s, #12
@@ -5846,19 +5889,19 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldp w10, w11, [x26, #16]
     ldp w12, w13, [x26, #24]
     tbl v29.16b, {v29.16b}, v31.16b
-    ldp w14, w15, [sp, #160]
+    ldp w14, w15, [sp, #96]
     add v25.4s, v25.4s, v29.4s
-    ldp w16, w17, [sp, #168]
-    str q29, [sp, #208]
+    ldp w16, w17, [sp, #104]
+    str q29, [sp, #304]
     mov w19, wzr
     mov w20, wzr
     eor v30.16b, v30.16b, v25.16b
     mov w21, #32
     shl v21.4s, v30.4s, #25
-    mov w22, w28
+    mov w22, w27
     sri v21.4s, v30.4s, #7
     ldr w23, [x24, #0]
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w6, w6, w23
     add w6, w6, w10
     add v18.4s, v18.4s, v22.4s
@@ -5877,7 +5920,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v22.4s, #12
     add w7, w7, w11
     eor w20, w20, w7
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     ror w20, w20, #16
     add v18.4s, v18.4s, v28.4s
     add w15, w15, w20
@@ -5890,7 +5933,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w8, w8, w23
     add v26.4s, v26.4s, v29.4s
     add w8, w8, w12
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w21, w21, w8
     eor v30.16b, v30.16b, v26.16b
     ror w21, w21, #16
@@ -5899,10 +5942,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w12, w12, w16
     sri v22.4s, v30.4s, #7
     ror w12, w12, #12
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ldr w23, [x24, #24]
     add w9, w9, w23
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     add w9, w9, w13
     add v19.4s, v19.4s, v28.4s
     eor w22, w22, w9
@@ -5931,7 +5974,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #12]
     add v27.4s, v27.4s, v29.4s
     add w7, w7, w23
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w7, w7, w11
     eor v30.16b, v30.16b, v27.16b
     eor w20, w20, w7
@@ -5940,7 +5983,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w20
     sri v23.4s, v30.4s, #7
     eor w11, w11, w15
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     ror w11, w11, #7
     add v0.4s, v0.4s, v28.4s
     ldr w23, [x24, #20]
@@ -6008,16 +6051,16 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w21, w21, w9
     sri v7.4s, v4.4s, #12
     ror w21, w21, #16
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     add w15, w15, w21
     eor w10, w10, w15
     add v0.4s, v0.4s, v28.4s
     ror w10, w10, #12
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     add w6, w6, w11
     add v1.4s, v1.4s, v28.4s
     eor w22, w22, w6
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     ror w22, w22, #8
     add w16, w16, w22
     add v3.4s, v3.4s, v28.4s
@@ -6086,9 +6129,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v5.4s, v30.4s, #7
     ror w11, w11, #12
     ldr w23, [x24, #28]
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w8, w8, w23
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     add w8, w8, w12
     add v16.4s, v16.4s, v28.4s
     eor w21, w21, w8
@@ -6108,7 +6151,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w9
     sri v30.4s, v21.4s, #12
     ror w22, w22, #16
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w17, w17, w22
     eor w13, w13, w17
     add v16.4s, v16.4s, v28.4s
@@ -6122,7 +6165,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w19, w19, w6
     add v26.4s, v26.4s, v29.4s
     ror w19, w19, #8
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w14, w14, w19
     eor v30.16b, v30.16b, v26.16b
     eor w10, w10, w14
@@ -6131,7 +6174,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w7, w7, w11
     sri v21.4s, v30.4s, #7
     eor w20, w20, w7
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w20, w20, #8
     add v17.4s, v17.4s, v22.4s
     add w15, w15, w20
@@ -6149,7 +6192,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w21, w21, #8
     sri v30.4s, v22.4s, #12
     add w16, w16, w21
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     eor w12, w12, w16
     add v17.4s, v17.4s, v28.4s
     ror w12, w12, #7
@@ -6163,7 +6206,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v27.4s, v27.4s, v29.4s
     eor w13, w13, w17
     ror w13, w13, #7
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ldr w23, [x24, #4]
     eor v30.16b, v30.16b, v27.16b
     add w6, w6, w23
@@ -6172,7 +6215,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w6
     sri v22.4s, v30.4s, #7
     ror w22, w22, #16
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w16, w16, w22
     add v18.4s, v18.4s, v23.4s
     eor w11, w11, w16
@@ -6199,7 +6242,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w13, w13, w14
     add v24.4s, v24.4s, v29.4s
     ror w13, w13, #12
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w9, w9, w10
     eor v30.16b, v30.16b, v24.16b
     eor w21, w21, w9
@@ -6208,7 +6251,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w21
     sri v23.4s, v30.4s, #7
     eor w10, w10, w15
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w10, w10, #12
     add v19.4s, v19.4s, v20.4s
     add w6, w6, w11
@@ -6226,7 +6269,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w7, w7, w23
     sri v30.4s, v20.4s, #12
     add w7, w7, w12
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w19, w19, w7
     ror w19, w19, #8
     add v19.4s, v19.4s, v28.4s
@@ -6240,7 +6283,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w20, w20, w8
     add v25.4s, v25.4s, v29.4s
     ror w20, w20, #8
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w14, w14, w20
     eor v30.16b, v30.16b, v25.16b
     eor w13, w13, w14
@@ -6313,11 +6356,11 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v6.4s, v7.4s, #12
     add w6, w6, w10
     eor w19, w19, w6
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     ror w19, w19, #8
     add v0.4s, v0.4s, v28.4s
     add w14, w14, w19
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w10, w10, w14
     add v2.4s, v2.4s, v28.4s
     ror w10, w10, #7
@@ -6385,7 +6428,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w8, w8, w13
     sri v4.4s, v30.4s, #7
     eor w20, w20, w8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w20, w20, #16
     add w14, w14, w20
     add v16.4s, v16.4s, v20.4s
@@ -6404,7 +6447,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v20.4s, #12
     ror w10, w10, #12
     ldr w23, [x24, #20]
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     add w6, w6, w23
     add v16.4s, v16.4s, v28.4s
     add w6, w6, w11
@@ -6417,7 +6460,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w11, w11, w16
     add v24.4s, v24.4s, v29.4s
     ror w11, w11, #7
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ldr w23, [x24, #0]
     eor v30.16b, v30.16b, v24.16b
     add w7, w7, w23
@@ -6426,7 +6469,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w19, w19, w7
     sri v20.4s, v30.4s, #7
     ror w19, w19, #8
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w17, w17, w19
     eor w12, w12, w17
     add v17.4s, v17.4s, v21.4s
@@ -6454,7 +6497,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v25.4s, v25.4s, v29.4s
     add w15, w15, w21
     eor w10, w10, w15
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w10, w10, #7
     eor v30.16b, v30.16b, v25.16b
     add w6, w6, w10
@@ -6463,7 +6506,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v21.4s, v30.4s, #7
     ror w19, w19, #16
     add w14, w14, w19
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w10, w10, w14
     add v18.4s, v18.4s, v22.4s
     ror w10, w10, #12
@@ -6481,7 +6524,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v22.4s, #12
     add w8, w8, w12
     eor w21, w21, w8
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w21, w21, #16
     add v18.4s, v18.4s, v28.4s
     add w16, w16, w21
@@ -6494,7 +6537,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w9
     add v26.4s, v26.4s, v29.4s
     ror w22, w22, #16
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w17, w17, w22
     eor w13, w13, w17
     eor v30.16b, v30.16b, v26.16b
@@ -6503,7 +6546,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #28]
     sri v22.4s, v30.4s, #7
     add w6, w6, w23
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w6, w6, w10
     eor w19, w19, w6
     add v19.4s, v19.4s, v23.4s
@@ -6531,7 +6574,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v27.4s, v27.4s, v29.4s
     add w8, w8, w12
     eor w21, w21, w8
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w21, w21, #8
     eor v30.16b, v30.16b, v27.16b
     add w16, w16, w21
@@ -6540,16 +6583,16 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w12, w12, #7
     sri v23.4s, v30.4s, #7
     add w9, w9, w13
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     eor w22, w22, w9
     add v0.4s, v0.4s, v28.4s
     ror w22, w22, #8
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     add w17, w17, w22
     eor w13, w13, w17
     add v2.4s, v2.4s, v28.4s
     ror w13, w13, #7
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     ldr w23, [x24, #16]
     add v3.4s, v3.4s, v28.4s
     add w6, w6, w23
@@ -6617,16 +6660,16 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w11, w11, w16
     sri v7.4s, v4.4s, #12
     ror w11, w11, #7
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     ldr w23, [x24, #8]
     add v0.4s, v0.4s, v28.4s
     add w7, w7, w23
     add w7, w7, w12
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     eor w19, w19, w7
     add v1.4s, v1.4s, v28.4s
     ror w19, w19, #8
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     add w17, w17, w19
     add v3.4s, v3.4s, v28.4s
     eor w12, w12, w17
@@ -6694,10 +6737,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w9
     sri v5.4s, v30.4s, #7
     ror w22, w22, #16
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w17, w17, w22
     eor w13, w13, w17
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     ror w13, w13, #12
     add v16.4s, v16.4s, v28.4s
     add w6, w6, w10
@@ -6717,7 +6760,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w20, w20, #8
     sri v30.4s, v21.4s, #12
     add w15, w15, w20
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     eor w11, w11, w15
     add v16.4s, v16.4s, v28.4s
     ror w11, w11, #7
@@ -6731,7 +6774,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v26.4s, v26.4s, v29.4s
     eor w12, w12, w16
     ror w12, w12, #7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w9, w9, w13
     eor v30.16b, v30.16b, v26.16b
     eor w22, w22, w9
@@ -6740,7 +6783,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v21.4s, v30.4s, #7
     add w17, w17, w22
     eor w13, w13, w17
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w13, w13, #7
     add v17.4s, v17.4s, v22.4s
     ldr w23, [x24, #28]
@@ -6758,7 +6801,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w11, w11, #12
     sri v30.4s, v22.4s, #12
     ldr w23, [x24, #20]
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w7, w7, w23
     add v17.4s, v17.4s, v28.4s
     add w7, w7, w12
@@ -6772,7 +6815,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v27.4s, v27.4s, v29.4s
     ror w12, w12, #12
     ldr w23, [x24, #0]
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w8, w8, w23
     eor v30.16b, v30.16b, v27.16b
     add w8, w8, w13
@@ -6781,9 +6824,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v22.4s, v30.4s, #7
     ror w20, w20, #16
     add w14, w14, w20
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w13, w13, w14
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     ror w13, w13, #12
     add v18.4s, v18.4s, v28.4s
     ldr w23, [x24, #24]
@@ -6812,7 +6855,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w16, w16, w22
     add v24.4s, v24.4s, v29.4s
     eor w11, w11, w16
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w11, w11, #7
     ldr w23, [x24, #12]
     eor v30.16b, v30.16b, v24.16b
@@ -6821,10 +6864,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w7, w7, w12
     sri v23.4s, v30.4s, #7
     eor w19, w19, w7
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w19, w19, #8
     add w17, w17, w19
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w12, w12, w17
     add v19.4s, v19.4s, v28.4s
     ror w12, w12, #7
@@ -6844,7 +6887,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w13, w13, #7
     sri v30.4s, v20.4s, #12
     ldr w23, [x24, #16]
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     add w9, w9, w23
     add v19.4s, v19.4s, v28.4s
     add w9, w9, w10
@@ -6858,7 +6901,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w10, w10, #7
     add v25.4s, v25.4s, v29.4s
     add w6, w6, w10
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w19, w19, w6
     eor v30.16b, v30.16b, v25.16b
     ror w19, w19, #16
@@ -6994,7 +7037,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w9, w9, w23
     sri v4.4s, v30.4s, #7
     add w9, w9, w10
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     eor w21, w21, w9
     add v16.4s, v16.4s, v20.4s
     ror w21, w21, #16
@@ -7021,7 +7064,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w7, w7, w12
     add v24.4s, v24.4s, v29.4s
     eor w19, w19, w7
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w19, w19, #8
     add w17, w17, w19
     eor v30.16b, v30.16b, v24.16b
@@ -7030,7 +7073,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w12, w12, #7
     sri v20.4s, v30.4s, #7
     ldr w23, [x24, #24]
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w8, w8, w23
     add w8, w8, w13
     add v17.4s, v17.4s, v21.4s
@@ -7058,7 +7101,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v25.4s, v25.4s, v29.4s
     ror w10, w10, #7
     add w6, w6, w10
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w19, w19, w6
     eor v30.16b, v30.16b, v25.16b
     ror w19, w19, #16
@@ -7067,7 +7110,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w10, w10, w14
     sri v21.4s, v30.4s, #7
     ror w10, w10, #12
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ldr w23, [x24, #20]
     add v18.4s, v18.4s, v22.4s
     add w7, w7, w23
@@ -7094,7 +7137,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w16, w16, w21
     add v26.4s, v26.4s, v29.4s
     eor w12, w12, w16
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w12, w12, #12
     eor v30.16b, v30.16b, v26.16b
     add w9, w9, w13
@@ -7103,7 +7146,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w22, w22, #16
     sri v22.4s, v30.4s, #7
     add w17, w17, w22
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w13, w13, w17
     add v19.4s, v19.4s, v23.4s
     ror w13, w13, #12
@@ -7130,7 +7173,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w15, w15, w20
     add v27.4s, v27.4s, v29.4s
     eor w11, w11, w15
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w11, w11, #7
     add w8, w8, w12
     eor v30.16b, v30.16b, v27.16b
@@ -7140,20 +7183,20 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v23.4s, v30.4s, #7
     add w16, w16, w21
     eor w12, w12, w16
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     ror w12, w12, #7
     add v0.4s, v0.4s, v28.4s
     ldr w23, [x24, #24]
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     add w9, w9, w23
     add v1.4s, v1.4s, v28.4s
     add w9, w9, w13
     eor w22, w22, w9
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     ror w22, w22, #8
     add v2.4s, v2.4s, v28.4s
     add w17, w17, w22
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     eor w13, w13, w17
     add v3.4s, v3.4s, v28.4s
     ror w13, w13, #7
@@ -7221,21 +7264,21 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w11, w11, w16
     sri v7.4s, v4.4s, #12
     ror w11, w11, #7
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     add w7, w7, w12
     eor w19, w19, w7
     add v0.4s, v0.4s, v28.4s
     ror w19, w19, #8
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     add w17, w17, w19
     add v1.4s, v1.4s, v28.4s
     eor w12, w12, w17
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     ror w12, w12, #7
     ldr w23, [x24, #16]
     add v2.4s, v2.4s, v28.4s
     add w8, w8, w23
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     add w8, w8, w13
     add v3.4s, v3.4s, v28.4s
     eor w20, w20, w8
@@ -7272,12 +7315,12 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v11.4s, v11.4s, v12.4s
     eor w13, w13, w22
     add v8.4s, v8.4s, v13.4s
-    stp w6, w7, [x25, #32]
-    stp w8, w9, [x25, #40]
+    stp w6, w7, [sp, #32]
+    stp w8, w9, [sp, #40]
     add v9.4s, v9.4s, v14.4s
-    stp w10, w11, [x25, #48]
+    stp w10, w11, [sp, #48]
     eor v30.16b, v30.16b, v10.16b
-    stp w12, w13, [x25, #56]
+    stp w12, w13, [sp, #56]
     eor v5.16b, v5.16b, v11.16b
     add x24, x30, #64
     eor v6.16b, v6.16b, v8.16b
@@ -7288,24 +7331,24 @@ L_blake3_servil_neon_p11_packed32_loop:
     shl v4.4s, v7.4s, #25
     ldp w12, w13, [x26, #24]
     sri v4.4s, v7.4s, #7
-    ldp w14, w15, [sp, #160]
+    ldp w14, w15, [sp, #96]
     shl v7.4s, v6.4s, #25
-    ldp w16, w17, [sp, #168]
+    ldp w16, w17, [sp, #104]
     mov w19, wzr
     sri v7.4s, v6.4s, #7
     mov w20, wzr
     shl v6.4s, v5.4s, #25
     mov w21, #32
     sri v6.4s, v5.4s, #7
-    mov w22, w28
+    mov w22, w27
     ldr w23, [x24, #0]
     shl v5.4s, v30.4s, #25
     add w6, w6, w23
     sri v5.4s, v30.4s, #7
     add w6, w6, w10
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w19, w19, w6
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     ror w19, w19, #16
     add w14, w14, w19
     add v16.4s, v16.4s, v28.4s
@@ -7326,7 +7369,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w11, w11, w15
     sri v30.4s, v21.4s, #12
     ror w11, w11, #12
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     ldr w23, [x24, #16]
     add v16.4s, v16.4s, v28.4s
     add w8, w8, w23
@@ -7339,7 +7382,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w16, w16, w21
     add v26.4s, v26.4s, v29.4s
     eor w12, w12, w16
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w12, w12, #12
     ldr w23, [x24, #24]
     eor v30.16b, v30.16b, v26.16b
@@ -7348,10 +7391,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w9, w9, w13
     sri v21.4s, v30.4s, #7
     eor w22, w22, w9
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w22, w22, #16
     add w17, w17, w22
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     eor w13, w13, w17
     add v17.4s, v17.4s, v28.4s
     ror w13, w13, #12
@@ -7371,7 +7414,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w10, w10, #7
     sri v30.4s, v22.4s, #12
     ldr w23, [x24, #12]
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w7, w7, w23
     add v17.4s, v17.4s, v28.4s
     add w7, w7, w11
@@ -7385,7 +7428,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w11, w11, #7
     add v27.4s, v27.4s, v29.4s
     ldr w23, [x24, #20]
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w8, w8, w23
     eor v30.16b, v30.16b, v27.16b
     add w8, w8, w12
@@ -7394,9 +7437,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w21, w21, #8
     sri v22.4s, v30.4s, #7
     add w16, w16, w21
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w12, w12, w16
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w12, w12, #7
     add v18.4s, v18.4s, v28.4s
     ldr w23, [x24, #28]
@@ -7417,7 +7460,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v23.4s, #12
     eor w22, w22, w6
     ror w22, w22, #16
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     add w16, w16, w22
     add v18.4s, v18.4s, v28.4s
     eor w11, w11, w16
@@ -7430,7 +7473,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w19, w19, #16
     add v24.4s, v24.4s, v29.4s
     add w17, w17, w19
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w12, w12, w17
     ror w12, w12, #12
     eor v30.16b, v30.16b, v24.16b
@@ -7439,10 +7482,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w20, w20, w8
     sri v23.4s, v30.4s, #7
     ror w20, w20, #16
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w14, w14, w20
     eor w13, w13, w14
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     ror w13, w13, #12
     add v19.4s, v19.4s, v28.4s
     add w9, w9, w10
@@ -7462,7 +7505,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w22, w22, #8
     sri v30.4s, v20.4s, #12
     add w16, w16, w22
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     eor w11, w11, w16
     add v19.4s, v19.4s, v28.4s
     ror w11, w11, #7
@@ -7476,7 +7519,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v25.4s, v25.4s, v29.4s
     eor w12, w12, w17
     ror w12, w12, #7
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w8, w8, w13
     eor v30.16b, v30.16b, v25.16b
     eor w20, w20, w8
@@ -7548,12 +7591,12 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w9, w9, w13
     sri v6.4s, v7.4s, #12
     eor w22, w22, w9
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     ror w22, w22, #16
     add w17, w17, w22
     add v1.4s, v1.4s, v28.4s
     eor w13, w13, w17
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     ror w13, w13, #12
     add v3.4s, v3.4s, v28.4s
     ldr w23, [x24, #24]
@@ -7621,7 +7664,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w11, w11, #12
     sri v4.4s, v30.4s, #7
     add w7, w7, w12
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     eor w19, w19, w7
     add v16.4s, v16.4s, v20.4s
     ror w19, w19, #16
@@ -7648,7 +7691,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w21, w21, #16
     add v24.4s, v24.4s, v29.4s
     add w15, w15, w21
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w10, w10, w15
     ror w10, w10, #12
     eor v30.16b, v30.16b, v24.16b
@@ -7657,7 +7700,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w6
     sri v20.4s, v30.4s, #7
     ror w22, w22, #8
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w16, w16, w22
     eor w11, w11, w16
     add v17.4s, v17.4s, v21.4s
@@ -7676,7 +7719,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v30.4s, v21.4s, #12
     eor w12, w12, w17
     ror w12, w12, #7
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w8, w8, w13
     add v17.4s, v17.4s, v28.4s
     eor w20, w20, w8
@@ -7689,7 +7732,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w13, w13, #7
     add v25.4s, v25.4s, v29.4s
     add w9, w9, w10
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w21, w21, w9
     eor v30.16b, v30.16b, v25.16b
     ror w21, w21, #8
@@ -7698,7 +7741,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w10, w10, w15
     sri v21.4s, v30.4s, #7
     ror w10, w10, #7
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ldr w23, [x24, #12]
     add w6, w6, w23
     add v18.4s, v18.4s, v22.4s
@@ -7726,7 +7769,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v26.4s, v26.4s, v29.4s
     add w8, w8, w12
     eor w21, w21, w8
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w21, w21, #16
     eor v30.16b, v30.16b, v26.16b
     add w16, w16, w21
@@ -7735,7 +7778,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v22.4s, v30.4s, #7
     ror w12, w12, #12
     ldr w23, [x24, #28]
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w9, w9, w23
     add v19.4s, v19.4s, v23.4s
     add w9, w9, w13
@@ -7753,7 +7796,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w6, w6, w23
     sri v30.4s, v23.4s, #12
     add w6, w6, w10
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w19, w19, w6
     add v19.4s, v19.4s, v28.4s
     ror w19, w19, #8
@@ -7766,7 +7809,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w7, w7, w11
     add v27.4s, v27.4s, v29.4s
     eor w20, w20, w7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w20, w20, #8
     add w15, w15, w20
     eor v30.16b, v30.16b, v27.16b
@@ -7776,16 +7819,16 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v23.4s, v30.4s, #7
     ldr w23, [x24, #8]
     add w8, w8, w23
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     add w8, w8, w12
     add v1.4s, v1.4s, v28.4s
     eor w21, w21, w8
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w21, w21, #8
     add v2.4s, v2.4s, v28.4s
     add w16, w16, w21
     eor w12, w12, w16
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     ror w12, w12, #7
     add v3.4s, v3.4s, v28.4s
     add w9, w9, w13
@@ -7853,16 +7896,16 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w6
     sri v7.4s, v4.4s, #12
     ror w22, w22, #8
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     add w16, w16, w22
     add v0.4s, v0.4s, v28.4s
     eor w11, w11, w16
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     ror w11, w11, #7
     ldr w23, [x24, #0]
     add v2.4s, v2.4s, v28.4s
     add w7, w7, w23
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     add w7, w7, w12
     add v3.4s, v3.4s, v28.4s
     eor w19, w19, w7
@@ -7930,7 +7973,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w12, w12, w16
     sri v5.4s, v30.4s, #7
     ror w12, w12, #12
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w9, w9, w13
     add v16.4s, v16.4s, v21.4s
     eor w22, w22, w9
@@ -7948,7 +7991,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w6, w6, w10
     sri v30.4s, v21.4s, #12
     eor w19, w19, w6
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w19, w19, #8
     add v16.4s, v16.4s, v28.4s
     add w14, w14, w19
@@ -7962,7 +8005,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w20, w20, #8
     add v26.4s, v26.4s, v29.4s
     add w15, w15, w20
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w11, w11, w15
     eor v30.16b, v30.16b, v26.16b
     ror w11, w11, #7
@@ -7971,9 +8014,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w8, w8, w23
     sri v21.4s, v30.4s, #7
     add w8, w8, w12
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     eor w21, w21, w8
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w21, w21, #8
     add v17.4s, v17.4s, v28.4s
     add w16, w16, w21
@@ -8003,7 +8046,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v27.4s, v27.4s, v29.4s
     add w16, w16, w22
     eor w11, w11, w16
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w11, w11, #12
     eor v30.16b, v30.16b, v27.16b
     add w7, w7, w12
@@ -8012,9 +8055,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w19, w19, #16
     sri v22.4s, v30.4s, #7
     add w17, w17, w19
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w12, w12, w17
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     ror w12, w12, #12
     add v18.4s, v18.4s, v28.4s
     ldr w23, [x24, #20]
@@ -8034,7 +8077,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #4]
     sri v30.4s, v23.4s, #12
     add w9, w9, w23
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     add w9, w9, w10
     eor w21, w21, w9
     add v18.4s, v18.4s, v28.4s
@@ -8048,7 +8091,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ldr w23, [x24, #0]
     add v24.4s, v24.4s, v29.4s
     add w6, w6, w23
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w6, w6, w11
     eor v30.16b, v30.16b, v24.16b
     eor w22, w22, w6
@@ -8057,9 +8100,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w16, w16, w22
     sri v23.4s, v30.4s, #7
     eor w11, w11, w16
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w11, w11, #7
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     ldr w23, [x24, #8]
     add w7, w7, w23
     add v19.4s, v19.4s, v28.4s
@@ -8080,7 +8123,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w20, w20, #8
     sri v30.4s, v20.4s, #12
     add w14, w14, w20
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     eor w13, w13, w14
     add v19.4s, v19.4s, v28.4s
     ror w13, w13, #7
@@ -8094,7 +8137,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v25.4s, v25.4s, v29.4s
     ror w21, w21, #8
     add w15, w15, w21
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w10, w10, w15
     eor v30.16b, v30.16b, v25.16b
     ror w10, w10, #7
@@ -8103,11 +8146,11 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v20.4s, v30.4s, #7
     eor w19, w19, w6
     ror w19, w19, #16
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     add w14, w14, w19
     add v1.4s, v1.4s, v28.4s
     eor w10, w10, w14
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     ror w10, w10, #12
     add v2.4s, v2.4s, v28.4s
     add w7, w7, w11
@@ -8175,12 +8218,12 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w12, w12, #7
     sri v6.4s, v7.4s, #12
     add w9, w9, w13
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     eor w22, w22, w9
     ror w22, w22, #8
     add v1.4s, v1.4s, v28.4s
     add w17, w17, w22
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     eor w13, w13, w17
     add v3.4s, v3.4s, v28.4s
     ror w13, w13, #7
@@ -8248,7 +8291,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w6, w6, w11
     sri v4.4s, v30.4s, #7
     eor w22, w22, w6
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w22, w22, #8
     add v16.4s, v16.4s, v20.4s
     add w16, w16, w22
@@ -8275,7 +8318,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w8, w8, w23
     add v24.4s, v24.4s, v29.4s
     add w8, w8, w13
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w20, w20, w8
     ror w20, w20, #8
     eor v30.16b, v30.16b, v24.16b
@@ -8284,10 +8327,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w13, w13, w14
     sri v20.4s, v30.4s, #7
     ror w13, w13, #7
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ldr w23, [x24, #16]
     add w9, w9, w23
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w9, w9, w10
     add v17.4s, v17.4s, v28.4s
     eor w21, w21, w9
@@ -8307,7 +8350,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w14, w14, w19
     sri v30.4s, v21.4s, #12
     eor w10, w10, w14
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w10, w10, #12
     add v17.4s, v17.4s, v28.4s
     add w7, w7, w11
@@ -8321,7 +8364,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v25.4s, v25.4s, v29.4s
     ror w11, w11, #12
     add w8, w8, w12
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w21, w21, w8
     eor v30.16b, v30.16b, v25.16b
     ror w21, w21, #16
@@ -8330,9 +8373,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w12, w12, w16
     sri v21.4s, v30.4s, #7
     ror w12, w12, #12
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w9, w9, w13
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w22, w22, w9
     add v18.4s, v18.4s, v28.4s
     ror w22, w22, #16
@@ -8362,7 +8405,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v26.4s, v26.4s, v29.4s
     ror w20, w20, #8
     add w15, w15, w20
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w11, w11, w15
     eor v30.16b, v30.16b, v26.16b
     ror w11, w11, #7
@@ -8371,7 +8414,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v22.4s, v30.4s, #7
     eor w21, w21, w8
     ror w21, w21, #8
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w16, w16, w21
     add v19.4s, v19.4s, v23.4s
     eor w12, w12, w16
@@ -8389,7 +8432,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w17, w17, w22
     sri v30.4s, v23.4s, #12
     eor w13, w13, w17
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     ror w13, w13, #7
     add v19.4s, v19.4s, v28.4s
     add w6, w6, w11
@@ -8402,7 +8445,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w11, w11, w16
     add v27.4s, v27.4s, v29.4s
     ror w11, w11, #12
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ldr w23, [x24, #0]
     add w7, w7, w23
     eor v30.16b, v30.16b, v27.16b
@@ -8412,16 +8455,16 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v23.4s, v30.4s, #7
     ror w19, w19, #16
     add w17, w17, w19
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     eor w12, w12, w17
     add v1.4s, v1.4s, v28.4s
     ror w12, w12, #12
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     ldr w23, [x24, #8]
     add v2.4s, v2.4s, v28.4s
     add w8, w8, w23
     add w8, w8, w13
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w20, w20, w8
     add v3.4s, v3.4s, v28.4s
     ror w20, w20, #16
@@ -8489,7 +8532,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w9, w9, w23
     sri v7.4s, v4.4s, #12
     add w9, w9, w10
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     eor w21, w21, w9
     add v2.4s, v2.4s, v28.4s
     ror w21, w21, #8
@@ -8557,7 +8600,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add w14, w14, w19
     sri v5.4s, v30.4s, #7
     eor w10, w10, w14
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w10, w10, #7
     add v16.4s, v16.4s, v21.4s
     ldr w23, [x24, #0]
@@ -8584,7 +8627,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w12, w12, w16
     add v26.4s, v26.4s, v29.4s
     ror w12, w12, #7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ldr w23, [x24, #24]
     eor v30.16b, v30.16b, v26.16b
     add w9, w9, w23
@@ -8593,10 +8636,10 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w9
     sri v21.4s, v30.4s, #7
     ror w22, w22, #8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w17, w17, w22
     eor w13, w13, w17
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     ror w13, w13, #7
     add v17.4s, v17.4s, v28.4s
     add w6, w6, w11
@@ -8625,7 +8668,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w12, w12, #12
     add v27.4s, v27.4s, v29.4s
     ldr w23, [x24, #12]
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w8, w8, w23
     eor v30.16b, v30.16b, v27.16b
     add w8, w8, w13
@@ -8634,9 +8677,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     ror w20, w20, #16
     sri v22.4s, v30.4s, #7
     add w14, w14, w20
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w13, w13, w14
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w13, w13, #12
     ldr w23, [x24, #28]
     add v18.4s, v18.4s, v28.4s
@@ -8657,7 +8700,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w22, w22, w6
     sri v30.4s, v23.4s, #12
     ror w22, w22, #8
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     add w16, w16, w22
     add v18.4s, v18.4s, v28.4s
     eor w11, w11, w16
@@ -8671,7 +8714,7 @@ L_blake3_servil_neon_p11_packed32_loop:
     add v24.4s, v24.4s, v29.4s
     add w17, w17, w19
     eor w12, w12, w17
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w12, w12, #7
     eor v30.16b, v30.16b, v24.16b
     ldr w23, [x24, #16]
@@ -8680,9 +8723,9 @@ L_blake3_servil_neon_p11_packed32_loop:
     sri v23.4s, v30.4s, #7
     add w8, w8, w13
     eor w20, w20, w8
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w20, w20, #8
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     add w14, w14, w20
     add v19.4s, v19.4s, v28.4s
     eor w13, w13, w14
@@ -8711,19 +8754,30 @@ L_blake3_servil_neon_p11_packed32_loop:
     eor w11, w11, w20
     add v25.4s, v25.4s, v29.4s
     eor w12, w12, w21
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w13, w13, w22
-    stp w6, w7, [x25, #64]
+    stp w6, w7, [sp, #64]
     eor v30.16b, v30.16b, v25.16b
-    stp w8, w9, [x25, #72]
+    stp w8, w9, [sp, #72]
     shl v20.4s, v30.4s, #25
-    stp w10, w11, [x25, #80]
+    stp w10, w11, [sp, #80]
     sri v20.4s, v30.4s, #7
-    stp w12, w13, [x25, #88]
+    stp w12, w13, [sp, #88]
     eor v0.16b, v0.16b, v8.16b
+    eor v16.16b, v16.16b, v24.16b
     eor v1.16b, v1.16b, v9.16b
+    eor v17.16b, v17.16b, v25.16b
     eor v2.16b, v2.16b, v10.16b
+    eor v18.16b, v18.16b, v26.16b
     eor v3.16b, v3.16b, v11.16b
+    eor v19.16b, v19.16b, v27.16b
+    tbnz w28, #8, L_blake3_servil_neon_p11_packed32_t16
+    ldp q28, q29, [sp, #0]
+    stp q28, q29, [x25, #0]
+    ldp q28, q29, [sp, #32]
+    stp q28, q29, [x25, #32]
+    ldp q28, q29, [sp, #64]
+    stp q28, q29, [x25, #64]
     eor v4.16b, v4.16b, v12.16b
     eor v5.16b, v5.16b, v13.16b
     eor v6.16b, v6.16b, v14.16b
@@ -8752,17 +8806,13 @@ L_blake3_servil_neon_p11_packed32_loop:
     str q13, [x25, #144]
     str q14, [x25, #176]
     str q15, [x25, #208]
-    eor v16.16b, v16.16b, v24.16b
-    eor v17.16b, v17.16b, v25.16b
-    eor v18.16b, v18.16b, v26.16b
-    eor v19.16b, v19.16b, v27.16b
-    ldr q28, [sp, #192]
+    ldr q28, [sp, #288]
     eor v20.16b, v20.16b, v28.16b
-    ldr q28, [sp, #208]
+    ldr q28, [sp, #304]
     eor v21.16b, v21.16b, v28.16b
-    ldr q28, [sp, #224]
+    ldr q28, [sp, #320]
     eor v22.16b, v22.16b, v28.16b
-    ldr q28, [sp, #240]
+    ldr q28, [sp, #336]
     eor v23.16b, v23.16b, v28.16b
     trn1 v0.4s, v16.4s, v17.4s
     trn2 v1.4s, v16.4s, v17.4s
@@ -8788,23 +8838,57 @@ L_blake3_servil_neon_p11_packed32_loop:
     str q5, [x25, #272]
     str q6, [x25, #304]
     str q7, [x25, #336]
-    add x30, x30, #352
     add x25, x25, #352
-    ldr x6, [sp, #768]
+    b L_blake3_servil_neon_p11_packed32_next
+L_blake3_servil_neon_p11_packed32_t16:
+    ldr q28, [sp, #0]
+    str q28, [x25, #0]
+    ldr q28, [sp, #32]
+    str q28, [x25, #16]
+    ldr q28, [sp, #64]
+    str q28, [x25, #32]
+    trn1 v8.4s, v0.4s, v1.4s
+    trn2 v9.4s, v0.4s, v1.4s
+    trn1 v10.4s, v2.4s, v3.4s
+    trn2 v11.4s, v2.4s, v3.4s
+    trn1 v12.2d, v8.2d, v10.2d
+    trn1 v13.2d, v9.2d, v11.2d
+    trn2 v14.2d, v8.2d, v10.2d
+    trn2 v15.2d, v9.2d, v11.2d
+    str q12, [x25, #48]
+    str q13, [x25, #64]
+    str q14, [x25, #80]
+    str q15, [x25, #96]
+    trn1 v0.4s, v16.4s, v17.4s
+    trn2 v1.4s, v16.4s, v17.4s
+    trn1 v2.4s, v18.4s, v19.4s
+    trn2 v3.4s, v18.4s, v19.4s
+    trn1 v4.2d, v0.2d, v2.2d
+    trn1 v5.2d, v1.2d, v3.2d
+    trn2 v6.2d, v0.2d, v2.2d
+    trn2 v7.2d, v1.2d, v3.2d
+    str q4, [x25, #112]
+    str q5, [x25, #128]
+    str q6, [x25, #144]
+    str q7, [x25, #160]
+    add x25, x25, #176
+L_blake3_servil_neon_p11_packed32_next:
+    add x30, x30, #352
+    ldr x6, [sp, #864]
     subs x6, x6, #1
-    str x6, [sp, #768]
+    str x6, [sp, #864]
     b.ne L_blake3_servil_neon_p11_packed32_loop
-    ldp d8, d9, [sp, #96]
-    ldp d10, d11, [sp, #112]
-    ldp d12, d13, [sp, #128]
-    ldp d14, d15, [sp, #144]
-    ldp x19, x20, [sp, #0]
-    ldp x21, x22, [sp, #16]
-    ldp x23, x24, [sp, #32]
-    ldp x25, x26, [sp, #48]
-    ldp x27, x28, [sp, #64]
-    ldp x29, x30, [sp, #80]
-    add sp, sp, #784
+    ldp d8, d9, [sp, #224]
+    ldp d10, d11, [sp, #240]
+    ldp d12, d13, [sp, #256]
+    ldp d14, d15, [sp, #272]
+    ldp x19, x20, [sp, #128]
+    ldp x21, x22, [sp, #144]
+    ldp x23, x24, [sp, #160]
+    ldp x25, x26, [sp, #176]
+    ldp x27, x28, [sp, #192]
+    ldp x29, x30, [sp, #208]
+    add sp, sp, #880
 L_blake3_servil_neon_p11_packed32_done:
     ret
 .globl _blake3_servil_neon_p11_packed32_end
@@ -8818,32 +8902,33 @@ blake3_servil_neon_p11_packed32_end:
 _blake3_servil_neon_p11_packed48:
 blake3_servil_neon_p11_packed48:
     cbz x1, L_blake3_servil_neon_p11_packed48_done
-    sub sp, sp, #784
-    stp x19, x20, [sp, #0]
-    stp x21, x22, [sp, #16]
-    stp x23, x24, [sp, #32]
-    stp x25, x26, [sp, #48]
-    stp x27, x28, [sp, #64]
-    stp x29, x30, [sp, #80]
-    stp d8, d9, [sp, #96]
-    stp d10, d11, [sp, #112]
-    stp d12, d13, [sp, #128]
-    stp d14, d15, [sp, #144]
+    sub sp, sp, #880
+    stp x19, x20, [sp, #128]
+    stp x21, x22, [sp, #144]
+    stp x23, x24, [sp, #160]
+    stp x25, x26, [sp, #176]
+    stp x27, x28, [sp, #192]
+    stp x29, x30, [sp, #208]
+    stp d8, d9, [sp, #224]
+    stp d10, d11, [sp, #240]
+    stp d12, d13, [sp, #256]
+    stp d14, d15, [sp, #272]
     mov x30, x0
-    str x1, [sp, #768]
+    str x1, [sp, #864]
     mov x26, x2
     mov w28, w3
+    and w27, w3, #0xff
     mov x25, x4
     mov w6, #58983
     movk w6, #27145, lsl #16
     mov w7, #44677
     movk w7, #47975, lsl #16
-    stp w6, w7, [sp, #160]
+    stp w6, w7, [sp, #96]
     mov w6, #62322
     movk w6, #15470, lsl #16
     mov w7, #62778
     movk w7, #42319, lsl #16
-    stp w6, w7, [sp, #168]
+    stp w6, w7, [sp, #104]
     mov x6, #513
     movk x6, #3, lsl #16
     movk x6, #1541, lsl #32
@@ -8852,8 +8937,8 @@ blake3_servil_neon_p11_packed48:
     movk x7, #2059, lsl #16
     movk x7, #3597, lsl #32
     movk x7, #3087, lsl #48
-    stp x6, x7, [sp, #176]
-    ldr q31, [sp, #176]
+    stp x6, x7, [sp, #112]
+    ldr q31, [sp, #112]
 L_blake3_servil_neon_p11_packed48_loop:
     ldr q0, [x30, #144]
     ldr q1, [x30, #192]
@@ -8867,8 +8952,8 @@ L_blake3_servil_neon_p11_packed48_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #256]
-    stp q2, q3, [sp, #288]
+    stp q0, q1, [sp, #352]
+    stp q2, q3, [sp, #384]
     ldr q0, [x30, #160]
     ldr q1, [x30, #208]
     ldr q2, [x30, #256]
@@ -8881,8 +8966,8 @@ L_blake3_servil_neon_p11_packed48_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #320]
-    stp q2, q3, [sp, #352]
+    stp q0, q1, [sp, #416]
+    stp q2, q3, [sp, #448]
     ldr q0, [x30, #176]
     ldr q1, [x30, #224]
     ldr q2, [x30, #272]
@@ -8895,8 +8980,8 @@ L_blake3_servil_neon_p11_packed48_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #384]
-    stp q2, q3, [sp, #416]
+    stp q0, q1, [sp, #480]
+    stp q2, q3, [sp, #512]
     ldr q0, [x30, #336]
     ldr q1, [x30, #384]
     ldr q2, [x30, #432]
@@ -8909,8 +8994,8 @@ L_blake3_servil_neon_p11_packed48_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #512]
-    stp q2, q3, [sp, #544]
+    stp q0, q1, [sp, #608]
+    stp q2, q3, [sp, #640]
     ldr q0, [x30, #352]
     ldr q1, [x30, #400]
     ldr q2, [x30, #448]
@@ -8923,8 +9008,8 @@ L_blake3_servil_neon_p11_packed48_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #576]
-    stp q2, q3, [sp, #608]
+    stp q0, q1, [sp, #672]
+    stp q2, q3, [sp, #704]
     ldr q0, [x30, #368]
     ldr q1, [x30, #416]
     ldr q2, [x30, #464]
@@ -8937,8 +9022,8 @@ L_blake3_servil_neon_p11_packed48_loop:
     trn1 v1.2d, v5.2d, v7.2d
     trn2 v2.2d, v4.2d, v6.2d
     trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #640]
-    stp q2, q3, [sp, #672]
+    stp q0, q1, [sp, #736]
+    stp q2, q3, [sp, #768]
     ldr w6, [x26, #0]
     dup v0.4s, w6
     mov v16.16b, v0.16b
@@ -8963,44 +9048,44 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w6, [x26, #28]
     dup v7.4s, w6
     mov v23.16b, v7.16b
-    ldr w6, [sp, #160]
+    ldr w6, [sp, #96]
     dup v8.4s, w6
     mov v24.16b, v8.16b
-    ldr w6, [sp, #164]
+    ldr w6, [sp, #100]
     dup v9.4s, w6
     mov v25.16b, v9.16b
-    ldr w6, [sp, #168]
+    ldr w6, [sp, #104]
     dup v10.4s, w6
     mov v26.16b, v10.16b
-    ldr w6, [sp, #172]
+    ldr w6, [sp, #108]
     dup v11.4s, w6
     mov v27.16b, v11.16b
     movi v12.4s, #0
     movi v13.4s, #0
     mov w6, #48
     dup v14.4s, w6
-    dup v15.4s, w28
-    stp q12, q13, [sp, #192]
-    stp q14, q15, [sp, #224]
-    ldr q28, [sp, #256]
+    dup v15.4s, w27
+    stp q12, q13, [sp, #288]
+    stp q14, q15, [sp, #320]
+    ldr q28, [sp, #352]
     mov x24, x30
     ldp w6, w7, [x26, #0]
     add v0.4s, v0.4s, v28.4s
     ldp w8, w9, [x26, #8]
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ldp w10, w11, [x26, #16]
     add v1.4s, v1.4s, v28.4s
     ldp w12, w13, [x26, #24]
-    ldp w14, w15, [sp, #160]
-    ldr q28, [sp, #320]
-    ldp w16, w17, [sp, #168]
+    ldp w14, w15, [sp, #96]
+    ldr q28, [sp, #416]
+    ldp w16, w17, [sp, #104]
     add v2.4s, v2.4s, v28.4s
     mov w19, wzr
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     mov w20, wzr
     add v3.4s, v3.4s, v28.4s
     mov w21, #48
-    mov w22, w28
+    mov w22, w27
     add v0.4s, v0.4s, v4.4s
     ldr w23, [x24, #0]
     add v1.4s, v1.4s, v5.4s
@@ -9065,20 +9150,20 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v6.4s, v7.4s, #12
     add w6, w6, w10
     eor w19, w19, w6
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     ror w19, w19, #8
     add v0.4s, v0.4s, v28.4s
     add w14, w14, w19
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w10, w10, w14
     ror w10, w10, #7
     add v1.4s, v1.4s, v28.4s
     ldr w23, [x24, #12]
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     add w7, w7, w23
     add v2.4s, v2.4s, v28.4s
     add w7, w7, w11
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w20, w20, w7
     ror w20, w20, #8
     add v3.4s, v3.4s, v28.4s
@@ -9147,9 +9232,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w13
     sri v4.4s, v30.4s, #7
     eor w20, w20, w8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w20, w20, #16
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     add w14, w14, w20
     eor w13, w13, w14
     add v16.4s, v16.4s, v28.4s
@@ -9170,7 +9255,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w23
     sri v30.4s, v20.4s, #12
     add w6, w6, w11
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w22, w22, w6
     add v16.4s, v16.4s, v28.4s
     ror w22, w22, #8
@@ -9184,7 +9269,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v24.4s, v24.4s, v29.4s
     add w7, w7, w23
     add w7, w7, w12
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w19, w19, w7
     eor v30.16b, v30.16b, v24.16b
     ror w19, w19, #8
@@ -9193,9 +9278,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v20.4s, v30.4s, #7
     eor w12, w12, w17
     ror w12, w12, #7
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w8, w8, w13
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     eor w20, w20, w8
     add v17.4s, v17.4s, v28.4s
     ror w20, w20, #8
@@ -9215,7 +9300,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w10, w10, w15
     sri v30.4s, v21.4s, #12
     ror w10, w10, #7
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ldr w23, [x24, #8]
     add w6, w6, w23
     add v17.4s, v17.4s, v28.4s
@@ -9229,7 +9314,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w10, w10, w14
     add v25.4s, v25.4s, v29.4s
     ror w10, w10, #12
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ldr w23, [x24, #12]
     eor v30.16b, v30.16b, v25.16b
     add w7, w7, w23
@@ -9238,10 +9323,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w20, w20, w7
     sri v21.4s, v30.4s, #7
     ror w20, w20, #16
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w15, w15, w20
     eor w11, w11, w15
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     ror w11, w11, #12
     add v18.4s, v18.4s, v28.4s
     ldr w23, [x24, #28]
@@ -9261,7 +9346,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #16]
     sri v30.4s, v22.4s, #12
     add w9, w9, w23
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w9, w9, w13
     add v18.4s, v18.4s, v28.4s
     eor w22, w22, w9
@@ -9275,7 +9360,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #24]
     add v26.4s, v26.4s, v29.4s
     add w6, w6, w23
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w6, w6, w10
     eor v30.16b, v30.16b, v26.16b
     eor w19, w19, w6
@@ -9284,9 +9369,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w14, w14, w19
     sri v22.4s, v30.4s, #7
     eor w10, w10, w14
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w10, w10, #7
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     ldr w23, [x24, #40]
     add w7, w7, w23
     add v19.4s, v19.4s, v28.4s
@@ -9307,7 +9392,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w12
     sri v30.4s, v23.4s, #12
     eor w21, w21, w8
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     ror w21, w21, #8
     add v19.4s, v19.4s, v28.4s
     add w16, w16, w21
@@ -9321,7 +9406,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v27.4s, v27.4s, v29.4s
     ror w22, w22, #8
     add w17, w17, w22
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w13, w13, w17
     eor v30.16b, v30.16b, v27.16b
     ror w13, w13, #7
@@ -9330,11 +9415,11 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v23.4s, v30.4s, #7
     add w6, w6, w23
     add w6, w6, w11
-    ldr q28, [sp, #384]
+    ldr q28, [sp, #480]
     eor w22, w22, w6
     add v0.4s, v0.4s, v28.4s
     ror w22, w22, #16
-    ldr q28, [sp, #416]
+    ldr q28, [sp, #512]
     add w16, w16, w22
     eor w11, w11, w16
     add v1.4s, v1.4s, v28.4s
@@ -9403,11 +9488,11 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w12, w12, w17
     sri v7.4s, v4.4s, #12
     ror w12, w12, #7
-    ldr q28, [sp, #400]
+    ldr q28, [sp, #496]
     add w8, w8, w13
     add v0.4s, v0.4s, v28.4s
     eor w20, w20, w8
-    ldr q28, [sp, #432]
+    ldr q28, [sp, #528]
     ror w20, w20, #8
     add w14, w14, w20
     add v1.4s, v1.4s, v28.4s
@@ -9476,9 +9561,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w22, w22, w9
     sri v5.4s, v30.4s, #7
     ror w22, w22, #16
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w17, w17, w22
-    ldr q28, [sp, #640]
+    ldr q28, [sp, #736]
     eor w13, w13, w17
     add v16.4s, v16.4s, v28.4s
     ror w13, w13, #12
@@ -9499,7 +9584,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v21.4s, #12
     add w7, w7, w11
     eor w20, w20, w7
-    ldr q28, [sp, #656]
+    ldr q28, [sp, #752]
     ror w20, w20, #8
     add v16.4s, v16.4s, v28.4s
     add w15, w15, w20
@@ -9512,7 +9597,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w23
     add v26.4s, v26.4s, v29.4s
     add w8, w8, w12
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w21, w21, w8
     ror w21, w21, #8
     eor v30.16b, v30.16b, v26.16b
@@ -9522,9 +9607,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v21.4s, v30.4s, #7
     ror w12, w12, #7
     add w9, w9, w13
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     eor w22, w22, w9
-    ldr q28, [sp, #672]
+    ldr q28, [sp, #768]
     ror w22, w22, #8
     add v17.4s, v17.4s, v28.4s
     add w17, w17, w22
@@ -9544,7 +9629,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w16, w16, w22
     sri v30.4s, v22.4s, #12
     eor w11, w11, w16
-    ldr q28, [sp, #688]
+    ldr q28, [sp, #784]
     ror w11, w11, #12
     ldr w23, [x24, #36]
     add v17.4s, v17.4s, v28.4s
@@ -9558,7 +9643,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w17, w17, w19
     add v27.4s, v27.4s, v29.4s
     eor w12, w12, w17
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w12, w12, #12
     eor v30.16b, v30.16b, v27.16b
     ldr w23, [x24, #44]
@@ -9567,7 +9652,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w13
     sri v22.4s, v30.4s, #7
     eor w20, w20, w8
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w20, w20, #16
     add w14, w14, w20
     add v18.4s, v18.4s, v23.4s
@@ -9595,7 +9680,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v24.4s, v24.4s, v29.4s
     add w6, w6, w11
     eor w22, w22, w6
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w22, w22, #8
     eor v30.16b, v30.16b, v24.16b
     add w16, w16, w22
@@ -9604,7 +9689,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w11, w11, #7
     sri v23.4s, v30.4s, #7
     ldr w23, [x24, #0]
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w7, w7, w23
     add v19.4s, v19.4s, v20.4s
     add w7, w7, w12
@@ -9631,7 +9716,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #4]
     add v25.4s, v25.4s, v29.4s
     add w9, w9, w23
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w9, w9, w10
     eor w21, w21, w9
     eor v30.16b, v30.16b, v25.16b
@@ -9640,21 +9725,21 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w15, w15, w21
     sri v20.4s, v30.4s, #7
     eor w10, w10, w15
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w10, w10, #7
     ldr w23, [x24, #40]
     add v0.4s, v0.4s, v28.4s
     add w6, w6, w23
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     add w6, w6, w10
     add v1.4s, v1.4s, v28.4s
     eor w19, w19, w6
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     ror w19, w19, #16
     add w14, w14, w19
     add v2.4s, v2.4s, v28.4s
     eor w10, w10, w14
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     ror w10, w10, #12
     add v3.4s, v3.4s, v28.4s
     add w7, w7, w11
@@ -9723,16 +9808,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v6.4s, v7.4s, #12
     add w8, w8, w12
     eor w21, w21, w8
+    ldr q28, [sp, #448]
+    ror w21, w21, #8
+    add v0.4s, v0.4s, v28.4s
+    add w16, w16, w21
+    ldr q28, [sp, #512]
+    eor w12, w12, w16
+    add v1.4s, v1.4s, v28.4s
+    ror w12, w12, #7
+    add w9, w9, w13
     ldr q28, [sp, #352]
-    ror w21, w21, #8
-    add v0.4s, v0.4s, v28.4s
-    add w16, w16, w21
-    ldr q28, [sp, #416]
-    eor w12, w12, w16
-    add v1.4s, v1.4s, v28.4s
-    ror w12, w12, #7
-    add w9, w9, w13
-    ldr q28, [sp, #256]
     eor w22, w22, w9
     add v2.4s, v2.4s, v28.4s
     ror w22, w22, #8
@@ -9800,10 +9885,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #12
     sri v4.4s, v30.4s, #7
     ldr w23, [x24, #0]
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w6, w6, w23
     add w6, w6, w11
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     eor w22, w22, w6
     add v16.4s, v16.4s, v28.4s
     ror w22, w22, #8
@@ -9823,7 +9908,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #8
     sri v30.4s, v20.4s, #12
     add w17, w17, w19
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     eor w12, w12, w17
     add v16.4s, v16.4s, v28.4s
     ror w12, w12, #7
@@ -9837,7 +9922,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w20, w20, #8
     add v24.4s, v24.4s, v29.4s
     add w14, w14, w20
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w13, w13, w14
     eor v30.16b, v30.16b, v24.16b
     ror w13, w13, #7
@@ -9846,9 +9931,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w9, w9, w23
     sri v20.4s, v30.4s, #7
     add w9, w9, w10
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w21, w21, w9
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w21, w21, #8
     add w15, w15, w21
     add v17.4s, v17.4s, v28.4s
@@ -9869,7 +9954,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v21.4s, #12
     ldr w23, [x24, #36]
     add w7, w7, w23
-    ldr q28, [sp, #672]
+    ldr q28, [sp, #768]
     add w7, w7, w11
     add v17.4s, v17.4s, v28.4s
     eor w20, w20, w7
@@ -9882,7 +9967,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w11, w11, #12
     add v25.4s, v25.4s, v29.4s
     add w8, w8, w12
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w21, w21, w8
     ror w21, w21, #16
     eor v30.16b, v30.16b, v25.16b
@@ -9892,9 +9977,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v21.4s, v30.4s, #7
     ror w12, w12, #12
     add w9, w9, w13
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w22, w22, w9
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     ror w22, w22, #16
     add v18.4s, v18.4s, v28.4s
     add w17, w17, w22
@@ -9914,7 +9999,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #7
     sri v30.4s, v22.4s, #12
     ldr w23, [x24, #44]
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     add w7, w7, w23
     add w7, w7, w11
     add v18.4s, v18.4s, v28.4s
@@ -9928,7 +10013,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w11, w11, #7
     add v26.4s, v26.4s, v29.4s
     ldr w23, [x24, #40]
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w8, w8, w23
     eor v30.16b, v30.16b, v26.16b
     add w8, w8, w12
@@ -9937,10 +10022,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w21, w21, #8
     sri v22.4s, v30.4s, #7
     add w16, w16, w21
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w12, w12, w16
     ror w12, w12, #7
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     ldr w23, [x24, #32]
     add v19.4s, v19.4s, v28.4s
     add w9, w9, w23
@@ -9969,7 +10054,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w11, w11, w16
     add v27.4s, v27.4s, v29.4s
     ror w11, w11, #12
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ldr w23, [x24, #20]
     add w7, w7, w23
     eor v30.16b, v30.16b, v27.16b
@@ -9978,12 +10063,12 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w19, w19, w7
     sri v23.4s, v30.4s, #7
     ror w19, w19, #16
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w17, w17, w19
     eor w12, w12, w17
     add v0.4s, v0.4s, v28.4s
     ror w12, w12, #12
-    ldr q28, [sp, #400]
+    ldr q28, [sp, #496]
     ldr w23, [x24, #0]
     add v2.4s, v2.4s, v28.4s
     add w8, w8, w23
@@ -10052,16 +10137,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v7.4s, v4.4s, #12
     add w14, w14, w20
     eor w13, w13, w14
-    ldr q28, [sp, #432]
+    ldr q28, [sp, #528]
     ror w13, w13, #7
     add v0.4s, v0.4s, v28.4s
     ldr w23, [x24, #16]
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     add w9, w9, w23
     add v1.4s, v1.4s, v28.4s
     add w9, w9, w10
     eor w21, w21, w9
-    ldr q28, [sp, #384]
+    ldr q28, [sp, #480]
     ror w21, w21, #8
     add v3.4s, v3.4s, v28.4s
     add w15, w15, w21
@@ -10129,9 +10214,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #8
     sri v5.4s, v30.4s, #7
     add w14, w14, w19
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     eor w10, w10, w14
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     ror w10, w10, #7
     ldr w23, [x24, #20]
     add v16.4s, v16.4s, v28.4s
@@ -10152,7 +10237,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w21, w21, w8
     sri v30.4s, v21.4s, #12
     ror w21, w21, #8
-    ldr q28, [sp, #688]
+    ldr q28, [sp, #784]
     add w16, w16, w21
     add v16.4s, v16.4s, v28.4s
     eor w12, w12, w16
@@ -10166,7 +10251,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v26.4s, v26.4s, v29.4s
     eor w22, w22, w9
     ror w22, w22, #8
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w17, w17, w22
     eor v30.16b, v30.16b, v26.16b
     eor w13, w13, w17
@@ -10175,7 +10260,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w11
     sri v21.4s, v30.4s, #7
     eor w22, w22, w6
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w22, w22, #16
     add v17.4s, v17.4s, v22.4s
     add w16, w16, w22
@@ -10193,7 +10278,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #16
     sri v30.4s, v22.4s, #12
     add w17, w17, w19
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     eor w12, w12, w17
     add v17.4s, v17.4s, v28.4s
     ror w12, w12, #12
@@ -10207,7 +10292,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w20, w20, #16
     add v27.4s, v27.4s, v29.4s
     add w14, w14, w20
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w13, w13, w14
     eor v30.16b, v30.16b, v27.16b
     ror w13, w13, #12
@@ -10216,9 +10301,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w9, w9, w23
     sri v22.4s, v30.4s, #7
     add w9, w9, w10
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w21, w21, w9
-    ldr q28, [sp, #656]
+    ldr q28, [sp, #752]
     ror w21, w21, #16
     add w15, w15, w21
     add v18.4s, v18.4s, v28.4s
@@ -10248,7 +10333,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w19, w19, w7
     add v24.4s, v24.4s, v29.4s
     ror w19, w19, #8
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w17, w17, w19
     eor v30.16b, v30.16b, v24.16b
     eor w12, w12, w17
@@ -10257,7 +10342,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #24]
     sri v23.4s, v30.4s, #7
     add w8, w8, w23
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w8, w8, w13
     add v19.4s, v19.4s, v20.4s
     eor w20, w20, w8
@@ -10275,7 +10360,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w9, w9, w10
     sri v30.4s, v20.4s, #12
     eor w21, w21, w9
-    ldr q28, [sp, #640]
+    ldr q28, [sp, #736]
     ror w21, w21, #8
     add w15, w15, w21
     add v19.4s, v19.4s, v28.4s
@@ -10289,7 +10374,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w10
     add v25.4s, v25.4s, v29.4s
     eor w19, w19, w6
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w19, w19, #16
     eor v30.16b, v30.16b, v25.16b
     add w14, w14, w19
@@ -10298,16 +10383,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #12
     sri v20.4s, v30.4s, #7
     ldr w23, [x24, #20]
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     add w7, w7, w23
     add v0.4s, v0.4s, v28.4s
     add w7, w7, w11
     eor w20, w20, w7
-    ldr q28, [sp, #416]
+    ldr q28, [sp, #512]
     ror w20, w20, #16
     add v1.4s, v1.4s, v28.4s
     add w15, w15, w20
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w11, w11, w15
     ror w11, w11, #12
     add v3.4s, v3.4s, v28.4s
@@ -10376,11 +10461,11 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w16, w16, w21
     sri v6.4s, v7.4s, #12
     eor w12, w12, w16
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     ror w12, w12, #7
     add v0.4s, v0.4s, v28.4s
     ldr w23, [x24, #24]
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     add w9, w9, w23
     add w9, w9, w13
     add v2.4s, v2.4s, v28.4s
@@ -10449,9 +10534,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #40]
     sri v4.4s, v30.4s, #7
     add w6, w6, w23
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w6, w6, w11
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     eor w22, w22, w6
     ror w22, w22, #8
     add v16.4s, v16.4s, v28.4s
@@ -10472,7 +10557,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w12, w12, #7
     sri v30.4s, v20.4s, #12
     ldr w23, [x24, #16]
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     add w8, w8, w23
     add v16.4s, v16.4s, v28.4s
     add w8, w8, w13
@@ -10486,7 +10571,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v24.4s, v24.4s, v29.4s
     ror w13, w13, #7
     add w9, w9, w10
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w21, w21, w9
     eor v30.16b, v30.16b, v24.16b
     ror w21, w21, #8
@@ -10495,9 +10580,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v20.4s, v30.4s, #7
     eor w10, w10, w15
     ror w10, w10, #7
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w6, w6, w14
-    ldr q28, [sp, #672]
+    ldr q28, [sp, #768]
     eor w7, w7, w15
     add v17.4s, v17.4s, v28.4s
     eor w8, w8, w16
@@ -10510,13 +10595,13 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w12, w12, w21
     add v25.4s, v25.4s, v29.4s
     eor w13, w13, w22
-    stp w6, w7, [x25, #0]
+    stp w6, w7, [sp, #0]
     eor v21.16b, v21.16b, v25.16b
-    stp w8, w9, [x25, #8]
+    stp w8, w9, [sp, #8]
     shl v30.4s, v21.4s, #20
-    stp w10, w11, [x25, #16]
+    stp w10, w11, [sp, #16]
     sri v30.4s, v21.4s, #12
-    stp w12, w13, [x25, #24]
+    stp w12, w13, [sp, #24]
     add v17.4s, v17.4s, v30.4s
     add x24, x30, #48
     ldp w6, w7, [x26, #0]
@@ -10526,17 +10611,17 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldp w10, w11, [x26, #16]
     add v25.4s, v25.4s, v29.4s
     ldp w12, w13, [x26, #24]
-    ldp w14, w15, [sp, #160]
-    str q29, [sp, #208]
-    ldp w16, w17, [sp, #168]
+    ldp w14, w15, [sp, #96]
+    str q29, [sp, #304]
+    ldp w16, w17, [sp, #104]
     eor v30.16b, v30.16b, v25.16b
     mov w19, wzr
     shl v21.4s, v30.4s, #25
     mov w20, wzr
     sri v21.4s, v30.4s, #7
     mov w21, #48
-    mov w22, w28
-    ldr q29, [sp, #224]
+    mov w22, w27
+    ldr q29, [sp, #320]
     ldr w23, [x24, #0]
     add v18.4s, v18.4s, v22.4s
     add w6, w6, w23
@@ -10554,7 +10639,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #8]
     sri v30.4s, v22.4s, #12
     add w7, w7, w23
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w7, w7, w11
     add v18.4s, v18.4s, v28.4s
     eor w20, w20, w7
@@ -10568,7 +10653,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v26.4s, v26.4s, v29.4s
     ldr w23, [x24, #16]
     add w8, w8, w23
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w8, w8, w12
     eor v30.16b, v30.16b, v26.16b
     eor w21, w21, w8
@@ -10577,9 +10662,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w16, w16, w21
     sri v22.4s, v30.4s, #7
     eor w12, w12, w16
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w12, w12, #12
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     ldr w23, [x24, #24]
     add v19.4s, v19.4s, v28.4s
     add w9, w9, w23
@@ -10609,7 +10694,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #7
     add v27.4s, v27.4s, v29.4s
     ldr w23, [x24, #12]
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w7, w7, w23
     eor v30.16b, v30.16b, v27.16b
     add w7, w7, w11
@@ -10618,21 +10703,21 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w20, w20, #8
     sri v23.4s, v30.4s, #7
     add w15, w15, w20
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     eor w11, w11, w15
     add v0.4s, v0.4s, v28.4s
     ror w11, w11, #7
     ldr w23, [x24, #20]
-    ldr q28, [sp, #400]
+    ldr q28, [sp, #496]
     add w8, w8, w23
     add v1.4s, v1.4s, v28.4s
     add w8, w8, w12
-    ldr q28, [sp, #432]
+    ldr q28, [sp, #528]
     eor w21, w21, w8
     add v2.4s, v2.4s, v28.4s
     ror w21, w21, #8
     add w16, w16, w21
-    ldr q28, [sp, #384]
+    ldr q28, [sp, #480]
     eor w12, w12, w16
     add v3.4s, v3.4s, v28.4s
     ror w12, w12, #7
@@ -10700,16 +10785,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w10, w10, w15
     sri v7.4s, v4.4s, #12
     ror w10, w10, #12
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     ldr w23, [x24, #36]
     add w6, w6, w23
     add v0.4s, v0.4s, v28.4s
     add w6, w6, w11
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     eor w22, w22, w6
     add v1.4s, v1.4s, v28.4s
     ror w22, w22, #8
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w16, w16, w22
     eor w11, w11, w16
     add v3.4s, v3.4s, v28.4s
@@ -10778,9 +10863,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w11, w11, w15
     sri v5.4s, v30.4s, #7
     ror w11, w11, #12
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ldr w23, [x24, #28]
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     add w8, w8, w23
     add v16.4s, v16.4s, v28.4s
     add w8, w8, w12
@@ -10801,7 +10886,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v21.4s, #12
     eor w22, w22, w9
     ror w22, w22, #16
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w17, w17, w22
     add v16.4s, v16.4s, v28.4s
     eor w13, w13, w17
@@ -10814,7 +10899,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w10
     add v26.4s, v26.4s, v29.4s
     eor w19, w19, w6
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w19, w19, #8
     add w14, w14, w19
     eor v30.16b, v30.16b, v26.16b
@@ -10824,9 +10909,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v21.4s, v30.4s, #7
     ldr w23, [x24, #40]
     add w7, w7, w23
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w7, w7, w11
-    ldr q28, [sp, #656]
+    ldr q28, [sp, #752]
     eor w20, w20, w7
     add v17.4s, v17.4s, v28.4s
     ror w20, w20, #8
@@ -10846,7 +10931,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w21, w21, #8
     sri v30.4s, v22.4s, #12
     add w16, w16, w21
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     eor w12, w12, w16
     ror w12, w12, #7
     add v17.4s, v17.4s, v28.4s
@@ -10860,7 +10945,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w13, w13, w17
     add v27.4s, v27.4s, v29.4s
     ror w13, w13, #7
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ldr w23, [x24, #4]
     eor v30.16b, v30.16b, v27.16b
     add w6, w6, w23
@@ -10869,10 +10954,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w22, w22, w6
     sri v22.4s, v30.4s, #7
     ror w22, w22, #16
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w16, w16, w22
     eor w11, w11, w16
-    ldr q28, [sp, #688]
+    ldr q28, [sp, #784]
     ror w11, w11, #12
     add v18.4s, v18.4s, v28.4s
     add w7, w7, w12
@@ -10901,7 +10986,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w13, w13, #12
     add v24.4s, v24.4s, v29.4s
     add w9, w9, w10
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w21, w21, w9
     ror w21, w21, #16
     eor v30.16b, v30.16b, v24.16b
@@ -10910,10 +10995,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w10, w10, w15
     sri v23.4s, v30.4s, #7
     ror w10, w10, #12
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ldr w23, [x24, #44]
     add w6, w6, w23
-    ldr q28, [sp, #640]
+    ldr q28, [sp, #736]
     add w6, w6, w11
     add v19.4s, v19.4s, v28.4s
     eor w22, w22, w6
@@ -10933,7 +11018,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w19, w19, w7
     sri v30.4s, v20.4s, #12
     ror w19, w19, #8
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     add w17, w17, w19
     eor w12, w12, w17
     add v19.4s, v19.4s, v28.4s
@@ -10947,7 +11032,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w14, w14, w20
     add v25.4s, v25.4s, v29.4s
     eor w13, w13, w14
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w13, w13, #7
     eor v30.16b, v30.16b, v25.16b
     ldr w23, [x24, #32]
@@ -10956,7 +11041,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w9, w9, w10
     sri v20.4s, v30.4s, #7
     eor w21, w21, w9
-    ldr q28, [sp, #416]
+    ldr q28, [sp, #512]
     ror w21, w21, #8
     add v0.4s, v0.4s, v28.4s
     add w15, w15, w21
@@ -11025,16 +11110,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v6.4s, v7.4s, #12
     eor w19, w19, w6
     ror w19, w19, #8
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     add w14, w14, w19
     add v0.4s, v0.4s, v28.4s
     eor w10, w10, w14
-    ldr q28, [sp, #400]
+    ldr q28, [sp, #496]
     ror w10, w10, #7
     add v1.4s, v1.4s, v28.4s
     add w7, w7, w11
     eor w20, w20, w7
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     ror w20, w20, #8
     add v2.4s, v2.4s, v28.4s
     add w15, w15, w20
@@ -11102,10 +11187,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w13
     sri v4.4s, v30.4s, #7
     eor w20, w20, w8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w20, w20, #16
     add w14, w14, w20
-    ldr q28, [sp, #672]
+    ldr q28, [sp, #768]
     eor w13, w13, w14
     add v16.4s, v16.4s, v28.4s
     ror w13, w13, #12
@@ -11125,7 +11210,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #12
     sri v30.4s, v20.4s, #12
     ldr w23, [x24, #20]
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     add w6, w6, w23
     add v16.4s, v16.4s, v28.4s
     add w6, w6, w11
@@ -11139,7 +11224,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w11, w11, #7
     add v24.4s, v24.4s, v29.4s
     ldr w23, [x24, #0]
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w7, w7, w23
     eor v30.16b, v30.16b, v24.16b
     add w7, w7, w12
@@ -11148,7 +11233,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #8
     sri v20.4s, v30.4s, #7
     add w17, w17, w19
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w12, w12, w17
     add v17.4s, v17.4s, v21.4s
     ror w12, w12, #7
@@ -11166,7 +11251,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #4]
     sri v30.4s, v21.4s, #12
     add w9, w9, w23
-    ldr q28, [sp, #656]
+    ldr q28, [sp, #752]
     add w9, w9, w10
     eor w21, w21, w9
     add v17.4s, v17.4s, v28.4s
@@ -11180,7 +11265,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #40]
     add v25.4s, v25.4s, v29.4s
     add w6, w6, w23
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w6, w6, w10
     eor v30.16b, v30.16b, v25.16b
     eor w19, w19, w6
@@ -11189,7 +11274,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w14, w14, w19
     sri v21.4s, v30.4s, #7
     eor w10, w10, w14
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w10, w10, #12
     add v18.4s, v18.4s, v22.4s
     add w7, w7, w11
@@ -11207,7 +11292,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w21, w21, w8
     sri v30.4s, v22.4s, #12
     ror w21, w21, #16
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w16, w16, w21
     eor w12, w12, w16
     add v18.4s, v18.4s, v28.4s
@@ -11221,7 +11306,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w17, w17, w22
     add v26.4s, v26.4s, v29.4s
     eor w13, w13, w17
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     ror w13, w13, #12
     eor v30.16b, v30.16b, v26.16b
     ldr w23, [x24, #28]
@@ -11230,7 +11315,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w10
     sri v22.4s, v30.4s, #7
     eor w19, w19, w6
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w19, w19, #8
     add v19.4s, v19.4s, v23.4s
     add w14, w14, w19
@@ -11258,7 +11343,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v27.4s, v27.4s, v29.4s
     add w8, w8, w12
     eor w21, w21, w8
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w21, w21, #8
     eor v30.16b, v30.16b, v27.16b
     add w16, w16, w21
@@ -11267,20 +11352,20 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v23.4s, v30.4s, #7
     ror w12, w12, #7
     add w9, w9, w13
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     eor w22, w22, w9
     add v0.4s, v0.4s, v28.4s
     ror w22, w22, #8
-    ldr q28, [sp, #432]
+    ldr q28, [sp, #528]
     add w17, w17, w22
     eor w13, w13, w17
     add v1.4s, v1.4s, v28.4s
     ror w13, w13, #7
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     ldr w23, [x24, #16]
     add v2.4s, v2.4s, v28.4s
     add w6, w6, w23
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w6, w6, w11
     eor w22, w22, w6
     add v3.4s, v3.4s, v28.4s
@@ -11349,21 +11434,21 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w11, w11, #7
     sri v7.4s, v4.4s, #12
     ldr w23, [x24, #8]
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     add w7, w7, w23
     add v0.4s, v0.4s, v28.4s
     add w7, w7, w12
     eor w19, w19, w7
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     ror w19, w19, #8
     add v1.4s, v1.4s, v28.4s
     add w17, w17, w19
-    ldr q28, [sp, #384]
+    ldr q28, [sp, #480]
     eor w12, w12, w17
     add v2.4s, v2.4s, v28.4s
     ror w12, w12, #7
     ldr w23, [x24, #32]
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     add w8, w8, w23
     add v3.4s, v3.4s, v28.4s
     add w8, w8, w13
@@ -11431,9 +11516,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w22, w22, w9
     sri v5.4s, v30.4s, #7
     ror w22, w22, #16
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w17, w17, w22
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     eor w13, w13, w17
     ror w13, w13, #12
     add v16.4s, v16.4s, v28.4s
@@ -11454,7 +11539,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w7, w7, w11
     sri v30.4s, v21.4s, #12
     eor w20, w20, w7
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w20, w20, #8
     add v16.4s, v16.4s, v28.4s
     add w15, w15, w20
@@ -11468,7 +11553,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v26.4s, v26.4s, v29.4s
     add w8, w8, w12
     eor w21, w21, w8
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w21, w21, #8
     eor v30.16b, v30.16b, v26.16b
     add w16, w16, w21
@@ -11477,9 +11562,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w12, w12, #7
     sri v21.4s, v30.4s, #7
     ldr w23, [x24, #32]
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w9, w9, w23
-    ldr q28, [sp, #688]
+    ldr q28, [sp, #784]
     add w9, w9, w13
     add v17.4s, v17.4s, v28.4s
     eor w22, w22, w9
@@ -11500,7 +11585,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v22.4s, #12
     ror w22, w22, #16
     add w16, w16, w22
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     eor w11, w11, w16
     add v17.4s, v17.4s, v28.4s
     ror w11, w11, #12
@@ -11513,7 +11598,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w19, w19, w7
     add v27.4s, v27.4s, v29.4s
     ror w19, w19, #16
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w17, w17, w19
     eor w12, w12, w17
     eor v30.16b, v30.16b, v27.16b
@@ -11523,9 +11608,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v22.4s, v30.4s, #7
     add w8, w8, w23
     add w8, w8, w13
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w20, w20, w8
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     ror w20, w20, #16
     add v18.4s, v18.4s, v28.4s
     add w14, w14, w20
@@ -11545,7 +11630,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w15, w15, w21
     sri v30.4s, v23.4s, #12
     eor w10, w10, w15
-    ldr q28, [sp, #640]
+    ldr q28, [sp, #736]
     ror w10, w10, #12
     ldr w23, [x24, #8]
     add v18.4s, v18.4s, v28.4s
@@ -11559,7 +11644,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w16, w16, w22
     add v24.4s, v24.4s, v29.4s
     eor w11, w11, w16
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w11, w11, #7
     eor v30.16b, v30.16b, v24.16b
     ldr w23, [x24, #12]
@@ -11568,10 +11653,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w7, w7, w12
     sri v23.4s, v30.4s, #7
     eor w19, w19, w7
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     ror w19, w19, #8
     add w17, w17, w19
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     eor w12, w12, w17
     add v19.4s, v19.4s, v28.4s
     ror w12, w12, #7
@@ -11591,7 +11676,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w13, w13, #7
     sri v30.4s, v20.4s, #12
     ldr w23, [x24, #16]
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     add w9, w9, w23
     add v19.4s, v19.4s, v28.4s
     add w9, w9, w10
@@ -11605,7 +11690,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #7
     add v25.4s, v25.4s, v29.4s
     ldr w23, [x24, #36]
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w6, w6, w23
     eor v30.16b, v30.16b, v25.16b
     add w6, w6, w10
@@ -11614,7 +11699,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #16
     sri v20.4s, v30.4s, #7
     add w14, w14, w19
-    ldr q28, [sp, #400]
+    ldr q28, [sp, #496]
     eor w10, w10, w14
     add v1.4s, v1.4s, v28.4s
     ror w10, w10, #12
@@ -11682,17 +11767,17 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w11, w11, w15
     sri v6.4s, v7.4s, #12
     ror w11, w11, #7
-    ldr q28, [sp, #432]
+    ldr q28, [sp, #528]
     add w8, w8, w12
     eor w21, w21, w8
     add v1.4s, v1.4s, v28.4s
     ror w21, w21, #8
-    ldr q28, [sp, #416]
+    ldr q28, [sp, #512]
     add w16, w16, w21
     add v2.4s, v2.4s, v28.4s
     eor w12, w12, w16
     ror w12, w12, #7
-    ldr q28, [sp, #384]
+    ldr q28, [sp, #480]
     ldr w23, [x24, #4]
     add v3.4s, v3.4s, v28.4s
     add w9, w9, w23
@@ -11760,7 +11845,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w10, w10, w15
     sri v4.4s, v30.4s, #7
     ror w10, w10, #12
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ldr w23, [x24, #12]
     add v16.4s, v16.4s, v20.4s
     add w6, w6, w23
@@ -11788,7 +11873,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v24.4s, v24.4s, v29.4s
     eor w12, w12, w17
     ror w12, w12, #7
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ldr w23, [x24, #24]
     eor v30.16b, v30.16b, v24.16b
     add w8, w8, w23
@@ -11797,9 +11882,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v20.4s, v30.4s, #7
     eor w20, w20, w8
     ror w20, w20, #8
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w14, w14, w20
-    ldr q28, [sp, #656]
+    ldr q28, [sp, #752]
     eor w13, w13, w14
     add v17.4s, v17.4s, v28.4s
     ror w13, w13, #7
@@ -11820,7 +11905,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v21.4s, #12
     ldr w23, [x24, #44]
     add w6, w6, w23
-    ldr q28, [sp, #688]
+    ldr q28, [sp, #784]
     add w6, w6, w10
     add v17.4s, v17.4s, v28.4s
     eor w19, w19, w6
@@ -11833,7 +11918,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #12
     add v25.4s, v25.4s, v29.4s
     ldr w23, [x24, #20]
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w7, w7, w23
     eor v30.16b, v30.16b, v25.16b
     add w7, w7, w11
@@ -11842,7 +11927,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w20, w20, #16
     sri v21.4s, v30.4s, #7
     add w15, w15, w20
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w11, w11, w15
     ror w11, w11, #12
     add v18.4s, v18.4s, v22.4s
@@ -11861,7 +11946,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v22.4s, #12
     ror w12, w12, #12
     ldr w23, [x24, #32]
-    ldr q28, [sp, #672]
+    ldr q28, [sp, #768]
     add w9, w9, w23
     add v18.4s, v18.4s, v28.4s
     add w9, w9, w13
@@ -11874,7 +11959,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w13, w13, w17
     add v26.4s, v26.4s, v29.4s
     ror w13, w13, #12
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w6, w6, w10
     eor w19, w19, w6
     eor v30.16b, v30.16b, v26.16b
@@ -11883,7 +11968,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w14, w14, w19
     sri v22.4s, v30.4s, #7
     eor w10, w10, w14
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w10, w10, #7
     ldr w23, [x24, #0]
     add v19.4s, v19.4s, v23.4s
@@ -11902,7 +11987,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v23.4s, #12
     ldr w23, [x24, #36]
     add w8, w8, w23
-    ldr q28, [sp, #640]
+    ldr q28, [sp, #736]
     add w8, w8, w12
     add v19.4s, v19.4s, v28.4s
     eor w21, w21, w8
@@ -11915,7 +12000,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w12, w12, #7
     add v27.4s, v27.4s, v29.4s
     ldr w23, [x24, #24]
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w9, w9, w23
     add w9, w9, w13
     eor v30.16b, v30.16b, v27.16b
@@ -11925,20 +12010,20 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v23.4s, v30.4s, #7
     add w17, w17, w22
     eor w13, w13, w17
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     ror w13, w13, #7
     add v0.4s, v0.4s, v28.4s
     add w6, w6, w11
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     eor w22, w22, w6
     add v1.4s, v1.4s, v28.4s
     ror w22, w22, #16
     add w16, w16, w22
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     eor w11, w11, w16
     add v2.4s, v2.4s, v28.4s
     ror w11, w11, #12
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     ldr w23, [x24, #8]
     add w7, w7, w23
     add v3.4s, v3.4s, v28.4s
@@ -12007,21 +12092,21 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w12, w12, #7
     sri v7.4s, v4.4s, #12
     ldr w23, [x24, #16]
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     add w8, w8, w23
     add v0.4s, v0.4s, v28.4s
     add w8, w8, w13
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w20, w20, w8
     ror w20, w20, #8
     add v1.4s, v1.4s, v28.4s
     add w14, w14, w20
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     eor w13, w13, w14
     add v2.4s, v2.4s, v28.4s
     ror w13, w13, #7
     add w9, w9, w10
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     eor w21, w21, w9
     add v3.4s, v3.4s, v28.4s
     ror w21, w21, #8
@@ -12045,13 +12130,13 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w12, w12, w21
     tbl v15.16b, {v15.16b}, v31.16b
     eor w13, w13, w22
-    stp w6, w7, [x25, #32]
+    stp w6, w7, [sp, #32]
     tbl v12.16b, {v12.16b}, v31.16b
-    stp w8, w9, [x25, #40]
+    stp w8, w9, [sp, #40]
     tbl v13.16b, {v13.16b}, v31.16b
-    stp w10, w11, [x25, #48]
+    stp w10, w11, [sp, #48]
     tbl v14.16b, {v14.16b}, v31.16b
-    stp w12, w13, [x25, #56]
+    stp w12, w13, [sp, #56]
     add v10.4s, v10.4s, v15.4s
     add x24, x30, #96
     ldp w6, w7, [x26, #0]
@@ -12061,16 +12146,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldp w10, w11, [x26, #16]
     add v9.4s, v9.4s, v14.4s
     ldp w12, w13, [x26, #24]
-    ldp w14, w15, [sp, #160]
+    ldp w14, w15, [sp, #96]
     eor v30.16b, v30.16b, v10.16b
-    ldp w16, w17, [sp, #168]
+    ldp w16, w17, [sp, #104]
     eor v5.16b, v5.16b, v11.16b
     mov w19, wzr
     eor v6.16b, v6.16b, v8.16b
     mov w20, wzr
     eor v7.16b, v7.16b, v9.16b
     mov w21, #48
-    mov w22, w28
+    mov w22, w27
     shl v4.4s, v7.4s, #25
     ldr w23, [x24, #0]
     sri v4.4s, v7.4s, #7
@@ -12089,9 +12174,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #8]
     sri v5.4s, v30.4s, #7
     add w7, w7, w23
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w7, w7, w11
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     eor w20, w20, w7
     ror w20, w20, #16
     add v16.4s, v16.4s, v28.4s
@@ -12112,7 +12197,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w16, w16, w21
     sri v30.4s, v21.4s, #12
     eor w12, w12, w16
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     ror w12, w12, #12
     add v16.4s, v16.4s, v28.4s
     ldr w23, [x24, #24]
@@ -12126,7 +12211,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v26.4s, v26.4s, v29.4s
     add w17, w17, w22
     eor w13, w13, w17
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w13, w13, #12
     eor v30.16b, v30.16b, v26.16b
     ldr w23, [x24, #4]
@@ -12135,9 +12220,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v21.4s, v30.4s, #7
     add w6, w6, w10
     eor w19, w19, w6
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w19, w19, #8
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w14, w14, w19
     add v17.4s, v17.4s, v28.4s
     eor w10, w10, w14
@@ -12158,7 +12243,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v22.4s, #12
     ror w11, w11, #7
     ldr w23, [x24, #20]
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w8, w8, w23
     add v17.4s, v17.4s, v28.4s
     add w8, w8, w12
@@ -12171,7 +12256,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w12, w12, w16
     add v27.4s, v27.4s, v29.4s
     ror w12, w12, #7
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ldr w23, [x24, #28]
     add w9, w9, w23
     eor v30.16b, v30.16b, v27.16b
@@ -12180,10 +12265,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w22, w22, w9
     sri v22.4s, v30.4s, #7
     ror w22, w22, #8
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     add w17, w17, w22
     eor w13, w13, w17
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ror w13, w13, #7
     add v18.4s, v18.4s, v28.4s
     ldr w23, [x24, #32]
@@ -12203,7 +12288,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #40]
     sri v30.4s, v23.4s, #12
     add w7, w7, w23
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     add w7, w7, w12
     eor w19, w19, w7
     add v18.4s, v18.4s, v28.4s
@@ -12217,7 +12302,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w13
     add v24.4s, v24.4s, v29.4s
     eor w20, w20, w8
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w20, w20, #16
     eor v30.16b, v30.16b, v24.16b
     add w14, w14, w20
@@ -12226,9 +12311,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w13, w13, #12
     sri v23.4s, v30.4s, #7
     add w9, w9, w10
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w21, w21, w9
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     ror w21, w21, #16
     add w15, w15, w21
     add v19.4s, v19.4s, v28.4s
@@ -12249,7 +12334,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w11, w11, w16
     sri v30.4s, v20.4s, #12
     ror w11, w11, #7
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     ldr w23, [x24, #44]
     add v19.4s, v19.4s, v28.4s
     add w7, w7, w23
@@ -12263,7 +12348,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v25.4s, v25.4s, v29.4s
     eor w12, w12, w17
     ror w12, w12, #7
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w8, w8, w13
     eor v30.16b, v30.16b, v25.16b
     eor w20, w20, w8
@@ -12272,16 +12357,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w14, w14, w20
     sri v20.4s, v30.4s, #7
     eor w13, w13, w14
-    ldr q28, [sp, #400]
+    ldr q28, [sp, #496]
     ror w13, w13, #7
     add v0.4s, v0.4s, v28.4s
     add w9, w9, w10
-    ldr q28, [sp, #432]
+    ldr q28, [sp, #528]
     eor w21, w21, w9
     ror w21, w21, #8
     add v1.4s, v1.4s, v28.4s
     add w15, w15, w21
-    ldr q28, [sp, #384]
+    ldr q28, [sp, #480]
     eor w10, w10, w15
     add v2.4s, v2.4s, v28.4s
     ror w10, w10, #7
@@ -12349,12 +12434,12 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w10
     sri v6.4s, v7.4s, #12
     eor w19, w19, w6
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     ror w19, w19, #8
     add w14, w14, w19
     add v1.4s, v1.4s, v28.4s
     eor w10, w10, w14
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     ror w10, w10, #7
     add v3.4s, v3.4s, v28.4s
     ldr w23, [x24, #40]
@@ -12423,9 +12508,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v4.4s, v30.4s, #7
     ldr w23, [x24, #36]
     add w8, w8, w23
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w8, w8, w13
-    ldr q28, [sp, #656]
+    ldr q28, [sp, #752]
     eor w20, w20, w8
     add v16.4s, v16.4s, v28.4s
     ror w20, w20, #16
@@ -12455,7 +12540,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v24.4s, v24.4s, v29.4s
     ror w22, w22, #8
     add w16, w16, w22
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w11, w11, w16
     eor v30.16b, v30.16b, v24.16b
     ror w11, w11, #7
@@ -12464,9 +12549,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v20.4s, v30.4s, #7
     add w7, w7, w23
     add w7, w7, w12
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     eor w19, w19, w7
-    ldr q28, [sp, #688]
+    ldr q28, [sp, #784]
     ror w19, w19, #8
     add v17.4s, v17.4s, v28.4s
     add w17, w17, w19
@@ -12487,7 +12572,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v21.4s, #12
     ldr w23, [x24, #32]
     add w9, w9, w23
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w9, w9, w10
     add v17.4s, v17.4s, v28.4s
     eor w21, w21, w9
@@ -12500,7 +12585,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w10, w10, #7
     add v25.4s, v25.4s, v29.4s
     ldr w23, [x24, #12]
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     add w6, w6, w23
     eor v30.16b, v30.16b, v25.16b
     add w6, w6, w10
@@ -12509,10 +12594,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #16
     sri v21.4s, v30.4s, #7
     add w14, w14, w19
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w10, w10, w14
     ror w10, w10, #12
-    ldr q28, [sp, #640]
+    ldr q28, [sp, #736]
     ldr w23, [x24, #40]
     add v18.4s, v18.4s, v28.4s
     add w7, w7, w23
@@ -12541,7 +12626,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #28]
     add v26.4s, v26.4s, v29.4s
     add w9, w9, w23
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     add w9, w9, w13
     eor w22, w22, w9
     eor v30.16b, v30.16b, v26.16b
@@ -12550,7 +12635,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w17, w17, w22
     sri v22.4s, v30.4s, #7
     eor w13, w13, w17
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w13, w13, #12
     ldr w23, [x24, #16]
     add v19.4s, v19.4s, v23.4s
@@ -12569,7 +12654,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v23.4s, #12
     add w7, w7, w11
     eor w20, w20, w7
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     ror w20, w20, #8
     add v19.4s, v19.4s, v28.4s
     add w15, w15, w20
@@ -12582,7 +12667,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w23
     add v27.4s, v27.4s, v29.4s
     add w8, w8, w12
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w21, w21, w8
     ror w21, w21, #8
     eor v30.16b, v30.16b, v27.16b
@@ -12592,16 +12677,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v23.4s, v30.4s, #7
     ror w12, w12, #7
     add w9, w9, w13
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     eor w22, w22, w9
     add v1.4s, v1.4s, v28.4s
     ror w22, w22, #8
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     add w17, w17, w22
     add v2.4s, v2.4s, v28.4s
     eor w13, w13, w17
     ror w13, w13, #7
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     ldr w23, [x24, #24]
     add v3.4s, v3.4s, v28.4s
     add w6, w6, w23
@@ -12669,21 +12754,21 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w22, w22, #8
     sri v7.4s, v4.4s, #12
     add w16, w16, w22
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w11, w11, w16
     ror w11, w11, #7
     add v0.4s, v0.4s, v28.4s
     ldr w23, [x24, #0]
-    ldr q28, [sp, #416]
+    ldr q28, [sp, #512]
     add w7, w7, w23
     add v1.4s, v1.4s, v28.4s
     add w7, w7, w12
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     eor w19, w19, w7
     ror w19, w19, #8
     add v2.4s, v2.4s, v28.4s
     add w17, w17, w19
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w12, w12, w17
     add v3.4s, v3.4s, v28.4s
     ror w12, w12, #7
@@ -12751,7 +12836,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w9, w9, w13
     sri v5.4s, v30.4s, #7
     eor w22, w22, w9
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w22, w22, #16
     add w17, w17, w22
     add v16.4s, v16.4s, v21.4s
@@ -12770,7 +12855,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v21.4s, #12
     add w14, w14, w19
     eor w10, w10, w14
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     ror w10, w10, #7
     add v16.4s, v16.4s, v28.4s
     ldr w23, [x24, #36]
@@ -12783,7 +12868,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w20, w20, #8
     add v26.4s, v26.4s, v29.4s
     add w15, w15, w20
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     eor w11, w11, w15
     ror w11, w11, #7
     eor v30.16b, v30.16b, v26.16b
@@ -12793,9 +12878,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v21.4s, v30.4s, #7
     add w8, w8, w12
     eor w21, w21, w8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w21, w21, #8
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     add w16, w16, w21
     add v17.4s, v17.4s, v28.4s
     eor w12, w12, w16
@@ -12815,7 +12900,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #16]
     sri v30.4s, v22.4s, #12
     add w6, w6, w23
-    ldr q28, [sp, #672]
+    ldr q28, [sp, #768]
     add w6, w6, w11
     eor w22, w22, w6
     add v17.4s, v17.4s, v28.4s
@@ -12829,7 +12914,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ldr w23, [x24, #44]
     add v27.4s, v27.4s, v29.4s
     add w7, w7, w23
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     add w7, w7, w12
     eor v30.16b, v30.16b, v27.16b
     eor w19, w19, w7
@@ -12838,10 +12923,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w17, w17, w19
     sri v22.4s, v30.4s, #7
     eor w12, w12, w17
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w12, w12, #12
     ldr w23, [x24, #20]
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w8, w8, w23
     add v18.4s, v18.4s, v28.4s
     add w8, w8, w13
@@ -12861,7 +12946,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w9, w9, w10
     sri v30.4s, v23.4s, #12
     eor w21, w21, w9
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     ror w21, w21, #16
     add v18.4s, v18.4s, v28.4s
     add w15, w15, w21
@@ -12875,7 +12960,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w11
     add v24.4s, v24.4s, v29.4s
     eor w22, w22, w6
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ror w22, w22, #8
     eor v30.16b, v30.16b, v24.16b
     add w16, w16, w22
@@ -12884,9 +12969,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w11, w11, #7
     sri v23.4s, v30.4s, #7
     ldr w23, [x24, #8]
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w7, w7, w23
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     add w7, w7, w12
     eor w19, w19, w7
     add v19.4s, v19.4s, v28.4s
@@ -12907,7 +12992,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w20, w20, #8
     sri v30.4s, v20.4s, #12
     add w14, w14, w20
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     eor w13, w13, w14
     add v19.4s, v19.4s, v28.4s
     ror w13, w13, #7
@@ -12921,7 +13006,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v25.4s, v25.4s, v29.4s
     ror w21, w21, #8
     add w15, w15, w21
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w10, w10, w15
     eor v30.16b, v30.16b, v25.16b
     ror w10, w10, #7
@@ -12930,20 +13015,20 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v20.4s, v30.4s, #7
     eor w19, w19, w6
     ror w19, w19, #16
-    ldr q28, [sp, #432]
+    ldr q28, [sp, #528]
     add w14, w14, w19
     add v0.4s, v0.4s, v28.4s
     eor w10, w10, w14
-    ldr q28, [sp, #336]
+    ldr q28, [sp, #432]
     ror w10, w10, #12
     add v1.4s, v1.4s, v28.4s
     ldr w23, [x24, #36]
     add w7, w7, w23
-    ldr q28, [sp, #272]
+    ldr q28, [sp, #368]
     add w7, w7, w11
     add v2.4s, v2.4s, v28.4s
     eor w20, w20, w7
-    ldr q28, [sp, #384]
+    ldr q28, [sp, #480]
     ror w20, w20, #16
     add w15, w15, w20
     add v3.4s, v3.4s, v28.4s
@@ -13012,16 +13097,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w12, w12, #7
     sri v6.4s, v7.4s, #12
     ldr w23, [x24, #32]
-    ldr q28, [sp, #256]
+    ldr q28, [sp, #352]
     add w9, w9, w23
     add v1.4s, v1.4s, v28.4s
     add w9, w9, w13
-    ldr q28, [sp, #400]
+    ldr q28, [sp, #496]
     eor w22, w22, w9
     ror w22, w22, #8
     add v2.4s, v2.4s, v28.4s
     add w17, w17, w22
-    ldr q28, [sp, #352]
+    ldr q28, [sp, #448]
     eor w13, w13, w17
     add v3.4s, v3.4s, v28.4s
     ror w13, w13, #7
@@ -13090,9 +13175,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v4.4s, v30.4s, #7
     eor w22, w22, w6
     ror w22, w22, #8
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     add w16, w16, w22
-    ldr q28, [sp, #688]
+    ldr q28, [sp, #784]
     eor w11, w11, w16
     add v16.4s, v16.4s, v28.4s
     ror w11, w11, #7
@@ -13122,7 +13207,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v24.4s, v24.4s, v29.4s
     add w14, w14, w20
     eor w13, w13, w14
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     ror w13, w13, #7
     eor v30.16b, v30.16b, v24.16b
     ldr w23, [x24, #16]
@@ -13131,9 +13216,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v20.4s, v30.4s, #7
     add w9, w9, w10
     eor w21, w21, w9
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ror w21, w21, #8
-    ldr q28, [sp, #592]
+    ldr q28, [sp, #688]
     add w15, w15, w21
     add v17.4s, v17.4s, v28.4s
     eor w10, w10, w15
@@ -13153,7 +13238,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w10, w10, w14
     sri v30.4s, v21.4s, #12
     ror w10, w10, #12
-    ldr q28, [sp, #512]
+    ldr q28, [sp, #608]
     ldr w23, [x24, #44]
     add w7, w7, w23
     add v17.4s, v17.4s, v28.4s
@@ -13167,7 +13252,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w11, w11, w15
     add v25.4s, v25.4s, v29.4s
     ror w11, w11, #12
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     ldr w23, [x24, #32]
     eor v30.16b, v30.16b, v25.16b
     add w8, w8, w23
@@ -13176,10 +13261,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w21, w21, w8
     sri v21.4s, v30.4s, #7
     ror w21, w21, #16
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     add w16, w16, w21
     eor w12, w12, w16
-    ldr q28, [sp, #528]
+    ldr q28, [sp, #624]
     ror w12, w12, #12
     add v18.4s, v18.4s, v28.4s
     add w9, w9, w13
@@ -13199,7 +13284,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #8
     sri v30.4s, v22.4s, #12
     add w14, w14, w19
-    ldr q28, [sp, #656]
+    ldr q28, [sp, #752]
     eor w10, w10, w14
     add v18.4s, v18.4s, v28.4s
     ror w10, w10, #7
@@ -13213,7 +13298,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w20, w20, #8
     add v26.4s, v26.4s, v29.4s
     add w15, w15, w20
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w11, w11, w15
     eor v30.16b, v30.16b, v26.16b
     ror w11, w11, #7
@@ -13222,9 +13307,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w21, w21, w8
     sri v22.4s, v30.4s, #7
     ror w21, w21, #8
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     add w16, w16, w21
-    ldr q28, [sp, #640]
+    ldr q28, [sp, #736]
     eor w12, w12, w16
     ror w12, w12, #7
     add v19.4s, v19.4s, v28.4s
@@ -13245,7 +13330,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w6, w6, w11
     sri v30.4s, v23.4s, #12
     eor w22, w22, w6
-    ldr q28, [sp, #608]
+    ldr q28, [sp, #704]
     ror w22, w22, #16
     add v19.4s, v19.4s, v28.4s
     add w16, w16, w22
@@ -13259,7 +13344,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v27.4s, v27.4s, v29.4s
     add w7, w7, w12
     eor w19, w19, w7
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     ror w19, w19, #16
     eor v30.16b, v30.16b, v27.16b
     add w17, w17, w19
@@ -13268,16 +13353,16 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v23.4s, v30.4s, #7
     ror w12, w12, #12
     ldr w23, [x24, #8]
-    ldr q28, [sp, #288]
+    ldr q28, [sp, #384]
     add w8, w8, w23
     add v1.4s, v1.4s, v28.4s
     add w8, w8, w13
-    ldr q28, [sp, #304]
+    ldr q28, [sp, #400]
     eor w20, w20, w8
     ror w20, w20, #16
     add v2.4s, v2.4s, v28.4s
     add w14, w14, w20
-    ldr q28, [sp, #368]
+    ldr q28, [sp, #464]
     eor w13, w13, w14
     add v3.4s, v3.4s, v28.4s
     ror w13, w13, #12
@@ -13345,12 +13430,12 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w9, w9, w10
     sri v7.4s, v4.4s, #12
     eor w21, w21, w9
-    ldr q28, [sp, #416]
+    ldr q28, [sp, #512]
     ror w21, w21, #8
     add w15, w15, w21
     add v0.4s, v0.4s, v28.4s
     eor w10, w10, w15
-    ldr q28, [sp, #320]
+    ldr q28, [sp, #416]
     ror w10, w10, #7
     add v2.4s, v2.4s, v28.4s
     ldr w23, [x24, #44]
@@ -13418,7 +13503,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w14, w14, w19
     sri v5.4s, v30.4s, #7
     eor w10, w10, w14
-    ldr q29, [sp, #240]
+    ldr q29, [sp, #336]
     ror w10, w10, #7
     ldr w23, [x24, #0]
     add v16.4s, v16.4s, v21.4s
@@ -13437,7 +13522,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v21.4s, #12
     ldr w23, [x24, #36]
     add w8, w8, w23
-    ldr q28, [sp, #672]
+    ldr q28, [sp, #768]
     add w8, w8, w12
     add v16.4s, v16.4s, v28.4s
     eor w21, w21, w8
@@ -13450,7 +13535,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w12, w12, #7
     add v26.4s, v26.4s, v29.4s
     ldr w23, [x24, #24]
-    str q29, [sp, #240]
+    str q29, [sp, #336]
     add w9, w9, w23
     add w9, w9, w13
     eor v30.16b, v30.16b, v26.16b
@@ -13460,9 +13545,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v21.4s, v30.4s, #7
     add w17, w17, w22
     eor w13, w13, w17
-    ldr q29, [sp, #192]
+    ldr q29, [sp, #288]
     ror w13, w13, #7
-    ldr q28, [sp, #544]
+    ldr q28, [sp, #640]
     add w6, w6, w11
     add v17.4s, v17.4s, v28.4s
     eor w22, w22, w6
@@ -13492,7 +13577,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     add v27.4s, v27.4s, v29.4s
     add w8, w8, w23
     add w8, w8, w13
-    str q29, [sp, #192]
+    str q29, [sp, #288]
     eor w20, w20, w8
     eor v30.16b, v30.16b, v27.16b
     ror w20, w20, #16
@@ -13501,9 +13586,9 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v22.4s, v30.4s, #7
     eor w13, w13, w14
     ror w13, w13, #12
-    ldr q29, [sp, #208]
+    ldr q29, [sp, #304]
     ldr w23, [x24, #28]
-    ldr q28, [sp, #560]
+    ldr q28, [sp, #656]
     add w9, w9, w23
     add v18.4s, v18.4s, v28.4s
     add w9, w9, w10
@@ -13524,7 +13609,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     sri v30.4s, v23.4s, #12
     eor w22, w22, w6
     ror w22, w22, #8
-    ldr q28, [sp, #576]
+    ldr q28, [sp, #672]
     add w16, w16, w22
     add v18.4s, v18.4s, v28.4s
     eor w11, w11, w16
@@ -13537,7 +13622,7 @@ L_blake3_servil_neon_p11_packed48_loop:
     ror w19, w19, #8
     add v24.4s, v24.4s, v29.4s
     add w17, w17, w19
-    str q29, [sp, #208]
+    str q29, [sp, #304]
     eor w12, w12, w17
     ror w12, w12, #7
     eor v30.16b, v30.16b, v24.16b
@@ -13546,10 +13631,10 @@ L_blake3_servil_neon_p11_packed48_loop:
     add w8, w8, w23
     sri v23.4s, v30.4s, #7
     add w8, w8, w13
-    ldr q29, [sp, #224]
+    ldr q29, [sp, #320]
     eor w20, w20, w8
     ror w20, w20, #8
-    ldr q28, [sp, #624]
+    ldr q28, [sp, #720]
     add w14, w14, w20
     add v19.4s, v19.4s, v28.4s
     eor w13, w13, w14
@@ -13578,19 +13663,30 @@ L_blake3_servil_neon_p11_packed48_loop:
     eor w11, w11, w20
     add v25.4s, v25.4s, v29.4s
     eor w12, w12, w21
-    str q29, [sp, #224]
+    str q29, [sp, #320]
     eor w13, w13, w22
-    stp w6, w7, [x25, #64]
+    stp w6, w7, [sp, #64]
     eor v30.16b, v30.16b, v25.16b
-    stp w8, w9, [x25, #72]
+    stp w8, w9, [sp, #72]
     shl v20.4s, v30.4s, #25
-    stp w10, w11, [x25, #80]
+    stp w10, w11, [sp, #80]
     sri v20.4s, v30.4s, #7
-    stp w12, w13, [x25, #88]
+    stp w12, w13, [sp, #88]
     eor v0.16b, v0.16b, v8.16b
+    eor v16.16b, v16.16b, v24.16b
     eor v1.16b, v1.16b, v9.16b
+    eor v17.16b, v17.16b, v25.16b
     eor v2.16b, v2.16b, v10.16b
+    eor v18.16b, v18.16b, v26.16b
     eor v3.16b, v3.16b, v11.16b
+    eor v19.16b, v19.16b, v27.16b
+    tbnz w28, #8, L_blake3_servil_neon_p11_packed48_t16
+    ldp q28, q29, [sp, #0]
+    stp q28, q29, [x25, #0]
+    ldp q28, q29, [sp, #32]
+    stp q28, q29, [x25, #32]
+    ldp q28, q29, [sp, #64]
+    stp q28, q29, [x25, #64]
     eor v4.16b, v4.16b, v12.16b
     eor v5.16b, v5.16b, v13.16b
     eor v6.16b, v6.16b, v14.16b
@@ -13619,17 +13715,13 @@ L_blake3_servil_neon_p11_packed48_loop:
     str q13, [x25, #144]
     str q14, [x25, #176]
     str q15, [x25, #208]
-    eor v16.16b, v16.16b, v24.16b
-    eor v17.16b, v17.16b, v25.16b
-    eor v18.16b, v18.16b, v26.16b
-    eor v19.16b, v19.16b, v27.16b
-    ldr q28, [sp, #192]
+    ldr q28, [sp, #288]
     eor v20.16b, v20.16b, v28.16b
-    ldr q28, [sp, #208]
+    ldr q28, [sp, #304]
     eor v21.16b, v21.16b, v28.16b
-    ldr q28, [sp, #224]
+    ldr q28, [sp, #320]
     eor v22.16b, v22.16b, v28.16b
-    ldr q28, [sp, #240]
+    ldr q28, [sp, #336]
     eor v23.16b, v23.16b, v28.16b
     trn1 v0.4s, v16.4s, v17.4s
     trn2 v1.4s, v16.4s, v17.4s
@@ -13655,23 +13747,57 @@ L_blake3_servil_neon_p11_packed48_loop:
     str q5, [x25, #272]
     str q6, [x25, #304]
     str q7, [x25, #336]
-    add x30, x30, #528
     add x25, x25, #352
-    ldr x6, [sp, #768]
+    b L_blake3_servil_neon_p11_packed48_next
+L_blake3_servil_neon_p11_packed48_t16:
+    ldr q28, [sp, #0]
+    str q28, [x25, #0]
+    ldr q28, [sp, #32]
+    str q28, [x25, #16]
+    ldr q28, [sp, #64]
+    str q28, [x25, #32]
+    trn1 v8.4s, v0.4s, v1.4s
+    trn2 v9.4s, v0.4s, v1.4s
+    trn1 v10.4s, v2.4s, v3.4s
+    trn2 v11.4s, v2.4s, v3.4s
+    trn1 v12.2d, v8.2d, v10.2d
+    trn1 v13.2d, v9.2d, v11.2d
+    trn2 v14.2d, v8.2d, v10.2d
+    trn2 v15.2d, v9.2d, v11.2d
+    str q12, [x25, #48]
+    str q13, [x25, #64]
+    str q14, [x25, #80]
+    str q15, [x25, #96]
+    trn1 v0.4s, v16.4s, v17.4s
+    trn2 v1.4s, v16.4s, v17.4s
+    trn1 v2.4s, v18.4s, v19.4s
+    trn2 v3.4s, v18.4s, v19.4s
+    trn1 v4.2d, v0.2d, v2.2d
+    trn1 v5.2d, v1.2d, v3.2d
+    trn2 v6.2d, v0.2d, v2.2d
+    trn2 v7.2d, v1.2d, v3.2d
+    str q4, [x25, #112]
+    str q5, [x25, #128]
+    str q6, [x25, #144]
+    str q7, [x25, #160]
+    add x25, x25, #176
+L_blake3_servil_neon_p11_packed48_next:
+    add x30, x30, #528
+    ldr x6, [sp, #864]
     subs x6, x6, #1
-    str x6, [sp, #768]
+    str x6, [sp, #864]
     b.ne L_blake3_servil_neon_p11_packed48_loop
-    ldp d8, d9, [sp, #96]
-    ldp d10, d11, [sp, #112]
-    ldp d12, d13, [sp, #128]
-    ldp d14, d15, [sp, #144]
-    ldp x19, x20, [sp, #0]
-    ldp x21, x22, [sp, #16]
-    ldp x23, x24, [sp, #32]
-    ldp x25, x26, [sp, #48]
-    ldp x27, x28, [sp, #64]
-    ldp x29, x30, [sp, #80]
-    add sp, sp, #784
+    ldp d8, d9, [sp, #224]
+    ldp d10, d11, [sp, #240]
+    ldp d12, d13, [sp, #256]
+    ldp d14, d15, [sp, #272]
+    ldp x19, x20, [sp, #128]
+    ldp x21, x22, [sp, #144]
+    ldp x23, x24, [sp, #160]
+    ldp x25, x26, [sp, #176]
+    ldp x27, x28, [sp, #192]
+    ldp x29, x30, [sp, #208]
+    add sp, sp, #880
 L_blake3_servil_neon_p11_packed48_done:
     ret
 .globl _blake3_servil_neon_p11_packed48_end

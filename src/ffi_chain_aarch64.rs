@@ -35,8 +35,8 @@ pub(super) const PAD_SIMD_MIN: usize = 3;
 #[inline]
 pub(super) fn fixed_use_sme2(platform: Platform, count: usize, steps: u32) -> bool {
     matches!(platform, Platform::SME2 { .. })
-        && ((count >= 18 && count.is_multiple_of(18))
-            || (count >= 36 && steps >= 2)
+        && ((count >= 19 && count.is_multiple_of(19))
+            || (count >= 38 && steps >= 2)
             || (count >= SME2_CHAIN_MIN && (steps >= 3 || count >= SME2_STEP1_NONMULT_MIN)))
 }
 
@@ -192,20 +192,20 @@ pub(super) fn hash_chain_groups(
         let turn = crate::platform::Sme2Turn::take(platform, true);
         if matches!(turn.platform(), Platform::SME2 { .. }) {
             let kernel = ffi_sme2::blake3_servil_sme2_chain32_trunc16;
-            let groups = init.len() / 18;
+            let groups = init.len() / 19;
             let mut svl_ok = true;
             if groups != 0 {
                 // Sound: `Platform::SME2` verified SME2 support and caller
-                // guarantees `steps > 0`; `init` holds at least `18 * groups`
+                // guarantees `steps > 0`; `init` holds at least `19 * groups`
                 // readable 32-byte slots, `key` holds 8 `u32` words, and `out`
-                // holds at least `18 * groups` writable 16-byte slots. The
+                // holds at least `19 * groups` writable 16-byte slots. The
                 // kernel checks SVL == 16 and `TPIDR2_EL0` reserved bytes
                 // before touching ZA/streaming state and returns 16 when work
-                // ran and all `18 * groups` outputs were written.
+                // ran and all `19 * groups` outputs were written.
                 let svl = unsafe { kernel(init.as_ptr().cast(), key.as_ptr(), rflags, steps, out.as_mut_ptr().cast(), groups as u64) };
                 if svl == 16 {
                     crate::ran_kernel(kernel as *const ());
-                    done += groups * 18;
+                    done += groups * 19;
                 } else {
                     svl_ok = false;
                 }
@@ -214,11 +214,11 @@ pub(super) fn hash_chain_groups(
                 let rem = init.len() - done;
                 if rem >= PAD_SIMD_MIN {
                     let mut pad_svl = 0u64;
-                    hash_chain_padded::<18>(&init[done..], &mut out[done..], |pin, pout| {
+                    hash_chain_padded::<19>(&init[done..], &mut out[done..], |pin, pout| {
                         // Sound: `Platform::SME2` verified SME2 support and
-                        // `steps > 0`; `pin` holds 18 initialized 32-byte
+                        // `steps > 0`; `pin` holds 19 initialized 32-byte
                         // chain slots, `key` holds 8 `u32` words, and `pout`
-                        // holds 18 writable 16-byte output slots.
+                        // holds 19 writable 16-byte output slots.
                         pad_svl = unsafe { kernel(pin, key.as_ptr(), rflags, steps, pout, 1) };
                     });
                     if pad_svl == 16 {
@@ -289,7 +289,7 @@ pub(crate) fn entries_sme2() -> [(&'static str, *const ()); 2] {
 #[cfg(test)]
 pub(crate) unsafe fn call_sme2_chain(init: *const u8, key: *const u32, flags: u32, steps: u32, out: *mut u8, groups: u64) -> u64 {
     // Sound: caller verified SME2 support and provided valid buffers covering
-    // `18 * groups` 32-byte inputs, 8 `u32` key words, and `18 * groups`
+    // `19 * groups` 32-byte inputs, 8 `u32` key words, and `19 * groups`
     // 16-byte outputs.
     unsafe { ffi_sme2::blake3_servil_sme2_chain32_trunc16(init, key, flags, steps, out, groups) }
 }

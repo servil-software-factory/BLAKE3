@@ -258,6 +258,7 @@ mod ffi_output;
 #[path = "ffi_output_riscv.rs"]
 mod ffi_output;
 mod ffi_packed;
+mod ffi_pairs;
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_neon_hybrid.rs"]
 mod neon_hybrid;
@@ -1488,6 +1489,13 @@ pub(crate) fn hash_many_serial(input: &[u8], message_len: usize, slot: usize, ke
 fn hash_many_serial_from(platform: Platform, input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
     let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
     many::hash_many_on(input, message_len, slot, key, flags, out, turn.platform());
+}
+
+#[inline]
+pub(crate) fn hash_many_trunc16_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 16]]) {
+    let platform = Platform::detect();
+    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
+    many::hash_many_trunc16_on(input, message_len, slot, key, flags, out, turn.platform());
 }
 
 mod hasher;

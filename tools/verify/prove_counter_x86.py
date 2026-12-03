@@ -190,6 +190,21 @@ def main():
     so = assemble_so()
     cases = 0
 
+    # 0. AVX-512 double-pumped 32-lane counter kernels (32 B & 16 B, every cw in 0..nw).
+    for nw in (4, 9, 13, 16):
+        kname = f"blake3_servil_avx512_counter_w{nw}_x32"
+        for cw in range(nw):
+            tk = time.monotonic()
+            steps = prove_counter_kernel(so, kname, 32, nw, cw, 1, trunc16=False)
+            cases += 1
+            if cw in (0, nw - 1):
+                print(f"PROVED {kname:<36} cw={cw:2d} g=1 t16=0 (32 symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+        for cw, groups, t16 in [(0, 0, False), (nw - 1, 2, False), (0, 1, True), (nw - 1, 2, True)]:
+            tk = time.monotonic()
+            steps = prove_counter_kernel(so, kname, 32, nw, cw, groups, trunc16=t16)
+            cases += 1
+            print(f"PROVED {kname:<36} cw={cw:2d} g={groups} t16={int(t16)} ({32 * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+
     # 1. AVX-512 zero-word-pruned counter kernels (32 B & 16 B, every cw branch in 0..n_words).
     for nw in (4, 9, 13, 16):
         kname = f"blake3_servil_avx512_counter_w{nw}"
