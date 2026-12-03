@@ -748,6 +748,12 @@ mod tls_scratch {
     unsafe extern "C" {
         fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    }
+
+    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+    #[cfg_attr(all(target_os = "linux", target_env = "gnu"), link(name = "pthread"))]
+    unsafe extern "C" {
         fn pthread_key_create(key: *mut PthreadKey, destructor: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
         fn pthread_getspecific(key: PthreadKey) -> *mut c_void;
         fn pthread_setspecific(key: PthreadKey, value: *const c_void) -> c_int;
@@ -778,24 +784,24 @@ mod tls_scratch {
     #[cold]
     #[inline(never)]
     fn init_key() -> Option<PthreadKey> {
-        loop {
-            match KEY_STATE.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire) {
-                Ok(_) => {
-                    let mut key: PthreadKey = 0;
-                    // Sound: `key` is valid writable storage and `destroy_scratch` has the required C ABI.
-                    let rc = unsafe { pthread_key_create(&raw mut key, Some(destroy_scratch)) };
-                    if rc == 0 {
-                        KEY_VAL.store(key, Ordering::Relaxed);
-                        KEY_STATE.store(2, Ordering::Release);
-                        return Some(key);
-                    }
-                    KEY_STATE.store(3, Ordering::Release);
-                    return None;
+        // Non-blocking: if another thread is currently creating the key (`Err(1)`),
+        // return `None` immediately so the caller uses its stack fallback without
+        // spinning (prevents priority-inversion stalls under `SCHED_FIFO`).
+        match KEY_STATE.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => {
+                let mut key: PthreadKey = 0;
+                // Sound: `key` is valid writable storage and `destroy_scratch` has the required C ABI.
+                let rc = unsafe { pthread_key_create(&raw mut key, Some(destroy_scratch)) };
+                if rc == 0 {
+                    KEY_VAL.store(key, Ordering::Relaxed);
+                    KEY_STATE.store(2, Ordering::Release);
+                    return Some(key);
                 }
-                Err(2) => return Some(KEY_VAL.load(Ordering::Relaxed)),
-                Err(3) => return None,
-                Err(_) => core::hint::spin_loop(),
+                KEY_STATE.store(3, Ordering::Release);
+                None
             }
+            Err(2) => Some(KEY_VAL.load(Ordering::Relaxed)),
+            Err(_) => None,
         }
     }
 

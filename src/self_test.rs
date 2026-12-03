@@ -385,22 +385,26 @@ pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
 #[cold]
 pub(crate) fn fail_stop_bytes(_bytes: &[u8]) -> ! {
     #[cfg(target_arch = "x86_64")]
-    // Sound: bare-metal fail-stop executes an architectural trap instruction
-    // so execution halts immediately and cannot be caught or continued.
+    // Sound: bare-metal fail-stop loops over an architectural trap instruction
+    // so even an exception handler that advances PC retraps and can never fall
+    // through the `noreturn` assembly block.
     unsafe {
-        core::arch::asm!("ud2", options(noreturn, nomem, nostack));
+        core::arch::asm!("2:", "ud2", "jmp 2b", options(noreturn, nomem, nostack));
     }
     #[cfg(target_arch = "aarch64")]
-    // Sound: bare-metal fail-stop executes an architectural trap instruction
-    // so execution halts immediately and cannot be caught or continued.
+    // Sound: bare-metal fail-stop loops over an architectural trap instruction
+    // so even an exception handler that advances PC retraps and can never fall
+    // through the `noreturn` assembly block.
     unsafe {
-        core::arch::asm!("brk #1", options(noreturn, nomem, nostack));
+        core::arch::asm!("2:", "brk #1", "b 2b", options(noreturn, nomem, nostack));
     }
     #[cfg(target_arch = "riscv64")]
-    // Sound: bare-metal fail-stop executes an architectural trap instruction
-    // so execution halts immediately and cannot be caught or continued.
+    // Sound: bare-metal fail-stop loops over an uncompressed 4-byte `ebreak`
+    // (`.option norvc` prevents compressing `ebreak` + `j` into 4 total bytes)
+    // so an exception handler advancing `mepc` by 2 or 4 retraps and can never
+    // fall through the `noreturn` assembly block.
     unsafe {
-        core::arch::asm!("ebreak", options(noreturn, nomem, nostack));
+        core::arch::asm!(".option push", ".option norvc", "2:", "ebreak", "j 2b", ".option pop", options(noreturn, nomem, nostack));
     }
 }
 
@@ -474,9 +478,20 @@ impl Drop for Failed {
 fn ensure_slow() {
     use core::sync::atomic::Ordering::{Acquire, Release};
 
+    #[cfg(unix)]
+    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+    unsafe extern "C" {
+        fn usleep(usec: u32) -> core::ffi::c_int;
+    }
+
     // Pure `no_std` once-barrier: allocates nothing, runs `run()` exactly once
     // on the winning caller (publishing the verified platform before storing
     // state `2`), and holds any concurrent callers until verification completes.
+    // On hosted Unix, contending waiters sleep briefly in the kernel (`usleep`)
+    // so a higher-priority `SCHED_FIFO` waiter cannot starve the initializer on
+    // a single CPU. On bare metal (`target_os = "none"`), callers must invoke
+    // `initialize()` before enabling preemptive scheduling of other hashing tasks.
     loop {
         match INIT_STATE.compare_exchange(0, 1, Acquire, Acquire) {
             Ok(_) => {
@@ -487,7 +502,16 @@ fn ensure_slow() {
                 return;
             }
             Err(2) => return,
-            Err(_) => core::hint::spin_loop(),
+            Err(_) => {
+                #[cfg(unix)]
+                // Sound: POSIX `usleep(50)` takes a plain `u32` microsecond count
+                // and has no pointer or lifetime preconditions.
+                unsafe {
+                    let _ = usleep(50);
+                }
+                #[cfg(not(unix))]
+                core::hint::spin_loop();
+            }
         }
     }
 }

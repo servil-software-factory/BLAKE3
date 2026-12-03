@@ -1,4 +1,65 @@
-# blake3-servil 0.12.0+dev, against blake3-servil 0.11.0
+# blake3-servil 0.13.0, against blake3-servil 0.12.0
+
+What changed since `0.12.0`, each item with its issue or commit. Every
+figure names its machine.
+
+## Breaking changes and migration
+
+- **`blake3-servil-core` is now strictly `#![no_std]` (`#595`, `6c1133eb`):**
+  supports bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, and
+  `riscv64gc-unknown-none-elf` with zero `std` or `alloc` dependencies.
+  - Owning batch types (`Batch`, `Packed`), `std::io::Write` / `Read`
+    adapters, and `Vec`/`Box` `Prepared` implementations moved to
+    `blake3-servil` (`threads`). Note that while the same operations remain
+    available in `blake3-servil`, their Rust types now live in `blake3-servil`
+    rather than `blake3-servil-core`.
+  - On bare metal (`target_os = "none"`), callers must invoke `initialize()`
+    before enabling preemptive scheduling of other hashing tasks.
+- **C API (`capi/`) split out to `servil-software-factory/blake3-servil-c`** (`6bb5fe96`).
+
+## Added
+
+- **RISC-V Tier 2 (`#598`, `31be663a`, `825a80b2`):**
+  - Scalar RV64I compression kernel (`tools/gen_riscv_scalar.py`),
+    `Platform::RISCV`, QEMU `rv64` + bare-metal `no_std` CI, and machine-checked
+    Z3 formal proof (`tools/verify/prove_riscv.py`, `cross_check_riscv.py`).
+- **AArch64 SME2 + 11-lane NEON 32-byte hash chains (`#607`, `#608`, `#610`):**
+  - Fixed-length (`18-lane` SME2) and variable-length (`18-lane` SME2 +
+    single-entry `11-lane` `8 NEON + 3 scalar` continuous-refill NEON) hash
+    chains with `SME2_VARLEN_MIN_WORK = 960` tuned for interleaved NEON/SME2
+    workloads.
+  - 55/55 AArch64 chain cases + 12/12 x86 chain cases formally proved in Z3
+    (`prove_chain_aarch64.py`, `prove_chain_x86.py`).
+  - End-to-end `BLINCS-BLAKE3-q40-7-7-7-7-14` Verify (1T): Apple M6
+    `49.83 -> 48.15 µs` (`-3.4%` faster vs `0.12.0`); Sign `Bulk63x1`
+    `6.996 -> 6.771 ms` (`-3.2%`); AmpereOne Verify `149.65 -> 145.96 µs`
+    (`-2.5%`).
+
+## Faster
+
+- **AArch64 `k2 + c1` paired prefix (`96e282e8`)**: replaced `q1` with `k2+c1`
+  paired prefix and dropped full-chunk partial zero-fill.
+- **Core hot-path optimizations (`06e3ffc6`, `2d483ec6`)**: inlined
+  `TreeHasher`, `pad_block` in `pair`, `TINY` tree scratch, zero-copy
+  `parent_root`, IV hoist, and single-message `hash_many_on` fast path.
+
+## Hardening & Supply Chain
+
+- **Two-family `0.13.0-rc` delta audit (`openai/gpt-6.2-astra` + `google/gemini-4-carbon`):**
+  - Bare-metal `fail_stop_bytes` traps now loop back to the trap instruction
+    inside the `noreturn` assembly block (`x86_64`, `aarch64`, `riscv64`).
+  - Hosted Unix `ensure_slow` parks contending waiters via `usleep(50)` and
+    SME2 TLS scratch key creation returns `None` immediately on contention
+    (stack fallback), preventing `SCHED_FIFO` priority-inversion deadlocks.
+  - Explicit `#[link(name = "pthread")]` on Linux GNU for pre-2.34 glibc
+    `no_std` executables using SME2 TLS scratch.
+- **Supply-chain trim (`2c4329c7`, `3b456eea`, `e23af9e5`):** `cargo-vet`
+  exemptions cut `16 -> 10`; yanked `pin-project-lite 0.2.18` upgraded to
+  `0.2.19`; self-contained SUPERCOP/eBASH tarball (`326e87a2`).
+
+---
+
+# blake3-servil 0.12.0, against blake3-servil 0.11.0
 
 What changed since `0.11.0`, each item with its issue or commit. Every
 figure names its machine.
