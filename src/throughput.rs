@@ -1077,7 +1077,15 @@ impl TreeHasher {
             }
             self.hash_long(input)
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            let turn = self.turn(input.len());
+            if input.len() <= crate::BLOCK_LEN {
+                return crate::hash_one_block_root_x86(input, self.domain.key(), self.domain.flags(), turn.platform());
+            }
+            crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), turn.platform())
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             let turn = self.turn(input.len());
             crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), turn.platform())

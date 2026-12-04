@@ -1047,6 +1047,31 @@ pub(crate) fn compress_subtree_to_parent_node(input: &[u8], ahead: usize, key: &
     tree::root_children(&kernels, input, ahead, chunk_counter)
 }
 
+/// Direct single-block (`<= 64` B) root compression on x86-64:
+/// invokes `platform.compress_in_place` directly without `hash_serial_on` /
+/// `tree::hash` chunk-state framing, mirroring AArch64's `hash_one_block_root`.
+/// Short inputs zero-fill `padded` lazily only on the `< 64` arm so exact
+/// 64-byte slices skip zero-fill stores.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn hash_one_block_root_x86(input: &[u8], key: &CVWords, flags: u8, platform: Platform) -> Hash {
+    assert!(input.len() <= BLOCK_LEN, "one block or less");
+    let block_len = u8::try_from(input.len()).expect("block <= 64");
+    let root_flags = flags | CHUNK_START | CHUNK_END | ROOT;
+    let mut padded;
+    let last: &[u8; BLOCK_LEN] = match input.try_into() {
+        Ok(full) => full,
+        Err(_) => {
+            padded = [0u8; BLOCK_LEN];
+            padded[..input.len()].copy_from_slice(input);
+            &padded
+        }
+    };
+    let mut cv = *key;
+    platform.compress_in_place(&mut cv, last, block_len, 0, root_flags);
+    Hash(hasher::le_bytes(&cv))
+}
+
 // The root hash of a single-block input (`<= 64` bytes), in one kernel call
 // without multi-block length arithmetic or 64-byte stack realignment; short
 // inputs zero-fill `padded` lazily only on the `< 64` arm so exact 64-byte
@@ -1674,5 +1699,43 @@ impl OutputReader {
 impl fmt::Debug for OutputReader {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("OutputReader").field("position", &self.position()).finish()
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod test_one_block_x86 {
+    use super::*;
+
+    #[test]
+    fn one_block_root_x86_matches_official_and_serial_all_platforms() {
+        crate::initialize();
+        let key_bytes = [0x5au8; 32];
+        let mut buf = [0u8; BLOCK_LEN];
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = u8::try_from((i.wrapping_mul(37) ^ 0xa3) & 0xff).expect("masked to u8");
+        }
+        let mut platforms = std::vec![Platform::Portable, Platform::detect()];
+        if let Some(p) = Platform::avx2() {
+            platforms.push(p);
+        }
+        if let Some(p) = Platform::sse41() {
+            platforms.push(p);
+        }
+        if let Some(p) = Platform::avx512() {
+            platforms.push(p);
+        }
+        platforms.dedup();
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil-one-block-root-test")] {
+            let (key, flags) = mode.key_and_flags();
+            for &platform in &platforms {
+                for len in 0..=BLOCK_LEN {
+                    let got = hash_one_block_root_x86(&buf[..len], &key, flags, platform);
+                    let serial = hash_serial_on(&buf[..len], &key, flags, platform);
+                    let want = crate::test::official::hash(mode, &buf[..len]);
+                    assert_eq!(*got.as_bytes(), want, "hash_one_block_root_x86 mismatch at len={len}");
+                    assert_eq!(got, serial, "hash_one_block_root_x86 vs hash_serial_on mismatch at len={len}");
+                }
+            }
+        }
     }
 }

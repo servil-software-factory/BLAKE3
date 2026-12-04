@@ -601,7 +601,7 @@ mod tests {
                 if width == 16 {
                     let rem = count % 16;
                     let want_p512 = count >= 16 || (wide512 && rem >= 3) || (!wide512 && rem >= 9);
-                    let want_p2 = !wide512 && (3..=8).contains(&rem);
+                    let want_p2 = (!wide512 && (3..=8).contains(&rem)) || (count >= 16 && rem == 2);
                     assert_eq!(ran.contains(&p512), want_p512, "Packed<{len}> count={count} avx512_packed");
                     assert_eq!(ran.contains(&p2), want_p2, "Packed<{len}> count={count} avx2_packed");
                 } else {
