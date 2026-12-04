@@ -151,10 +151,11 @@ def _parse_dreglist(op):
 
 
 class Machine:
-    def __init__(self, code, regions):
+    def __init__(self, code, regions, allow_mve=True):
         """`code`: {address: (size, mnemonic, [operands])}; `regions`: {name: Region}."""
         self.code = code
         self.regions = regions
+        self.allow_mve = allow_mve
         self.r = {reg: BitVecVal(0, 32) for reg in REGS}
         self.q = {q: [BitVecVal(0, 32) for _ in range(4)] for q in QREGS}
         self.r["sp"] = Ptr("stack", regions["stack"].size)
@@ -214,6 +215,14 @@ class Machine:
             raise Unproved(f"sp {new_sp} outside stack [0, {stack.size}]")
         if new_sp.offset % 4 != 0:
             raise Unproved(f"unaligned sp {new_sp}")
+        old_sp = self.r.get("sp")
+        if isinstance(old_sp, Ptr) and old_sp.region == "stack" and new_sp.offset > old_sp.offset:
+            # Moving SP upward releases stack slots; on Cortex-M an exception
+            # frame can overwrite them immediately, so invalidate all released
+            # bytes and pointer slots.
+            for off in range(old_sp.offset, new_sp.offset):
+                stack.bytes.pop(off, None)
+                stack.ptrs.pop(off, None)
         self.r["sp"] = new_sp
 
     def load_word(self, addr):
@@ -304,6 +313,8 @@ def _check_gpr(name, allow_lr=True):
 
 def step(m, pc, sz, mnem, ops):
     base_mnem = mnem[:-2] if mnem.endswith(".w") else mnem
+    if not m.allow_mve and base_mnem.startswith("v"):
+        raise Unproved(f"FP/MVE instruction {mnem!r} disallowed in scalar-only proof at {pc:#x}")
     nxt = pc + sz
 
     if base_mnem == "push":
@@ -620,6 +631,27 @@ def parse_disassembly(text, entry, stop):
     return code
 
 
+def parse_relocations(text, entry, stop, section=".text"):
+    """Reject any relocation record in `section` (e.g. `.text`) whose 4-byte
+    patch site `[addr, addr + 4)` intersects `[entry, stop)`."""
+    cur_sec = None
+    for line in text.splitlines():
+        sec_m = re.match(r"^\s*RELOCATION RECORDS FOR \[([^\]]+)\]:", line)
+        if sec_m:
+            cur_sec = sec_m.group(1)
+            continue
+        if cur_sec != section:
+            continue
+        m = re.match(r"^\s*([0-9a-fA-F]+)\s+(R_ARM_\S+)\s+(.*)$", line)
+        if not m:
+            continue
+        addr = int(m.group(1), 16)
+        if addr < stop and addr + 4 > entry:
+            raise Unproved(f"unlinked relocation {m.group(2)} in {section} at {addr:#x} intersecting [{entry:#x}, {stop:#x})")
+
+
 def disassemble(obj, entry, stop, mcpu="cortex-m33"):
+    reloc_out = subprocess.check_output([_objdump(), "-r", obj], text=True)
+    parse_relocations(reloc_out, entry, stop)
     out = subprocess.check_output([_objdump(), "-d", f"--mcpu={mcpu}", obj], text=True)
     return parse_disassembly(out, entry, stop)

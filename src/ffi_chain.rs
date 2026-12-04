@@ -804,10 +804,10 @@ mod tests {
                     assert_eq!(vout_p, vwant, "chain36 varlen platform={} count={count}", p.name());
                 }
             }
-            // Exact >128 multi-wave spillover and all-zero fast path.
+            // Exact >128 multi-wave spillover (all nonzero so 128 fills one wave and 130 spills to wave 2).
             for exact in [128usize, 130] {
                 let init_b = make_init_n::<36>(exact);
-                let steps_b: std::vec::Vec<u32> = (0..exact).map(|i| (i as u32) % 32).collect();
+                let steps_b: std::vec::Vec<u32> = (0..exact).map(|i| 1 + ((i as u32) % 32)).collect();
                 let want_b: std::vec::Vec<[u8; 20]> = init_b.iter().zip(steps_b.iter()).map(|(s, &n)| official_chain_n::<36, 20>(mode, s, n)).collect();
                 let mut out_b = std::vec![[0u8; 20]; exact];
                 tree.hash_chains_varlen_36_trunc20(&init_b, &steps_b, &mut out_b);

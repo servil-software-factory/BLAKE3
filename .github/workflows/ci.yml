@@ -126,7 +126,7 @@ jobs:
           syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
           test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
           bad=$(printf '%s\n' "$syms" \
-            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.)|^(memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)$' || true)
           test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target: $bad" >&2; exit 1; }
         done
 
@@ -175,7 +175,7 @@ jobs:
         syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
         test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
         bad=$(printf '%s\n' "$syms" \
-          | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+          | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.)|^(memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)$' || true)
         test -z "$bad" || { echo "unexpected undefined bare-metal symbols for riscv64imac-unknown-none-elf: $bad" >&2; exit 1; }
 
   cortex_m_tier2:
@@ -209,7 +209,7 @@ jobs:
           syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
           test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
           bad=$(printf '%s\n' "$syms" \
-            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__aeabi_)' || true)
+            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|__aeabi_)|^(memcpy|memmove|memset|memcmp|bcmp)$' || true)
           test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target ($flags): $bad" >&2; exit 1; }
         }
         check_rlib thumbv8m.main-none-eabi "-D warnings" target/cm-sym-eabi

@@ -285,12 +285,16 @@ def main():
         check=True,
     )
 
-    seen = 0
+    if not cases:
+        raise AssertionError("cross_check_thumb requires at least one case")
+    seen_indices = set()
     for line in (proc.stdout + "\n" + proc.stderr).splitlines():
         if not line.startswith("CASE "):
             continue
         parts = line.split()
         idx = int(parts[1], 16)
+        if not (0 <= idx < len(cases)) or idx in seen_indices:
+            raise AssertionError(f"unexpected or duplicate QEMU case index {idx}")
         abi_err = int(parts[2], 16)
         if abi_err != 0:
             raise AssertionError(f"case {idx}: QEMU reported callee-saved clobber mask {abi_err:#x}")
@@ -299,11 +303,11 @@ def main():
         mod_words = run_model(code, entry, cv, block_64, meta, saved)
         if qemu_words != mod_words:
             raise AssertionError(f"case {idx} mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
-        seen += 1
+        seen_indices.add(idx)
 
-    if seen != len(cases):
-        raise AssertionError(f"expected {len(cases)} QEMU cases, parsed {seen} (stderr={proc.stderr!r})")
-    print(f"cross_check_thumb: {seen}/{len(cases)} random cases (offsets +0..+3, UNALIGN_TRP=1, ABI check) match QEMU cortex-m33 bit-for-bit")
+    if seen_indices != set(range(len(cases))):
+        raise AssertionError(f"expected cases 0..{len(cases) - 1}, parsed {len(seen_indices)} distinct (stderr={proc.stderr!r})")
+    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random cases (offsets +0..+3, UNALIGN_TRP=1, ABI check) match QEMU cortex-m33 bit-for-bit")
 
 
 LINKER_SCRIPT_M55 = """\
@@ -570,12 +574,16 @@ def check_mve(qemu, n):
         check=True,
     )
 
-    seen = 0
+    if not cases:
+        raise AssertionError("check_mve requires at least one case")
+    seen_indices = set()
     for line in (proc.stdout + "\n" + proc.stderr).splitlines():
         if not line.startswith("MVE "):
             continue
         parts = line.split()
         idx = int(parts[1], 16)
+        if not (0 <= idx < len(cases)) or idx in seen_indices:
+            raise AssertionError(f"unexpected or duplicate QEMU MVE case index {idx}")
         abi_err = int(parts[2], 16)
         if abi_err != 0:
             raise AssertionError(f"MVE case {idx}: QEMU reported callee-saved GPR/Q clobber mask {abi_err:#x}")
@@ -584,11 +592,11 @@ def check_mve(qemu, n):
         mod_words = run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q)
         if qemu_words != mod_words:
             raise AssertionError(f"MVE case {idx} mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
-        seen += 1
+        seen_indices.add(idx)
 
-    if seen != len(cases):
-        raise AssertionError(f"expected {len(cases)} QEMU MVE cases, parsed {seen} (stderr={proc.stderr!r})")
-    print(f"cross_check_thumb: {seen}/{len(cases)} random 4-lane MVE cases ({4 * seen} compressions, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
+    if seen_indices != set(range(len(cases))):
+        raise AssertionError(f"expected MVE cases 0..{len(cases) - 1}, parsed {len(seen_indices)} distinct (stderr={proc.stderr!r})")
+    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random 4-lane MVE cases ({4 * len(seen_indices)} compressions, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
 
 
 if __name__ == "__main__":

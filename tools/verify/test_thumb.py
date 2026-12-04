@@ -1,7 +1,7 @@
 """Unit tests & planted-fault controls for tools/verify/thumb.py (#616)."""
 
 import unittest
-from z3 import BitVec, BitVecVal, Concat, Extract, RotateRight, Solver, simplify, unsat
+from z3 import BitVec, BitVecVal, Concat, Extract, LShR, RotateRight, Solver, simplify, unsat
 
 import thumb
 from thumb import Machine, Ptr, Region, Unproved
@@ -100,9 +100,10 @@ class ThumbVerifierTests(unittest.TestCase):
             thumb.parse_disassembly(bad_end, 0, 4)
 
     def test_mve_vsli_rotation_identity_and_general_insert(self):
-        # Verify symbolically that VSHR.U32 + VSLI.32 equals RotateRight for
-        # every BLAKE3 rotation amount (12, 8, 7), and that general VSLI.32
-        # preserves the low `cnt` bits of the destination vector.
+        # Verify symbolically that VSHR.U32 + VSLI.32 equals an independently
+        # constructed bit-insertion formula (Concat(src[31-shl_k:0], LShR(x, ror_k)[shl_k-1:0]))
+        # as well as RotateRight for every BLAKE3 rotation amount (12, 8, 7),
+        # and that general VSLI.32 preserves the low `cnt` bits of the destination vector.
         x = BitVec("x", 32)
         for ror_k in (12, 8, 7):
             shl_k = 32 - ror_k
@@ -110,9 +111,13 @@ class ThumbVerifierTests(unittest.TestCase):
             m.set_q("q1", [x, x, x, x])
             thumb.step(m, 0, 4, "vshr.u32", ["q5", "q1", f"#{ror_k}"])
             thumb.step(m, 4, 4, "vsli.32", ["q5", "q1", f"#{shl_k}"])
+            indep_vsli = Concat(Extract(31 - shl_k, 0, x), Extract(shl_k - 1, 0, LShR(x, ror_k)))
             s = Solver()
-            s.add(m.qreg("q5")[0] != RotateRight(x, ror_k))
+            s.add(m.qreg("q5")[0] != indep_vsli)
             self.assertEqual(s.check(), unsat)
+            s2 = Solver()
+            s2.add(m.qreg("q5")[0] != RotateRight(x, ror_k))
+            self.assertEqual(s2.check(), unsat)
 
         m = _machine()
         m.set_q("q5", [BitVecVal(0x0000_00AA, 32)] * 4)
@@ -175,6 +180,44 @@ class ThumbVerifierTests(unittest.TestCase):
         s = Solver()
         s.add(m.qreg("q0")[0] != cv_in[0])
         self.assertNotEqual(s.check(), unsat)
+
+    def test_upward_sp_invalidates_released_stack_slots(self):
+        # On Cortex-M an exception taken after `add sp, sp, #4` can clobber
+        # the released word; re-allocating and popping it must fail as unwritten.
+        m = _machine()
+        m.r["r4"] = BitVecVal(0x11223344, 32)
+        thumb.step(m, 0, 4, "push.w", ["{r4}"])
+        thumb.step(m, 4, 4, "add.w", ["sp", "sp", "#4"])
+        thumb.step(m, 8, 4, "sub.w", ["sp", "sp", "#4"])
+        with self.assertRaisesRegex(Unproved, "read of unwritten stack"):
+            thumb.step(m, 12, 4, "pop.w", ["{r4}"])
+
+    def test_scalar_only_machine_rejects_fp_mve_instructions(self):
+        regions = {
+            "cv": Region("cv", 32, False, lambda o: BitVecVal(0, 8), align=4),
+            "stack": Region("stack", 1024, True, None, align=8),
+            "return": Region("return", 0, False, None, align=4),
+        }
+        m = Machine({}, regions, allow_mve=False)
+        with self.assertRaisesRegex(Unproved, "disallowed in scalar-only proof"):
+            thumb.step(m, 0, 4, "vpush", ["{d8}"])
+
+    def test_relocation_in_proved_interval_rejected(self):
+        reloc_txt = (
+            "RELOCATION RECORDS FOR [.debug_info]:\n"
+            "00000014 R_ARM_ABS32  .text\n"
+            "RELOCATION RECORDS FOR [.text]:\n"
+            "00000014 R_ARM_THM_MOVW_ABS_NC  some_sym\n"
+        )
+        with self.assertRaisesRegex(Unproved, "unlinked relocation"):
+            thumb.parse_relocations(reloc_txt, 0x0, 0x40)
+        # Patch straddling entry (at 0x14, touching [0x14, 0x18)) intersects [0x16, 0x40).
+        with self.assertRaisesRegex(Unproved, "unlinked relocation"):
+            thumb.parse_relocations(reloc_txt, 0x16, 0x40)
+        # Relocations in `.debug_info` or strictly outside [entry, stop) in `.text` are ignored.
+        thumb.parse_relocations(reloc_txt, 0x40, 0x80)
+        debug_only = "RELOCATION RECORDS FOR [.debug_info]:\n00000014 R_ARM_ABS32  .text\n"
+        thumb.parse_relocations(debug_only, 0x0, 0x40)
 
 
 if __name__ == "__main__":

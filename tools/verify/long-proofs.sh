@@ -32,7 +32,28 @@ b64() { printf %s "$1" | tr a-f A-F | basenc --base16 -d | basenc --base64url | 
 # tools, the specification, every checked generator, and the executing
 # driver, which can come from another commit. A green run with identical
 # inputs is reused; its status names the run that already passed.
-inputs=$(listing=$(git -C "$root" ls-tree "$commit" -- c c2sp tools/verify tools/gen_neon_hybrid.py tools/gen_sme2_hybrid.py tools/gen_x86.py tools/gen_avx512_32.py tools/gen_output16.py tools/gen_output8.py tools/gen_output_sme2.py tools/gen_output_neon.py tools/gen_packed_x86.py tools/gen_packed_sme2.py tools/gen_packed_neon.py tools/gen_pairs_x86.py tools/gen_pairs_sme2.py tools/gen_pairs_neon.py tools/gen_counter_x86.py tools/gen_counter_sme2.py tools/gen_counter_neon.py tools/gen_chain_x86.py tools/gen_chain_sme2.py tools/gen_chain_neon.py tools/gen_riscv_scalar.py tools/gen_thumb_scalar.py tools/gen_mve.py) && driver=$(sha256sum < "$0") && printf '%s\n%s\n' "$listing" "$driver" | sha256sum | cut -d' ' -f1)
+resolve_qemu() {
+	if [ -n "$1" ]; then
+		command -v "$1" 2>/dev/null || { echo "long-proofs: configured emulator not executable: $1" >&2; exit 1; }
+	else
+		command -v "$2" 2>/dev/null || true
+	fi
+}
+qemu_version() {
+	if [ -z "$1" ]; then
+		echo none
+		return 0
+	fi
+	out=$("$1" --version) || { echo "long-proofs: emulator failed --version: $1" >&2; exit 1; }
+	ver=$(printf '%s\n' "$out" | head -n 1)
+	[ -n "$ver" ] || { echo "long-proofs: emulator produced empty --version: $1" >&2; exit 1; }
+	printf '%s\n' "$ver"
+}
+thumb_qemu=$(resolve_qemu "${THUMB_QEMU:-}" qemu-system-arm)
+riscv_qemu=$(resolve_qemu "${RISCV_QEMU:-}" qemu-riscv64)
+thumb_qemu_ver=$(qemu_version "$thumb_qemu")
+riscv_qemu_ver=$(qemu_version "$riscv_qemu")
+inputs=$(listing=$(git -C "$root" ls-tree "$commit" -- c c2sp tools/verify tools/gen_neon_hybrid.py tools/gen_sme2_hybrid.py tools/gen_x86.py tools/gen_avx512_32.py tools/gen_output16.py tools/gen_output8.py tools/gen_output_sme2.py tools/gen_output_neon.py tools/gen_packed_x86.py tools/gen_packed_sme2.py tools/gen_packed_neon.py tools/gen_pairs_x86.py tools/gen_pairs_sme2.py tools/gen_pairs_neon.py tools/gen_counter_x86.py tools/gen_counter_sme2.py tools/gen_counter_neon.py tools/gen_chain_x86.py tools/gen_chain_sme2.py tools/gen_chain_neon.py tools/gen_riscv_scalar.py tools/gen_thumb_scalar.py tools/gen_mve.py) && driver=$(sha256sum < "$0") && printf '%s\n%s\nqemu-arm=%s\nqemu-riscv=%s\n' "$listing" "$driver" "$thumb_qemu_ver" "$riscv_qemu_ver" | sha256sum | cut -d' ' -f1)
 logs=$root/tmp/long-proofs/$commit-$inputs
 record=$root/tmp/long-proofs/inputs/$inputs.txt
 if [ -f "$record" ]; then
@@ -79,9 +100,9 @@ run generated sh -c 'python3 tools/gen_neon_hybrid.py | cmp - c/blake3_neon_hybr
 run helpers python3 -m unittest discover -s tools/verify -p 'test_*.py'
 run prove_hybrid python3 tools/verify/prove_hybrid.py
 run prove_riscv python3 tools/verify/prove_riscv.py
-run cross_check_riscv sh -c 'if command -v qemu-riscv64 >/dev/null 2>&1; then python3 tools/verify/cross_check_riscv.py; else echo "qemu-riscv64 not present on this host; cross-check skipped (run manually with RISCV_QEMU set)"; fi'
+run cross_check_riscv sh -c 'if [ -n "${RISCV_QEMU:-}" ] || command -v qemu-riscv64 >/dev/null 2>&1; then python3 tools/verify/cross_check_riscv.py; else echo "qemu-riscv64 not present on this host; cross-check skipped (run manually with RISCV_QEMU set)"; fi'
 run prove_thumb python3 tools/verify/prove_thumb.py
-run cross_check_thumb sh -c 'if command -v qemu-system-arm >/dev/null 2>&1; then python3 tools/verify/cross_check_thumb.py; else echo "qemu-system-arm not present on this host; cross-check skipped (run manually with THUMB_QEMU set)"; fi'
+run cross_check_thumb sh -c 'if [ -n "${THUMB_QEMU:-}" ] || command -v qemu-system-arm >/dev/null 2>&1; then python3 tools/verify/cross_check_thumb.py; else echo "qemu-system-arm not present on this host; cross-check skipped (run manually with THUMB_QEMU set)"; fi'
 run prove_sme2 python3 tools/verify/prove_sme2.py chunks chunks_at messages parents xof chunks_x2 every parents_every xof_every messages_every x2_every
 # Every kind prove_x86.py declares: the commit's own list, so a kernel a
 # commit adds is proved by the script that checks it, whichever commit's

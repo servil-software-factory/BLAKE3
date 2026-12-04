@@ -231,13 +231,15 @@ fn cortex_m_mve_enabled() -> bool {
     while let Some(tok) = tokens.next() {
         let opt = if tok == "-C" || tok == "--codegen" { tokens.next() } else { tok.strip_prefix("-C").or_else(|| tok.strip_prefix("--codegen=")) };
         if let Some(kv) = opt {
-            if let Some(cpu) = kv.strip_prefix("target-cpu=") {
+            if let Some(cpu) = kv.strip_prefix("target-cpu=").or_else(|| kv.strip_prefix("target_cpu=")) {
                 target_cpu = Some(cpu);
-            } else if let Some(feats) = kv.strip_prefix("target-feature=") {
+            } else if let Some(feats) = kv.strip_prefix("target-feature=").or_else(|| kv.strip_prefix("target_feature=")) {
                 for f in feats.split(',') {
                     match f {
                         "+mve" | "+mve.fp" => mve_override = Some(true),
                         "-mve" => mve_override = Some(false),
+                        // `-mve.fp` disables FP MVE only; our kernel uses integer MVE instructions.
+                        "-mve.fp" => {}
                         _ => {}
                     }
                 }

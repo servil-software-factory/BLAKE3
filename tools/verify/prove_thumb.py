@@ -82,7 +82,7 @@ def prove_compress16(obj):
         "stack": Region("stack", STACK, True, None, align=8),
         "return": Region("return", 0, False, None, align=4),
     }
-    m = Machine(code, regions)
+    m = Machine(code, regions, allow_mve=False)
 
     saved = {}
     for i in range(4, 12):
