@@ -661,13 +661,20 @@ def evaluate(repo, base_ref, head_ref, mode_arg="auto", no_run=False, target_dir
         result["elapsed_s"] = round(time.monotonic() - t0, 2)
         return result
 
-    if not split["has_test_diff"]:
+    has_targets = bool(split["rust_tests"] or split["rust_doctests"] or split["py_tests"])
+    if not split["has_test_diff"] or not has_targets:
         if mode in ("refactor", "perf"):
             result["ok"] = True
-            result["verdict"] = f"pass ({mode}): no test diff required; behavioral suite verified by normal tests"
+            if not split["has_test_diff"]:
+                result["verdict"] = f"pass ({mode}): no test diff required; behavioral suite verified by normal tests"
+            else:
+                result["verdict"] = f"pass ({mode}): test helper/fixture diff only (no named test target); behavioral suite verified by normal tests"
         else:
             result["ok"] = False
-            result["verdict"] = "fail: code changed without any test diff (write a failing test first, or declare Causal-Mode: refactor|perf)"
+            if not split["has_test_diff"]:
+                result["verdict"] = "fail: code changed without any test diff (write a failing test first, or declare Causal-Mode: refactor|perf)"
+            else:
+                result["verdict"] = "fail: test diff matched no named test/doctest target (add/update a test or declare Causal-Mode: refactor|perf)"
         result["elapsed_s"] = round(time.monotonic() - t0, 2)
         return result
 

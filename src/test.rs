@@ -141,6 +141,8 @@ pub(crate) fn every_platform() -> Vec<crate::platform::Platform> {
     all.extend(Platform::sme2());
     #[cfg(target_arch = "riscv64")]
     all.extend(Platform::riscv());
+    #[cfg(target_arch = "arm")]
+    all.extend(Platform::cortex_m());
     all
 }
 
@@ -1179,6 +1181,8 @@ pub(crate) mod guard_pages {
         platforms.extend([platform::Platform::sse41(), platform::Platform::avx2()].into_iter().flatten()); // (riscv64 extend follows; kept adjacent so the diff hunk stays anchored)
         #[cfg(target_arch = "riscv64")]
         platforms.extend(platform::Platform::riscv()); // Tier 2 (#598)
+        #[cfg(target_arch = "arm")]
+        platforms.extend(platform::Platform::cortex_m()); // Tier 2 (#616)
         #[cfg(target_arch = "x86_64")]
         platforms.extend(platform::Platform::avx512());
         #[cfg(target_arch = "aarch64")]

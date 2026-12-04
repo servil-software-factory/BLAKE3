@@ -36,14 +36,16 @@ def assemble(src_name, march=None):
     return obj
 
 
-def prove_kernel(obj, name, lanes_per_group, steps, groups, is_sme2):
+def prove_kernel(obj, name, lanes_per_group, steps, groups, is_sme2, in_bytes=32, out_bytes=16):
     n = lanes_per_group * groups
-    raw_init = byte_symbols("i_", max(32 * n, 1))
+    in_words = in_bytes // 4
+    out_words = out_bytes // 4
+    raw_init = byte_symbols("i_", max(in_bytes * n, 1))
     key = byte_symbols("key", 32)
     regions = {
-        "init": Region("init", max(32 * n, 1), False, lambda o: raw_init[o]),
+        "init": Region("init", max(in_bytes * n, 1), False, lambda o: raw_init[o]),
         "key": Region("key", 32, False, lambda o: key[o]),
-        "out": Region("out", max(16 * n, 1), True, None),
+        "out": Region("out", max(out_bytes * n, 1), True, None),
     }
     real = aarch64.disassemble
     aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
@@ -86,35 +88,34 @@ def prove_kernel(obj, name, lanes_per_group, steps, groups, is_sme2):
             raise Unproved(f"{name}: groups={groups} steps={steps} wrote output bytes")
         return m.steps
 
-    if any(i not in out.bytes for i in range(16 * n)):
+    if any(i not in out.bytes for i in range(out_bytes * n)):
         raise Unproved(f"{name}: output not wholly written")
 
     key_words = [simplify(w) for w in spec.words(key)]
     ctr0 = BitVecVal(0, 64)
-    bl32 = BitVecVal(32, 32)
+    bl = BitVecVal(in_bytes, 32)
     f32 = ZeroExt(24, flags)
-    zeros8 = [BitVecVal(0, 32)] * 8
+    zeros_tail = [BitVecVal(0, 32)] * (16 - in_words)
 
     for lane in range(n):
-        lane_words = [simplify(w) for w in spec.words(raw_init[32 * lane : 32 * (lane + 1)])]
+        lane_words = [simplify(w) for w in spec.words(raw_init[in_bytes * lane : in_bytes * (lane + 1)])]
         prefix = lane_words[0:3]
         step_w = lane_words[3]
-        state = lane_words[4:8]
+        state = lane_words[4:in_words]
         for st in range(steps):
-            msg = prefix + [step_w + BitVecVal(st, 32)] + state + zeros8
-            state = spec.compress(key_words, msg, ctr0, bl32, f32)[:4]
-        got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
-        for wi in range(4):
+            msg = prefix + [step_w + BitVecVal(st, 32)] + state + zeros_tail
+            state = spec.compress(key_words, msg, ctr0, bl, f32)[:out_words]
+        got = spec.words([out.bytes[out_bytes * lane + j] for j in range(out_bytes)])
+        for wi in range(out_words):
             if not same(got[wi], state[wi]):
                 raise Unproved(f"{name} steps={steps} groups={groups}: lane {lane} word {wi} differs!")
     return m.steps
 
 
-def prove_varlen_kernel(obj, name, step_list, order=None, null_order=False, is_sme2=True):
-    # `step_list` is indexed by original slot index (may include 0-step skipped slots);
-    # when `null_order=True`, pass `order = NULL` (`x2 = 0`, `n = len(step_list)`) to
-    # formally verify the in-assembly pure-integer counting sort & `st == 0` copy!
+def prove_varlen_kernel(obj, name, step_list, order=None, null_order=False, is_sme2=True, in_bytes=32, out_bytes=16):
     total = len(step_list)
+    in_words = in_bytes // 4
+    out_words = out_bytes // 4
     if null_order:
         order = list(range(total))
         n = total
@@ -122,16 +123,16 @@ def prove_varlen_kernel(obj, name, step_list, order=None, null_order=False, is_s
         if order is None:
             order = [i for i, st in enumerate(step_list) if st > 0]
         n = len(order)
-    raw_init = byte_symbols("i_", max(32 * total, 1))
+    raw_init = byte_symbols("i_", max(in_bytes * total, 1))
     key = byte_symbols("key", 32)
     step_bytes = b"".join(int(st).to_bytes(4, "little") for st in step_list) if total else b"\x00\x00\x00\x00"
     order_bytes = b"".join(int(idx).to_bytes(8, "little") for idx in order) if (n and not null_order) else b"\x00" * 8
     regions = {
-        "init": Region("init", max(32 * total, 1), False, lambda o: raw_init[o]),
+        "init": Region("init", max(in_bytes * total, 1), False, lambda o: raw_init[o]),
         "steps": Region("steps", len(step_bytes), False, lambda o: BitVecVal(step_bytes[o], 8)),
         "order": Region("order", len(order_bytes), False, lambda o: BitVecVal(order_bytes[o], 8)),
         "key": Region("key", 32, False, lambda o: key[o]),
-        "out": Region("out", max(16 * total, 1), True, None),
+        "out": Region("out", max(out_bytes * total, 1), True, None),
     }
     real = aarch64.disassemble
     aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
@@ -167,29 +168,29 @@ def prove_varlen_kernel(obj, name, step_list, order=None, null_order=False, is_s
     scheduled = set(order)
     for idx in range(total):
         if idx in scheduled:
-            if any(16 * idx + j not in out.bytes for j in range(16)):
+            if any(out_bytes * idx + j not in out.bytes for j in range(out_bytes)):
                 raise Unproved(f"{name}: scheduled output slot {idx} not wholly written")
         else:
-            if any(16 * idx + j in out.bytes for j in range(16)):
+            if any(out_bytes * idx + j in out.bytes for j in range(out_bytes)):
                 raise Unproved(f"{name}: unscheduled zero-step slot {idx} was overwritten")
 
     key_words = [simplify(w) for w in spec.words(key)]
     ctr0 = BitVecVal(0, 64)
-    bl32 = BitVecVal(32, 32)
+    bl = BitVecVal(in_bytes, 32)
     f32 = ZeroExt(24, flags)
-    zeros8 = [BitVecVal(0, 32)] * 8
+    zeros_tail = [BitVecVal(0, 32)] * (16 - in_words)
 
     for idx in order:
         st_cnt = step_list[idx]
-        lane_words = [simplify(w) for w in spec.words(raw_init[32 * idx : 32 * (idx + 1)])]
+        lane_words = [simplify(w) for w in spec.words(raw_init[in_bytes * idx : in_bytes * (idx + 1)])]
         prefix = lane_words[0:3]
         step_w = lane_words[3]
-        state = lane_words[4:8]
+        state = lane_words[4:in_words]
         for st in range(st_cnt):
-            msg = prefix + [step_w + BitVecVal(st, 32)] + state + zeros8
-            state = spec.compress(key_words, msg, ctr0, bl32, f32)[:4]
-        got = spec.words([out.bytes[16 * idx + j] for j in range(16)])
-        for wi in range(4):
+            msg = prefix + [step_w + BitVecVal(st, 32)] + state + zeros_tail
+            state = spec.compress(key_words, msg, ctr0, bl, f32)[:out_words]
+        got = spec.words([out.bytes[out_bytes * idx + j] for j in range(out_bytes)])
+        for wi in range(out_words):
             if not same(got[wi], state[wi]):
                 raise Unproved(f"{name} steps={step_list} order={order} null={null_order}: idx {idx} word {wi} differs!")
     return m.steps
@@ -200,19 +201,18 @@ def main():
     sme2_obj = assemble("blake3_chain_sme2_aarch64.S", march="armv9-a+sme2")
     neon_obj = assemble("blake3_chain_neon_aarch64.S")
     cases = 0
-    for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
-        tk = time.monotonic()
-        nsteps = prove_kernel(sme2_obj, "blake3_servil_sme2_chain32_trunc16", 19, steps, groups, True)
-        cases += 1
-        print(
-            f"PROVED blake3_servil_sme2_chain32_trunc16     steps={steps} groups={groups} "
-            f"({19 * groups:2d} symbolic lanes, {nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
-        )
-    # Prove single-entry zero-copy streaming varlen kernel across empty, small,
-    # non-identity LPT order with skipped 0-step slots (proving unscheduled slots
-    # are untouched!), exact simultaneous drain ([2]*18), integer-lane-only finish
-    # ([4]*16 + [1,2,2,1]), multi-refill (20, 24), and lone >20-step outlier scalar
-    # drain on BOTH an SME2 lane and an integer lane!
+    for kname, ib, ob in [
+        ("blake3_servil_sme2_chain32_trunc16", 32, 16),
+        ("blake3_servil_sme2_chain36_trunc20", 36, 20),
+    ]:
+        for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
+            tk = time.monotonic()
+            nsteps = prove_kernel(sme2_obj, kname, 19, steps, groups, True, in_bytes=ib, out_bytes=ob)
+            cases += 1
+            print(
+                f"PROVED {kname:42s} steps={steps} groups={groups} "
+                f"({19 * groups:2d} symbolic lanes, {nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
+            )
     varlen_cases = [
         ([], None, False),
         ([2], None, False),
@@ -224,50 +224,44 @@ def main():
         ([4] * 16 + [1, 2, 2, 1], None, False),
         ([4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 2, 1, 2, 1], None, False),
         ([4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 1, 1, 1, 1], None, False),
-        # Lone SME2 outlier (>20 gap -> exits SME2 after 1 step, drains 21 steps scalar)
         ([22] + [1] * 17, None, False),
-        # Lone integer-lane outliers (>20 gap on lane 16 AND lane 17 -> V_INT1->V_INT0 copy!)
         ([1] * 16 + [22, 1], None, False),
         ([1] * 17 + [22], None, False),
-        # Phase-1 refills leading to lone outliers (both lane-17 and SME lane-0!)
         ([5] * 17 + [3, 24], None, False),
         ([2] * 16 + [5, 5, 25], None, False),
-        # Phase-1 SME idle refill (`next == n` reached mid-refill -> L_p1_sme_idle on lanes 1..15)
         ([2] * 16 + [3, 3, 2], None, False),
-        # Phase-2 burst clamped by integer lanes (d=2) while SME gap > 20, then lone SME outlier
         ([25] + [1] * 15 + [2, 2], None, False),
-        # In-assembly pure-integer counting sort (order == NULL): all zeros (skips SME2!),
-        # unsorted 24-chain wave with st == 0 gaps & ties, plus exact upper bounds
-        # (n == 128, step == 64, and all 128 entries in one u8 bucket)!
         ([0, 0, 0, 0], None, True),
         ([1, 0, 4, 2, 3, 1, 2, 0, 3, 2, 1, 4, 2, 1, 3, 2, 1, 2, 3, 1, 2, 1, 3, 2], None, True),
         ([64] + [1] * 126 + [0], None, True),
         ([1] * 128, None, True),
     ]
-    for sched, order, null_ord in varlen_cases:
-        tk = time.monotonic()
-        nsteps = prove_varlen_kernel(sme2_obj, "blake3_servil_sme2_chain32_varlen_trunc16", sched, order, null_ord)
-        cases += 1
-        n_eff = len(sched) if null_ord else (len(order) if order is not None else sum(1 for x in sched if x > 0))
-        tag = "csort" if null_ord else "order"
-        print(
-            f"PROVED blake3_servil_sme2_chain32_varlen      {tag} n={n_eff:2d} sum={sum(sched):2d} "
-            f"({nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
-        )
-    for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
-        tk = time.monotonic()
-        nsteps = prove_kernel(neon_obj, "blake3_servil_neon_p11_chain32_trunc16", 11, steps, groups, False)
-        cases += 1
-        print(
-            f"PROVED blake3_servil_neon_p11_chain32_trunc16 steps={steps} groups={groups} "
-            f"({11 * groups:2d} symbolic lanes, {nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
-        )
-    # Prove single-entry 11-lane NEON varlen kernel across empty, 1- and 2-chain
-    # direct scalar fast paths (including rem0>rem1, rem0<rem1, rem0==rem1),
-    # 3-chain Phase-1 -> Phase-2/Phase-3 compaction from both scalar and NEON
-    # lanes, non-identity order with skipped 0-step slots, exact 11-lane tie,
-    # multi-refill waves (15, 24), and pure-integer counting sort (order == NULL)
-    # at upper bounds (n=128, step=64, all-zero, all-128 ties).
+    for kname, ib, ob in [
+        ("blake3_servil_sme2_chain32_varlen_trunc16", 32, 16),
+        ("blake3_servil_sme2_chain36_varlen_trunc20", 36, 20),
+    ]:
+        for sched, order, null_ord in varlen_cases:
+            tk = time.monotonic()
+            nsteps = prove_varlen_kernel(sme2_obj, kname, sched, order, null_ord, is_sme2=True, in_bytes=ib, out_bytes=ob)
+            cases += 1
+            n_eff = len(sched) if null_ord else (len(order) if order is not None else sum(1 for x in sched if x > 0))
+            tag = "csort" if null_ord else "order"
+            print(
+                f"PROVED {kname:42s} {tag} n={n_eff:3d} sum={sum(sched):3d} "
+                f"({nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
+            )
+    for kname, ib, ob in [
+        ("blake3_servil_neon_p11_chain32_trunc16", 32, 16),
+        ("blake3_servil_neon_p11_chain36_trunc20", 36, 20),
+    ]:
+        for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
+            tk = time.monotonic()
+            nsteps = prove_kernel(neon_obj, kname, 11, steps, groups, False, in_bytes=ib, out_bytes=ob)
+            cases += 1
+            print(
+                f"PROVED {kname:42s} steps={steps} groups={groups} "
+                f"({11 * groups:2d} symbolic lanes, {nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
+            )
     neon_varlen_cases = [
         ([], None, False),
         ([2], None, False),
@@ -275,16 +269,16 @@ def main():
         ([1, 3], None, False),
         ([2, 2], None, False),
         ([3, 2, 1], None, False),
-        ([1, 3, 2], None, False),         # Scalar compaction moves 1->0 and 2->1!
-        ([1, 1, 3], None, False),         # Scalar compaction moves 2->0!
+        ([1, 3, 2], None, False),
+        ([1, 1, 3], None, False),
         ([5, 2, 2], None, False),
         ([0, 3, 2, 0, 3, 2, 2, 2, 1, 1, 1, 1], [1, 4, 2, 5, 6, 7, 8, 9, 10, 11], False),
         ([2] * 11, None, False),
-        ([2] + [1] * 9 + [2], None, False),  # Mixed scalar lane-0 + NEON lane-10 -> Phase 2!
+        ([2] + [1] * 9 + [2], None, False),
         ([1] * 9 + [4, 2], None, False),
         ([1] * 10 + [4], None, False),
-        ([65, 2, 1], None, False),        # External order with step > 64!
-        ([3] * 11 + [2], None, False),    # Exact nz == 12 single-refill!
+        ([65, 2, 1], None, False),
+        ([3] * 11 + [2], None, False),
         ([4, 4, 3, 3, 3, 2, 2, 2, 2, 1, 1, 2, 2, 1, 1], None, False),
         ([4, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 2, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1], None, False),
         ([0, 0, 0, 0], None, True),
@@ -292,16 +286,20 @@ def main():
         ([64] + [1] * 126 + [0], None, True),
         ([1] * 128, None, True),
     ]
-    for sched, order, null_ord in neon_varlen_cases:
-        tk = time.monotonic()
-        nsteps = prove_varlen_kernel(neon_obj, "blake3_servil_neon_p11_chain32_varlen_trunc16", sched, order, null_ord, is_sme2=False)
-        cases += 1
-        n_eff = len(sched) if null_ord else (len(order) if order is not None else sum(1 for x in sched if x > 0))
-        tag = "csort" if null_ord else "order"
-        print(
-            f"PROVED blake3_servil_neon_p11_chain32_varlen  {tag} n={n_eff:2d} sum={sum(sched):2d} "
-            f"({nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
-        )
+    for kname, ib, ob in [
+        ("blake3_servil_neon_p11_chain32_varlen_trunc16", 32, 16),
+        ("blake3_servil_neon_p11_chain36_varlen_trunc20", 36, 20),
+    ]:
+        for sched, order, null_ord in neon_varlen_cases:
+            tk = time.monotonic()
+            nsteps = prove_varlen_kernel(neon_obj, kname, sched, order, null_ord, is_sme2=False, in_bytes=ib, out_bytes=ob)
+            cases += 1
+            n_eff = len(sched) if null_ord else (len(order) if order is not None else sum(1 for x in sched if x > 0))
+            tag = "csort" if null_ord else "order"
+            print(
+                f"PROVED {kname:42s} {tag} n={n_eff:3d} sum={sum(sched):3d} "
+                f"({nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
+            )
     print(f"prove_chain_aarch64: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
 
 

@@ -100,7 +100,6 @@ impl Park {
     /// Wake one parked worker, if any: whether one was. With none parked,
     /// one load a word.
     pub(crate) fn wake_one(&self) -> bool {
-        // The waker's own place first, where the workers have places.
         // The waker's own place first, then the places beside it (its
         // socket's), where the workers have places.
         if let Some((places, beside, here)) = self.near.get() {

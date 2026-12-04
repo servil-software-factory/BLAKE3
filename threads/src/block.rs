@@ -176,8 +176,8 @@ struct Line([u8; 128]);
 /// `count` messages of `N` bytes each, packed end to end with nothing
 /// between them, on a 128-byte boundary: a compact layout for many
 /// short messages of one length (a Merkle layer's leaves or digests)
-/// without per-message block padding in caller memory (`N` is 16, 32, or 48;
-/// backing storage is `N` bytes per message rounded up once to a
+/// without per-message block padding in caller memory (`N` is 16, 32, 48, or
+/// 56; backing storage is `N` bytes per message rounded up once to a
 /// 128-byte line). It reads and writes as a `[[u8; N]]`
 /// (`leaves[i] = digest`), and the batch calls take it as they take a
 /// [`Batch`]. For `Packed<32>` with an even count, the digests can also
@@ -190,15 +190,15 @@ struct Line([u8; 128]);
 ///   allocation's trailing padding.
 /// - `DerefMut` lets the caller replace message bytes without changing the
 ///   count or accessing trailing padding.
-/// - `Prepared` lends the contiguous 16-, 32-, or 48-byte messages directly to
-///   batch calls.
+/// - `Prepared` lends the contiguous 16-, 32-, 48-, or 56-byte messages
+///   directly to batch calls.
 pub struct Packed<const N: usize> {
     lines: Vec<Line>,
     count: usize,
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () = assert!(N == 16 || N == 32 || N == 48, "Packed holds messages of 16, 32, or 48 bytes");
+    const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 56, "Packed holds messages of 16, 32, 48, or 56 bytes");
 
     /// `count` messages of zeros, resident from the making.
     pub fn new(count: usize) -> Self {
@@ -248,7 +248,7 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
 /// The batch calls' input: messages of one length, prepared so that a
 /// call reads them as they are. [`Batch`] holds them in blocks, any
 /// length; [`Packed`], owned `Vec<[u8; N]>` / `Box<[[u8; N]]>`
-/// and borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 48)
+/// and borrowed `&[[u8; N]]` slices (`N` = 16, 32, 48, or 56)
 /// hold fixed-width messages end to end. Sealed: the crate's types and
 /// fixed-width byte-array collections/slices alone.
 pub trait Prepared: sealed::Sealed {
@@ -312,35 +312,34 @@ impl Prepared for Batch<'_> {
     }
 }
 
-impl Prepared for blake3_servil_core::throughput::Batch<'_> {
-    #[inline]
-    fn bytes(&self) -> &[u8] {
-        blake3_servil_core::throughput::Prepared::bytes(self)
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::message_len(self)
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::slot(self)
-    }
+/// Slice a [`Prepared`] batch as one whole [`Part`].
+#[inline(always)]
+pub(crate) fn whole<P: Prepared + ?Sized>(batch: &P) -> Part<'_> {
+    batch.part(0..batch.bytes().len() / batch.slot())
 }
 
-impl Prepared for Part<'_> {
-    #[inline]
-    fn bytes(&self) -> &[u8] {
-        blake3_servil_core::throughput::Prepared::bytes(self)
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::message_len(self)
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::slot(self)
-    }
+macro_rules! impl_core_prepared {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl Prepared for $ty {
+                #[inline]
+                fn bytes(&self) -> &[u8] {
+                    blake3_servil_core::throughput::Prepared::bytes(self)
+                }
+                #[inline]
+                fn message_len(&self) -> usize {
+                    blake3_servil_core::throughput::Prepared::message_len(self)
+                }
+                #[inline]
+                fn slot(&self) -> usize {
+                    blake3_servil_core::throughput::Prepared::slot(self)
+                }
+            }
+        )+
+    };
 }
+
+impl_core_prepared!(blake3_servil_core::throughput::Batch<'_>, Part<'_>);
 
 impl<const N: usize> Prepared for Packed<N> {
     #[inline]
@@ -357,41 +356,11 @@ impl<const N: usize> Prepared for Packed<N> {
     }
 }
 
-macro_rules! impl_prepared_slice {
-    ($($n:literal),+) => {
+macro_rules! impl_prepared_flat {
+    ($n:literal: $($ty:ty),+ $(,)?) => {
         $(
-            impl sealed::Sealed for [[u8; $n]] {}
-            impl Prepared for [[u8; $n]] {
-                #[inline]
-                fn bytes(&self) -> &[u8] {
-                    self.as_flattened()
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    $n
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    $n
-                }
-            }
-            impl sealed::Sealed for Vec<[u8; $n]> {}
-            impl Prepared for Vec<[u8; $n]> {
-                #[inline]
-                fn bytes(&self) -> &[u8] {
-                    self.as_flattened()
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    $n
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    $n
-                }
-            }
-            impl sealed::Sealed for Box<[[u8; $n]]> {}
-            impl Prepared for Box<[[u8; $n]]> {
+            impl sealed::Sealed for $ty {}
+            impl Prepared for $ty {
                 #[inline]
                 fn bytes(&self) -> &[u8] {
                     self.as_flattened()
@@ -409,7 +378,13 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48);
+macro_rules! impl_prepared_slice {
+    ($($n:literal),+) => {
+        $(impl_prepared_flat!($n: [[u8; $n]], Vec<[u8; $n]>, Box<[[u8; $n]]>);)+
+    };
+}
+
+impl_prepared_slice!(16, 32, 48, 56);
 
 #[cfg(test)]
 mod test {

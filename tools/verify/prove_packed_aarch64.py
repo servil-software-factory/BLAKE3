@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Formally prove c/blake3_packed_sme2_aarch64.S and c/blake3_packed_neon_aarch64.S
-(all six direct-load AArch64 Packed<16/32/48> kernels: SME2 and NEON 8+3)
-equal to BLAKE3's Lean spec for ALL inputs, keys, and flags across
-groups in {0, 1, 2} under AAPCS64.
+(all eight direct-load AArch64 Packed<16/32/48/56> kernels: SME2 and NEON 8+3
+across 32-byte, trunc16, trunc20, and xof40 output modes) equal to BLAKE3's
+Lean spec for ALL inputs, keys, and flags across groups in {0, 1, 2} under AAPCS64.
 """
 import os
 import shutil
@@ -23,6 +23,13 @@ from z3 import BitVec, BitVecVal, ZeroExt, simplify
 
 CLANG = next(c for c in ("clang-19", "clang-18", "clang-17", "clang") if shutil.which(c))
 
+OUT_MODES = (
+    ("f32", 32, 0x000),
+    ("t16", 16, 0x100),
+    ("t20", 20, 0x200),
+    ("x40", 40, 0x400),
+)
+
 
 def assemble(src_name, march=None):
     obj = os.path.join(tempfile.mkdtemp(), src_name + ".o")
@@ -36,10 +43,9 @@ def assemble(src_name, march=None):
     return obj
 
 
-def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
+def prove_sme2_kernel(obj, name, nbytes, groups, mode_label, out_stride, mode_bit):
     n = 16 * groups
-    out_stride = 16 if trunc16 else 32
-    out_words = 4 if trunc16 else 8
+    out_words = out_stride // 4
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
@@ -58,7 +64,7 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
     m = s.m
     m.x[0] = Ptr("input", 0)
     m.x[1] = Ptr("key", 0)
-    m.x[2] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
+    m.x[2] = ZeroExt(56, flags) | BitVecVal(mode_bit, 64)
     m.x[3] = Ptr("out", 0)
     m.x[4] = BitVecVal(groups, 64)
     s.run_and_check_abi()
@@ -71,11 +77,11 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
     out = m.regions["out"]
     if groups == 0:
         if out.bytes:
-            raise Unproved(f"{name}: groups=0 wrote output bytes")
+            raise Unproved(f"{name} ({mode_label}): groups=0 wrote output bytes")
         return m.steps
 
     if any(i not in out.bytes for i in range(out_stride * n)):
-        raise Unproved(f"{name}: output not wholly written")
+        raise Unproved(f"{name} ({mode_label}): output not wholly written")
 
     key_words = [simplify(w) for w in spec.words(key)]
     zero = BitVecVal(0, 8)
@@ -89,14 +95,13 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
-                raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
+                raise Unproved(f"{name} ({mode_label}): lane {lane} word {wi} differs!")
     return m.steps
 
 
-def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False):
+def prove_neon_kernel(obj, name, nbytes, groups, mode_label, out_stride, mode_bit):
     n = 11 * groups
-    out_stride = 16 if trunc16 else 32
-    out_words = 4 if trunc16 else 8
+    out_words = out_stride // 4
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
@@ -116,18 +121,18 @@ def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False):
     m.x[0] = Ptr("input", 0)
     m.x[1] = BitVecVal(groups, 64)
     m.x[2] = Ptr("key", 0)
-    m.x[3] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
+    m.x[3] = ZeroExt(56, flags) | BitVecVal(mode_bit, 64)
     m.x[4] = Ptr("out", 0)
     s.run_and_check_abi()
 
     out = m.regions["out"]
     if groups == 0:
         if out.bytes:
-            raise Unproved(f"{name}: groups=0 wrote output bytes")
+            raise Unproved(f"{name} ({mode_label}): groups=0 wrote output bytes")
         return m.steps
 
     if any(i not in out.bytes for i in range(out_stride * n)):
-        raise Unproved(f"{name}: output not wholly written")
+        raise Unproved(f"{name} ({mode_label}): output not wholly written")
 
     key_words = [simplify(w) for w in spec.words(key)]
     zero = BitVecVal(0, 8)
@@ -141,7 +146,7 @@ def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False):
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
-                raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
+                raise Unproved(f"{name} ({mode_label}): lane {lane} word {wi} differs!")
     return m.steps
 
 
@@ -149,30 +154,29 @@ def main():
     t0 = time.monotonic()
     sme2_obj = assemble("blake3_packed_sme2_aarch64.S", march="armv9-a+sme2")
     neon_obj = assemble("blake3_packed_neon_aarch64.S")
+
     cases = 0
-    for nbytes in (16, 32, 48):
+    for nbytes in (16, 32, 48, 56):
         name = f"blake3_servil_sme2_packed{nbytes}"
-        for trunc16 in (False, True):
+        for mode_label, out_stride, mode_bit in OUT_MODES:
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_sme2_kernel(sme2_obj, name, nbytes, groups, trunc16=trunc16)
+                steps = prove_sme2_kernel(sme2_obj, name, nbytes, groups, mode_label, out_stride, mode_bit)
                 cases += 1
-                mode = "t16" if trunc16 else "f32"
                 print(
-                    f"PROVED {name:34s} {mode} groups={groups} ({16 * groups:2d} symbolic lanes, "
-                    f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                    f"PROVED {name:32s} {mode_label} groups={groups} ({16 * groups:2d} symbolic lanes, "
+                    f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
                 )
-    for nbytes in (16, 32, 48):
+    for nbytes in (16, 32, 48, 56):
         name = f"blake3_servil_neon_p11_packed{nbytes}"
-        for trunc16 in (False, True):
+        for mode_label, out_stride, mode_bit in OUT_MODES:
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_neon_kernel(neon_obj, name, nbytes, groups, trunc16=trunc16)
+                steps = prove_neon_kernel(neon_obj, name, nbytes, groups, mode_label, out_stride, mode_bit)
                 cases += 1
-                mode = "t16" if trunc16 else "f32"
                 print(
-                    f"PROVED {name:34s} {mode} groups={groups} ({11 * groups:2d} symbolic lanes, "
-                    f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                    f"PROVED {name:32s} {mode_label} groups={groups} ({11 * groups:2d} symbolic lanes, "
+                    f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
                 )
     print(f"prove_packed_aarch64: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
     sys.stdout.flush()

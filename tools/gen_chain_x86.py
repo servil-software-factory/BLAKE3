@@ -1,34 +1,38 @@
 #!/usr/bin/env python3
 """Generate c/blake3_chain_x86-64_unix.S: x86-64 AVX-512 (32-lane double-pumped,
 16-lane, and single-entry 16-lane variable-length) and AVX2 (8-lane and
-single-entry 8-lane variable-length) fused multi-step 32-byte hash-chain
-kernels (#584).
+single-entry 8-lane variable-length) fused multi-step hash-chain kernels for
+both 32-byte (`chain32_trunc16`, #584) and 36-byte (`chain36_trunc20`, N=20)
+chain slots.
 
-Each 32-byte chain slot holds `[prefix12 || start_step_u32_le || state16]`.
+Each chain slot holds `[prefix12 || start_step_u32_le || state]`:
+  - `chain32_trunc16`: 32-byte slot (`16 B` state), 16-byte output
+  - `chain36_trunc20`: 36-byte slot (`20 B` state), 20-byte output
+
 For each step `s in 0..steps`:
 
     state_{s+1} = BLAKE3_compress(key, [prefix12, start_step + s, state_s],
-                                  len=32, counter=0, flags)[..16]
+                                  len=in_bytes, counter=0, flags)[..out_bytes]
 
 Fixed-step System V x86-64 ABI (32-lane AVX-512, 16-lane AVX-512, 8-lane AVX2):
   fn(
-      init: *const u8,   // rdi: lanes * groups * 32 bytes
+      init: *const u8,   // rdi: lanes * groups * in_bytes
       groups: u64,       // rsi: number of groups (0 returns early)
       key: *const u32,   // rdx: 8 x u32 key words
       flags: u32,        // ecx: root block flags
-      out: *mut u8,      // r8:  lanes * groups * 16 bytes
+      out: *mut u8,      // r8:  lanes * groups * out_bytes
       steps: u32,        // r9d: number of iterations (0 returns early)
   )
 
 Variable-length System V x86-64 ABI (16-lane AVX-512, 8-lane AVX2):
   fn(
-      init: *const u8,      // rdi: n * 32 bytes (base slice)
+      init: *const u8,      // rdi: n * in_bytes (base slice)
       steps: *const u32,    // rsi: n * 4 bytes (base slice)
       order: *const usize,  // rdx: optional LPT-ordered nonzero u64 indices;
                             //      NULL => in-asm counting sort (n <= 128, steps[i] <= 64)
       n_and_flags: u64,     // rcx: (n as u32) | ((root_flags as u64) << 32)
       key: *const u32,      // r8:  8 x u32 key words
-      out: *mut u8,         // r9:  n * 16 bytes (base slice)
+      out: *mut u8,         // r9:  n * out_bytes (base slice)
   )
 
 All kernels are leaf functions using only baseline AVX-512F+VL / AVX2 + x86-64
@@ -51,12 +55,6 @@ SCHEDULE = [
 COLS = [(0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15)]
 DIAGS = [(0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
 
-F_MSG = 0      # 8 x 32 B = 256 B
-F_D = 256      # 4 x 32 B = 128 B
-F_ONE = 384    # 32 B ([1u32; 8])
-F_SCR = 416    # 32 B
-FRAME = 448
-
 ROT16_LO = 0x0504070601000302
 ROT16_HI = 0x0D0C0F0E09080B0A
 ROT8_LO = 0x0407060500030201
@@ -76,17 +74,57 @@ def transpose4x4(a, b, c, d, t0, t1, t2, t3):
     ]
 
 
-def emit_inline_scalar_drain(L, prefix, sc_off, scd_off, key_reg, flags_off, rem_off, out_ptr_off):
+def emit_mul_stride(e, dst, src, stride, tmp=None):
+    """Compute dst = src * stride for stride in {16, 20, 32, 36} using integer shifts/adds."""
+    if stride == 16:
+        if dst != src:
+            e(f"mov {dst}, {src}")
+        e(f"shl {dst}, 4")
+    elif stride == 32:
+        if dst != src:
+            e(f"mov {dst}, {src}")
+        e(f"shl {dst}, 5")
+    elif stride == 20:
+        if dst != src:
+            e(f"mov {dst}, {src}")
+            e(f"shl {dst}, 2")
+            e(f"add {dst}, {src}")
+            e(f"shl {dst}, 2")
+        else:
+            assert tmp is not None and tmp != dst
+            e(f"mov {tmp}, {src}")
+            e(f"shl {dst}, 2")
+            e(f"add {dst}, {tmp}")
+            e(f"shl {dst}, 2")
+    elif stride == 36:
+        if dst != src:
+            e(f"mov {dst}, {src}")
+            e(f"shl {dst}, 3")
+            e(f"add {dst}, {src}")
+            e(f"shl {dst}, 2")
+        else:
+            assert tmp is not None and tmp != dst
+            e(f"mov {tmp}, {src}")
+            e(f"shl {dst}, 3")
+            e(f"add {dst}, {tmp}")
+            e(f"shl {dst}, 2")
+    else:
+        raise ValueError(stride)
+
+
+def emit_inline_scalar_drain(L, prefix, sc_off, scd_off, key_reg, flags_off, rem_off, out_ptr_off, nwords=8):
     """Inline pure-GPR lone-outlier scalar chain drainer (leaf, no CALL).
 
     Preconditions:
-      - `[rsp + sc_off..sc_off+32]` holds the 32-byte chain slot
+      - `[rsp + sc_off..sc_off + 4*nwords]` holds the 32- or 36-byte chain slot
       - `[rsp + rem_off]` holds `rem > 0`
       - `key_reg` (`r15`) holds `*const u32` key pointer
       - `[rsp + flags_off]` holds `u32` root flags
-      - `[rsp + out_ptr_off]` holds `*mut u8` destination for the 16-byte digest
+      - `[rsp + out_ptr_off]` holds `*mut u8` destination for the 16- or 20-byte digest
     Clobbers all GPRs except `rsp`, `rbp`, and `r15`.
     """
+    out_words = nwords - 4
+    in_bytes = 4 * nwords
     e = lambda s: L.append(f"    {s}")
     S = ["eax", "ebx", "ecx", "edx", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d"]
     DT = "r14d"
@@ -98,7 +136,7 @@ def emit_inline_scalar_drain(L, prefix, sc_off, scd_off, key_reg, flags_off, rem
         e(f"mov {S[8 + i]}, {IV[i]}")
     e(f"mov dword ptr [rsp + {scd_off}], 0")
     e(f"mov dword ptr [rsp + {scd_off + 4}], 0")
-    e(f"mov dword ptr [rsp + {scd_off + 8}], 32")
+    e(f"mov dword ptr [rsp + {scd_off + 8}], {in_bytes}")
     e(f"mov {DT}, dword ptr [rsp + {flags_off}]")
     e(f"mov dword ptr [rsp + {scd_off + 12}], {DT}")
     for r in range(7):
@@ -109,7 +147,7 @@ def emit_inline_scalar_drain(L, prefix, sc_off, scd_off, key_reg, flags_off, rem
                 doff = scd_off + 4 * (di - 12)
                 mx, my = sched[base + k], sched[base + k + 1]
                 e(f"mov {DT}, dword ptr [rsp + {doff}]")
-                if mx < 8:
+                if mx < nwords:
                     e(f"add {a}, dword ptr [rsp + {sc_off + 4 * mx}]")
                 e(f"add {a}, {b}")
                 e(f"xor {DT}, {a}")
@@ -117,7 +155,7 @@ def emit_inline_scalar_drain(L, prefix, sc_off, scd_off, key_reg, flags_off, rem
                 e(f"add {c}, {DT}")
                 e(f"xor {b}, {c}")
                 e(f"ror {b}, 12")
-                if my < 8:
+                if my < nwords:
                     e(f"add {a}, dword ptr [rsp + {sc_off + 4 * my}]")
                 e(f"add {a}, {b}")
                 e(f"xor {DT}, {a}")
@@ -129,6 +167,9 @@ def emit_inline_scalar_drain(L, prefix, sc_off, scd_off, key_reg, flags_off, rem
     for i in range(4):
         e(f"xor {S[i]}, {S[8 + i]}")
         e(f"mov dword ptr [rsp + {sc_off + 16 + 4 * i}], {S[i]}")
+    if out_words == 5:
+        e(f"xor {S[4]}, dword ptr [rsp + {scd_off}]")
+        e(f"mov dword ptr [rsp + {sc_off + 32}], {S[4]}")
     e(f"mov {DT}, dword ptr [rsp + {sc_off + 12}]")
     e(f"inc {DT}")
     e(f"mov dword ptr [rsp + {sc_off + 12}], {DT}")
@@ -137,19 +178,71 @@ def emit_inline_scalar_drain(L, prefix, sc_off, scd_off, key_reg, flags_off, rem
     e(f"mov dword ptr [rsp + {rem_off}], {DT}")
     e(f"jnz .L_{prefix}_sc_step")
     e(f"mov r14, qword ptr [rsp + {out_ptr_off}]")
-    for i in range(4):
+    for i in range(out_words):
         e(f"mov dword ptr [r14 + {4 * i}], {S[i]}")
 
 
-def emit_avx512_x32(name):
+def emit_avx512_load16_36(e, L, in_off, dst_regs, word8_reg):
+    """Exact-bounds load + transpose of 16 x 36-byte slots at [rdi + in_off]
+    into dst_regs[0..8] (m0..m7) and word8_reg (m8), in linear lane order 0..15.
+    Clobbers zmm0..3, zmm28..31 (and dst_regs, word8_reg)."""
+    for q in range(4):
+        e(f"vmovdqu xmm0, xmmword ptr [rdi + {in_off + 36 * q}]")
+        e(f"vinserti32x4 ymm0, ymm0, xmmword ptr [rdi + {in_off + 36 * (4 + q)}], 1")
+        e(f"vmovdqu xmm1, xmmword ptr [rdi + {in_off + 36 * (8 + q)}]")
+        e(f"vinserti32x4 ymm1, ymm1, xmmword ptr [rdi + {in_off + 36 * (12 + q)}], 1")
+        e(f"vinserti64x4 {dst_regs[q]}, zmm0, ymm1, 1")
+        e(f"vmovdqu xmm2, xmmword ptr [rdi + {in_off + 36 * q + 16}]")
+        e(f"vinserti32x4 ymm2, ymm2, xmmword ptr [rdi + {in_off + 36 * (4 + q) + 16}], 1")
+        e(f"vmovdqu xmm3, xmmword ptr [rdi + {in_off + 36 * (8 + q) + 16}]")
+        e(f"vinserti32x4 ymm3, ymm3, xmmword ptr [rdi + {in_off + 36 * (12 + q) + 16}], 1")
+        e(f"vinserti64x4 {dst_regs[4 + q]}, zmm2, ymm3, 1")
+    L.extend(transpose4x4(dst_regs[0], dst_regs[1], dst_regs[2], dst_regs[3], "zmm28", "zmm29", "zmm30", "zmm31"))
+    L.extend(transpose4x4(dst_regs[4], dst_regs[5], dst_regs[6], dst_regs[7], "zmm28", "zmm29", "zmm30", "zmm31"))
+    for p in range(4):
+        e(f"vmovd xmm{p}, dword ptr [rdi + {in_off + 36 * (4 * p) + 32}]")
+        for q in range(1, 4):
+            e(f"vpinsrd xmm{p}, xmm{p}, dword ptr [rdi + {in_off + 36 * (4 * p + q) + 32}], {q}")
+    e("vinserti32x4 ymm0, ymm0, xmm1, 1")
+    e("vinserti32x4 ymm2, ymm2, xmm3, 1")
+    e(f"vinserti64x4 {word8_reg}, zmm0, ymm2, 1")
+
+
+def emit_avx512_store16_20(e, L, h_regs, h4_reg, tmp_idx, dst_off):
+    """Transpose h_regs[0..4] and store 16 x 20-byte digests (h[0..4] + h4_reg)
+    to [r8 + dst_off]. tmp_idx is a tuple of 5 scratch reg numbers in 0..15."""
+    t0, t1, t2, t3, t4 = (f"zmm{k}" for k in tmp_idx)
+    x0, x4 = f"xmm{tmp_idx[0]}", f"xmm{tmp_idx[4]}"
+    L.extend(transpose4x4(h_regs[0], h_regs[1], h_regs[2], h_regs[3], t0, t1, t2, t3))
+    for p in range(4):
+        if p == 0:
+            e(f"vmovdqa32 {t4}, {h4_reg}")
+        else:
+            e(f"vshufi32x4 {t4}, {h4_reg}, {h4_reg}, {0x55 * p}")
+        for q in range(4):
+            lane = 4 * p + q
+            if p == 0:
+                e(f"vmovdqa32 {t0}, {h_regs[q]}")
+            else:
+                e(f"vshufi32x4 {t0}, {h_regs[q]}, {h_regs[q]}, {0x55 * p}")
+            e(f"vmovdqu xmmword ptr [r8 + {dst_off + 20 * lane}], {x0}")
+            e(f"vmovd dword ptr [r8 + {dst_off + 20 * lane + 16}], {x4}")
+            if q < 3:
+                e(f"vpshufd {x4}, {x4}, 0x39")
+
+
+def emit_avx512_x32(name, nwords=8):
     """32-lane double-pumped (2x16 interleaved) AVX-512 fixed-step kernel:
     Group A state in zmm0..15, Group B state in zmm16..31 (zero state spills),
     messages on 64-byte aligned L1 stack memory-folded into vpaddd."""
-    F_MA = 0        # 8 x 64 B = 512 B
-    F_MB = 512      # 8 x 64 B = 512 B
-    F_ONE = 1024    # 64 B ([1u32; 16])
-    F_IV = 1088     # 6 x 64 B = 384 B (IV0..3, 32, flags)
-    X32_FRAME = 1472
+    in_bytes = 4 * nwords
+    out_words = nwords - 4
+    out_bytes = 4 * out_words
+    F_MA = 0
+    F_MB = 64 * nwords
+    F_ONE = 128 * nwords
+    F_IV = F_ONE + 64
+    X32_FRAME = F_IV + 384
     assert X32_FRAME % 64 == 0 and X32_FRAME < 4096
 
     L = [
@@ -187,7 +280,7 @@ def emit_avx512_x32(name):
         e(f"mov eax, {IV[i]}")
         e("vpbroadcastd zmm0, eax")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 64 * i}], zmm0")
-    e("mov eax, 32")
+    e(f"mov eax, {in_bytes}")
     e("vpbroadcastd zmm0, eax")
     e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 256}], zmm0")
     e("vpbroadcastd zmm0, ecx")
@@ -196,16 +289,21 @@ def emit_avx512_x32(name):
     L.append(".p2align 5")
     L.append(f"{group_lbl}:")
 
-    for in_off, dst_off in ((0, F_MA), (512, F_MB)):
-        for p in range(4):
-            e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {in_off + 128 * p}]")
-            e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {in_off + 128 * p + 64}]")
-            e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm1, 0x88")
-            e(f"vshufi32x4 zmm{20 + p}, zmm0, zmm1, 0xdd")
-        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-        L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
-        for i in range(8):
-            e(f"vmovdqa32 zmmword ptr [rsp + {dst_off + 64 * i}], zmm{16 + i}")
+    for in_off, dst_off in ((0, F_MA), (16 * in_bytes, F_MB)):
+        if nwords == 8:
+            for p in range(4):
+                e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {in_off + 128 * p}]")
+                e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {in_off + 128 * p + 64}]")
+                e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm1, 0x88")
+                e(f"vshufi32x4 zmm{20 + p}, zmm0, zmm1, 0xdd")
+            L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
+            L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
+            for i in range(8):
+                e(f"vmovdqa32 zmmword ptr [rsp + {dst_off + 64 * i}], zmm{16 + i}")
+        else:
+            emit_avx512_load16_36(e, L, in_off, [f"zmm{16 + i}" for i in range(8)], "zmm24")
+            for i in range(9):
+                e(f"vmovdqa32 zmmword ptr [rsp + {dst_off + 64 * i}], zmm{16 + i}")
 
     e("mov r10d, r9d")
 
@@ -236,7 +334,7 @@ def emit_avx512_x32(name):
                      for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
 
             for (aA, _, _, _, mx, _), (aB, _, _, _, _, _) in zip(colsA, colsB):
-                if mx < 8:
+                if mx < nwords:
                     e(f"vpaddd {aA}, {aA}, zmmword ptr [rsp + {F_MA + 64 * mx}]")
                     e(f"vpaddd {aB}, {aB}, zmmword ptr [rsp + {F_MB + 64 * mx}]")
             for (aA, bA, _, _, _, _), (aB, bB, _, _, _, _) in zip(colsA, colsB):
@@ -259,7 +357,7 @@ def emit_avx512_x32(name):
                 e(f"vprord {bB}, {bB}, 12")
 
             for (aA, _, _, _, _, my), (aB, _, _, _, _, _) in zip(colsA, colsB):
-                if my < 8:
+                if my < nwords:
                     e(f"vpaddd {aA}, {aA}, zmmword ptr [rsp + {F_MA + 64 * my}]")
                     e(f"vpaddd {aB}, {aB}, zmmword ptr [rsp + {F_MB + 64 * my}]")
             for (aA, bA, _, _, _, _), (aB, bB, _, _, _, _) in zip(colsA, colsB):
@@ -281,30 +379,35 @@ def emit_avx512_x32(name):
                 e(f"vprord {bA}, {bA}, 7")
                 e(f"vprord {bB}, {bB}, 7")
 
-    for i in range(4):
+    for i in range(out_words):
         e(f"vpxord zmm{i}, zmm{i}, zmm{8 + i}")
         e(f"vpxord zmm{16 + i}, zmm{16 + i}, zmm{24 + i}")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 64 * (4 + i)}], zmm{i}")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * (4 + i)}], zmm{16 + i}")
-    e(f"vmovdqa32 zmm4, zmmword ptr [rsp + {F_MA + 192}]")
-    e(f"vmovdqa32 zmm20, zmmword ptr [rsp + {F_MB + 192}]")
-    e(f"vpaddd zmm4, zmm4, zmmword ptr [rsp + {F_ONE}]")
-    e(f"vpaddd zmm20, zmm20, zmmword ptr [rsp + {F_ONE}]")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 192}], zmm4")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 192}], zmm20")
+    # Preserve zmm4/zmm20 for out_words == 5 by using zmm5/zmm21 for the counter bump.
+    ctr_a, ctr_b = ("zmm4", "zmm20") if out_words == 4 else ("zmm5", "zmm21")
+    e(f"vmovdqa32 {ctr_a}, zmmword ptr [rsp + {F_MA + 192}]")
+    e(f"vmovdqa32 {ctr_b}, zmmword ptr [rsp + {F_MB + 192}]")
+    e(f"vpaddd {ctr_a}, {ctr_a}, zmmword ptr [rsp + {F_ONE}]")
+    e(f"vpaddd {ctr_b}, {ctr_b}, zmmword ptr [rsp + {F_ONE}]")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 192}], {ctr_a}")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 192}], {ctr_b}")
     e("dec r10d")
     e(f"jnz {step_lbl}")
 
-    # zmm0..3 = Group A final digests, zmm16..19 = Group B final digests.
-    L.extend(transpose4x4("zmm0", "zmm1", "zmm2", "zmm3", "zmm8", "zmm9", "zmm10", "zmm11"))
-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm24", "zmm25", "zmm26", "zmm27"))
-    for p in range(4):
-        e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{p}")
-    for p in range(4):
-        e(f"vmovdqu32 zmmword ptr [r8 + {256 + 64 * p}], zmm{16 + p}")
+    if out_words == 4:
+        L.extend(transpose4x4("zmm0", "zmm1", "zmm2", "zmm3", "zmm8", "zmm9", "zmm10", "zmm11"))
+        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm24", "zmm25", "zmm26", "zmm27"))
+        for p in range(4):
+            e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{p}")
+        for p in range(4):
+            e(f"vmovdqu32 zmmword ptr [r8 + {256 + 64 * p}], zmm{16 + p}")
+    else:
+        emit_avx512_store16_20(e, L, ["zmm0", "zmm1", "zmm2", "zmm3"], "zmm4", (8, 9, 10, 11, 12), 0)
+        emit_avx512_store16_20(e, L, ["zmm16", "zmm17", "zmm18", "zmm19"], "zmm20", (8, 9, 10, 11, 12), 320)
 
-    e("add rdi, 1024")
-    e("add r8, 512")
+    e(f"add rdi, {32 * in_bytes}")
+    e(f"add r8, {32 * out_bytes}")
     e("dec rsi")
     e(f"jnz {group_lbl}")
 
@@ -320,7 +423,13 @@ def emit_avx512_x32(name):
     return "\n".join(L)
 
 
-def emit_avx512(name):
+def emit_avx512(name, nwords=8):
+    in_bytes = 4 * nwords
+    out_words = nwords - 4
+    out_bytes = 4 * out_words
+    # m0..m7 in zmm16..23; ONE in zmm24; m8 (if nwords==9) in zmm25.
+    msg_reg = lambda idx: f"zmm{16 + idx}" if idx < 8 else "zmm25"
+
     L = [
         ".p2align 6",
         f".global {name}",
@@ -347,13 +456,16 @@ def emit_avx512(name):
     L.append(".p2align 5")
     L.append(f"{group_lbl}:")
 
-    for p in range(4):
-        e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {128 * p}]")
-        e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {128 * p + 64}]")
-        e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm1, 0x88")
-        e(f"vshufi32x4 zmm{20 + p}, zmm0, zmm1, 0xdd")
-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-    L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
+    if nwords == 8:
+        for p in range(4):
+            e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {128 * p}]")
+            e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {128 * p + 64}]")
+            e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm1, 0x88")
+            e(f"vshufi32x4 zmm{20 + p}, zmm0, zmm1, 0xdd")
+        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
+        L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
+    else:
+        emit_avx512_load16_36(e, L, 0, [f"zmm{16 + i}" for i in range(8)], "zmm25")
 
     e("mov r10d, r9d")
 
@@ -367,7 +479,7 @@ def emit_avx512(name):
         e(f"vpbroadcastd zmm{8 + i}, eax")
     e("vpxord zmm12, zmm12, zmm12")
     e("vpxord zmm13, zmm13, zmm13")
-    e("mov eax, 32")
+    e(f"mov eax, {in_bytes}")
     e("vpbroadcastd zmm14, eax")
     e("vpbroadcastd zmm15, ecx")
 
@@ -377,8 +489,8 @@ def emit_avx512(name):
             cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, _, _, _, mx, _ in cols:
-                if mx < 8:
-                    e(f"vpaddd {a}, {a}, zmm{16 + mx}")
+                if mx < nwords:
+                    e(f"vpaddd {a}, {a}, {msg_reg(mx)}")
             for a, b, _, _, _, _ in cols:
                 e(f"vpaddd {a}, {a}, {b}")
             for a, _, _, d, _, _ in cols:
@@ -393,8 +505,8 @@ def emit_avx512(name):
                 e(f"vprord {b}, {b}, 12")
 
             for a, _, _, _, _, my in cols:
-                if my < 8:
-                    e(f"vpaddd {a}, {a}, zmm{16 + my}")
+                if my < nwords:
+                    e(f"vpaddd {a}, {a}, {msg_reg(my)}")
             for a, b, _, _, _, _ in cols:
                 e(f"vpaddd {a}, {a}, {b}")
             for a, _, _, d, _, _ in cols:
@@ -410,17 +522,21 @@ def emit_avx512(name):
 
     for i in range(4):
         e(f"vpxord zmm{20 + i}, zmm{i}, zmm{8 + i}")
+    if out_words == 5:
+        e("vpxord zmm25, zmm4, zmm12")
     e("vpaddd zmm19, zmm19, zmm24")
     e("dec r10d")
     e(f"jnz {step_lbl}")
 
-    # Transpose zmm20..zmm23 -> 4 x 64 B contiguous 16-byte digests (256 B total).
-    L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
-    for p in range(4):
-        e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{20 + p}")
+    if out_words == 4:
+        L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
+        for p in range(4):
+            e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{20 + p}")
+    else:
+        emit_avx512_store16_20(e, L, ["zmm20", "zmm21", "zmm22", "zmm23"], "zmm25", (0, 1, 2, 3, 4), 0)
 
-    e("add rdi, 512")
-    e("add r8, 256")
+    e(f"add rdi, {16 * in_bytes}")
+    e(f"add r8, {16 * out_bytes}")
     e("dec rsi")
     e(f"jnz {group_lbl}")
     e("vzeroupper")
@@ -431,25 +547,31 @@ def emit_avx512(name):
     return "\n".join(L)
 
 
-def emit_avx512_varlen(name):
+def emit_avx512_varlen(name, nwords=8):
     """Single-entry 16-lane AVX-512 variable-length chain kernel:
     - order == NULL: copies st==0 directly and counting-sorts nonzero steps (<= 64, n <= 128)
       into stack u64 order[] in LPT (descending) order.
     - order != NULL: reads n distinct LPT-ordered u64 indices from `order` (arbitrary steps > 0).
-    - Keeps all 16 chains transposed in zmm16..23 across the entire wave, refilling finished
-      lanes in place via single-lane masked `vpbroadcastd zmm{k3}, [src]` (zero re-transpose).
+    - Keeps all 16 chains transposed in zmm16..23 (+ zmm27 for nwords==9) across the wave,
+      refilling finished lanes in place via single-lane masked `vpbroadcastd zmm{k3}, [src]`.
     - Inline lone-outlier scalar drain when `next == nz` and `active_count == 1`.
     """
+    in_bytes = 4 * nwords
+    out_words = nwords - 4
+    out_bytes = 4 * out_words
+    msg_reg = lambda idx: f"zmm{16 + idx}" if idx < 8 else "zmm27"
+
     F_CNT = 0        # 65 x u32 -> 288 B (0..288)
-    F_ORD = 320      # 128 x u64 = 1,024 B (320..1344) — matches usize on x86-64!
+    F_ORD = 320      # 128 x u64 = 1,024 B (320..1344)
     F_IDX = 1344     # 16 x u64 = 128 B (1344..1472) active caller indices
-    F_IV  = 1472     # 6 x 64 B = 384 B (1472..1856) IV0..3, 32, flags
+    F_IV  = 1472     # 6 x 64 B = 384 B (1472..1856) IV0..3, in_bytes, flags
     F_KEY = 1856     # 8 x 64 B = 512 B (1856..2368) pre-broadcasted key[0..7]
-    F_SPILL = 2368   # 9 x 64 B = 576 B (2368..2944): zmm16..23 (512 B) + zmm25 (64 B)
-    F_SC  = 2944     # 32 B lone-outlier scalar buffer (2944..2976)
-    F_SCD = 2976     # 16 B scalar d0..d3 (2976..2992)
-    F_META = 2992    # 64 B metadata: +0=flags, +4=acnt, +8=sc_rem, +16=sc_out_ptr, +24=ord_ptr
-    V_FRAME = 3072
+    F_SPILL = 2368   # (nwords + 1) x 64 B: m[0..nwords] + rem (zmm25)
+    F_SPILL_REM = F_SPILL + 64 * nwords
+    F_SC  = F_SPILL_REM + 64    # 32 or 36 B lone-outlier scalar buffer (padded to 48 B if 36)
+    F_SCD = F_SC + (32 if nwords == 8 else 48)
+    F_META = F_SCD + 16         # 64 B metadata: +0=flags, +4=acnt, +8=sc_rem, +16=sc_out_ptr, +24=ord_ptr
+    V_FRAME = ((F_META + 64 + 63) // 64) * 64
     assert V_FRAME % 64 == 0 and V_FRAME < 4096
 
     L = [
@@ -478,11 +600,6 @@ def emit_avx512_varlen(name):
     e("and rsp, -64")
     e(f"sub rsp, {V_FRAME}")
 
-    # Persistent registers during SIMD phase:
-    #   r12 = init, r13 = steps, r14 = out, r15 = key
-    #   r8d = nz (count in active order array), r11d = next_ord_pos
-    #   r10d = active 16-bit lane mask, ebx = root_flags
-    #   [rsp + F_META + 24] = ord_ptr (either caller's `order` or `&rsp[F_ORD]`)
     e("mov r12, rdi")
     e("mov r13, rsi")
     e("mov r14, r9")
@@ -490,14 +607,13 @@ def emit_avx512_varlen(name):
     e("mov rbx, rcx")
     e("shr rbx, 32")           # ebx = root_flags
     e(f"mov dword ptr [rsp + {F_META}], ebx")
-    e("mov r8d, eax")          # r8d = n (if order != NULL, nz == n)
+    e("mov r8d, eax")
 
     e("test rdx, rdx")
     e(f"jz .L_{name}_csort")
     e(f"mov qword ptr [rsp + {F_META + 24}], rdx")
     e(f"jmp .L_{name}_order_ready")
 
-    # In-assembly counting sort (order == NULL; caller guarantees n <= 128, steps[i] <= 64).
     L.append(f".L_{name}_csort:")
     e("vpxord zmm0, zmm0, zmm0")
     for off in (0, 64, 128, 192):
@@ -512,13 +628,15 @@ def emit_avx512_varlen(name):
     e("mov ecx, dword ptr [r13 + rax*4]")
     e("test ecx, ecx")
     e(f"jnz .L_{name}_p1_nz")
-    # st == 0: copy init[i][16..32] -> out[i]
-    e("mov r10, rax")
-    e("shl r10, 5")
+    # st == 0: copy init[i][16..in_bytes] -> out[i]
+    emit_mul_stride(e, "r10", "rax", in_bytes)
     e("vmovdqu xmm1, xmmword ptr [r12 + r10 + 16]")
-    e("mov r10, rax")
-    e("shl r10, 4")
+    if out_words == 5:
+        e("mov r11d, dword ptr [r12 + r10 + 32]")
+    emit_mul_stride(e, "r10", "rax", out_bytes)
     e("vmovdqu xmmword ptr [r14 + r10], xmm1")
+    if out_words == 5:
+        e("mov dword ptr [r14 + r10 + 16], r11d")
     e(f"jmp .L_{name}_p1_next")
     L.append(f".L_{name}_p1_nz:")
     e("inc r8d")
@@ -535,7 +653,6 @@ def emit_avx512_varlen(name):
     e("test r8d, r8d")
     e(f"jz .L_{name}_done")
 
-    # Descending prefix sums (max_st down to 1).
     e("xor eax, eax")
     e("mov ecx, r9d")
     L.append(f".L_{name}_pref:")
@@ -545,7 +662,6 @@ def emit_avx512_varlen(name):
     e("dec ecx")
     e(f"jnz .L_{name}_pref")
 
-    # Scatter nonzero caller indices (as u64) into F_ORD[0..nz].
     e("xor eax, eax")
     L.append(f".L_{name}_p2:")
     e("mov ecx, dword ptr [r13 + rax*4]")
@@ -565,12 +681,11 @@ def emit_avx512_varlen(name):
     e(f"mov qword ptr [rsp + {F_META + 24}], rdx")
 
     L.append(f".L_{name}_order_ready:")
-    # Pre-broadcast constants once.
     for i in range(4):
         e(f"mov eax, {IV[i]}")
         e("vpbroadcastd zmm0, eax")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 64 * i}], zmm0")
-    e("mov eax, 32")
+    e(f"mov eax, {in_bytes}")
     e("vpbroadcastd zmm0, eax")
     e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 256}], zmm0")
     e("vpbroadcastd zmm0, ebx")
@@ -583,28 +698,28 @@ def emit_avx512_varlen(name):
     e("vpbroadcastd zmm24, eax")
     e("vpxord zmm26, zmm26, zmm26")
     e("vpxord zmm25, zmm25, zmm25")
-    for m in range(16, 24):
-        e(f"vpxord zmm{m}, zmm{m}, zmm{m}")
+    for w in range(nwords):
+        rname = msg_reg(w)
+        e(f"vpxord {rname}, {rname}, {rname}")
 
-    # Load initial min(nz, 16) lanes using running single-bit mask in esi.
     e("mov r11d, 16")
     e("cmp r8d, r11d")
     e("cmovb r11d, r8d")
-    e(f"mov dword ptr [rsp + {F_META + 4}], r11d")  # active_count = r11d
-    e(f"mov rdx, qword ptr [rsp + {F_META + 24}]")  # ord_ptr
-    e("xor eax, eax")      # lane = 0
-    e("mov esi, 1")        # lane bit = 1 << lane
-    e("xor r10d, r10d")    # active mask accumulator
+    e(f"mov dword ptr [rsp + {F_META + 4}], r11d")
+    e(f"mov rdx, qword ptr [rsp + {F_META + 24}]")
+    e("xor eax, eax")
+    e("mov esi, 1")
+    e("xor r10d, r10d")
     L.append(f".L_{name}_init_lane:")
-    e("mov rcx, qword ptr [rdx + rax*8]")           # caller idx (u64)
+    e("mov rcx, qword ptr [rdx + rax*8]")
     e(f"mov qword ptr [rsp + {F_IDX} + rax*8], rcx")
-    e("mov r9d, dword ptr [r13 + rcx*4]")           # rem
+    e("mov r9d, dword ptr [r13 + rcx*4]")
     e("or r10d, esi")
     e("kmovw k3, esi")
     e("vpbroadcastd zmm25{k3}, r9d")
-    e("shl rcx, 5")
-    for w in range(8):
-        e(f"vpbroadcastd zmm{16 + w}{{k3}}, dword ptr [r12 + rcx + {4 * w}]")
+    emit_mul_stride(e, "rcx", "rcx", in_bytes, tmp="r9")
+    for w in range(nwords):
+        e(f"vpbroadcastd {msg_reg(w)}{{k3}}, dword ptr [r12 + rcx + {4 * w}]")
     e("shl esi, 1")
     e("inc eax")
     e("cmp eax, r11d")
@@ -635,8 +750,8 @@ def emit_avx512_varlen(name):
             cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, _, _, _, mx, _ in cols:
-                if mx < 8:
-                    e(f"vpaddd {a}, {a}, zmm{16 + mx}")
+                if mx < nwords:
+                    e(f"vpaddd {a}, {a}, {msg_reg(mx)}")
             for a, b, _, _, _, _ in cols:
                 e(f"vpaddd {a}, {a}, {b}")
             for a, _, _, d, _, _ in cols:
@@ -650,8 +765,8 @@ def emit_avx512_varlen(name):
             for _, b, _, _, _, _ in cols:
                 e(f"vprord {b}, {b}, 12")
             for a, _, _, _, _, my in cols:
-                if my < 8:
-                    e(f"vpaddd {a}, {a}, zmm{16 + my}")
+                if my < nwords:
+                    e(f"vpaddd {a}, {a}, {msg_reg(my)}")
             for a, b, _, _, _, _ in cols:
                 e(f"vpaddd {a}, {a}, {b}")
             for a, _, _, d, _, _ in cols:
@@ -667,6 +782,8 @@ def emit_avx512_varlen(name):
 
     for i in range(4):
         e(f"vpxord zmm{20 + i}{{k4}}, zmm{i}, zmm{8 + i}")
+    if out_words == 5:
+        e("vpxord zmm27{k4}, zmm4, zmm12")
     e("vpaddd zmm19{k4}, zmm19, zmm24")
     e("vpsubd zmm25{k4}, zmm25, zmm24")
     e("vpcmpeqd k2, zmm25, zmm26")
@@ -674,18 +791,17 @@ def emit_avx512_varlen(name):
     e("and eax, r10d")
     e(f"jz .L_{name}_step")
 
-    # Spill state words zmm20..23 so we can extract finished lanes cleanly.
-    for i in range(4):
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL + 64 * (4 + i)}], zmm{20 + i}")
-    e(f"mov rbx, qword ptr [rsp + {F_META + 24}]")  # ord_ptr
-    e("xor ecx, ecx")      # lane = 0
-    e("mov esi, 1")        # lane bit = 1 << lane
+    for w in range(out_words):
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL + 64 * (4 + w)}], {msg_reg(4 + w)}")
+    e(f"mov rbx, qword ptr [rsp + {F_META + 24}]")
+    e("xor ecx, ecx")
+    e("mov esi, 1")
     L.append(f".L_{name}_fin_loop:")
     e("test eax, 1")
     e(f"jz .L_{name}_fin_skip")
     e(f"mov rdx, qword ptr [rsp + {F_IDX} + rcx*8]")
-    e("shl rdx, 4")
-    for w in range(4):
+    emit_mul_stride(e, "rdx", "rdx", out_bytes, tmp="r9")
+    for w in range(out_words):
         e(f"mov r9d, dword ptr [rsp + {F_SPILL + 64 * (4 + w)} + rcx*4]")
         e(f"mov dword ptr [r14 + rdx + {4 * w}], r9d")
     e("cmp r11d, r8d")
@@ -696,9 +812,9 @@ def emit_avx512_varlen(name):
     e("mov r9d, dword ptr [r13 + rdx*4]")
     e("kmovw k3, esi")
     e("vpbroadcastd zmm25{k3}, r9d")
-    e("shl rdx, 5")
-    for w in range(8):
-        e(f"vpbroadcastd zmm{16 + w}{{k3}}, dword ptr [r12 + rdx + {4 * w}]")
+    emit_mul_stride(e, "rdx", "rdx", in_bytes, tmp="r9")
+    for w in range(nwords):
+        e(f"vpbroadcastd {msg_reg(w)}{{k3}}, dword ptr [r12 + rdx + {4 * w}]")
     e(f"jmp .L_{name}_fin_skip")
     L.append(f".L_{name}_deact:")
     e("xor r10d, esi")
@@ -717,11 +833,10 @@ def emit_avx512_varlen(name):
     e("kmovw k4, r10d")
     e(f"jmp .L_{name}_check_tail")
 
-    # Inline lone-outlier scalar drain (exactly one bit set in r10d).
     L.append(f".L_{name}_lone_scalar:")
-    for w in range(8):
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL + 64 * w}], zmm{16 + w}")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL + 512}], zmm25")
+    for w in range(nwords):
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL + 64 * w}], {msg_reg(w)}")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL_REM}], zmm25")
     e("vzeroupper")
     e("xor ecx, ecx")
     L.append(f".L_{name}_find_lone:")
@@ -731,16 +846,16 @@ def emit_avx512_varlen(name):
     e("inc ecx")
     e(f"jmp .L_{name}_find_lone")
     L.append(f".L_{name}_found_lone:")
-    for w in range(8):
+    for w in range(nwords):
         e(f"mov eax, dword ptr [rsp + {F_SPILL + 64 * w} + rcx*4]")
         e(f"mov dword ptr [rsp + {F_SC + 4 * w}], eax")
-    e(f"mov eax, dword ptr [rsp + {F_SPILL + 512} + rcx*4]")
+    e(f"mov eax, dword ptr [rsp + {F_SPILL_REM} + rcx*4]")
     e(f"mov dword ptr [rsp + {F_META + 8}], eax")
     e(f"mov rax, qword ptr [rsp + {F_IDX} + rcx*8]")
-    e("shl rax, 4")
+    emit_mul_stride(e, "rax", "rax", out_bytes, tmp="rdx")
     e("add rax, r14")
     e(f"mov qword ptr [rsp + {F_META + 16}], rax")
-    emit_inline_scalar_drain(L, name, F_SC, F_SCD, "r15", F_META, F_META + 8, F_META + 16)
+    emit_inline_scalar_drain(L, name, F_SC, F_SCD, "r15", F_META, F_META + 8, F_META + 16, nwords=nwords)
     e(f"jmp .L_{name}_done_novzu")
 
     L.append(f".L_{name}_done:")
@@ -760,7 +875,17 @@ def emit_avx512_varlen(name):
     return "\n".join(L)
 
 
-def emit_avx2(name):
+def emit_avx2(name, nwords=8):
+    in_bytes = 4 * nwords
+    out_words = nwords - 4
+    out_bytes = 4 * out_words
+    F_MSG = 0
+    F_D = 32 * nwords
+    F_ONE = F_D + 128
+    F_SCR = F_ONE + 32
+    FRAME = F_SCR + 32
+    assert FRAME % 32 == 0 and FRAME < 4096
+
     L = [
         ".p2align 6",
         f".global {name}",
@@ -813,17 +938,33 @@ def emit_avx2(name):
     L.append(".p2align 5")
     L.append(f"{group_lbl}:")
 
-    for p in range(4):
-        e(f"vmovdqu ymm8, ymmword ptr [rdi + {64 * p}]")
-        e(f"vmovdqu ymm9, ymmword ptr [rdi + {64 * p + 32}]")
-        e(f"vperm2i128 ymm{p}, ymm8, ymm9, 0x20")
-        e(f"vperm2i128 ymm{4 + p}, ymm8, ymm9, 0x31")
+    if nwords == 8:
+        for p in range(4):
+            e(f"vmovdqu ymm8, ymmword ptr [rdi + {64 * p}]")
+            e(f"vmovdqu ymm9, ymmword ptr [rdi + {64 * p + 32}]")
+            e(f"vperm2i128 ymm{p}, ymm8, ymm9, 0x20")
+            e(f"vperm2i128 ymm{4 + p}, ymm8, ymm9, 0x31")
+    else:
+        for q in range(4):
+            e(f"vmovdqu xmm{q}, xmmword ptr [rdi + {36 * q}]")
+            e(f"vinserti128 ymm{q}, ymm{q}, xmmword ptr [rdi + {36 * (4 + q)}], 1")
+            e(f"vmovdqu xmm{4 + q}, xmmword ptr [rdi + {36 * q + 16}]")
+            e(f"vinserti128 ymm{4 + q}, ymm{4 + q}, xmmword ptr [rdi + {36 * (4 + q) + 16}], 1")
     L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
     for i in range(4):
         e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 32 * i}], ymm{i}")
     L.extend(transpose4x4("ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11"))
     for i in range(4):
         e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 32 * (4 + i)}], ymm{4 + i}")
+    if nwords == 9:
+        e("vmovd xmm8, dword ptr [rdi + 32]")
+        for q in range(1, 4):
+            e(f"vpinsrd xmm8, xmm8, dword ptr [rdi + {36 * q + 32}], {q}")
+        e(f"vmovd xmm9, dword ptr [rdi + {36 * 4 + 32}]")
+        for q in range(1, 4):
+            e(f"vpinsrd xmm9, xmm9, dword ptr [rdi + {36 * (4 + q) + 32}], {q}")
+        e("vinserti128 ymm8, ymm8, xmm9, 1")
+        e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 256}], ymm8")
 
     e("mov r10d, r9d")
 
@@ -839,7 +980,7 @@ def emit_avx2(name):
     e("vpxor ymm12, ymm12, ymm12")
     e(f"vmovdqa ymmword ptr [rsp + {F_D}], ymm12")
     e(f"vmovdqa ymmword ptr [rsp + {F_D + 32}], ymm12")
-    e("mov eax, 32")
+    e(f"mov eax, {in_bytes}")
     e("vmovd xmm12, eax")
     e("vpbroadcastd ymm12, xmm12")
     e(f"vmovdqa ymmword ptr [rsp + {F_D + 64}], ymm12")
@@ -855,7 +996,7 @@ def emit_avx2(name):
                 doff = F_D + 32 * (di - 12)
                 mx, my = sched[base + k], sched[base + k + 1]
                 e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                if mx < 8:
+                if mx < nwords:
                     e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_MSG + 32 * mx}]")
                 e(f"vpaddd {a}, {a}, {b}")
                 e(f"vpxor ymm12, ymm12, {a}")
@@ -865,7 +1006,7 @@ def emit_avx2(name):
                 e(f"vpsrld ymm15, {b}, 12")
                 e(f"vpslld {b}, {b}, 20")
                 e(f"vpor {b}, {b}, ymm15")
-                if my < 8:
+                if my < nwords:
                     e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_MSG + 32 * my}]")
                 e(f"vpaddd {a}, {a}, {b}")
                 e(f"vpxor ymm12, ymm12, {a}")
@@ -880,19 +1021,38 @@ def emit_avx2(name):
     for i in range(4):
         e(f"vpxor ymm{i}, ymm{i}, ymm{8 + i}")
         e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 32 * (4 + i)}], ymm{i}")
+    if out_words == 5:
+        e(f"vpxor ymm4, ymm4, ymmword ptr [rsp + {F_D}]")
+        e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 256}], ymm4")
     e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_MSG + 96}]")
     e(f"vpaddd ymm12, ymm12, ymmword ptr [rsp + {F_ONE}]")
     e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 96}], ymm12")
     e("dec r10d")
     e(f"jnz {step_lbl}")
 
-    # ymm0..ymm3 ALREADY hold the final 4 state words after the last step!
     L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
-    for p in range(4):
-        e(f"vmovdqu ymmword ptr [r8 + {32 * p}], ymm{p}")
+    if out_words == 4:
+        for p in range(4):
+            e(f"vmovdqu ymmword ptr [r8 + {32 * p}], ymm{p}")
+    else:
+        for p in (0, 1):
+            if p == 0:
+                e("vmovdqa ymm12, ymm4")
+            else:
+                e("vperm2i128 ymm12, ymm4, ymm4, 0x11")
+            for q in range(4):
+                lane = 4 * p + q
+                if p == 0:
+                    e(f"vmovdqu xmmword ptr [r8 + {20 * lane}], xmm{q}")
+                else:
+                    e(f"vperm2i128 ymm8, ymm{q}, ymm{q}, 0x11")
+                    e(f"vmovdqu xmmword ptr [r8 + {20 * lane}], xmm8")
+                e(f"vmovd dword ptr [r8 + {20 * lane + 16}], xmm12")
+                if q < 3:
+                    e("vpshufd xmm12, xmm12, 0x39")
 
-    e("add rdi, 256")
-    e("add r8, 128")
+    e(f"add rdi, {8 * in_bytes}")
+    e(f"add r8, {8 * out_bytes}")
     e("dec rsi")
     e(f"jnz {group_lbl}")
 
@@ -908,26 +1068,29 @@ def emit_avx2(name):
     return "\n".join(L)
 
 
-def emit_avx2_varlen(name):
+def emit_avx2_varlen(name, nwords=8):
     """Single-entry 8-lane AVX2 variable-length chain kernel:
     - order == NULL: copies st==0 directly and counting-sorts nonzero steps (<= 64, n <= 128).
     - order != NULL: reads n distinct LPT-ordered u64 indices from `order` (arbitrary steps > 0).
-    - Keeps all 8 lanes transposed in `[rsp + F_MSG]`, refilling finished lanes in place
+    - Keeps all 8 lanes transposed in `[rsp + V_MSG]`, refilling finished lanes in place
       (zero re-transpose) and draining a lone remaining chain inline on scalar integer regs.
     """
-    V_MSG  = 0       # 8 x 32 B = 256 B
-    V_D    = 256     # 4 x 32 B = 128 B
-    V_ONE  = 384     # 32 B
-    V_IV   = 416     # 6 x 32 B = 192 B (IV0..3, 32, flags)
-    V_REM  = 608     # 8 x u32 = 32 B
-    V_IDX  = 640     # 8 x u64 = 64 B
-    V_CNT  = 704     # 65 x u32 -> 288 B (704..992)
-    V_ORD  = 992     # 128 x u64 = 1,024 B (992..2016)
-    V_SCR  = 2016    # 32 B
-    V_SC   = 2048    # 32 B scalar buffer
-    V_SCD  = 2080    # 16 B scalar d0..d3
-    V_META = 2096    # 64 B metadata: +0=flags, +4=acnt, +8=sc_rem, +16=sc_out_ptr, +24=ord_ptr
-    V_FRAME = 2176
+    in_bytes = 4 * nwords
+    out_words = nwords - 4
+    out_bytes = 4 * out_words
+    V_MSG  = 0
+    V_D    = 32 * nwords
+    V_ONE  = V_D + 128
+    V_IV   = V_ONE + 32       # 6 x 32 B = 192 B (IV0..3, in_bytes, flags)
+    V_REM  = V_IV + 192       # 8 x u32 = 32 B
+    V_IDX  = V_REM + 32       # 8 x u64 = 64 B
+    V_CNT  = V_IDX + 64       # 65 x u32 -> 288 B
+    V_ORD  = V_CNT + 288      # 128 x u64 = 1,024 B
+    V_SCR  = V_ORD + 1024     # 32 B
+    V_SC   = V_SCR + 32       # 32 B (or 48 B padded for 36 B)
+    V_SCD  = V_SC + (32 if nwords == 8 else 48)
+    V_META = V_SCD + 16       # 64 B metadata: +0=flags, +4=acnt, +8=sc_rem, +16=sc_out_ptr, +24=ord_ptr
+    V_FRAME = ((V_META + 64 + 31) // 32) * 32
     assert V_FRAME % 32 == 0 and V_FRAME < 4096
 
     L = [
@@ -982,12 +1145,14 @@ def emit_avx2_varlen(name):
     e("mov ecx, dword ptr [r13 + rax*4]")
     e("test ecx, ecx")
     e(f"jnz .L_{name}_p1_nz")
-    e("mov r10, rax")
-    e("shl r10, 5")
+    emit_mul_stride(e, "r10", "rax", in_bytes)
     e("vmovdqu xmm1, xmmword ptr [r12 + r10 + 16]")
-    e("mov r10, rax")
-    e("shl r10, 4")
+    if out_words == 5:
+        e("mov r11d, dword ptr [r12 + r10 + 32]")
+    emit_mul_stride(e, "r10", "rax", out_bytes)
     e("vmovdqu xmmword ptr [r14 + r10], xmm1")
+    if out_words == 5:
+        e("mov dword ptr [r14 + r10 + 16], r11d")
     e(f"jmp .L_{name}_p1_next")
     L.append(f".L_{name}_p1_nz:")
     e("inc r8d")
@@ -1056,7 +1221,7 @@ def emit_avx2_varlen(name):
         e("vmovd xmm12, eax")
         e("vpbroadcastd ymm12, xmm12")
         e(f"vmovdqa ymmword ptr [rsp + {V_IV + 32 * i}], ymm12")
-    e("mov eax, 32")
+    e(f"mov eax, {in_bytes}")
     e("vmovd xmm12, eax")
     e("vpbroadcastd ymm12, xmm12")
     e(f"vmovdqa ymmword ptr [rsp + {V_IV + 128}], ymm12")
@@ -1065,7 +1230,7 @@ def emit_avx2_varlen(name):
     e(f"vmovdqa ymmword ptr [rsp + {V_IV + 160}], ymm12")
 
     e("vpxor ymm0, ymm0, ymm0")
-    for off in range(V_MSG, V_MSG + 256, 32):
+    for off in range(V_MSG, V_MSG + 32 * nwords, 32):
         e(f"vmovdqa ymmword ptr [rsp + {off}], ymm0")
     e(f"vmovdqa ymmword ptr [rsp + {V_REM}], ymm0")
 
@@ -1083,8 +1248,8 @@ def emit_avx2_varlen(name):
     e("mov r9d, dword ptr [r13 + rcx*4]")
     e(f"mov dword ptr [rsp + {V_REM} + rax*4], r9d")
     e("or r10d, esi")
-    e("shl rcx, 5")
-    for w in range(8):
+    emit_mul_stride(e, "rcx", "rcx", in_bytes, tmp="r9")
+    for w in range(nwords):
         e(f"mov r9d, dword ptr [r12 + rcx + {4 * w}]")
         e(f"mov dword ptr [rsp + {V_MSG + 32 * w} + rax*4], r9d")
     e("shl esi, 1")
@@ -1121,7 +1286,7 @@ def emit_avx2_varlen(name):
                 doff = V_D + 32 * (di - 12)
                 mx, my = sched[base + k], sched[base + k + 1]
                 e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                if mx < 8:
+                if mx < nwords:
                     e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {V_MSG + 32 * mx}]")
                 e(f"vpaddd {a}, {a}, {b}")
                 e(f"vpxor ymm12, ymm12, {a}")
@@ -1131,7 +1296,7 @@ def emit_avx2_varlen(name):
                 e(f"vpsrld ymm15, {b}, 12")
                 e(f"vpslld {b}, {b}, 20")
                 e(f"vpor {b}, {b}, ymm15")
-                if my < 8:
+                if my < nwords:
                     e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {V_MSG + 32 * my}]")
                 e(f"vpaddd {a}, {a}, {b}")
                 e(f"vpxor ymm12, ymm12, {a}")
@@ -1146,6 +1311,9 @@ def emit_avx2_varlen(name):
     for i in range(4):
         e(f"vpxor ymm{i}, ymm{i}, ymm{8 + i}")
         e(f"vmovdqa ymmword ptr [rsp + {V_MSG + 32 * (4 + i)}], ymm{i}")
+    if out_words == 5:
+        e(f"vpxor ymm4, ymm4, ymmword ptr [rsp + {V_D}]")
+        e(f"vmovdqa ymmword ptr [rsp + {V_MSG + 256}], ymm4")
     e(f"vmovdqa ymm12, ymmword ptr [rsp + {V_MSG + 96}]")
     e(f"vpaddd ymm12, ymm12, ymmword ptr [rsp + {V_ONE}]")
     e(f"vmovdqa ymmword ptr [rsp + {V_MSG + 96}], ymm12")
@@ -1165,8 +1333,8 @@ def emit_avx2_varlen(name):
     e("test eax, 1")
     e(f"jz .L_{name}_fin_skip")
     e(f"mov rdx, qword ptr [rsp + {V_IDX} + rcx*8]")
-    e("shl rdx, 4")
-    for w in range(4):
+    emit_mul_stride(e, "rdx", "rdx", out_bytes, tmp="r9")
+    for w in range(out_words):
         e(f"mov r9d, dword ptr [rsp + {V_MSG + 32 * (4 + w)} + rcx*4]")
         e(f"mov dword ptr [r14 + rdx + {4 * w}], r9d")
     e("cmp r11d, r8d")
@@ -1176,8 +1344,8 @@ def emit_avx2_varlen(name):
     e(f"mov qword ptr [rsp + {V_IDX} + rcx*8], rdx")
     e("mov r9d, dword ptr [r13 + rdx*4]")
     e(f"mov dword ptr [rsp + {V_REM} + rcx*4], r9d")
-    e("shl rdx, 5")
-    for w in range(8):
+    emit_mul_stride(e, "rdx", "rdx", in_bytes, tmp="r9")
+    for w in range(nwords):
         e(f"mov r9d, dword ptr [r12 + rdx + {4 * w}]")
         e(f"mov dword ptr [rsp + {V_MSG + 32 * w} + rcx*4], r9d")
     e(f"jmp .L_{name}_fin_skip")
@@ -1207,16 +1375,16 @@ def emit_avx2_varlen(name):
     e("inc ecx")
     e(f"jmp .L_{name}_find_lone")
     L.append(f".L_{name}_found_lone:")
-    for w in range(8):
+    for w in range(nwords):
         e(f"mov eax, dword ptr [rsp + {V_MSG + 32 * w} + rcx*4]")
         e(f"mov dword ptr [rsp + {V_SC + 4 * w}], eax")
     e(f"mov eax, dword ptr [rsp + {V_REM} + rcx*4]")
     e(f"mov dword ptr [rsp + {V_META + 8}], eax")
     e(f"mov rax, qword ptr [rsp + {V_IDX} + rcx*8]")
-    e("shl rax, 4")
+    emit_mul_stride(e, "rax", "rax", out_bytes, tmp="rdx")
     e("add rax, r14")
     e(f"mov qword ptr [rsp + {V_META + 16}], rax")
-    emit_inline_scalar_drain(L, name, V_SC, V_SCD, "r15", V_META, V_META + 8, V_META + 16)
+    emit_inline_scalar_drain(L, name, V_SC, V_SCD, "r15", V_META, V_META + 8, V_META + 16, nwords=nwords)
     e(f"jmp .L_{name}_done_novzu")
 
     L.append(f".L_{name}_done:")
@@ -1240,11 +1408,16 @@ def main():
     parts = [
         "// Generated by tools/gen_chain_x86.py; AVX-512/AVX2 fused hash-chain contract in its header.",
         ".intel_syntax noprefix\n.text",
-        emit_avx512_x32("blake3_servil_avx512_chain32_x32_trunc16"),
-        emit_avx512("blake3_servil_avx512_chain32_trunc16"),
-        emit_avx512_varlen("blake3_servil_avx512_chain32_varlen_trunc16"),
-        emit_avx2("blake3_servil_avx2_chain32_trunc16"),
-        emit_avx2_varlen("blake3_servil_avx2_chain32_varlen_trunc16"),
+        emit_avx512_x32("blake3_servil_avx512_chain32_x32_trunc16", 8),
+        emit_avx512("blake3_servil_avx512_chain32_trunc16", 8),
+        emit_avx512_varlen("blake3_servil_avx512_chain32_varlen_trunc16", 8),
+        emit_avx2("blake3_servil_avx2_chain32_trunc16", 8),
+        emit_avx2_varlen("blake3_servil_avx2_chain32_varlen_trunc16", 8),
+        emit_avx512_x32("blake3_servil_avx512_chain36_x32_trunc20", 9),
+        emit_avx512("blake3_servil_avx512_chain36_trunc20", 9),
+        emit_avx512_varlen("blake3_servil_avx512_chain36_varlen_trunc20", 9),
+        emit_avx2("blake3_servil_avx2_chain36_trunc20", 9),
+        emit_avx2_varlen("blake3_servil_avx2_chain36_varlen_trunc20", 9),
         '.section .note.GNU-stack,"",@progbits',
     ]
     print("\n\n".join(parts))

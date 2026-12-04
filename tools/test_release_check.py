@@ -80,7 +80,7 @@ class ReleaseEvidence(unittest.TestCase):
     # The note that names the fixture's one record, and what it said.
     LAST = '(the last one, "job.20261120T135633Z-mac-m6-timing": {})'
 
-    def run_gate(self, cells="all", kind="check", ci_jobs=None, new=HEAD, old=OLD, verdict="no regression", git_override=None, ci_event="workflow_dispatch", power=("AC Power, 100%", "AC Power, 100%"), artifacts=(True, ""), previous=None, builds_log="check-builds: every build passes", dry_run_log="publish-dry-run: ok", mac_results=None, inspections=ABSENT, chart_version="0.4.0"):
+    def run_gate(self, cells="all", kind="check", ci_jobs=None, new=HEAD, old=OLD, verdict="no regression", git_override=None, ci_event="workflow_dispatch", power=("AC Power, 100%", "AC Power, 100%"), artifacts=(True, ""), previous=None, builds_log="check-builds: every build passes", dry_run_log="publish-dry-run: ok", mac_results=None, inspections=ABSENT, chart_version="0.4.0", bolt_result=(True, ""), parity_result=(True, ""), term_result=(True, "")):
         jobs = [job(), job()] if ci_jobs is None else ci_jobs
         def git(*args):
             if args[0] == "rev-parse":
@@ -99,6 +99,9 @@ class ReleaseEvidence(unittest.TestCase):
                     return f"<svg><text>BLAKE3-Servil {chart_version}+fixture</text></svg>"
                 if rel == "docs/images/b3sum-epyc-1000-files.svg":
                     return f"<svg><text>b3sum {chart_version}+fixture</text></svg>"
+                if rel in ("README.md", "QUALITY.md", "CHANGELOG.md", "CONTRIBUTING.md", "docs/quality-manual.md"):
+                    return "clean release notes\n"
+                raise subprocess.CalledProcessError(128, ["git", *args])
             raise AssertionError(args)
 
         def github(path):
@@ -144,6 +147,9 @@ class ReleaseEvidence(unittest.TestCase):
             args = ["release-check.py", "candidate"] + (["--previous", previous] if previous else [])
             with patch.object(check, "MAIN", tmp), patch.object(check, "EXCHANGE", str(root / "mac-runner")), patch.object(check, "git", git_override or git), \
                  patch.object(check, "github", github), patch.object(check, "artifacts_result", lambda commit, run=None: artifacts), \
+                 patch.object(check, "version_parity_result", lambda commit: parity_result), \
+                 patch.object(check, "terminology_result", lambda commit: term_result), \
+                 patch.object(check, "bolt_integrity_result", lambda commit: bolt_result), \
                  patch("sys.argv", args), contextlib.redirect_stdout(output):
                 with self.assertRaises(SystemExit) as caught:
                     check.main()
@@ -1220,6 +1226,170 @@ class PreviousRelease(unittest.TestCase):
         head = self.git("rev-parse", "HEAD")
         with patch.object(check, "git", self.git):
             self.assertEqual(check.previous_release(head), "v0.4.0+fixture")
+
+
+class ReleaseHygiene(unittest.TestCase):
+    """QA Upgrade #7: version parity, terminology hygiene, git-bolt headers,
+    and digest-bound `--previous` tag support."""
+
+    VER = "0.15.0+" + ("1" * 40)
+
+    def _files(self, **overrides):
+        base = {
+            "Cargo.toml": f'[package]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n[dependencies]\nblake3-servil-version = {{ version = "={self.VER}", path = "version" }}\n',
+            "version/Cargo.toml": f'[package]\nname = "blake3-servil-version"\nversion = "{self.VER}"\n',
+            "threads/Cargo.toml": f'[package]\nname = "blake3-servil"\nversion = "{self.VER}"\n[dependencies]\nblake3-servil-core = {{ version = "={self.VER}", path = ".." }}\n',
+            "tools/release/Cargo.lock": (
+                f'[[package]]\nname = "blake3-servil-version"\nversion = "{self.VER}"\n'
+                f'[[package]]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n'
+                f'[[package]]\nname = "blake3-servil"\nversion = "{self.VER}"\n'
+            ),
+            "CHANGELOG.md": f"# blake3-servil {self.VER}\n\nClean release.\n",
+            "README.md": "Reliance minimized and verified.\n",
+            "QUALITY.md": "Every assembly kernel is proved.\n",
+            "CONTRIBUTING.md": "Plain engineering rules.\n",
+            "docs/quality-manual.md": "Verify everything at source.\n",
+        }
+        base.update(overrides)
+        return base
+
+    def _fake_git(self, files, raw_commit=None, tags=None):
+        def git(*args):
+            if args[0] == "show":
+                rel = args[1].split(":", 1)[1]
+                if rel in files:
+                    return files[rel]
+                raise subprocess.CalledProcessError(128, ["git", *args])
+            if args[:2] == ("cat-file", "-p"):
+                return raw_commit or ""
+            if args[:2] == ("tag", "--points-at"):
+                return "\n".join(tags or [])
+            raise AssertionError(args)
+        return git
+
+    def test_version_parity_passes_and_catches_drift(self):
+        with patch.object(check, "git", self._fake_git(self._files())):
+            self.assertEqual(check.version_parity_result(HEAD), (True, ""))
+
+        # Missing required manifest, missing pin, missing lockfile, duplicate lockfile entries
+        # (in either order!), missing or malformed CHANGELOG heading, and invalid TOML all fail.
+        for label, mut, expect_msg in [
+            ("wrong threads version", lambda f: f.__setitem__("threads/Cargo.toml", '[package]\nname = "blake3-servil"\nversion = "0.14.0+dev"\n'), "threads/Cargo.toml"),
+            ("missing version/Cargo.toml", lambda f: f.pop("version/Cargo.toml"), "version/Cargo.toml (blake3-servil-version) is missing"),
+            ("wrong dep pin", lambda f: f.__setitem__("Cargo.toml", f'[package]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n[dependencies]\nblake3-servil-version = {{ version = "=0.14.0+dev" }}\n'), "pins blake3-servil-version"),
+            ("missing dep pin", lambda f: f.__setitem__("Cargo.toml", f'[package]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n'), "missing required dependency pin"),
+            ("missing Cargo.lock", lambda f: f.pop("tools/release/Cargo.lock"), "Cargo.lock is missing"),
+            ("dup lock bad-then-good", lambda f: f.__setitem__("tools/release/Cargo.lock", '[[package]]\nname = "blake3-servil-core"\nversion = "0.14.0+dev"\n' + f["tools/release/Cargo.lock"]), "Cargo.lock"),
+            ("dup lock good-then-bad", lambda f: f.__setitem__("tools/release/Cargo.lock", f["tools/release/Cargo.lock"] + '[[package]]\nname = "blake3-servil-core"\nversion = "0.14.0+dev"\n'), "Cargo.lock"),
+            ("stale changelog", lambda f: f.__setitem__("CHANGELOG.md", "# blake3-servil 0.14.0+dev\n"), "CHANGELOG.md heading"),
+            ("empty prefix changelog", lambda f: f.__setitem__("CHANGELOG.md", "# blake3-servil \n"), "CHANGELOG.md top heading is malformed"),
+            ("unrelated changelog", lambda f: f.__setitem__("CHANGELOG.md", "clean release notes\n"), "CHANGELOG.md top heading is malformed"),
+            ("missing changelog", lambda f: f.pop("CHANGELOG.md"), "CHANGELOG.md is missing"),
+            ("non-string version", lambda f: f.__setitem__("Cargo.toml", "[package]\nversion = 123\n"), "does not match"),
+            ("garbage+dev version", lambda f: f.__setitem__("Cargo.toml", '[package]\nversion = "garbage+dev"\n'), "does not match"),
+        ]:
+            with self.subTest(label=label):
+                files = self._files()
+                mut(files)
+                with patch.object(check, "git", self._fake_git(files)):
+                    ok, msg = check.version_parity_result(HEAD)
+                    self.assertIs(ok, False, label)
+                    self.assertIn(expect_msg, msg, label)
+
+    def test_terminology_hygiene_catches_forbidden_words_and_missing_docs(self):
+        with patch.object(check, "git", self._fake_git(self._files(**{"README.md": "Never distrust or entrust verification.\n"}))):
+            self.assertEqual(check.terminology_result(HEAD), (True, ""))
+        for bad in ("trusted", "Trust", "untrusted", "trustworthy", "__trusted__", "_trust_"):
+            with self.subTest(bad=bad):
+                with patch.object(check, "git", self._fake_git(self._files(**{"README.md": f"Never use {bad} here.\n"}))):
+                    ok, msg = check.terminology_result(HEAD)
+                    self.assertIs(ok, False)
+                    self.assertIn("README.md:1", msg)
+        files = self._files()
+        files.pop("QUALITY.md")
+        with patch.object(check, "git", self._fake_git(files)):
+            ok, msg = check.terminology_result(HEAD)
+            self.assertIs(ok, False)
+            self.assertIn("missing required shipped doc(s): QUALITY.md", msg)
+
+    def test_bolt_integrity_checks_headers_tag_match_and_fails_closed(self):
+        bid = "e" * 64
+        raw_ok = (
+            f"tree {'1' * 40}\nparent {'2' * 40}\n"
+            f"bolt-tree blake3 {'1' * 40} {'a' * 64}\n"
+            f"bolt-parent blake3 {'b' * 64}\n\nVersion\n"
+        )
+        with patch.object(check, "git", self._fake_git(self._files(), raw_ok, [f"v0.15.0+blake3-{bid}"])), \
+             patch.object(check.release_artifacts, "bolt_commit_id", return_value=bid):
+            self.assertEqual(check.bolt_integrity_result(HEAD), (True, ""))
+
+        # Mismatched local digest-bound tag must fail.
+        with patch.object(check, "git", self._fake_git(self._files(), raw_ok, [f"v0.15.0+blake3-{'f' * 64}"])), \
+             patch.object(check.release_artifacts, "bolt_commit_id", return_value=bid):
+            ok, msg = check.bolt_integrity_result(HEAD)
+            self.assertIs(ok, False)
+            self.assertIn("disagrees with git-bolt id", msg)
+
+        # Absent git-bolt fails closed instead of silently skipping verification.
+        with patch.object(check, "git", self._fake_git(self._files(), raw_ok, [f"v0.15.0+blake3-{bid}"])), \
+             patch.object(check.release_artifacts.shutil, "which", return_value=None):
+            ok, msg = check.bolt_integrity_result(HEAD)
+            self.assertIs(ok, False)
+            self.assertIn("git-bolt is not on PATH", msg)
+
+        # Failed tag enumeration fails closed instead of pretending there are no tags.
+        def failing_tags_git(*args):
+            if args[:2] == ("cat-file", "-p"):
+                return raw_ok
+            raise subprocess.CalledProcessError(128, ["git", *args])
+        with patch.object(check, "git", failing_tags_git):
+            ok, msg = check.bolt_integrity_result(HEAD)
+            self.assertIs(ok, False)
+            self.assertIn("cannot enumerate tags", msg)
+
+        # Missing bolt headers must fail.
+        raw_plain = f"tree {'1' * 40}\nparent {'2' * 40}\n\nVersion\n"
+        with patch.object(check, "git", self._fake_git(self._files(), raw_plain)):
+            ok, msg = check.bolt_integrity_result(HEAD)
+            self.assertIs(ok, False)
+            self.assertIn("lacks valid git-bolt headers", msg)
+
+    def test_named_previous_accepts_digest_bound_tag_on_real_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = dict(os.environ, GIT_AUTHOR_DATE="2020-01-01T00:00:00+00:00", GIT_COMMITTER_DATE="2020-01-01T00:00:00+00:00")
+            def rgit(*args):
+                return subprocess.check_output(["git", "-C", str(repo), *args], text=True, env=env, stderr=subprocess.PIPE).strip()
+            rgit("init", "-q", "--initial-branch=main")
+            for k, v in [("user.name", "T"), ("user.email", "t@e.invalid"), ("commit.gpgsign", "false"), ("core.hooksPath", str(repo / "no-hooks"))]:
+                rgit("config", k, v)
+            (repo / "Cargo.toml").write_text('[package]\nname = "blake3-servil-core"\nversion = "0.13.0+dev"\n')
+            rgit("add", ".")
+            rgit("commit", "-qm", "code")
+            code_sha = rgit("rev-parse", "HEAD")
+            v13 = f"0.13.0+{code_sha}"
+            (repo / "Cargo.toml").write_text(f'[package]\nname = "blake3-servil-core"\nversion = "{v13}"\n')
+            rgit("commit", "-qam", f"Version {v13}")
+            c13 = rgit("rev-parse", "HEAD")
+            tree13 = rgit("rev-parse", f"{c13}^{{tree}}")
+            bid = "c" * 64
+            bound_tag = f"v0.13.0+blake3-{bid}"
+            rgit("tag", bound_tag, c13)
+            (repo / "Cargo.toml").write_text('[package]\nname = "blake3-servil-core"\nversion = "0.14.0+dev"\n')
+            rgit("commit", "-qam", "next")
+            c14 = rgit("rev-parse", "HEAD")
+
+            raw13 = f"tree {tree13}\nparent {code_sha}\nbolt-tree blake3 {tree13} {'a' * 64}\nbolt-parent blake3 {'b' * 64}\n\nVersion\n"
+            real_rel_git = check.release_artifacts.Release.git
+            def fake_rel_git(rel_self, *args):
+                if args[:2] == ("cat-file", "-p"):
+                    return raw13
+                return real_rel_git(rel_self, *args)
+
+            with patch.object(check, "ROOT", str(repo)), patch.object(check, "git", rgit), \
+                 patch.object(check.release_artifacts.Release, "git", fake_rel_git), \
+                 patch.object(check.release_artifacts, "bolt_commit_id", return_value=bid):
+                self.assertEqual(check.named_previous(c14, bound_tag), bound_tag)
 
 
 if __name__ == "__main__":

@@ -157,7 +157,7 @@ pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OU
     crate::ffi_partial::finalize_each(hashers, which, out);
     #[cfg(target_arch = "aarch64")]
     crate::ffi_output::finalize_each(hashers, which, out);
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     for (k, &i) in which.iter().enumerate() {
         out[k] = *hashers[i].take_root_hash().as_bytes();
         hashers[i].reset();
@@ -741,15 +741,15 @@ fn by_blocks_at_once(items: &[&[u8]], key: &CVWords, counter: u64, flags: u8, fl
                         &mut lanes[..group.len() * OUT_LEN],
                     )
                 };
-                #[cfg(target_arch = "riscv64")]
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 for &i in group {
                     let mut cv = *key;
                     platform.compress_blocks(&mut cv, &items[usize::from(i)][..k * crate::BLOCK_LEN], k, counter, flags, CHUNK_START);
                     cvs[usize::from(i)] = cv;
                 }
-                // On RISC-V the loop above already stored each CV directly;
+                // On Tier 2 scalar targets the loop above already stored each CV directly;
                 // the lanes buffer is only written by the x86-64/AArch64 kernels.
-                #[cfg(not(target_arch = "riscv64"))]
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 for (n, &i) in group.iter().enumerate() {
                     cvs[usize::from(i)] = crate::platform::words_from_le_bytes_32(lanes[n * OUT_LEN..][..OUT_LEN].try_into().unwrap());
                 }
@@ -809,7 +809,7 @@ pub(crate) fn hash_each_on<I: Item>(key: &CVWords, flags: u8, items: &[I], out: 
     // selects SHA-3 or plain instructions itself.
     #[cfg(target_arch = "aarch64")]
     let platform_takes = true;
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let platform_takes = false;
     let by_blocks = platform_takes && items.iter().filter(|i| i.bytes().len() <= CHUNK_LEN).take(2).count() == 2;
     if by_blocks {
@@ -1928,6 +1928,18 @@ mod test {
 
     /// Public mode and independent-parent availability choose the held
     /// passes; equal and distinct secret keys always take the same work.
+    fn independent_lanes(platform: Platform) -> usize {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            crate::ffi_output::lanes(platform)
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            let _ = platform;
+            0
+        }
+    }
+
     #[test]
     fn held_groups_pass_by_mode_not_key() {
         crate::initialize();
@@ -1947,7 +1959,7 @@ mod test {
             }
             passes
         };
-        let independent = crate::ffi_output::lanes(Platform::detect()) != 0;
+        let independent = independent_lanes(Platform::detect()) != 0;
         assert_eq!(passes(&[Mode::Plain; 3]), 1, "plain hashers hash together");
         assert_eq!(passes(&[Mode::Plain, Mode::Keyed(&a), Mode::Plain]), if independent { 1 } else { 2 }, "public mixed-mode route");
         let same = passes(&[Mode::Keyed(&a); 3]);
@@ -2076,6 +2088,7 @@ mod test {
 
     /// Keyed and mixed-mode turns use independent parent lanes; plain
     /// turns share the fixed IV. Key values never select a different route.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn test_held_key_groups_take_one_partition_pass() {
         let entry = |width: usize| if width == 8 { crate::ffi_output::entry8() } else { crate::ffi_output::entry() };
@@ -2180,7 +2193,7 @@ mod test {
             })
             .collect();
         for platform in crate::test::every_platform() {
-            let independent = crate::ffi_output::lanes(platform) != 0;
+            let independent = independent_lanes(platform) != 0;
             for n in [3, 600] {
                 for flavor in 0..3 {
                     let mode = |i| match flavor {

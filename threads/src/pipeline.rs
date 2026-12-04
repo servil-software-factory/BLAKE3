@@ -284,10 +284,11 @@ pub struct Message {
 
 impl Message {
     #[inline(always)]
-    fn take(self) -> (u64, usize) {
-        let out = (self.pipeline_id, self.slot as usize);
+    fn take_for(self, pipeline_id: u64) -> u32 {
+        assert_eq!(self.pipeline_id, pipeline_id, "Message belongs to a different Pipeline");
+        let slot = self.slot;
         core::mem::forget(self);
-        out
+        slot
     }
 }
 
@@ -1455,8 +1456,7 @@ impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
     /// Room already, even one of no bytes: a message's bytes come one way.
     #[inline]
     pub fn owned(&mut self, message: Message, owner: B) {
-        assert_eq!(message.pipeline_id, self.id, "Message belongs to a different Pipeline");
-        let (_, s) = message.take();
+        let s = message.take_for(self.id) as usize;
         self.require_uncommitted(s);
 
         // Sound: the slot is open and has no owner yet (require_uncommitted);
@@ -1517,19 +1517,18 @@ impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
     /// Room already (even one of no bytes); or if `digests` has not one place
     /// for each message of `batch`.
     pub fn batch(&mut self, message: Message, batch: P, digests: Box<[[u8; OUT_LEN]]>) {
-        assert_eq!(message.pipeline_id, self.id, "Message belongs to a different Pipeline");
-        let (_, s) = message.take();
+        let s = message.take_for(self.id) as usize;
         self.require_uncommitted(s);
-        struct AbortOnUnwind<'a, T, B, P> {
+        struct AbortSlotOnUnwind<'a, T, B, P> {
             pipe: &'a mut Pipeline<T, B, P>,
             s: usize,
         }
-        impl<T, B, P> Drop for AbortOnUnwind<'_, T, B, P> {
+        impl<T, B, P> Drop for AbortSlotOnUnwind<'_, T, B, P> {
             fn drop(&mut self) {
                 self.pipe.abort_slot(self.s);
             }
         }
-        let guard = AbortOnUnwind { pipe: self, s };
+        let guard = AbortSlotOnUnwind { pipe: self, s };
         crate::assert_slots(batch.bytes(), batch.message_len(), batch.slot(), digests.len());
         core::mem::forget(guard);
         self.open_messages -= 1;
@@ -1567,14 +1566,10 @@ impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
                 *self.storage().multi[s].get() =
                     MultiDesc { input: bytes.as_ptr(), pieces, kind: MultiKind::Batch { message_len: msg_len, slot_len, per_part, count, digests } }
             };
-            let s32 = u32::try_from(s).expect("slot fits u32");
-            let custom = self.slots[s].mode != SlotMode::Default;
-            for p in 0..pieces {
+            self.fill_multi_actions(s, pieces, |p| {
                 let first = p.saturating_mul(per_part);
-                let piece_n = (count - first).min(per_part);
-                let sme2 = piece_n.saturating_mul(work_slot) >= SME2_MIN_LEN;
-                self.bufs.action_buf[p] = ActionArg::Multi { slot: s32, piece: u32::try_from(p).expect("piece fits u32"), custom, sme2 }.encode();
-            }
+                (count - first).min(per_part).saturating_mul(work_slot) >= SME2_MIN_LEN
+            });
             let near = if self.source_slot.is_some() {
                 let plan = Plan::new(PlaceKind::PipelineBatch, work_bytes, 1);
                 let near = plan.near();
@@ -1733,7 +1728,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(always)]
     pub fn message(&mut self, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + '_ {
         let _ = length_hint;
-        MessageOpenFut { pipe: self, tag: Some(tag), mode: DefaultOpenMode, registered: false }
+        WaitFut { pipe: self, state: MessageOpenState { tag: Some(tag), mode: DefaultOpenMode }, registered: false }
     }
 
     /// Wait for a free message slot and open a [`Message`] hashed in `mode`,
@@ -1756,7 +1751,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     pub fn message_with<'p>(&'p mut self, mode: Mode<'_>, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + use<'p, T, B, P> {
         let _ = length_hint;
         let slot_mode = if matches!(mode, Mode::Plain) { SlotMode::Plain } else { SlotMode::Custom };
-        MessageOpenFut { pipe: self, tag: Some(tag), mode: OverrideOpenMode(Some((TreeHasher::new(mode), slot_mode))), registered: false }
+        WaitFut { pipe: self, state: MessageOpenState { tag: Some(tag), mode: OverrideOpenMode(Some((TreeHasher::new(mode), slot_mode))) }, registered: false }
     }
 
     #[cfg(test)]
@@ -1767,34 +1762,59 @@ impl<T, B, P> Pipeline<T, B, P> {
         self.poll_message_slow(cx)
     }
 
-    fn poll_message_slow(&mut self, cx: &mut Context<'_>) -> Poll<u32> {
-        self.reap();
-        if let Some(slot) = self.free_slots.pop_front() {
-            return Poll::Ready(slot);
-        }
-        self.assert_message_can_progress();
-        if self.front_uses_open_group() {
-            self.publish_open();
+    /// Shared slow-path wait protocol preserving the Dekker waker handshake:
+    /// run `prepare`, assist waiting actions while inside `block_on`, register
+    /// the waker, re-check via `try_ready` (clearing on success), run
+    /// `check_progress`, and nudge workers if a source slot is registered.
+    fn poll_wait<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        prepare: impl FnOnce(&mut Self) -> Option<R>,
+        mut try_ready: impl FnMut(&mut Self) -> Option<R>,
+        check_progress: impl Fn(&Self),
+    ) -> Poll<R> {
+        if let Some(r) = prepare(self) {
+            return Poll::Ready(r);
         }
         if in_block_on() {
             while self.pipe_slot.source.run_waiting_action() {
-                self.reap();
-                if let Some(slot) = self.free_slots.pop_front() {
-                    return Poll::Ready(slot);
+                if let Some(r) = try_ready(self) {
+                    return Poll::Ready(r);
                 }
             }
         }
         self.pipe_slot.waker.register(cx);
-        self.reap();
-        if let Some(slot) = self.free_slots.pop_front() {
+        if let Some(r) = try_ready(self) {
             self.pipe_slot.waker.clear();
-            return Poll::Ready(slot);
+            return Poll::Ready(r);
         }
-        self.assert_message_can_progress();
+        check_progress(self);
         if self.source_slot.is_some() {
             self.pipe_slot.source.wake_for_waiting();
         }
         Poll::Pending
+    }
+
+    fn poll_message_slow(&mut self, cx: &mut Context<'_>) -> Poll<u32> {
+        self.poll_wait(
+            cx,
+            |p| {
+                p.reap();
+                if let Some(slot) = p.free_slots.pop_front() {
+                    return Some(slot);
+                }
+                p.assert_message_can_progress();
+                if p.front_uses_open_group() {
+                    p.publish_open();
+                }
+                None
+            },
+            |p| {
+                p.reap();
+                p.free_slots.pop_front()
+            },
+            Self::assert_message_can_progress,
+        )
     }
 
     fn assert_message_can_progress(&self) {
@@ -1823,7 +1843,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// If the Pipeline has no Rooms (`Limits.rooms` is 0).
     #[inline(always)]
     pub fn room(&mut self) -> impl Future<Output = Room> + '_ {
-        RoomFut { pipe: self, registered: false, done: false }
+        WaitFut { pipe: self, state: RoomState { done: false }, registered: false }
     }
 
     #[inline(always)]
@@ -1852,33 +1872,24 @@ impl<T, B, P> Pipeline<T, B, P> {
     }
 
     fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<Room> {
-        if let Some(r) = self.try_take_room() {
-            return Poll::Ready(r);
-        }
-        self.reap();
-        self.flush_sealed_short_rooms();
-        self.publish_open();
-        if let Some(r) = self.try_take_room() {
-            return Poll::Ready(r);
-        }
-        self.assert_room_can_progress();
-        if in_block_on() {
-            while self.pipe_slot.source.run_waiting_action() {
-                if let Some(r) = self.try_take_room() {
-                    return Poll::Ready(r);
+        self.poll_wait(
+            cx,
+            |p| {
+                if let Some(r) = p.try_take_room() {
+                    return Some(r);
                 }
-            }
-        }
-        self.pipe_slot.waker.register(cx);
-        if let Some(r) = self.try_take_room() {
-            self.pipe_slot.waker.clear();
-            return Poll::Ready(r);
-        }
-        self.assert_room_can_progress();
-        if self.source_slot.is_some() {
-            self.pipe_slot.source.wake_for_waiting();
-        }
-        Poll::Pending
+                p.reap();
+                p.flush_sealed_short_rooms();
+                p.publish_open();
+                if let Some(r) = p.try_take_room() {
+                    return Some(r);
+                }
+                p.assert_room_can_progress();
+                None
+            },
+            Self::try_take_room,
+            Self::assert_room_can_progress,
+        )
     }
 
     #[inline(always)]
@@ -1962,7 +1973,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         let index = rs.len / ROOM_LEN as u64;
         rs.len = rs.len.checked_add(written as u64).expect("a message fits in u64 bytes");
 
-        self.drain_slot_pieces(s);
+        self.drain_pieces(s, false);
         let pnode = self.alloc_piece_node(s);
         // Sound: as `storage()`. The node came off the free list, so no task
         // uses it: its fields are the owner's to write before the dispatch
@@ -2000,7 +2011,7 @@ impl<T, B, P> Pipeline<T, B, P> {
             return p;
         }
         loop {
-            self.drain_slot_pieces(current_slot);
+            self.drain_pieces(current_slot, false);
             self.reap();
             if self.free_pieces.is_empty() {
                 // Every node may be another open message's: its later
@@ -2031,18 +2042,13 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// If `message` is another Pipeline's.
     #[inline(always)]
     pub fn end(&mut self, message: Message) {
-        assert_eq!(message.pipeline_id, self.id, "Message belongs to a different Pipeline");
-        let s32 = message.slot;
-        let (_, s) = message.take();
+        let s32 = message.take_for(self.id);
+        let s = s32 as usize;
         self.open_messages -= 1;
 
         match self.slots[s].kind {
             SlotKind::OpenShort { room: room_idx, offset, len } => {
-                // Sound: the offset is within the room (commit checked
-                // `written` against what was left).
-                let ptr = unsafe { self.storage().rooms.room_ptr(room_idx as usize).add(offset as usize) };
-                let out = self.storage().hashes[s].get() as *mut u8;
-                let (group, epoch) = self.push_member(s, ptr, len as usize, out, room_idx, None);
+                let (group, epoch) = self.push_short_room(s, room_idx, offset, len);
                 self.slots[s].kind = SlotKind::WaitSingle { has_owner: false, group, epoch };
                 self.end_queue.push_back(s32);
             }
@@ -2066,7 +2072,7 @@ impl<T, B, P> Pipeline<T, B, P> {
             SlotKind::OpenRooms { .. } => {
                 self.storage().slot_done[s].store(false, Ordering::Relaxed);
                 self.slots[s].kind = SlotKind::WaitRoomMulti;
-                self.drain_slot_pieces(s);
+                self.drain_pieces(s, false);
             }
             _ => unreachable!(),
         }
@@ -2079,8 +2085,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     ///
     /// If `message` is another Pipeline's.
     pub fn abort(&mut self, message: Message) {
-        assert_eq!(message.pipeline_id, self.id, "Message belongs to a different Pipeline");
-        let (_, s) = message.take();
+        let s = message.take_for(self.id) as usize;
         self.abort_slot(s);
     }
 
@@ -2110,7 +2115,7 @@ impl<T, B, P> Pipeline<T, B, P> {
             }
             SlotKind::OpenRooms { .. } => {
                 self.slots[s].kind = SlotKind::WaitAborted { group: NONE, epoch: 0 };
-                self.drain_slot_pieces(s);
+                self.drain_pieces(s, false);
             }
             _ => unreachable!(),
         }
@@ -2130,8 +2135,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// Room already, even one of no bytes: a message's bytes come one way.
     #[inline(always)]
     pub unsafe fn lent<'a>(&mut self, message: Message, bytes: &'a [u8]) -> Lent<'a> {
-        assert_eq!(message.pipeline_id, self.id, "Message belongs to a different Pipeline");
-        let (_, s) = message.take();
+        let s = message.take_for(self.id) as usize;
         self.require_uncommitted(s);
         self.open_messages -= 1;
 
@@ -2173,40 +2177,33 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// whose event is still to come: nothing would end the wait.
     #[inline(always)]
     pub fn ready(&mut self) -> impl Future<Output = ()> + '_ {
-        ReadyFut { pipe: self, registered: false }
+        WaitFut { pipe: self, state: ReadyState, registered: false }
     }
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        self.reap();
-        if !self.events.is_empty() {
-            return Poll::Ready(());
-        }
-        assert!(!self.end_queue.is_empty(), "Pipeline::ready cannot make progress: no ended messages are in flight");
-        if self.front_uses_open_group() {
-            self.publish_open();
-            self.reap();
-            if !self.events.is_empty() {
-                return Poll::Ready(());
-            }
-        }
-        if in_block_on() {
-            while self.pipe_slot.source.run_waiting_action() {
-                self.reap();
-                if !self.events.is_empty() {
-                    return Poll::Ready(());
+        self.poll_wait(
+            cx,
+            |p| {
+                p.reap();
+                if !p.events.is_empty() {
+                    return Some(());
                 }
-            }
-        }
-        self.pipe_slot.waker.register(cx);
-        self.reap();
-        if !self.events.is_empty() {
-            self.pipe_slot.waker.clear();
-            return Poll::Ready(());
-        }
-        if self.source_slot.is_some() {
-            self.pipe_slot.source.wake_for_waiting();
-        }
-        Poll::Pending
+                assert!(!p.end_queue.is_empty(), "Pipeline::ready cannot make progress: no ended messages are in flight");
+                if p.front_uses_open_group() {
+                    p.publish_open();
+                    p.reap();
+                    if !p.events.is_empty() {
+                        return Some(());
+                    }
+                }
+                None
+            },
+            |p| {
+                p.reap();
+                (!p.events.is_empty()).then_some(())
+            },
+            |_| {},
+        )
     }
 
     #[inline(always)]
@@ -2219,6 +2216,24 @@ impl<T, B, P> Pipeline<T, B, P> {
             }
             _ => unreachable!("Message token refers to a non-open slot"),
         }
+    }
+
+    #[inline(always)]
+    fn fill_multi_actions(&mut self, s: usize, pieces: usize, sme2_for: impl Fn(usize) -> bool) {
+        let s32 = u32::try_from(s).expect("slot fits u32");
+        let custom = self.slots[s].mode != SlotMode::Default;
+        for p in 0..pieces {
+            self.bufs.action_buf[p] = ActionArg::Multi { slot: s32, piece: u32::try_from(p).expect("piece fits u32"), custom, sme2: sme2_for(p) }.encode();
+        }
+    }
+
+    #[inline(always)]
+    fn push_short_room(&mut self, s: usize, room_idx: u32, offset: u32, len: u32) -> (u32, u64) {
+        // Sound: `offset + len <= ROOM_LEN` was verified by `commit` against what
+        // remained in the room, and slot `s`'s hash output is owned until dispatch.
+        let ptr = unsafe { self.storage().rooms.room_ptr(room_idx as usize).add(offset as usize) };
+        let out = self.storage().hashes[s].get() as *mut u8;
+        self.push_member(s, ptr, len as usize, out, room_idx, None)
     }
 
     #[inline]
@@ -2248,24 +2263,29 @@ impl<T, B, P> Pipeline<T, B, P> {
                 MultiDesc { input: ptr, pieces, kind: MultiKind::Slice { total_len: len, piece_level: level_of(piece_len as u64), loan_epoch } }
         };
         self.slots[s].kind = SlotKind::WaitMulti { has_owner };
-        let s32 = u32::try_from(s).expect("slot fits u32");
-        let custom = self.slots[s].mode != SlotMode::Default;
-        for p in 0..pieces {
-            self.bufs.action_buf[p] = ActionArg::Multi { slot: s32, piece: u32::try_from(p).expect("piece fits u32"), custom, sme2: true }.encode();
-        }
+        self.fill_multi_actions(s, pieces, |_| true);
         self.dispatch_many(pieces, false);
     }
 
     fn flush_sealed_short_rooms(&mut self) {
         for s in 0..self.slots.len() {
             if let SlotKind::OpenShort { room: room_idx, offset, len } = self.slots[s].kind {
-                // Sound: as in `end`.
-                let ptr = unsafe { self.storage().rooms.room_ptr(room_idx as usize).add(offset as usize) };
-                let out = self.storage().hashes[s].get() as *mut u8;
-                let (group, epoch) = self.push_member(s, ptr, len as usize, out, room_idx, None);
+                let (group, epoch) = self.push_short_room(s, room_idx, offset, len);
                 self.slots[s].kind = SlotKind::OpenShortDispatched { group, epoch };
             }
         }
+    }
+
+    /// Check whether `group_completed[g]` has reached `epoch`, eliding the
+    /// Acquire load whenever the cached `seen_group_epoch[g]` already proves it.
+    #[inline(always)]
+    fn epoch_reached(&mut self, g: usize, epoch: u64) -> bool {
+        if self.seen_group_epoch[g] >= epoch {
+            return true;
+        }
+        let now = self.pipe_slot.group_completed[g].load(Ordering::Acquire);
+        self.seen_group_epoch[g] = now;
+        now >= epoch
     }
 
     /// Next free `MemberGroup` in FIFO ring order (`0, 1, ..., group_count - 1, 0, ...`),
@@ -2280,10 +2300,7 @@ impl<T, B, P> Pipeline<T, B, P> {
                 if assigned == 0 {
                     return u32::try_from(g).expect("group fits u32");
                 }
-                if self.seen_group_epoch[g] < assigned {
-                    self.seen_group_epoch[g] = self.pipe_slot.group_completed[g].load(Ordering::Acquire);
-                }
-                if self.seen_group_epoch[g] >= assigned {
+                if self.epoch_reached(g, assigned) {
                     self.assigned_group_epoch[g] = 0;
                     return u32::try_from(g).expect("group fits u32");
                 }
@@ -2372,48 +2389,16 @@ impl<T, B, P> Pipeline<T, B, P> {
 
     #[inline]
     fn dispatch_one(&mut self, arg: u64) {
-        let ctx = self.storage as *const PipeStorage as *const ();
-        match self.source_slot {
-            // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
-            // source (whose runner is `PipeStorage::run_action`), and
-            // `*self.storage` stays live until this action publishes completion.
-            Some(_) => unsafe { self.pipe_slot.source.publish_actions(ctx, core::slice::from_ref(&arg), false) },
-            // Sound: `ctx` is this Pipeline's `PipeStorage`, as run_action requires.
-            None => unsafe { PipeStorage::run_action(ctx, arg, false) },
-        }
+        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false);
     }
 
     fn dispatch_many(&mut self, count: usize, near: bool) {
-        let ctx = self.storage as *const PipeStorage as *const ();
-        match self.source_slot {
-            // Sound: as dispatch_one's.
-            Some(_) => unsafe { self.pipe_slot.source.publish_actions(ctx, &self.bufs.action_buf[..count], near) },
-            None => {
-                for i in 0..count {
-                    let arg = self.bufs.action_buf[i];
-                    // Sound: as dispatch_one's.
-                    unsafe { PipeStorage::run_action(ctx, arg, false) };
-                }
-            }
-        }
+        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near);
     }
 
     #[inline(always)]
     fn group_ready(&mut self, group: u32, epoch: u64) -> bool {
-        if group == NONE {
-            return true;
-        }
-        let gi = group as usize;
-        if self.seen_group_epoch[gi] >= epoch {
-            return true;
-        }
-        let now = self.pipe_slot.group_completed[gi].load(Ordering::Acquire);
-        self.seen_group_epoch[gi] = now;
-        now >= epoch
-    }
-
-    fn drain_slot_pieces(&mut self, s: usize) {
-        self.drain_pieces(s, false);
+        group == NONE || self.epoch_reached(group as usize, epoch)
     }
 
     /// Fold slot `s`'s finished pieces, in order, up to the first still
@@ -2494,11 +2479,11 @@ impl<T, B, P> Pipeline<T, B, P> {
                 }
             }
             SlotKind::WaitRoomMulti => {
-                self.drain_slot_pieces(s);
+                self.drain_pieces(s, false);
                 self.storage().slot_done[s].load(Ordering::Acquire)
             }
             SlotKind::WaitAborted { group, epoch } => {
-                self.drain_slot_pieces(s);
+                self.drain_pieces(s, false);
                 let rooms_done = self.room_streams[s].head_piece == NONE;
                 rooms_done && self.group_ready(group, epoch)
             }
@@ -2714,16 +2699,37 @@ impl OpenSlotMode for OverrideOpenMode {
     }
 }
 
-struct MessageOpenFut<'a, T, B, P, M: OpenSlotMode> {
+#[inline]
+fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, storage: *const PipeStorage, args: &[u64], near: bool) {
+    let ctx = storage as *const ();
+    match source_slot {
+        // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
+        // source (whose runner is `PipeStorage::run_action`), and
+        // `*storage` stays live until every published action finishes.
+        Some(_) => unsafe { pipe_slot.source.publish_actions(ctx, args, near) },
+        None => {
+            for &arg in args {
+                // Sound: `ctx` is this Pipeline's live `PipeStorage`, as `run_action` requires.
+                unsafe { PipeStorage::run_action(ctx, arg, false) };
+            }
+        }
+    }
+}
+
+trait WaitKind<T, B, P> {
+    type Output;
+    fn poll_kind(&mut self, pipe: &mut Pipeline<T, B, P>, cx: &mut Context<'_>) -> Poll<Self::Output>;
+}
+
+struct WaitFut<'a, T, B, P, S> {
     pipe: &'a mut Pipeline<T, B, P>,
-    tag: Option<T>,
-    mode: M,
+    state: S,
     registered: bool,
 }
 
-impl<T, B, P, M: OpenSlotMode> Unpin for MessageOpenFut<'_, T, B, P, M> {}
+impl<T, B, P, S> Unpin for WaitFut<'_, T, B, P, S> {}
 
-impl<T, B, P, M: OpenSlotMode> Drop for MessageOpenFut<'_, T, B, P, M> {
+impl<T, B, P, S> Drop for WaitFut<'_, T, B, P, S> {
     fn drop(&mut self) {
         if self.registered {
             self.pipe.pipe_slot.waker.clear();
@@ -2731,109 +2737,88 @@ impl<T, B, P, M: OpenSlotMode> Drop for MessageOpenFut<'_, T, B, P, M> {
     }
 }
 
-impl<T, B, P, M: OpenSlotMode> Future for MessageOpenFut<'_, T, B, P, M> {
+impl<T, B, P, S: WaitKind<T, B, P>> Future for WaitFut<'_, T, B, P, S> {
+    type Output = S::Output;
+
+    #[inline(always)]
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        match this.state.poll_kind(this.pipe, cx) {
+            Poll::Ready(out) => {
+                this.registered = false;
+                Poll::Ready(out)
+            }
+            Poll::Pending => {
+                this.registered = true;
+                Poll::Pending
+            }
+        }
+    }
+}
+
+struct MessageOpenState<T, M: OpenSlotMode> {
+    tag: Option<T>,
+    mode: M,
+}
+
+impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
     type Output = Message;
 
     #[inline(always)]
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Message> {
-        let this = &mut *self;
-        assert!(this.tag.is_some(), "Pipeline::message future polled after completion");
-        let slot = match this.pipe.free_slots.pop_front() {
+    fn poll_kind(&mut self, pipe: &mut Pipeline<T, B, P>, cx: &mut Context<'_>) -> Poll<Message> {
+        assert!(self.tag.is_some(), "Pipeline::message future polled after completion");
+        let slot = match pipe.free_slots.pop_front() {
             Some(s) => s,
-            None => match this.pipe.poll_message_slow(cx) {
+            None => match pipe.poll_message_slow(cx) {
                 Poll::Ready(s) => s,
-                Poll::Pending => {
-                    this.registered = true;
-                    return Poll::Pending;
-                }
+                Poll::Pending => return Poll::Pending,
             },
         };
-        this.registered = false;
-        let mode = this.mode.install(this.pipe.storage(), slot as usize);
-        let sm = &mut this.pipe.slots[slot as usize];
-        sm.tag = this.tag.take();
+        let mode = self.mode.install(pipe.storage(), slot as usize);
+        let sm = &mut pipe.slots[slot as usize];
+        sm.tag = self.tag.take();
         sm.kind = SlotKind::OpenEmpty;
         sm.mode = mode;
-        this.pipe.open_messages += 1;
-        Poll::Ready(Message { pipeline_id: this.pipe.id, slot })
+        pipe.open_messages += 1;
+        Poll::Ready(Message { pipeline_id: pipe.id, slot })
     }
 }
 
-struct RoomFut<'a, T, B, P> {
-    pipe: &'a mut Pipeline<T, B, P>,
-    registered: bool,
+struct RoomState {
     done: bool,
 }
 
-impl<T, B, P> Unpin for RoomFut<'_, T, B, P> {}
-
-impl<T, B, P> Drop for RoomFut<'_, T, B, P> {
-    fn drop(&mut self) {
-        if self.registered {
-            self.pipe.pipe_slot.waker.clear();
-        }
-    }
-}
-
-impl<T, B, P> Future for RoomFut<'_, T, B, P> {
+impl<T, B, P> WaitKind<T, B, P> for RoomState {
     type Output = Room;
 
     #[inline(always)]
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Room> {
+    fn poll_kind(&mut self, pipe: &mut Pipeline<T, B, P>, cx: &mut Context<'_>) -> Poll<Room> {
         assert!(!self.done, "Pipeline::room future polled after completion");
-        if let Some(r) = self.pipe.pop_cached_room() {
-            self.registered = false;
+        if let Some(r) = pipe.pop_cached_room() {
             self.done = true;
             return Poll::Ready(r);
         }
-        match self.pipe.poll_room(cx) {
+        match pipe.poll_room(cx) {
             Poll::Ready(r) => {
-                self.registered = false;
                 self.done = true;
                 Poll::Ready(r)
             }
-            Poll::Pending => {
-                self.registered = true;
-                Poll::Pending
-            }
+            Poll::Pending => Poll::Pending,
         }
     }
 }
 
-struct ReadyFut<'a, T, B, P> {
-    pipe: &'a mut Pipeline<T, B, P>,
-    registered: bool,
-}
+struct ReadyState;
 
-impl<T, B, P> Unpin for ReadyFut<'_, T, B, P> {}
-
-impl<T, B, P> Drop for ReadyFut<'_, T, B, P> {
-    fn drop(&mut self) {
-        if self.registered {
-            self.pipe.pipe_slot.waker.clear();
-        }
-    }
-}
-
-impl<T, B, P> Future for ReadyFut<'_, T, B, P> {
+impl<T, B, P> WaitKind<T, B, P> for ReadyState {
     type Output = ();
 
     #[inline(always)]
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if !self.pipe.events.is_empty() {
-            self.registered = false;
+    fn poll_kind(&mut self, pipe: &mut Pipeline<T, B, P>, cx: &mut Context<'_>) -> Poll<()> {
+        if !pipe.events.is_empty() {
             return Poll::Ready(());
         }
-        match self.pipe.poll_ready(cx) {
-            Poll::Ready(()) => {
-                self.registered = false;
-                Poll::Ready(())
-            }
-            Poll::Pending => {
-                self.registered = true;
-                Poll::Pending
-            }
-        }
+        pipe.poll_ready(cx)
     }
 }
 
@@ -3067,18 +3052,17 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
             let mut yielded = started;
             loop {
                 crate::lanes::poll_pause(&mut yielded);
-                if crate::lanes::now() - started >= crate::lanes::SPIN_BEFORE_SLEEP {
-                    if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
-                        return output;
-                    }
+                let may_park = crate::lanes::now() - started >= crate::lanes::SPIN_BEFORE_SLEEP;
+                if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+                    return output;
+                }
+                if may_park {
                     // Asleep until a wake, one that came during the poll
                     // included, whoever took the thread's park token since.
                     while !park.woken.swap(false, Ordering::Acquire) {
                         thread::park();
                     }
                     guard.1 = true;
-                } else if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
-                    return output;
                 }
             }
         })
@@ -4213,10 +4197,21 @@ mod test {
         assert_eq!(block_on(pipe.room()).index, index);
     }
 
+    #[test]
+    fn message_take_for_checks_pipeline_ownership_before_consuming() {
+        let m = Message { pipeline_id: 11, slot: 3 };
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = m.take_for(99);
+        }));
+        assert!(err.is_err(), "take_for must panic on mismatched pipeline_id without double-panicking in Drop");
+        let ok = Message { pipeline_id: 11, slot: 3 };
+        assert_eq!(ok.take_for(11), 3);
+    }
+
     /// A message of `p` ended and, for all `p` can see, still being
     /// hashed: its slot.
     fn message_in_flight(p: &mut Pipeline<u32>) -> usize {
-        let (_, s) = block_on(p.message(7, None)).take();
+        let s = block_on(p.message(7, None)).take_for(p.id) as usize;
         p.open_messages -= 1;
         p.slots[s].kind = SlotKind::WaitMulti { has_owner: false };
         p.storage().slot_done[s].store(false, Ordering::SeqCst);

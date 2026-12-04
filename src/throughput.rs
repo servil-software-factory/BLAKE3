@@ -141,6 +141,67 @@ pub fn hash_many_trunc16<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut 
     crate::hash_many_trunc16_serial(batch.bytes(), batch.message_len(), batch.slot(), key, flags, out);
 }
 
+/// The first 20 bytes of each digest in a batch, in `mode`.
+///
+/// `out[i]` becomes the first 20 bytes of `hash(message i)`. For packed 16-,
+/// 32-, 48-, and 56-byte batches (`&[[u8; N]]`, or `Packed<N>` in
+/// `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON
+/// packed kernels write 20-byte digests directly without a caller-side
+/// 32-to-20 byte scratch buffer or copy.
+///
+/// Requires one output a message (`out.len() == batch.count()`).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut leaves = [[0u8; 56]; 64];
+/// for (i, leaf) in leaves.iter_mut().enumerate() {
+///     leaf[0] = i as u8;
+/// }
+/// let mut digests = [[0u8; 20]; 64];
+/// throughput::hash_many_trunc20(Mode::Plain, &leaves[..], &mut digests);
+/// assert_eq!(digests[3], convenience::hash(&leaves[3]).as_bytes()[..20]);
+/// ```
+#[inline(always)]
+pub fn hash_many_trunc20<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; 20]]) {
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::hash_many_trunc20_serial(batch.bytes(), batch.message_len(), batch.slot(), key, flags, out);
+}
+
+/// The first 40 bytes of each extended output (`XOF`) in a batch, in `mode`.
+///
+/// `out[i]` becomes bytes `0..40` of `hash_xof(mode, message i)`. For packed
+/// 16-, 32-, 48-, and 56-byte batches (`&[[u8; N]]`, or `Packed<N>` in
+/// `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON
+/// packed kernels emit all 40 bytes from a single root compression per lane.
+///
+/// Requires one output a message (`out.len() == batch.count()`).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut inputs = [[0u8; 16]; 64];
+/// for (i, inp) in inputs.iter_mut().enumerate() {
+///     inp[0] = i as u8;
+/// }
+/// let mut out = [[0u8; 40]; 64];
+/// throughput::hash_many_xof40(Mode::Plain, &inputs[..], &mut out);
+/// let mut want = [0u8; 40];
+/// convenience::hash_xof(Mode::Plain, &inputs[3]).fill(&mut want);
+/// assert_eq!(out[3], want);
+/// ```
+#[inline(always)]
+pub fn hash_many_xof40<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; 40]]) {
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::hash_many_xof40_serial(batch.bytes(), batch.message_len(), batch.slot(), key, flags, out);
+}
+
 /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests
 /// in `mode`, with a shared 12-byte domain prefix and an auto-incrementing
 /// 32-bit little-endian counter `start_u.wrapping_add(i)` for `i in 0..out.len()`.
@@ -185,6 +246,52 @@ pub fn hash_pairs_16_trunc16(mode: Mode, prefix: &[u8; 12], start_u: u32, childr
     let mut room = core::mem::MaybeUninit::uninit();
     let (key, flags) = mode.key(&mut room);
     crate::ffi_pairs::hash_pairs_16_trunc16_on(prefix, start_u, children, key, flags, out, platform);
+}
+
+/// Fold `out.len()` adjacent 20-byte child pairs into 20-byte parent digests
+/// in `mode`, with a shared 12-byte domain prefix and an auto-incrementing
+/// 32-bit little-endian counter `start_u.wrapping_add(i)` for `i in 0..out.len()`.
+///
+/// Each output `out[i]` is the first 20 bytes of the BLAKE3 digest of the
+/// 56-byte message:
+/// `[prefix (12 B) || start_u.wrapping_add(i as u32).to_le_bytes() (4 B) || children[2*i] (20 B) || children[2*i+1] (20 B)]`.
+///
+/// On AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON, full SIMD groups
+/// broadcast `prefix` once, increment the counter in registers, and read
+/// `children` directly without assembling an intermediate 56-byte packing
+/// buffer.
+///
+/// Panics if `children.len() != 2 * out.len()` (checked in every build).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let prefix = *b"merkle-lvl01";
+/// let mut children = [[0u8; 20]; 64];
+/// for (i, c) in children.iter_mut().enumerate() {
+///     c[0] = i as u8;
+/// }
+/// let mut parents = [[0u8; 20]; 32];
+/// throughput::hash_pairs_20_trunc20(Mode::Plain, &prefix, 100, &children, &mut parents);
+/// let mut msg = [0u8; 56];
+/// msg[..12].copy_from_slice(&prefix);
+/// msg[12..16].copy_from_slice(&103u32.to_le_bytes());
+/// msg[16..36].copy_from_slice(&children[6]);
+/// msg[36..56].copy_from_slice(&children[7]);
+/// assert_eq!(parents[3], convenience::hash(&msg).as_bytes()[..20]);
+/// ```
+#[inline(always)]
+pub fn hash_pairs_20_trunc20(mode: Mode, prefix: &[u8; 12], start_u: u32, children: &[[u8; 20]], out: &mut [[u8; 20]]) {
+    assert_eq!(children.len(), out.len().checked_mul(2).expect("pairs children count overflow"), "children.len() must equal 2 * out.len()",);
+    let platform = crate::Platform::detect();
+    if out.is_empty() {
+        return;
+    }
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::ffi_pairs::hash_pairs_20_trunc20_on(prefix, start_u, children, key, flags, out, platform);
 }
 
 /// Hash `out.len()` single-block messages derived from `template` (`4..=64`
@@ -396,6 +503,67 @@ fn hash_chains_varlen_32_trunc16_checked(
     platform: crate::platform::Platform,
 ) {
     crate::ffi_chain::hash_chains_varlen_32_trunc16_on(init, steps, key, flags, out, platform);
+}
+
+/// Evaluate `init.len()` independent 36-byte iterated hash chains in `mode`,
+/// advancing each chain by `steps` iterations and writing its final 20-byte
+/// state to `out[i]`.
+///
+/// Each 36-byte input slot holds `[prefix12 || start_step_u32_le || state20]`.
+/// Each step `s in 0..steps` computes:
+///
+/// ```text
+/// state_{s+1} = H_mode(prefix12 || start_step.wrapping_add(s).to_le_bytes() || state_s)[..20]
+/// ```
+///
+/// When `steps == 0`, each `out[i]` receives the initial 20-byte state
+/// `init[i][16..36]`. Panics if `init.len() != out.len()`.
+#[inline(always)]
+pub fn hash_chains_36_trunc20(mode: Mode, init: &[[u8; 36]], steps: u32, out: &mut [[u8; 20]]) {
+    assert_eq!(init.len(), out.len(), "one 20-byte output per chain");
+    let platform = crate::Platform::detect();
+    if init.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    hash_chains_36_trunc20_checked(init, steps, key, flags, out, platform);
+}
+
+#[inline(always)]
+fn hash_chains_36_trunc20_checked(init: &[[u8; 36]], steps: u32, key: &crate::CVWords, flags: u8, out: &mut [[u8; 20]], platform: crate::platform::Platform) {
+    crate::ffi_chain::hash_chains_36_trunc20_on(init, steps, key, flags, out, platform);
+}
+
+/// Variable-step counterpart to [`hash_chains_36_trunc20`] that advances chain
+/// `i` by `steps[i]` iterations in `mode` and writes its final 20-byte state
+/// to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero
+/// heap allocation).
+///
+/// Panics if `init.len() != steps.len()` or `init.len() != out.len()`.
+#[inline(always)]
+pub fn hash_chains_varlen_36_trunc20(mode: Mode, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]]) {
+    assert_eq!(init.len(), steps.len(), "one step count per chain");
+    assert_eq!(init.len(), out.len(), "one 20-byte output per chain");
+    let platform = crate::Platform::detect();
+    if init.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    hash_chains_varlen_36_trunc20_checked(init, steps, key, flags, out, platform);
+}
+
+#[inline(always)]
+fn hash_chains_varlen_36_trunc20_checked(
+    init: &[[u8; 36]],
+    steps: &[u32],
+    key: &crate::CVWords,
+    flags: u8,
+    out: &mut [[u8; 20]],
+    platform: crate::platform::Platform,
+) {
+    crate::ffi_chain::hash_chains_varlen_36_trunc20_on(init, steps, key, flags, out, platform);
 }
 
 /// Hash a key-derivation context string and return a [`ContextKey`].
@@ -945,6 +1113,26 @@ impl TreeHasher {
         crate::many::hash_many_trunc16_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
     }
 
+    /// The first 20 bytes of each digest in a batch, as [`hash_many_trunc20`]
+    /// gives them, in this `TreeHasher`'s mode.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Requires
+    /// one output a message.
+    pub fn hash_many_trunc20<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 20]]) {
+        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+        crate::many::hash_many_trunc20_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
+    }
+
+    /// The first 40 bytes of each extended output (`XOF`) in a batch, as
+    /// [`hash_many_xof40`] gives them, in this `TreeHasher`'s mode.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Requires
+    /// one output a message.
+    pub fn hash_many_xof40<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 40]]) {
+        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+        crate::many::hash_many_xof40_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
+    }
+
     /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent
     /// digests in this `TreeHasher`'s mode. See [`hash_pairs_16_trunc16`].
     ///
@@ -956,6 +1144,19 @@ impl TreeHasher {
             return;
         }
         crate::ffi_pairs::hash_pairs_16_trunc16_on(prefix, start_u, children, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Fold `out.len()` adjacent 20-byte child pairs into 20-byte parent
+    /// digests in this `TreeHasher`'s mode. See [`hash_pairs_20_trunc20`].
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `children.len() != 2 * out.len()` (checked in every build).
+    pub fn hash_pairs_20_trunc20(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 20]], out: &mut [[u8; 20]]) {
+        assert_eq!(children.len(), out.len().checked_mul(2).expect("pairs children count overflow"), "children.len() must equal 2 * out.len()",);
+        if out.is_empty() {
+            return;
+        }
+        crate::ffi_pairs::hash_pairs_20_trunc20_on(prefix, start_u, children, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
     /// Hash `out.len()` single-block messages derived from `template`
@@ -1047,6 +1248,38 @@ impl TreeHasher {
             return;
         }
         hash_chains_varlen_32_trunc16_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
+    /// Evaluate `init.len()` independent 36-byte iterated hash chains in this
+    /// `TreeHasher`'s mode, advancing each chain by `steps` iterations and
+    /// writing its final 20-byte state to `out[i]`.
+    ///
+    /// See [`hash_chains_36_trunc20`] for the 36-byte `[prefix12 || step_u32_le || state20]`
+    /// layout. Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
+    /// Panics if `init.len() != out.len()` (checked in every build).
+    pub fn hash_chains_36_trunc20(&self, init: &[[u8; 36]], steps: u32, out: &mut [[u8; 20]]) {
+        assert_eq!(init.len(), out.len(), "one 20-byte output per chain");
+        let platform = self.platform();
+        if init.is_empty() {
+            return;
+        }
+        hash_chains_36_trunc20_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
+    /// Variable-step counterpart to [`Self::hash_chains_36_trunc20`]: advances
+    /// chain `i` by `steps[i]` iterations in this `TreeHasher`'s mode and
+    /// writes its final 20-byte state to `out[i]`.
+    ///
+    /// Respects [`Self::on_this_core`]. Panics if `init.len() != steps.len()`
+    /// or `init.len() != out.len()`.
+    pub fn hash_chains_varlen_36_trunc20(&self, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]]) {
+        assert_eq!(init.len(), steps.len(), "one step count per chain");
+        assert_eq!(init.len(), out.len(), "one 20-byte output per chain");
+        let platform = self.platform();
+        if init.is_empty() {
+            return;
+        }
+        hash_chains_varlen_36_trunc20_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
     }
 
     /// Try the whole-block lanes with separate readable inputs. Returns
@@ -2014,6 +2247,123 @@ mod tree_test {
         let children = [[0u8; 16]; 3];
         let mut out = [[0u8; 16]; 2];
         hash_pairs_16_trunc16(Mode::Plain, &[0u8; 12], 0, &children, &mut out);
+    }
+
+    #[test]
+    fn hash_many_trunc20_and_xof40_match_reference_across_widths_counts_and_modes() {
+        crate::initialize();
+        let key = [0x5au8; crate::KEY_LEN];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("trunc20-xof40-test-context")];
+        for mode in modes {
+            let tree = TreeHasher::new(mode);
+            let on_core = TreeHasher::new(mode).on_this_core();
+            for count in [0usize, 1, 2, 7, 8, 9, 10, 11, 15, 16, 17, 22, 31, 32, 33, 47, 48, 63, 64, 65, 70] {
+                let msgs16: Vec<[u8; 16]> = (0..count).map(|i| core::array::from_fn(|j| ((i * 31 + j * 13 + 1) & 0xff) as u8)).collect();
+                let mut t20 = vec![[0u8; 20]; count];
+                let mut t20_tree = vec![[0u8; 20]; count];
+                let mut t20_core = vec![[0u8; 20]; count];
+                let mut x40 = vec![[0u8; 40]; count];
+                let mut x40_tree = vec![[0u8; 40]; count];
+                let mut x40_core = vec![[0u8; 40]; count];
+                hash_many_trunc20(mode, &msgs16[..], &mut t20);
+                tree.hash_many_trunc20(&msgs16[..], &mut t20_tree);
+                on_core.hash_many_trunc20(&msgs16[..], &mut t20_core);
+                hash_many_xof40(mode, &msgs16[..], &mut x40);
+                tree.hash_many_xof40(&msgs16[..], &mut x40_tree);
+                on_core.hash_many_xof40(&msgs16[..], &mut x40_core);
+                for i in 0..count {
+                    let mut want40 = [0u8; 40];
+                    crate::convenience::hash_xof(mode, &msgs16[i]).fill(&mut want40);
+                    assert_eq!(t20[i], want40[..20], "packed16 t20 count={count} i={i}");
+                    assert_eq!(t20_tree[i], want40[..20], "packed16 t20 tree count={count} i={i}");
+                    assert_eq!(t20_core[i], want40[..20], "packed16 t20 core count={count} i={i}");
+                    assert_eq!(x40[i], want40, "packed16 x40 count={count} i={i}");
+                    assert_eq!(x40_tree[i], want40, "packed16 x40 tree count={count} i={i}");
+                    assert_eq!(x40_core[i], want40, "packed16 x40 core count={count} i={i}");
+                }
+
+                let msgs56: Vec<[u8; 56]> = (0..count).map(|i| core::array::from_fn(|j| ((i * 43 + j * 23 + 7) & 0xff) as u8)).collect();
+                hash_many_trunc20(mode, &msgs56[..], &mut t20);
+                tree.hash_many_trunc20(&msgs56[..], &mut t20_tree);
+                on_core.hash_many_trunc20(&msgs56[..], &mut t20_core);
+                hash_many_xof40(mode, &msgs56[..], &mut x40);
+                tree.hash_many_xof40(&msgs56[..], &mut x40_tree);
+                on_core.hash_many_xof40(&msgs56[..], &mut x40_core);
+                for i in 0..count {
+                    let mut want40 = [0u8; 40];
+                    crate::convenience::hash_xof(mode, &msgs56[i]).fill(&mut want40);
+                    assert_eq!(t20[i], want40[..20], "packed56 t20 count={count} i={i}");
+                    assert_eq!(t20_tree[i], want40[..20], "packed56 t20 tree count={count} i={i}");
+                    assert_eq!(t20_core[i], want40[..20], "packed56 t20 core count={count} i={i}");
+                    assert_eq!(x40[i], want40, "packed56 x40 count={count} i={i}");
+                    assert_eq!(x40_tree[i], want40, "packed56 x40 tree count={count} i={i}");
+                    assert_eq!(x40_core[i], want40, "packed56 x40 core count={count} i={i}");
+                }
+            }
+            for msg_len in [0usize, 20, 64, 128] {
+                let per = msg_len.div_ceil(crate::BLOCK_LEN).max(1);
+                let mut blocks = vec![crate::block::Block::ZERO; 19 * per];
+                let batch = Batch::from_blocks_with(&mut blocks, msg_len, |i, dst| {
+                    for (j, b) in dst.iter_mut().enumerate() {
+                        *b = ((i * 23 + j * 7 + 9) & 0xff) as u8;
+                    }
+                });
+                let mut t20 = [[0u8; 20]; 19];
+                let mut x40 = [[0u8; 40]; 19];
+                tree.hash_many_trunc20(&batch, &mut t20);
+                tree.hash_many_xof40(&batch, &mut x40);
+                for i in 0..19 {
+                    let msg: Vec<u8> = (0..msg_len).map(|j| ((i * 23 + j * 7 + 9) & 0xff) as u8).collect();
+                    let mut want40 = [0u8; 40];
+                    crate::convenience::hash_xof(mode, &msg).fill(&mut want40);
+                    assert_eq!(t20[i], want40[..20], "non-packed t20 len={msg_len} i={i}");
+                    assert_eq!(x40[i], want40, "non-packed x40 len={msg_len} i={i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hash_pairs_20_trunc20_matches_reference_across_counts_modes_and_u32_wrap() {
+        crate::initialize();
+        let key = [0xa5u8; crate::KEY_LEN];
+        let prefix = *b"BLINCS-node!";
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("pairs20-test-context")];
+        for mode in modes {
+            let tree = TreeHasher::new(mode);
+            let on_core = TreeHasher::new(mode).on_this_core();
+            for start_u in [0u32, 42, u32::MAX - 3] {
+                for pairs in [0usize, 1, 2, 7, 8, 9, 10, 11, 15, 16, 17, 22, 31, 32, 33, 47, 48, 63, 64, 65, 70] {
+                    let children: Vec<[u8; 20]> = (0..2 * pairs).map(|i| core::array::from_fn(|j| ((i * 29 + j * 11 + 7) & 0xff) as u8)).collect();
+                    let mut out_free = vec![[0u8; 20]; pairs];
+                    let mut out_tree = vec![[0u8; 20]; pairs];
+                    let mut out_core = vec![[0u8; 20]; pairs];
+                    hash_pairs_20_trunc20(mode, &prefix, start_u, &children, &mut out_free);
+                    tree.hash_pairs_20_trunc20(&prefix, start_u, &children, &mut out_tree);
+                    on_core.hash_pairs_20_trunc20(&prefix, start_u, &children, &mut out_core);
+                    for i in 0..pairs {
+                        let mut msg = [0u8; 56];
+                        msg[..12].copy_from_slice(&prefix);
+                        msg[12..16].copy_from_slice(&start_u.wrapping_add(i as u32).to_le_bytes());
+                        msg[16..36].copy_from_slice(&children[2 * i]);
+                        msg[36..56].copy_from_slice(&children[2 * i + 1]);
+                        let expected = tree.hash(&msg);
+                        assert_eq!(out_free[i], expected.as_bytes()[..20], "free start_u={start_u} pairs={pairs} i={i}");
+                        assert_eq!(out_tree[i], expected.as_bytes()[..20], "tree start_u={start_u} pairs={pairs} i={i}");
+                        assert_eq!(out_core[i], expected.as_bytes()[..20], "core start_u={start_u} pairs={pairs} i={i}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "children.len() must equal 2 * out.len()")]
+    fn hash_pairs_20_trunc20_rejects_mismatched_children_len() {
+        crate::initialize();
+        let children = [[0u8; 20]; 3];
+        let mut out = [[0u8; 20]; 2];
+        hash_pairs_20_trunc20(Mode::Plain, &[0u8; 12], 0, &children, &mut out);
     }
 }
 

@@ -600,6 +600,13 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
         Counts::default(),
         "200 variable-length chains allocate nothing"
     );
+    let chain36_in = vec![[0x5bu8; 36]; 200];
+    let mut chain36_out = vec![[0u8; 20]; 200];
+    assert_eq!(
+        counts(|| throughput::hash_chains_varlen_36_trunc20(Mode::Plain, &chain36_in, &chain_steps, &mut chain36_out)),
+        Counts::default(),
+        "200 variable-length 36-byte chains allocate nothing"
+    );
 }
 
 #[test]

@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""Generate direct-load 16-lane AArch64 Apple/ARMv9 SME2 in-place 16-byte
-Merkle pair-folding kernel (`blake3_servil_sme2_pairs16_trunc16`).
+"""Generate direct-load 16-lane AArch64 Apple/ARMv9 SME2 in-place Merkle
+pair-folding kernels:
+  - `blake3_servil_sme2_pairs16_trunc16` (16 B children -> 48 B input -> 16 B output)
+  - `blake3_servil_sme2_pairs20_trunc20` (20 B children -> 56 B input -> 20 B output)
 
 AArch64 ABI:
   fn(
-      children: *const u8,  // x0: 512 * groups bytes (16 pairs x 32 B/pair)
+      children: *const u8,  // x0: 16 * (2 * N) * groups bytes
       prefix: *const u32,   // x1: 3 x u32 (12-byte domain prefix)
       key: *const u32,      // x2: 8 x u32 key words
       start_and_flags: u64, // x3: (start_u as u32) | ((root_flags as u64) << 32)
-      out: *mut u8,         // x4: 256 * groups bytes (16 pairs x 16 B/pair)
+      out: *mut u8,         // x4: 16 * N * groups bytes
       groups: u64,          // x5: number of 16-pair groups
   ) -> u64                  // 16 when work ran; != 16 if declined
-
-Persistent key in ZA3.S, IV in ZA2.S, broadcast prefix[0..2] in z16..18,
-auto-incremented counter `u + [0..15]` in z19 (via `index` + `add #16`),
-pipelined 32-byte child-pair loads into ZA0.S (8 words vs 12 for packed48),
-and 4 full-line 64-byte `st1w p0` truncated 16-byte stores!
 """
 
 IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A]
@@ -33,10 +30,10 @@ DIAGS = [(0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
 ZA_SELS = ["w12", "w13", "w14", "w15"]
 
 
-def emit_load_row(row_idx):
+def emit_load_row(row_idx, pair_bytes):
     sel = ZA_SELS[row_idx // 4]
     sl = row_idx % 4
-    off = 32 * row_idx
+    off = pair_bytes * row_idx
     if off == 0:
         return [f"    ld1w {{ za0h.s[{sel}, {sl}] }}, p1/z, [x0]"]
     return [
@@ -45,7 +42,7 @@ def emit_load_row(row_idx):
     ]
 
 
-def emit_half_round(quads, sched, base, prefetch_rows=()):
+def emit_half_round(quads, sched, base, msg_words, pair_bytes, prefetch_rows=()):
     L = []
     e = lambda s: L.append(f"    {s}")
     cols = [(f"z{ai}", f"z{bi}", f"z{ci}", f"z{di}", sched[base + k], sched[base + k + 1])
@@ -54,7 +51,7 @@ def emit_half_round(quads, sched, base, prefetch_rows=()):
     for a, b, _, _, _, _ in cols:
         e(f"add {a}.s, {a}.s, {b}.s")
     for a, _, _, _, mx, _ in cols:
-        if mx < 12:
+        if mx < msg_words:
             e(f"add {a}.s, {a}.s, z{16 + mx}.s")
     for a, _, _, d, _, _ in cols:
         e(f"xar {d}.s, {d}.s, {a}.s, #16")
@@ -64,12 +61,12 @@ def emit_half_round(quads, sched, base, prefetch_rows=()):
         e(f"xar {b}.s, {b}.s, {c}.s, #12")
 
     if prefetch_rows:
-        L.extend(emit_load_row(prefetch_rows[0]))
+        L.extend(emit_load_row(prefetch_rows[0], pair_bytes))
 
     for a, b, _, _, _, _ in cols:
         e(f"add {a}.s, {a}.s, {b}.s")
     for a, _, _, _, _, my in cols:
-        if my < 12:
+        if my < msg_words:
             e(f"add {a}.s, {a}.s, z{16 + my}.s")
     for a, _, _, d, _, _ in cols:
         e(f"xar {d}.s, {d}.s, {a}.s, #8")
@@ -79,12 +76,16 @@ def emit_half_round(quads, sched, base, prefetch_rows=()):
         e(f"xar {b}.s, {b}.s, {c}.s, #7")
 
     if len(prefetch_rows) > 1:
-        L.extend(emit_load_row(prefetch_rows[1]))
+        L.extend(emit_load_row(prefetch_rows[1], pair_bytes))
 
     return L
 
 
-def emit_kernel(name):
+def emit_kernel(name, child_len):
+    pair_bytes = 2 * child_len
+    pair_words = pair_bytes // 4
+    msg_bytes = 16 + pair_bytes
+    msg_words = msg_bytes // 4
     L = [
         f".globl _{name}",
         f".globl {name}",
@@ -139,8 +140,11 @@ def emit_kernel(name):
     e("smstart za")
 
     e("ptrue p0.s")
-    e("mov x8, #8")
+    e(f"mov x8, #{pair_words}")
     e("whilelo p1.s, xzr, x8")
+    if child_len == 20:
+        e("mov x8, #5")
+        e("whilelo p2.s, xzr, x8")
 
     e("mov w12, #0")
     e("mov w13, #4")
@@ -162,17 +166,17 @@ def emit_kernel(name):
     e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
 
     # Persistent prefix[0..2] in z16..18 and u + [0..15] in z19!
+    # Keep step constant 16 in z31 (free for both child_len=16 and child_len=20,
+    # since child_len=20 loads child words 8..9 into z28..29 via z28..31 BEFORE
+    # restoring z31 or simply adding #16 from w8 via dup!).
     for i in range(3):
         e(f"ldr w8, [x1, #{4 * i}]")
         e(f"dup z{16 + i}.s, w8")
     e("index z19.s, w3, #1")
-    e("mov w8, #16")
-    e("dup z28.s, w8")
-    # w9 = root_flags (high 32 bits of x3).
     e("lsr x9, x3, #32")
 
     for r_idx in range(16):
-        L.extend(emit_load_row(r_idx))
+        L.extend(emit_load_row(r_idx, pair_bytes))
 
     loop_lbl = f"L_{name}_loop"
     last_lbl = f"L_{name}_last"
@@ -184,14 +188,16 @@ def emit_kernel(name):
     e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
     e("mov z12.s, #0")
     e("mov z13.s, #0")
-    e("mov z14.s, #48")
+    e(f"mov z14.s, #{msg_bytes}")
     e("dup z15.s, w9")
 
-    # Transpose 8 child words from ZA0 into z20..27 (m[4..11])!
+    # Transpose child words from ZA0 into z20..27 (and z28..31 for child_len=20).
     e("mov { z20.s - z23.s }, za0v.s[w12, 0:3]")
     e("mov { z24.s - z27.s }, za0v.s[w13, 0:3]")
+    if child_len == 20:
+        e("mov { z28.s - z31.s }, za0v.s[w14, 0:3]")
 
-    e("add x0, x0, #512")
+    e(f"add x0, x0, #{16 * pair_bytes}")
     e("cmp x5, #1")
     e(f"b.eq {last_lbl}")
 
@@ -203,38 +209,53 @@ def emit_kernel(name):
             if row_cursor < 16:
                 pf = [row_cursor, row_cursor + 1]
                 row_cursor += 2
-            L.extend(emit_half_round(quads, sched, base, pf))
+            L.extend(emit_half_round(quads, sched, base, msg_words, pair_bytes, pf))
     e(f"b {ff_lbl}")
 
     L.append(f"{last_lbl}:")
     for r in range(7):
         sched = SCHEDULE[r]
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            L.extend(emit_half_round(quads, sched, base))
+            L.extend(emit_half_round(quads, sched, base, msg_words, pair_bytes))
 
     L.append(f"{ff_lbl}:")
-    for i in range(4):
-        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    if child_len == 16:
+        for i in range(4):
+            e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+        e("zip1 z4.s, z0.s, z1.s")
+        e("zip2 z5.s, z0.s, z1.s")
+        e("zip1 z6.s, z2.s, z3.s")
+        e("zip2 z7.s, z2.s, z3.s")
+        e("zip1 z0.d, z4.d, z6.d")
+        e("zip2 z1.d, z4.d, z6.d")
+        e("zip1 z2.d, z5.d, z7.d")
+        e("zip2 z3.d, z5.d, z7.d")
+        e("st1w { z0.s }, p0, [x4]")
+        e("add x8, x4, #64")
+        e("st1w { z1.s }, p0, [x8]")
+        e("add x8, x4, #128")
+        e("st1w { z2.s }, p0, [x8]")
+        e("add x8, x4, #192")
+        e("st1w { z3.s }, p0, [x8]")
+    else:
+        for i in range(5):
+            e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+        e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+        e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+        for row_idx in range(16):
+            sel = ZA_SELS[row_idx // 4]
+            sl = row_idx % 4
+            off = 20 * row_idx
+            if off == 0:
+                e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x4]")
+            else:
+                e(f"add x8, x4, #{off}")
+                e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x8]")
 
-    # 16-byte truncated output (256 B/group): in-register transpose into 4 full-line `st1w p0` stores.
-    e("zip1 z4.s, z0.s, z1.s")
-    e("zip2 z5.s, z0.s, z1.s")
-    e("zip1 z6.s, z2.s, z3.s")
-    e("zip2 z7.s, z2.s, z3.s")
-    e("zip1 z0.d, z4.d, z6.d")
-    e("zip2 z1.d, z4.d, z6.d")
-    e("zip1 z2.d, z5.d, z7.d")
-    e("zip2 z3.d, z5.d, z7.d")
-    e("st1w { z0.s }, p0, [x4]")
-    e("add x8, x4, #64")
-    e("st1w { z1.s }, p0, [x8]")
-    e("add x8, x4, #128")
-    e("st1w { z2.s }, p0, [x8]")
-    e("add x8, x4, #192")
-    e("st1w { z3.s }, p0, [x8]")
-
+    e("mov w8, #16")
+    e("dup z28.s, w8")
     e("add z19.s, z19.s, z28.s")
-    e("add x4, x4, #256")
+    e(f"add x4, x4, #{16 * child_len}")
     e("subs x5, x5, #1")
     e(f"b.ne {loop_lbl}")
 
@@ -260,9 +281,10 @@ def emit_kernel(name):
 
 def main():
     parts = [
-        "// Generated by tools/gen_pairs_sme2.py; direct-load SME2 pairs16_trunc16 contract in its header.",
+        "// Generated by tools/gen_pairs_sme2.py; direct-load SME2 pairs{16,20}_trunc{16,20} contract in its header.",
         ".arch armv9-a+sme2\n.text",
-        emit_kernel("blake3_servil_sme2_pairs16_trunc16"),
+        emit_kernel("blake3_servil_sme2_pairs16_trunc16", 16),
+        emit_kernel("blake3_servil_sme2_pairs20_trunc20", 20),
         '#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif',
     ]
     print("\n\n".join(parts))

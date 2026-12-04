@@ -406,6 +406,13 @@ pub(crate) fn fail_stop_bytes(_bytes: &[u8]) -> ! {
     unsafe {
         core::arch::asm!(".option push", ".option norvc", "2:", "ebreak", "j 2b", ".option pop", options(noreturn, nomem, nostack));
     }
+    #[cfg(target_arch = "arm")]
+    // Sound: bare-metal fail-stop loops over an architectural undefined-
+    // instruction trap (`udf #0`) so even a fault handler advancing PC retraps
+    // and can never fall through the `noreturn` assembly block.
+    unsafe {
+        core::arch::asm!("2:", "udf #0", "b 2b", options(noreturn, nomem, nostack));
+    }
 }
 
 #[cold]

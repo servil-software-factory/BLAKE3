@@ -591,8 +591,9 @@ pub mod throughput {
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
     pub use crate::wrappers::TreeHasher;
     pub use blake3_servil_core::throughput::{
-        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_varlen_32_trunc16, hash_counter_range,
-        hash_counter_range_trunc16, hash_each, hash_pairs_16_trunc16, left_len, level_of,
+        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_36_trunc20, hash_chains_varlen_32_trunc16,
+        hash_chains_varlen_36_trunc20, hash_counter_range, hash_counter_range_trunc16, hash_each, hash_pairs_16_trunc16, hash_pairs_20_trunc20, left_len,
+        level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
@@ -600,13 +601,25 @@ pub mod throughput {
     /// The hashes of a [`Prepared`] batch's messages, in `mode`, on the calling thread.
     #[inline(always)]
     pub fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        blake3_servil_core::throughput::hash_many(mode, &batch.part(0..batch.bytes().len() / batch.slot()), out);
+        blake3_servil_core::throughput::hash_many(mode, &crate::block::whole(batch), out);
     }
 
     /// The first 16 bytes of each digest in a [`Prepared`] batch, in `mode`, on the calling thread.
     #[inline(always)]
     pub fn hash_many_trunc16<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 16]]) {
-        blake3_servil_core::throughput::hash_many_trunc16(mode, &batch.part(0..batch.bytes().len() / batch.slot()), out);
+        blake3_servil_core::throughput::hash_many_trunc16(mode, &crate::block::whole(batch), out);
+    }
+
+    /// The first 20 bytes of each digest in a [`Prepared`] batch, in `mode`, on the calling thread.
+    #[inline(always)]
+    pub fn hash_many_trunc20<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 20]]) {
+        blake3_servil_core::throughput::hash_many_trunc20(mode, &crate::block::whole(batch), out);
+    }
+
+    /// The first 40 bytes of each extended output (`XOF`) in a [`Prepared`] batch, in `mode`, on the calling thread.
+    #[inline(always)]
+    pub fn hash_many_xof40<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 40]]) {
+        blake3_servil_core::throughput::hash_many_xof40(mode, &crate::block::whole(batch), out);
     }
 
     /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.

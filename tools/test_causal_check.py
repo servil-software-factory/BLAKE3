@@ -401,6 +401,47 @@ class CausalCheckControls(unittest.TestCase):
             patched = (root / "lib.rs").read_text()
             self.assertIn("        let extra = f(2);\n        assert_eq!(extra, 3);\n    }\n}\n", patched)
 
+    def test_refactor_helper_only_test_diff_passes_and_fix_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            run = init_repo(root)
+            base_rs = (
+                "pub fn old_helper(x: u32) -> u32 {\n"
+                "    x + 1\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n\n"
+                "    fn fixture() -> u32 {\n"
+                "        old_helper(1)\n"
+                "    }\n\n"
+                "    #[test]\n"
+                "    fn check_fixture() {\n"
+                "        assert_eq!(fixture(), 2);\n"
+                "    }\n"
+                "}\n"
+            )
+            (root / "lib.rs").write_text(base_rs)
+            run("add", "-A")
+            run("commit", "-q", "-m", "base")
+
+            head_rs = base_rs.replace("old_helper", "new_helper")
+            (root / "lib.rs").write_text(head_rs)
+            run("add", "-A")
+            run("commit", "-q", "-m", "refactor helper name\n\nCausal-Mode: refactor")
+
+            for mode in ("auto", "refactor", "perf"):
+                res = cc.evaluate(root, "HEAD~1", "HEAD", mode_arg=mode)
+                self.assertTrue(res["ok"], f"mode={mode}: {res}")
+                self.assertTrue(res["has_test_diff"], res)
+                self.assertEqual(res["rust_tests"], {}, res)
+                self.assertIsNone(res["head_run"], res)
+
+            for mode in ("fix", "api"):
+                res = cc.evaluate(root, "HEAD~1", "HEAD", mode_arg=mode)
+                self.assertFalse(res["ok"], f"mode={mode} must fail closed: {res}")
+                self.assertIn("no named test/doctest target", res["verdict"], res)
+
 
 if __name__ == "__main__":
     unittest.main()

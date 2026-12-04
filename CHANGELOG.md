@@ -1,3 +1,77 @@
+# blake3-servil 0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b, against blake3-servil 0.14.0
+
+What changed since `0.14.0`, each item with its issue or commit. Every
+figure names its machine.
+
+## Added
+
+- **Arm Cortex-M Tier 2 support (`#616`, `afb617f3`, `8b7cb714`):**
+  - Added bare-metal `#![no_std]` support for `thumbv8m.main-none-eabi` and
+    `thumbv8m.main-none-eabihf`: a formally proved Thumb-2 scalar compression
+    kernel (`compress16`, 1,216 proved instructions) for Cortex-M33 and up,
+    plus a formally proved 4-lane Helium MVE kernel (`compress4_mve`, 1,589
+    proved instructions) enabled with `-C target-cpu=cortex-m55`, `cortex-m85`,
+    `cortex-m52`, or `+mve` (supporting both hyphenated and underscore rustc
+    codegen spellings; firmware targeting MVE must enable `SCB->CPACR`
+    CP10/CP11 before calling `initialize()`).
+  - Wired Z3 proofs (`tools/verify/prove_thumb.py`), QEMU execution
+    cross-checks (`tools/verify/cross_check_thumb.py`), and Cortex-M33
+    (MPS2-AN505) + Cortex-M55 (MPS3-AN547) `cortex_m_tier2` CI builds with
+    `CCR.UNALIGN_TRP = 1` alignment verification and anchored C-runtime
+    symbol checks.
+- **20-byte (`N = 20`) BLINCS-144 SIMD batch, XOF, Merkle-pair, and chain APIs (`#618` `19e85c27`, `#619` `bc7fa8f8`):**
+  - Added `Packed<56>` support plus `throughput::hash_many_trunc20`,
+    `throughput::hash_xof_40`, `throughput::hash_pairs_20_trunc20`,
+    `throughput::hash_chains_36_trunc20`, and
+    `throughput::hash_chains_varlen_36_trunc20` (and corresponding
+    `TreeHasher` and `blake3-servil` wrappers) across x86-64 AVX-512
+    (`x32`/`x16`), x86-64 AVX2 (`x8`), AArch64 SME2 (`19`/`18`-lane), and
+    AArch64 NEON (`11`-lane), with 214/214 Z3 assembly proofs and 666/666
+    `cross_check_x86.py` forms verified.
+  - End-to-end `signet` BLINCS-144 (`PID = 0x57`, `N = 20`) speedups vs
+    `0.14.0` baseline across seven measured machines
+    (`devonjonte/signet:blincs144-pid57-n20` @ `500b9a669ee9` vs `e2c494f9865b`):
+    - AMD Ryzen 7 9700X (Zen 5 AVX-512): KeyGen `145.10 -> 50.78 ms` (`-65.0%`),
+      Sign 64 B `9.07 -> 2.35 ms` (`-74.1%`), Verify 64 B `40.9 -> 21.7 µs` (`-46.9%`).
+    - AMD EPYC 9255 (Zen 5 AVX-512): KeyGen `181.81 -> 63.23 ms` (`-65.2%`),
+      Sign 64 B `11.31 -> 2.93 ms` (`-74.1%`), Verify 64 B `47.8 -> 27.4 µs` (`-42.7%`).
+    - Intel Xeon Gold 6330 (Ice Lake AVX-512): KeyGen `528.15 -> 220.49 ms` (`-58.3%`),
+      Sign 64 B `27.99 -> 10.14 ms` (`-63.8%`), Verify 64 B `123.2 -> 59.6 µs` (`-51.6%`).
+    - 2x AMD EPYC 7443 (Zen 3 AVX2): KeyGen `378.40 -> 226.26 ms` (`-40.2%`),
+      Sign 64 B `19.06 -> 10.05 ms` (`-47.3%`), Verify 64 B `77.7 -> 48.7 µs` (`-37.3%`).
+    - AmpereOne VM (ARM64 NEON): KeyGen `964.38 -> 606.99 ms` (`-37.1%`),
+      Sign 64 B `47.43 -> 26.08 ms` (`-45.0%`), Verify 64 B `176.5 -> 121.0 µs` (`-31.4%`).
+    - Apple M6 (SME2+NEON): KeyGen `122.62 ms`, Sign 64 B `6.04 ms`,
+      Verify 64 B `40.2 µs`, Sign 16 MiB `12.77 ms`.
+    - Apple M4 (SME+NEON): KeyGen `138.52 ms`, Sign 64 B `6.84 ms`,
+      Verify 64 B `44.8 µs`, Sign 16 MiB `14.97 ms`.
+
+## Simpler, Hardened, and Verified
+
+- **Whole-crate two-family simplicity passes across core and threads (`4da1770e`, `c0904222`):**
+  - Removed 369 net shipped lines and 20 `#[cfg]` conditions across
+    `blake3-servil-core` (`FFI` dispatch, counter tiers, Tier 2 scalar, `ct`,
+    `many`, `build.rs`) and `blake3-servil` (`Pipeline` waits/futures,
+    `Prepared` impls, Linux `lanes` and range helpers) with zero public API
+    changes, zero new dependencies, and zero timing regressions on Apple M6.
+- **Release and verification hardening (`bba03669`, `d0fb806a`, `c00a41a1`, `61b550dd`):**
+  - Hardened `tools/release-check.py`, `tools/release_artifacts.py`, and
+    `.github/workflows/release-artifacts.yml` for digest-bound `git-bolt`
+    release tags (`vX.Y.Z+blake3-<64 hex>`), version parity across all
+    manifests/lockfiles/CHANGELOG, and SHA-256-pinned `git-bolt v1.2.1`
+    verification in CI.
+  - Updated `tools/causal_check.py` so `refactor`/`perf` commits touching only
+    `#[cfg(test)]` helpers do not false-fail red->green causality.
+  - Completed a two-family cumulative-diff `0.14.0 -> 0.15.0` RC audit
+    (`openai/gpt-6.2-astra` + `anthropic/claude-opus-5.5`, plus
+    `anthropic/claude-fable-5.2` on `#619`): `0` cryptographic kernel or ABI
+    bugs found. Closed every verified build, Thumb verifier (upward-SP stack
+    invalidation, `allow_mve=False` scalar proof guard, `.text` relocation
+    rejection, independent `VSLI.32` rotation check), QEMU cache-key, CI
+    symbol-allowlist, and 128/130 chain spillover test finding in `61b550dd`.
+
+---
+
 # blake3-servil 0.14.0+e639307ba389f1531b964764405094269eee6373, against blake3-servil 0.13.0
 
 What changed since `0.13.0`, each item with its issue or commit. Every

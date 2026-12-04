@@ -420,25 +420,51 @@ pub(crate) fn subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &
     })
 }
 
+enum RangeInput<'a> {
+    Messages(crate::throughput::Part<'a>),
+    Each(&'a [(&'a [crate::throughput::Block], usize)]),
+}
+
+/// Run a range-cut batch job (`Work::Messages` or `Work::Each`) over the pool,
+/// hashing serially on the calling thread if the pool is already busy.
+fn run_ranges(
+    tree: &TreeHasher,
+    kind: places::Kind,
+    len: usize,
+    input: RangeInput<'_>,
+    outputs: &mut [[u8; crate::OUT_LEN]],
+    cut: impl FnOnce(&mut Vec<Piece>, usize),
+) {
+    let Some((pool, _caller)) = spare_pool() else {
+        return match input {
+            RangeInput::Messages(batch) => tree.hash_many(&batch, outputs),
+            RangeInput::Each(items) => hash_each_small(tree, items, outputs),
+        };
+    };
+    let plan = pool.plan(kind, len);
+    with_scratch(
+        |pieces| cut(pieces, plan.threads),
+        |(), pieces, _| {
+            let tree = tree.clone().on_this_core();
+            let outputs = outputs.as_mut_ptr();
+            let work = match input {
+                RangeInput::Messages(batch) => Work::Messages { batch, tree, pieces, outputs },
+                RangeInput::Each(items) => Work::Each { items, tree, pieces, outputs },
+            };
+            pool.run_job(work, pieces.len(), 0, plan.threads, plan.near());
+            plan.done();
+        },
+    )
+}
+
 /// The hashes of `batch`'s messages, two or more in MIN_SPLIT_LEN bytes
 /// or more, in `tree`'s mode, over the machine's threads (a smaller batch
 /// is the caller's, on its own thread: the public call's short path).
 pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::Part, outputs: &mut [[u8; crate::OUT_LEN]]) {
     let (input, slot) = (batch.bytes(), batch.slot());
     assert_eq!(Some(input.len()), slot.checked_mul(outputs.len()), "input holds one slot per output");
-    let Some((pool, _caller)) = spare_pool() else {
-        return tree.hash_many(&batch, outputs);
-    };
     let count = outputs.len();
-    let plan = pool.plan(places::Kind::Messages, input.len());
-    with_scratch(
-        |pieces| cut_messages(pieces, count, slot, plan.threads),
-        |(), pieces, _| {
-            let work = Work::Messages { batch, tree: tree.clone().on_this_core(), pieces, outputs: outputs.as_mut_ptr() };
-            pool.run_job(work, pieces.len(), 0, plan.threads, plan.near());
-            plan.done();
-        },
-    )
+    run_ranges(tree, places::Kind::Messages, input.len(), RangeInput::Messages(batch), outputs, |pieces, threads| cut_messages(pieces, count, slot, threads));
 }
 
 /// [`crate::throughput::hash_each_multithreaded`]'s pool job: the items under
@@ -447,23 +473,12 @@ pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::P
 /// thread. An item of MIN_SPLIT_LEN or more is skipped here (its output slot
 /// left untouched) and hashed by the caller over the whole pool after.
 pub(crate) fn hash_each(tree: &TreeHasher, items: &[(&[crate::throughput::Block], usize)], small_bytes: u128, out: &mut [[u8; crate::OUT_LEN]]) {
-    let Some((pool, _caller)) = spare_pool() else {
-        return hash_each_small(tree, items, out);
-    };
-    let plan = pool.plan(places::Kind::Each, usize::try_from(small_bytes).unwrap_or(usize::MAX));
-    with_scratch(
-        |pieces| {
-            cut_items(pieces, items, small_bytes, plan.threads, |item| {
-                let n = crate::throughput::Block::bytes(item.0)[..item.1].len();
-                if n >= MIN_SPLIT_LEN { 0 } else { n }
-            })
-        },
-        |(), pieces, _| {
-            let work = Work::Each { items, tree: tree.clone().on_this_core(), pieces, outputs: out.as_mut_ptr() };
-            pool.run_job(work, pieces.len(), 0, plan.threads, plan.near());
-            plan.done();
-        },
-    )
+    run_ranges(tree, places::Kind::Each, usize::try_from(small_bytes).unwrap_or(usize::MAX), RangeInput::Each(items), out, |pieces, threads| {
+        cut_items(pieces, items, small_bytes, threads, |item| {
+            let n = crate::throughput::Block::bytes(item.0)[..item.1].len();
+            if n >= MIN_SPLIT_LEN { 0 } else { n }
+        })
+    });
 }
 
 /// The hashes of a collection's items under MIN_SPLIT_LEN, on this
@@ -680,17 +695,28 @@ impl Job<'_> {
             Work::Messages { batch, tree, pieces, outputs } => {
                 let piece = pieces[index];
                 // Sound: this range of outputs belongs to piece `index` alone.
-                let digests = unsafe { core::slice::from_raw_parts_mut(outputs.add(piece.offset), piece.len) };
+                let digests = unsafe { piece_outputs(*outputs, piece) };
                 tree.hash_many(&batch.part(piece.offset..piece.offset + piece.len), digests);
             }
             Work::Each { items, tree, pieces, outputs } => {
                 let piece = pieces[index];
                 // Sound: this range of outputs belongs to piece `index` alone.
-                let digests = unsafe { core::slice::from_raw_parts_mut(outputs.add(piece.offset), piece.len) };
+                let digests = unsafe { piece_outputs(*outputs, piece) };
                 hash_each_small(tree, &items[piece.offset..][..piece.len], digests);
             }
         }
     }
+}
+
+/// Borrow the exclusive output slice for `piece`.
+///
+/// # Safety
+/// Caller must ensure `outputs` has at least `piece.offset + piece.len` initialized
+/// elements and no other thread accesses `[piece.offset..piece.offset + piece.len]`.
+#[inline(always)]
+unsafe fn piece_outputs<'a>(outputs: *mut [u8; crate::OUT_LEN], piece: Piece) -> &'a mut [[u8; crate::OUT_LEN]] {
+    // Sound: caller guarantees non-aliasing ownership of `[piece.offset..piece.offset + piece.len]`.
+    unsafe { core::slice::from_raw_parts_mut(outputs.add(piece.offset), piece.len) }
 }
 
 /// One piece of the input: a whole subtree (bytes), or for a batch a
@@ -1021,8 +1047,9 @@ pub(crate) mod places {
     use std::vec::Vec;
 
     /// Which workers a job uses: its caller's place's alone, or all.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub(crate) enum Reach {
+        #[default]
         All = 0,
         Near = 1,
     }
@@ -1088,8 +1115,9 @@ pub(crate) mod places {
         /// Each reach's nanoseconds a KiB: the least of its last measured
         /// jobs (while they are being measured, of those so far).
         rate: [u32; 2],
-        /// This round's reach: the faster as the round began.
-        round: Option<Reach>,
+        /// This round's reach: the faster as the round began (unused during
+        /// the initial `job < 2 * TRIAL` phase).
+        round: Reach,
         /// This round is ROUND << longer jobs.
         longer: u8,
     }
@@ -1138,7 +1166,7 @@ pub(crate) mod places {
                 return (if self.job < TRIAL { Reach::All } else { Reach::Near }, self.job % TRIAL == 1);
             }
             // A round: its reach's jobs, then a trial of the other.
-            let round = self.round.unwrap_or(Reach::All);
+            let round = self.round;
             let left = self.round_end() - self.job;
             if left < TRIAL { (other(round), left == MEASURED - 1) } else { (round, left == TRIAL + MEASURED - 1) }
         }
@@ -1177,15 +1205,15 @@ pub(crate) mod places {
             let measured = self.round_end() - self.job < MEASURED;
             let kept = &mut self.rate[reach as usize];
             *kept = if first { rate } else { rate.min(*kept) };
-            let hopeless = measured && rate / HOPELESS > self.rate[self.round.unwrap_or(Reach::All) as usize];
+            let hopeless = measured && rate / HOPELESS > self.rate[self.round as usize];
             if hopeless {
                 self.job = self.round_end();
             }
             if self.job == 2 * TRIAL - 1 {
                 // The first trials are over: the first round.
-                (self.job, self.round) = (2 * TRIAL, Some(self.faster()));
+                (self.job, self.round) = (2 * TRIAL, self.faster());
             } else if self.job == self.round_end() {
-                let faster = Some(self.faster());
+                let faster = self.faster();
                 let longest = if hopeless { HOPELESS_LONGEST } else { LONGEST };
                 self.longer = if faster == self.round { (self.longer + 1).min(longest) } else { 0 };
                 (self.job, self.round) = (2 * TRIAL, faster);
@@ -1211,7 +1239,7 @@ pub(crate) mod places {
 
     std::thread_local! {
         static LEARNED: [[core::cell::Cell<Learned>; CLASSES]; 4] = const {
-            [const { [const { core::cell::Cell::new(Learned { job: 0, rate: [0; 2], round: None, longer: 0 }) }; CLASSES] }; 4]
+            [const { [const { core::cell::Cell::new(Learned { job: 0, rate: [0; 2], round: Reach::All, longer: 0 }) }; CLASSES] }; 4]
         };
         /// The thread's last learning job: its kind and class, and when it ended.
         static LAST: core::cell::Cell<Option<(Kind, usize, std::time::Instant)>> = const { core::cell::Cell::new(None) };
@@ -1396,265 +1424,261 @@ pub(crate) mod places {
     }
 
     #[cfg(target_os = "linux")]
-    unsafe extern "C" {
-        fn sched_getcpu() -> i32;
-        fn sched_getaffinity(pid: i32, len: usize, set: *mut Set) -> i32;
-        fn sched_setaffinity(pid: i32, len: usize, set: *const Set) -> i32;
-    }
+    pub(super) use linux::*;
 
-    /// The CPUs this process may run on, as the system describes them:
-    /// None where it does not (a file missing, a call refused).
     #[cfg(target_os = "linux")]
-    fn read() -> Option<Vec<Cpu>> {
-        #[cfg(test)]
-        if let Some(pretended) = test::PRETENDED.get() {
-            return Some(pretended.clone());
+    mod linux {
+        use super::*;
+
+        unsafe extern "C" {
+            pub(super) fn sched_getcpu() -> i32;
+            fn sched_getaffinity(pid: i32, len: usize, set: *mut Set) -> i32;
+            pub(super) fn sched_setaffinity(pid: i32, len: usize, set: *const Set) -> i32;
         }
-        let number =
-            |cpu: usize, file: &str| std::fs::read_to_string(std::format!("/sys/devices/system/cpu/cpu{cpu}/{file}")).ok()?.trim().parse::<usize>().ok();
-        allowed()?
-            .into_iter()
-            .map(|cpu| Some(Cpu { cpu, cache: number(cpu, "cache/index3/id")?, socket: number(cpu, "topology/physical_package_id")? }))
-            .collect()
-    }
 
-    /// Parse `Cpus_allowed_list:` from Linux `/proc/*/status` text into a `Set`.
-    #[cfg(target_os = "linux")]
-    fn allowed_from_status(status: &str) -> Option<Set> {
-        status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:")).and_then(cpu_set)
-    }
-
-    /// Read this thread's CPU mask, falling back to `read_status` (Linux
-    /// `/proc/thread-self/status`) when `read_affinity` (`sched_getaffinity`)
-    /// is refused by a sandbox (#465).
-    #[cfg(target_os = "linux")]
-    fn affinity_with(read_affinity: impl FnOnce() -> std::io::Result<Set>, read_status: impl FnOnce() -> std::io::Result<String>) -> std::io::Result<Set> {
-        match read_affinity() {
-            Ok(set) => Ok(set),
-            Err(err) => read_status().ok().as_deref().and_then(allowed_from_status).ok_or(err),
-        }
-    }
-
-    /// Read this thread's CPU mask directly via Linux `sched_getaffinity`.
-    #[cfg(target_os = "linux")]
-    fn affinity_syscall() -> std::io::Result<Set> {
-        let mut allowed: Set = [0; CPUS / 64];
-        // Sound: the set is `len` writable bytes.
-        if unsafe { sched_getaffinity(0, core::mem::size_of::<Set>(), &mut allowed) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(allowed)
-    }
-
-    /// The CPU mask of the calling thread. Falls back to
-    /// `/proc/thread-self/status` (`Cpus_allowed_list:`) when a sandbox
-    /// refuses `sched_getaffinity` (#465).
-    #[cfg(target_os = "linux")]
-    fn affinity() -> std::io::Result<Set> {
-        affinity_with(affinity_syscall, || std::fs::read_to_string("/proc/thread-self/status"))
-    }
-
-    /// Count of CPUs this thread may run on, falling back through `affinity()`
-    /// to `/proc/thread-self/status` when `sched_getaffinity` is refused (#465).
-    #[cfg(target_os = "linux")]
-    pub(super) fn allowed_cpu_count() -> Option<core::num::NonZeroUsize> {
-        let set = affinity().ok()?;
-        core::num::NonZeroUsize::new(set.iter().map(|word| word.count_ones() as usize).sum())
-    }
-
-    /// Cap `initialize(None)`'s default thread count by the chosen node's
-    /// allowed CPUs, or by `allowed()` when no single node is chosen
-    /// (preventing oversubscription in Linux sandboxes that refuse
-    /// `sched_getaffinity` while exposing `/proc/thread-self/status`, #465).
-    #[cfg(target_os = "linux")]
-    pub(super) fn cap_default_threads(available: usize, node: Option<&Node>, allowed: impl FnOnce() -> Option<core::num::NonZeroUsize>) -> usize {
-        if let Some(node) = node {
-            available.min(node.cpu_count())
-        } else if let Some(cpus) = allowed() {
-            available.min(cpus.get())
-        } else {
-            available
-        }
-    }
-
-    /// The CPUs this thread may run on, in order.
-    #[cfg(target_os = "linux")]
-    fn allowed() -> Option<Vec<usize>> {
-        let allowed = affinity().ok()?;
-        Some((0..CPUS).filter(|c| allowed[c / 64] >> (c % 64) & 1 == 1).collect())
-    }
-
-    /// A number as the kernel writes one (decimal digits, no sign, no
-    /// zero before another digit) that a set has a place for: a CPU's, or
-    /// a memory node's (Linux numbers its nodes below 1,024).
-    #[cfg(target_os = "linux")]
-    fn number(text: &str) -> Option<usize> {
-        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) || (text.len() > 1 && text.starts_with('0')) {
-            return None;
-        }
-        text.parse::<usize>().ok().filter(|&number| number < CPUS)
-    }
-
-    /// Whether `set` holds `member`.
-    #[cfg(target_os = "linux")]
-    fn has(set: &Set, member: usize) -> bool {
-        set.get(member / 64).is_some_and(|word| word & 1u64.rotate_left(u32::try_from(member).expect("member fits u32")) != 0)
-    }
-
-    /// A kernel CPU list, such as `0-3,8,10-11`, in the affinity layout:
-    /// None for text that is no such list (each range runs from its
-    /// lower end), or that names a CPU past the set's last. No part of
-    /// such text is used.
-    #[cfg(target_os = "linux")]
-    fn cpu_set(list: &str) -> Option<Set> {
-        let mut set = [0; CPUS / 64];
-        for range in list.trim().split(',') {
-            let (first, last) = range.split_once('-').unwrap_or((range, range));
-            let (first, last) = (number(first)?, number(last)?);
-            if first > last {
-                return None;
-            }
-            for cpu in first..=last {
-                set[cpu / 64] |= 1u64.rotate_left(u32::try_from(cpu).expect("cpu fits u32"));
-            }
-        }
-        Some(set)
-    }
-
-    /// The memory nodes the system lists as online, where it lists more
-    /// than one (the kernel's list of them has the form of a CPU list).
-    /// None where it has no list, keeps the list from the process (a
-    /// sandbox), shows text that is no list, or lists one node: there is
-    /// nothing to choose among.
-    #[cfg(target_os = "linux")]
-    fn online_nodes(online: std::io::Result<String>) -> Option<Set> {
-        cpu_set(&online.ok()?).filter(|nodes| nodes.iter().map(|word| word.count_ones()).sum::<u32>() > 1)
-    }
-
-    /// The node the pool keeps to, intersected with the initiating
-    /// thread's allowed CPUs: that thread's own node, or the node that
-    /// holds the most of those CPUs where another holds at least twice
-    /// what its own does ([`Node::largest`]). None when there is no additional
-    /// restriction to apply.
-    ///
-    /// Keeping to one node is for speed, and nothing else rests on it. So
-    /// it is done where the system allows it and tells what it needs, and
-    /// left undone anywhere else: a sandbox may show the list of nodes
-    /// and hide the rest of the topology, or refuse the binding, and the
-    /// pool then runs on the CPUs the process is allowed.
-    #[cfg(target_os = "linux")]
-    #[derive(Clone)]
-    pub(super) struct Node(Set);
-
-    #[cfg(target_os = "linux")]
-    impl Node {
-        pub(super) fn current() -> Option<Self> {
+        /// The CPUs this process may run on, as the system describes them:
+        /// None where it does not (a file missing, a call refused).
+        pub(super) fn read() -> Option<Vec<Cpu>> {
             #[cfg(test)]
-            if let Some(pretended) = test::PRETENDED_NODE.get() {
+            if let Some(pretended) = test::PRETENDED.get() {
                 return Some(pretended.clone());
             }
-            let system = std::path::Path::new("/sys/devices/system");
-            // One node, or no list of them: nothing more is read, and the
-            // system is asked nothing (as before this could be refused).
-            let online = online_nodes(std::fs::read_to_string(system.join("node/online")))?;
-            // Sound: sched_getcpu takes no arguments and accesses no caller memory.
-            let cpu = usize::try_from(unsafe { sched_getcpu() }).ok()?;
-            Self::largest(system, &online, cpu, affinity().ok()?)
+            let number =
+                |cpu: usize, file: &str| std::fs::read_to_string(std::format!("/sys/devices/system/cpu/cpu{cpu}/{file}")).ok()?.trim().parse::<usize>().ok();
+            allowed()?
+                .into_iter()
+                .map(|cpu| Some(Cpu { cpu, cache: number(cpu, "cache/index3/id")?, socket: number(cpu, "topology/physical_package_id")? }))
+                .collect()
         }
 
-        /// The node of `cpu` within the `allowed` CPUs, as the topology
-        /// under `system` tells it (`/sys/devices/system`, whose `online`
-        /// nodes are more than one; the tests give directories of their
-        /// own). None unless all of it agrees: the CPU's directory names
-        /// one node, by a number as the kernel writes it; that node is
-        /// online; its list of CPUs can be read, and holds this CPU.
-        /// What a sandbox shows of a machine need not hang together, and
-        /// a wrong node is worse than none.
-        fn find(system: &std::path::Path, online: &Set, cpu: usize, allowed: Set) -> Option<Self> {
-            let cpus = Self::listed(system, Self::named(system, online, cpu)?)?;
-            if !has(&cpus, cpu) {
+        /// Parse `Cpus_allowed_list:` from Linux `/proc/*/status` text into a `Set`.
+        pub(super) fn allowed_from_status(status: &str) -> Option<Set> {
+            status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:")).and_then(cpu_set)
+        }
+
+        /// Read this thread's CPU mask, falling back to `read_status` (Linux
+        /// `/proc/thread-self/status`) when `read_affinity` (`sched_getaffinity`)
+        /// is refused by a sandbox (#465).
+        pub(super) fn affinity_with(
+            read_affinity: impl FnOnce() -> std::io::Result<Set>,
+            read_status: impl FnOnce() -> std::io::Result<String>,
+        ) -> std::io::Result<Set> {
+            match read_affinity() {
+                Ok(set) => Ok(set),
+                Err(err) => read_status().ok().as_deref().and_then(allowed_from_status).ok_or(err),
+            }
+        }
+
+        /// Read this thread's CPU mask directly via Linux `sched_getaffinity`.
+        pub(super) fn affinity_syscall() -> std::io::Result<Set> {
+            let mut allowed: Set = [0; CPUS / 64];
+            // Sound: the set is `len` writable bytes.
+            if unsafe { sched_getaffinity(0, core::mem::size_of::<Set>(), &mut allowed) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(allowed)
+        }
+
+        /// The CPU mask of the calling thread. Falls back to
+        /// `/proc/thread-self/status` (`Cpus_allowed_list:`) when a sandbox
+        /// refuses `sched_getaffinity` (#465).
+        pub(super) fn affinity() -> std::io::Result<Set> {
+            affinity_with(affinity_syscall, || std::fs::read_to_string("/proc/thread-self/status"))
+        }
+
+        /// Count of CPUs this thread may run on, falling back through `affinity()`
+        /// to `/proc/thread-self/status` when `sched_getaffinity` is refused (#465).
+        pub(in crate::lanes) fn allowed_cpu_count() -> Option<core::num::NonZeroUsize> {
+            let set = affinity().ok()?;
+            core::num::NonZeroUsize::new(set.iter().map(|word| word.count_ones() as usize).sum())
+        }
+
+        /// Cap `initialize(None)`'s default thread count by the chosen node's
+        /// allowed CPUs, or by `allowed()` when no single node is chosen
+        /// (preventing oversubscription in Linux sandboxes that refuse
+        /// `sched_getaffinity` while exposing `/proc/thread-self/status`, #465).
+        pub(in crate::lanes) fn cap_default_threads(available: usize, node: Option<&Node>, allowed: impl FnOnce() -> Option<core::num::NonZeroUsize>) -> usize {
+            if let Some(node) = node {
+                available.min(node.cpu_count())
+            } else if let Some(cpus) = allowed() {
+                available.min(cpus.get())
+            } else {
+                available
+            }
+        }
+
+        /// The CPUs this thread may run on, in order.
+        pub(super) fn allowed() -> Option<Vec<usize>> {
+            let allowed = affinity().ok()?;
+            Some((0..CPUS).filter(|c| allowed[c / 64] >> (c % 64) & 1 == 1).collect())
+        }
+
+        /// A number as the kernel writes one (decimal digits, no sign, no
+        /// zero before another digit) that a set has a place for: a CPU's, or
+        /// a memory node's (Linux numbers its nodes below 1,024).
+        pub(super) fn number(text: &str) -> Option<usize> {
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) || (text.len() > 1 && text.starts_with('0')) {
                 return None;
             }
-            Self::within(allowed, cpus)
+            text.parse::<usize>().ok().filter(|&number| number < CPUS)
         }
 
-        /// The one node that `cpu`'s own directory names, if it is online.
-        fn named(system: &std::path::Path, online: &Set, cpu: usize) -> Option<usize> {
-            let mut nodes = std::fs::read_dir(system.join(format!("cpu/cpu{cpu}")))
-                .ok()?
-                .filter_map(|entry| number(entry.ok()?.file_name().to_str()?.strip_prefix("node")?));
-            let node = nodes.next()?;
-            (nodes.next().is_none() && has(online, node)).then_some(node)
+        /// Whether `set` holds `member`.
+        pub(super) fn has(set: &Set, member: usize) -> bool {
+            set.get(member / 64).is_some_and(|word| word & 1u64.rotate_left(u32::try_from(member).expect("member fits u32")) != 0)
         }
 
-        /// The CPUs that `node`'s own list holds.
-        fn listed(system: &std::path::Path, node: usize) -> Option<Set> {
-            cpu_set(&std::fs::read_to_string(system.join(format!("node/node{node}/cpulist"))).ok()?)
-        }
-
-        /// The CPUs a process is allowed need not lie evenly over the
-        /// nodes (cores handed out without regard to them, a set widened
-        /// by hand), and the thread that starts the pool may be on the
-        /// node that has one of them while the next has sixteen: a pool
-        /// kept to the first would have no workers. So the pool leaves
-        /// the thread's own node for another that holds at least twice
-        /// as many of the allowed CPUs (the most, where several do; of
-        /// those alike, the one with the lowest CPU). For less it stays:
-        /// the thread that starts the pool is most often the one that
-        /// hashes, and its data is near it.
-        ///
-        /// A node counts only where both of the system's tellings agree
-        /// on it: the allowed CPUs whose directories name the node are
-        /// the allowed CPUs its list holds, no more and no fewer. That
-        /// goes for the thread's own node too: where it fails there,
-        /// none is kept to.
-        fn largest(system: &std::path::Path, online: &Set, cpu: usize, allowed: Set) -> Option<Self> {
-            let own = Self::find(system, online, cpu, allowed)?;
-            let here = Self::named(system, online, cpu)?;
-            // Each node with the allowed CPUs that name it, in the order
-            // of their lowest CPUs.
-            let mut said: Vec<(usize, Set)> = Vec::new();
-            for other in (0..CPUS).filter(|&other| has(&allowed, other)) {
-                let Some(node) = Self::named(system, online, other) else { continue };
-                let at = said.iter().position(|(told, _)| *told == node).unwrap_or_else(|| {
-                    said.push((node, [0; CPUS / 64]));
-                    said.len() - 1
-                });
-                said[at].1[other / 64] |= 1u64.rotate_left(u32::try_from(other).expect("cpu fits u32"));
-            }
-            if !said.iter().any(|(node, cpus)| *node == here && *cpus == own.0) {
-                return None;
-            }
-            let mut best = own.clone();
-            for (node, cpus) in said.iter().filter(|(node, _)| *node != here) {
-                let Some(share) = Self::listed(system, *node).and_then(|list| Self::within(allowed, list)) else { continue };
-                if share.0 == *cpus && share.cpu_count() >= 2 * own.cpu_count() && share.cpu_count() > best.cpu_count() {
-                    best = share;
+        /// A kernel CPU list, such as `0-3,8,10-11`, in the affinity layout:
+        /// None for text that is no such list (each range runs from its
+        /// lower end), or that names a CPU past the set's last. No part of
+        /// such text is used.
+        pub(super) fn cpu_set(list: &str) -> Option<Set> {
+            let mut set = [0; CPUS / 64];
+            for range in list.trim().split(',') {
+                let (first, last) = range.split_once('-').unwrap_or((range, range));
+                let (first, last) = (number(first)?, number(last)?);
+                if first > last {
+                    return None;
+                }
+                for cpu in first..=last {
+                    set[cpu / 64] |= 1u64.rotate_left(u32::try_from(cpu).expect("cpu fits u32"));
                 }
             }
-            Some(best)
+            Some(set)
         }
 
-        fn within(allowed: Set, node: Set) -> Option<Self> {
-            let mask = Self(core::array::from_fn(|i| allowed[i] & node[i]));
-            // A node none of whose CPUs the thread may use is no node to
-            // keep to (and would make a pool of no threads).
-            if mask.cpu_count() == 0 {
-                return None;
+        /// The memory nodes the system lists as online, where it lists more
+        /// than one (the kernel's list of them has the form of a CPU list).
+        /// None where it has no list, keeps the list from the process (a
+        /// sandbox), shows text that is no list, or lists one node: there is
+        /// nothing to choose among.
+        pub(super) fn online_nodes(online: std::io::Result<String>) -> Option<Set> {
+            cpu_set(&online.ok()?).filter(|nodes| nodes.iter().map(|word| word.count_ones()).sum::<u32>() > 1)
+        }
+
+        /// The node the pool keeps to, intersected with the initiating
+        /// thread's allowed CPUs: that thread's own node, or the node that
+        /// holds the most of those CPUs where another holds at least twice
+        /// what its own does ([`Node::largest`]). None when there is no additional
+        /// restriction to apply.
+        ///
+        /// Keeping to one node is for speed, and nothing else rests on it. So
+        /// it is done where the system allows it and tells what it needs, and
+        /// left undone anywhere else: a sandbox may show the list of nodes
+        /// and hide the rest of the topology, or refuse the binding, and the
+        /// pool then runs on the CPUs the process is allowed.
+        #[derive(Clone)]
+        pub(in crate::lanes) struct Node(pub(super) Set);
+
+        impl Node {
+            pub(in crate::lanes) fn current() -> Option<Self> {
+                #[cfg(test)]
+                if let Some(pretended) = test::PRETENDED_NODE.get() {
+                    return Some(pretended.clone());
+                }
+                let system = std::path::Path::new("/sys/devices/system");
+                // One node, or no list of them: nothing more is read, and the
+                // system is asked nothing (as before this could be refused).
+                let online = online_nodes(std::fs::read_to_string(system.join("node/online")))?;
+                // Sound: sched_getcpu takes no arguments and accesses no caller memory.
+                let cpu = usize::try_from(unsafe { sched_getcpu() }).ok()?;
+                Self::largest(system, &online, cpu, affinity().ok()?)
             }
-            (mask.0 != allowed).then_some(mask)
-        }
 
-        pub(super) fn cpu_count(&self) -> usize {
-            self.0.iter().map(|word| word.count_ones() as usize).sum()
-        }
+            /// The node of `cpu` within the `allowed` CPUs, as the topology
+            /// under `system` tells it (`/sys/devices/system`, whose `online`
+            /// nodes are more than one; the tests give directories of their
+            /// own). None unless all of it agrees: the CPU's directory names
+            /// one node, by a number as the kernel writes it; that node is
+            /// online; its list of CPUs can be read, and holds this CPU.
+            /// What a sandbox shows of a machine need not hang together, and
+            /// a wrong node is worse than none.
+            pub(super) fn find(system: &std::path::Path, online: &Set, cpu: usize, allowed: Set) -> Option<Self> {
+                let cpus = Self::listed(system, Self::named(system, online, cpu)?)?;
+                if !has(&cpus, cpu) {
+                    return None;
+                }
+                Self::within(allowed, cpus)
+            }
 
-        /// Keep the calling thread to the node's CPUs. Where the system
-        /// refuses (a sandbox's filter), the thread stays on the CPUs it
-        /// has, as a worker does that cannot take its place ([`take`]).
-        pub(super) fn bind(&self) {
-            // Sound: the set is `len` readable bytes.
-            unsafe { sched_setaffinity(0, core::mem::size_of::<Set>(), &self.0) };
+            /// The one node that `cpu`'s own directory names, if it is online.
+            fn named(system: &std::path::Path, online: &Set, cpu: usize) -> Option<usize> {
+                let mut nodes = std::fs::read_dir(system.join(format!("cpu/cpu{cpu}")))
+                    .ok()?
+                    .filter_map(|entry| number(entry.ok()?.file_name().to_str()?.strip_prefix("node")?));
+                let node = nodes.next()?;
+                (nodes.next().is_none() && has(online, node)).then_some(node)
+            }
+
+            /// The CPUs that `node`'s own list holds.
+            fn listed(system: &std::path::Path, node: usize) -> Option<Set> {
+                cpu_set(&std::fs::read_to_string(system.join(format!("node/node{node}/cpulist"))).ok()?)
+            }
+
+            /// The CPUs a process is allowed need not lie evenly over the
+            /// nodes (cores handed out without regard to them, a set widened
+            /// by hand), and the thread that starts the pool may be on the
+            /// node that has one of them while the next has sixteen: a pool
+            /// kept to the first would have no workers. So the pool leaves
+            /// the thread's own node for another that holds at least twice
+            /// as many of the allowed CPUs (the most, where several do; of
+            /// those alike, the one with the lowest CPU). For less it stays:
+            /// the thread that starts the pool is most often the one that
+            /// hashes, and its data is near it.
+            ///
+            /// A node counts only where both of the system's tellings agree
+            /// on it: the allowed CPUs whose directories name the node are
+            /// the allowed CPUs its list holds, no more and no fewer. That
+            /// goes for the thread's own node too: where it fails there,
+            /// none is kept to.
+            pub(super) fn largest(system: &std::path::Path, online: &Set, cpu: usize, allowed: Set) -> Option<Self> {
+                let own = Self::find(system, online, cpu, allowed)?;
+                let here = Self::named(system, online, cpu)?;
+                // Each node with the allowed CPUs that name it, in the order
+                // of their lowest CPUs.
+                let mut said: Vec<(usize, Set)> = Vec::new();
+                for other in (0..CPUS).filter(|&other| has(&allowed, other)) {
+                    let Some(node) = Self::named(system, online, other) else { continue };
+                    let at = said.iter().position(|(told, _)| *told == node).unwrap_or_else(|| {
+                        said.push((node, [0; CPUS / 64]));
+                        said.len() - 1
+                    });
+                    said[at].1[other / 64] |= 1u64.rotate_left(u32::try_from(other).expect("cpu fits u32"));
+                }
+                if !said.iter().any(|(node, cpus)| *node == here && *cpus == own.0) {
+                    return None;
+                }
+                let mut best = own.clone();
+                for (node, cpus) in said.iter().filter(|(node, _)| *node != here) {
+                    let Some(share) = Self::listed(system, *node).and_then(|list| Self::within(allowed, list)) else { continue };
+                    if share.0 == *cpus && share.cpu_count() >= 2 * own.cpu_count() && share.cpu_count() > best.cpu_count() {
+                        best = share;
+                    }
+                }
+                Some(best)
+            }
+
+            pub(super) fn within(allowed: Set, node: Set) -> Option<Self> {
+                let mask = Self(core::array::from_fn(|i| allowed[i] & node[i]));
+                // A node none of whose CPUs the thread may use is no node to
+                // keep to (and would make a pool of no threads).
+                if mask.cpu_count() == 0 {
+                    return None;
+                }
+                (mask.0 != allowed).then_some(mask)
+            }
+
+            pub(in crate::lanes) fn cpu_count(&self) -> usize {
+                self.0.iter().map(|word| word.count_ones() as usize).sum()
+            }
+
+            /// Keep the calling thread to the node's CPUs. Where the system
+            /// refuses (a sandbox's filter), the thread stays on the CPUs it
+            /// has, as a worker does that cannot take its place ([`take`]).
+            pub(in crate::lanes) fn bind(&self) {
+                // Sound: the set is `len` readable bytes.
+                unsafe { sched_setaffinity(0, core::mem::size_of::<Set>(), &self.0) };
+            }
         }
     }
 
@@ -3332,15 +3356,7 @@ pub(crate) mod sources {
         /// A source with `actions` slots and a fixed `run` handler for a pipeline's items.
         pub(crate) fn with_actions(actions: usize, run: unsafe fn(*const (), u64, bool)) -> Source {
             assert!(actions > 0, "an action source has at least one slot");
-            Source {
-                claimed: OwnLine(AtomicUsize::new(0)),
-                actions: (0..actions).map(|_| Action::empty()).collect(),
-                action_run: Some(run),
-                job: AtomicPtr::new(core::ptr::null_mut()),
-                base: AtomicUsize::new(0),
-                near: core::sync::atomic::AtomicBool::new(false),
-                finish: crate::finish::Finish::new(),
-            }
+            Source { actions: (0..actions).map(|_| Action::empty()).collect(), action_run: Some(run), ..Self::new() }
         }
 
         #[cfg(test)]

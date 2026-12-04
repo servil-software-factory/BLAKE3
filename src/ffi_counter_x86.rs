@@ -5,56 +5,7 @@
 use super::{FindHitCtx, TRUNC16_LEN, base_and_word, mask_and_target_u64, pack_flags_and_len, run_find_loop, wrapping_add_usize};
 use crate::{BLOCK_LEN, CVWords, OUT_LEN, platform::Platform};
 
-type X86CounterFn = unsafe extern "C" fn(*const u32, u64, *const u32, u64, u64, *mut u8);
-type X86FindFn = unsafe extern "C" fn(*const u32, u64, *const u32, u64, u64, u64) -> u64;
-
-#[inline]
-pub(super) fn avx512_counter_x32_kernel(blen_u8: u8) -> X86CounterFn {
-    match blen_u8 {
-        ..=16 => ffi_x86::blake3_servil_avx512_counter_w4_x32,
-        ..=36 => ffi_x86::blake3_servil_avx512_counter_w9_x32,
-        ..=52 => ffi_x86::blake3_servil_avx512_counter_w13_x32,
-        _ => ffi_x86::blake3_servil_avx512_counter_w16_x32,
-    }
-}
-
-#[inline]
-pub(super) fn avx512_counter_kernel(blen_u8: u8) -> X86CounterFn {
-    match blen_u8 {
-        ..=16 => ffi_x86::blake3_servil_avx512_counter_w4,
-        ..=36 => ffi_x86::blake3_servil_avx512_counter_w9,
-        ..=52 => ffi_x86::blake3_servil_avx512_counter_w13,
-        _ => ffi_x86::blake3_servil_avx512_counter_w16,
-    }
-}
-
-#[inline]
-pub(super) fn avx512_find_kernel(blen_u8: u8) -> X86FindFn {
-    match blen_u8 {
-        ..=16 => ffi_x86::blake3_servil_avx512_find_w4,
-        ..=36 => ffi_x86::blake3_servil_avx512_find_w9,
-        ..=52 => ffi_x86::blake3_servil_avx512_find_w13,
-        _ => ffi_x86::blake3_servil_avx512_find_w16,
-    }
-}
-
-#[inline]
-pub(super) fn avx2_counter_kernel(blen_u8: u8) -> X86CounterFn {
-    match blen_u8 {
-        ..=16 => ffi_x86::blake3_servil_avx2_counter_w4,
-        ..=36 => ffi_x86::blake3_servil_avx2_counter_w9,
-        _ => ffi_x86::blake3_servil_avx2_counter_w16,
-    }
-}
-
-#[inline]
-pub(super) fn avx2_find_kernel(blen_u8: u8) -> X86FindFn {
-    match blen_u8 {
-        ..=16 => ffi_x86::blake3_servil_avx2_find_w4,
-        ..=36 => ffi_x86::blake3_servil_avx2_find_w9,
-        _ => ffi_x86::blake3_servil_avx2_find_w16,
-    }
-}
+pub(super) use ffi_x86::{avx2_counter_kernel, avx2_find_kernel, avx512_counter_kernel, avx512_counter_x32_kernel, avx512_find_kernel};
 
 pub(super) fn hash_counter_groups<const OUT: usize>(
     tmpl_words: &[u32; 16],
@@ -168,73 +119,37 @@ pub(super) fn find_counter_groups(
 }
 
 pub(super) mod ffi_x86 {
-    unsafe extern "C" {
-        pub fn blake3_servil_avx512_counter_w4_x32(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_counter_w9_x32(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_counter_w13_x32(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_counter_w16_x32(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_counter_w4(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_counter_w9(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_counter_w13(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_counter_w16(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx512_find_w4(
-            template: *const u32,
-            groups: u64,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-        ) -> u64;
-        pub fn blake3_servil_avx512_find_w9(
-            template: *const u32,
-            groups: u64,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-        ) -> u64;
-        pub fn blake3_servil_avx512_find_w13(
-            template: *const u32,
-            groups: u64,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-        ) -> u64;
-        pub fn blake3_servil_avx512_find_w16(
-            template: *const u32,
-            groups: u64,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-        ) -> u64;
-        pub fn blake3_servil_avx2_counter_w4(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx2_counter_w9(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx2_counter_w16(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
-        pub fn blake3_servil_avx2_find_w4(
-            template: *const u32,
-            groups: u64,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-        ) -> u64;
-        pub fn blake3_servil_avx2_find_w9(
-            template: *const u32,
-            groups: u64,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-        ) -> u64;
-        pub fn blake3_servil_avx2_find_w16(
-            template: *const u32,
-            groups: u64,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-        ) -> u64;
-    }
+    declare_counter_tier!(
+        avx512_counter_x32_kernel(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
+        blake3_servil_avx512_counter_w4_x32,
+        blake3_servil_avx512_counter_w9_x32,
+        blake3_servil_avx512_counter_w13_x32,
+        blake3_servil_avx512_counter_w16_x32,
+    );
+    declare_counter_tier!(
+        avx512_counter_kernel(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
+        blake3_servil_avx512_counter_w4,
+        blake3_servil_avx512_counter_w9,
+        blake3_servil_avx512_counter_w13,
+        blake3_servil_avx512_counter_w16,
+    );
+    declare_counter_tier!(
+        avx512_find_kernel(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, mask_and_target: u64) -> u64;
+        blake3_servil_avx512_find_w4,
+        blake3_servil_avx512_find_w9,
+        blake3_servil_avx512_find_w13,
+        blake3_servil_avx512_find_w16,
+    );
+    declare_counter_tier!(
+        avx2_counter_kernel(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
+        blake3_servil_avx2_counter_w4,
+        blake3_servil_avx2_counter_w9,
+        blake3_servil_avx2_counter_w16,
+    );
+    declare_counter_tier!(
+        avx2_find_kernel(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, mask_and_target: u64) -> u64;
+        blake3_servil_avx2_find_w4,
+        blake3_servil_avx2_find_w9,
+        blake3_servil_avx2_find_w16,
+    );
 }

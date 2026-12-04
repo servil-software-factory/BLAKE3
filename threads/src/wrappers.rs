@@ -235,19 +235,37 @@ impl TreeHasher {
     /// The hashes of `batch`'s messages, on the calling thread.
     #[inline]
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        self.0.hash_many(&batch.part(0..batch.bytes().len() / batch.slot()), out);
+        self.0.hash_many(&crate::block::whole(batch), out);
     }
 
     /// The first 16 bytes of each digest in `batch`, on the calling thread.
     #[inline]
     pub fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]]) {
-        self.0.hash_many_trunc16(&batch.part(0..batch.bytes().len() / batch.slot()), out);
+        self.0.hash_many_trunc16(&crate::block::whole(batch), out);
+    }
+
+    /// The first 20 bytes of each digest in `batch`, on the calling thread.
+    #[inline]
+    pub fn hash_many_trunc20<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 20]]) {
+        self.0.hash_many_trunc20(&crate::block::whole(batch), out);
+    }
+
+    /// The first 40 bytes of each extended output (`XOF`) in `batch`, on the calling thread.
+    #[inline]
+    pub fn hash_many_xof40<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 40]]) {
+        self.0.hash_many_xof40(&crate::block::whole(batch), out);
     }
 
     /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests in this mode.
     #[inline]
     pub fn hash_pairs_16_trunc16(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]]) {
         self.0.hash_pairs_16_trunc16(prefix, start_u, children, out);
+    }
+
+    /// Fold `out.len()` adjacent 20-byte child pairs into 20-byte parent digests in this mode.
+    #[inline]
+    pub fn hash_pairs_20_trunc20(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 20]], out: &mut [[u8; 20]]) {
+        self.0.hash_pairs_20_trunc20(prefix, start_u, children, out);
     }
 
     /// Hash `out.len()` single-block counter-range messages in this mode.
@@ -287,6 +305,18 @@ impl TreeHasher {
     #[inline]
     pub fn hash_chains_varlen_32_trunc16(&self, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]]) {
         self.0.hash_chains_varlen_32_trunc16(init, steps, out);
+    }
+
+    /// Evaluate `init.len()` fixed-step 36-byte iterated hash chains.
+    #[inline]
+    pub fn hash_chains_36_trunc20(&self, init: &[[u8; 36]], steps: u32, out: &mut [[u8; 20]]) {
+        self.0.hash_chains_36_trunc20(init, steps, out);
+    }
+
+    /// Evaluate `init.len()` variable-step 36-byte iterated hash chains.
+    #[inline]
+    pub fn hash_chains_varlen_36_trunc20(&self, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]]) {
+        self.0.hash_chains_varlen_36_trunc20(init, steps, out);
     }
 
     /// Hash a group of independent messages if they fit the fast group path.

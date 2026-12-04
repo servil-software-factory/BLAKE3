@@ -1,10 +1,11 @@
-//! Direct-load SIMD kernels for [`crate::throughput::hash_pairs_16_trunc16`]
-//! and [`crate::throughput::TreeHasher::hash_pairs_16_trunc16`].
+//! Direct-load SIMD kernels for [`crate::throughput::hash_pairs_16_trunc16`],
+//! [`crate::throughput::hash_pairs_20_trunc20`], and their
+//! [`crate::throughput::TreeHasher`] counterparts.
 //!
-//! Each output `out[i]` (`16` bytes) is the truncated BLAKE3 digest of the
-//! 48-byte message `[prefix(12) || start_u.wrapping_add(i as u32).to_le_bytes()(4)
-//! || children[2*i](16) || children[2*i+1](16)]`, read directly from
-//! `children` with zero intermediate 48-byte packing buffer.
+//! Each output `out[i]` (`N` bytes, `N in {16, 20}`) is the truncated BLAKE3
+//! digest of the `(16 + 2 * N)`-byte message:
+//! `[prefix(12) || start_u.wrapping_add(i as u32).to_le_bytes()(4) || children[2*i](N) || children[2*i+1](N)]`,
+//! read directly from `children` with zero intermediate packing buffer.
 
 use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
@@ -20,26 +21,60 @@ const X86_PAIRS_PAD_MIN: usize = 3;
 const X86_PAIRS_PAD_MIN_WIDE: usize = 2;
 
 #[cfg(target_arch = "x86_64")]
+type X86PairsKernel = unsafe extern "C" fn(*const u8, u64, *const u32, u64, *const u32, *mut u8);
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn x86_pairs_kernels<const N: usize>() -> (X86PairsKernel, X86PairsKernel, X86PairsKernel) {
+    match N {
+        16 => (ffi_x86::blake3_servil_avx512_pairs16_x32_trunc16, ffi_x86::blake3_servil_avx512_pairs16_trunc16, ffi_x86::blake3_servil_avx2_pairs16_trunc16),
+        20 => (ffi_x86::blake3_servil_avx512_pairs20_x32_trunc20, ffi_x86::blake3_servil_avx512_pairs20_trunc20, ffi_x86::blake3_servil_avx2_pairs20_trunc20),
+        _ => unreachable!("pairs width N must be 16 or 20"),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn sme2_pairs_kernel<const N: usize>() -> unsafe extern "C" fn(*const u8, *const u32, *const u32, u64, *mut u8, u64) -> u64 {
+    match N {
+        16 => ffi_sme2::blake3_servil_sme2_pairs16_trunc16,
+        20 => ffi_sme2::blake3_servil_sme2_pairs20_trunc20,
+        _ => unreachable!("pairs width N must be 16 or 20"),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn neon_pairs_kernel<const N: usize>() -> unsafe extern "C" fn(*const u8, u64, *const u32, u64, *const u32, *mut u8) {
+    match N {
+        16 => ffi_neon::blake3_servil_neon_p11_pairs16_trunc16,
+        20 => ffi_neon::blake3_servil_neon_p11_pairs20_trunc20,
+        _ => unreachable!("pairs width N must be 16 or 20"),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 #[inline(never)]
-fn x86_pairs_tail<const W: usize>(
-    kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u64, *const u32, *mut u8),
+fn x86_pairs_tail<const N: usize, const W: usize>(
+    kernel: X86PairsKernel,
     prefix_w: &[u32; 3],
     start_u: u32,
-    children: &[[u8; 16]],
+    children: &[[u8; N]],
     key: &CVWords,
     root_flags: u32,
-    out: &mut [[u8; 16]],
+    out: &mut [[u8; N]],
 ) {
+    const { assert!(N == 16 || N == 20, "pairs width must be 16 or 20") };
     const { assert!(W == 8 || W == 16, "x86 pairs tail width is 8 or 16") };
     assert!((X86_PAIRS_PAD_MIN_WIDE..W).contains(&out.len()), "x86 pairs tail count must be in {X86_PAIRS_PAD_MIN_WIDE}..{W}");
     assert_eq!(children.len(), out.len() * 2, "x86 pairs tail children count mismatch");
-    let mut pad_in = [[0u8; 16]; 32];
+    let mut pad_in = [[0u8; N]; 32];
     pad_in[..children.len()].copy_from_slice(children);
-    let mut pad_out = [[0u8; 16]; W];
+    let mut pad_out = [[0u8; N]; W];
     crate::ran_kernel(kernel as *const ());
     // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8); `pad_in`
-    // holds at least `2 * W` initialized 16-byte items (`32 * W` bytes) and
-    // `pad_out` holds `W` writable 16-byte slots.
+    // holds at least `2 * W` initialized `N`-byte items and `pad_out` holds
+    // `W` writable `N`-byte slots matching `kernel`.
     unsafe {
         kernel(pad_in.as_ptr().cast(), 1, prefix_w.as_ptr(), start_and_flags_u64(start_u, root_flags), key.as_ptr(), pad_out.as_mut_ptr().cast());
     }
@@ -70,26 +105,21 @@ fn start_and_flags_u64(start_u: u32, root_flags: u32) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
-fn neon_pairs_tail(prefix_w: &[u32; 3], start_u: u32, children: &[[u8; 16]], key: &CVWords, root_flags: u32, out: &mut [[u8; 16]]) {
+fn neon_pairs_tail<const N: usize>(prefix_w: &[u32; 3], start_u: u32, children: &[[u8; N]], key: &CVWords, root_flags: u32, out: &mut [[u8; N]]) {
+    const { assert!(N == 16 || N == 20, "pairs width must be 16 or 20") };
     assert!((NEON_PAIRS_PAD_MIN..11).contains(&out.len()), "NEON pairs tail count must be in {NEON_PAIRS_PAD_MIN}..11");
     assert_eq!(children.len(), out.len() * 2, "NEON pairs tail children count mismatch");
-    let mut pad_in = [[0u8; 16]; 22];
+    let kernel = neon_pairs_kernel::<N>();
+    let mut pad_in = [[0u8; N]; 22];
     pad_in[..children.len()].copy_from_slice(children);
-    let mut pad_out = [[0u8; 16]; 11];
+    let mut pad_out = [[0u8; N]; 11];
     // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `pad_in`
-    // holds 11 x 32 = 352 initialized readable bytes and `pad_out` holds 11
-    // writable 16-byte slots.
+    // holds 22 initialized `N`-byte items and `pad_out` holds 11 writable
+    // `N`-byte slots matching `kernel`.
     unsafe {
-        ffi_neon::blake3_servil_neon_p11_pairs16_trunc16(
-            pad_in.as_ptr().cast(),
-            1,
-            prefix_w.as_ptr(),
-            start_and_flags_u64(start_u, root_flags),
-            key.as_ptr(),
-            pad_out.as_mut_ptr().cast(),
-        );
+        kernel(pad_in.as_ptr().cast(), 1, prefix_w.as_ptr(), start_and_flags_u64(start_u, root_flags), key.as_ptr(), pad_out.as_mut_ptr().cast());
     }
-    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_pairs16_trunc16 as *const ());
+    crate::ran_kernel(kernel as *const ());
     out.copy_from_slice(&pad_out[..out.len()]);
 }
 
@@ -105,6 +135,34 @@ pub(crate) fn hash_pairs_16_trunc16_on(
     out: &mut [[u8; 16]],
     platform: Platform,
 ) {
+    hash_pairs_on::<16, 48>(prefix, start_u, children, key, flags, out, platform);
+}
+
+/// Hash `out.len()` adjacent 20-byte child pairs on `platform` with prefix
+/// `prefix` and wrapping u32 index `start_u + i`, writing 20-byte digests to
+/// `out`. Requires `children.len() == 2 * out.len()`.
+pub(crate) fn hash_pairs_20_trunc20_on(
+    prefix: &[u8; 12],
+    start_u: u32,
+    children: &[[u8; 20]],
+    key: &CVWords,
+    flags: u8,
+    out: &mut [[u8; 20]],
+    platform: Platform,
+) {
+    hash_pairs_on::<20, 56>(prefix, start_u, children, key, flags, out, platform);
+}
+
+fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
+    prefix: &[u8; 12],
+    start_u: u32,
+    children: &[[u8; N]],
+    key: &CVWords,
+    flags: u8,
+    out: &mut [[u8; N]],
+    platform: Platform,
+) {
+    const { assert!((N == 16 && MSG_LEN == 48) || (N == 20 && MSG_LEN == 56), "pairs width must be (16, 48) or (20, 56)") };
     assert_eq!(children.len(), out.len().checked_mul(2).expect("pairs children count overflow"), "children.len() must equal 2 * out.len()",);
     if out.is_empty() {
         return;
@@ -125,14 +183,14 @@ pub(crate) fn hash_pairs_16_trunc16_on(
     if matches!(platform, Platform::SME2 { .. }) {
         let groups = out.len() / 16;
         if groups > 0 {
+            let kernel = sme2_pairs_kernel::<N>();
             // Sound: `Platform::SME2` verified SME2 support and `_turn` holds
-            // the SME2 turn; `children` holds at least `32 * groups` 16-byte
-            // items (`512 * groups` bytes) and `out` holds at least
-            // `16 * groups` 16-byte slots. The kernel verifies SVL == 16 via
-            // `rdsvl` before touching ZA/streaming state and writes `out` only
-            // when returning 16.
+            // the SME2 turn; `children` holds at least `32 * groups` `N`-byte
+            // items and `out` holds at least `16 * groups` `N`-byte slots. The
+            // kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming
+            // state and writes `out` only when returning 16.
             let svl = unsafe {
-                ffi_sme2::blake3_servil_sme2_pairs16_trunc16(
+                kernel(
                     children.as_ptr().cast(),
                     prefix_w.as_ptr(),
                     key.as_ptr(),
@@ -142,7 +200,7 @@ pub(crate) fn hash_pairs_16_trunc16_on(
                 )
             };
             if svl == 16 {
-                crate::ran_kernel(ffi_sme2::blake3_servil_sme2_pairs16_trunc16 as *const ());
+                crate::ran_kernel(kernel as *const ());
                 done += groups * 16;
             }
         }
@@ -150,15 +208,16 @@ pub(crate) fn hash_pairs_16_trunc16_on(
 
     #[cfg(target_arch = "aarch64")]
     if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
+        let kernel = neon_pairs_kernel::<N>();
         let rem = out.len() - done;
         let groups = rem / 11;
         if groups > 0 {
             let u = wrapping_add_usize(start_u, done);
             // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-            // `children[2 * done..]` holds at least `22 * groups` 16-byte
-            // items and `out[done..]` holds at least `11 * groups` 16-byte slots.
+            // `children[2 * done..]` holds at least `22 * groups` `N`-byte
+            // items and `out[done..]` holds at least `11 * groups` `N`-byte slots.
             unsafe {
-                ffi_neon::blake3_servil_neon_p11_pairs16_trunc16(
+                kernel(
                     children[2 * done..].as_ptr().cast(),
                     groups as u64,
                     prefix_w.as_ptr(),
@@ -167,7 +226,7 @@ pub(crate) fn hash_pairs_16_trunc16_on(
                     out[done..].as_mut_ptr().cast(),
                 );
             }
-            crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_pairs16_trunc16 as *const ());
+            crate::ran_kernel(kernel as *const ());
             done += groups * 11;
         }
         let rem = out.len() - done;
@@ -176,10 +235,10 @@ pub(crate) fn hash_pairs_16_trunc16_on(
                 let tail_start = out.len() - 11;
                 let u = wrapping_add_usize(start_u, tail_start);
                 // Sound: `done > 0` and `rem >= 8` guarantee `out.len() >= 11`,
-                // so `children[2 * tail_start..]` holds 22 16-byte items and
-                // `out[tail_start..]` holds 11 writable 16-byte slots.
+                // so `children[2 * tail_start..]` holds 22 `N`-byte items and
+                // `out[tail_start..]` holds 11 writable `N`-byte slots.
                 unsafe {
-                    ffi_neon::blake3_servil_neon_p11_pairs16_trunc16(
+                    kernel(
                         children[2 * tail_start..].as_ptr().cast(),
                         1,
                         prefix_w.as_ptr(),
@@ -188,9 +247,9 @@ pub(crate) fn hash_pairs_16_trunc16_on(
                         out[tail_start..].as_mut_ptr().cast(),
                     );
                 }
-                crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_pairs16_trunc16 as *const ());
+                crate::ran_kernel(kernel as *const ());
             } else {
-                neon_pairs_tail(&prefix_w, start_u, children, key, root_flags, out);
+                neon_pairs_tail::<N>(&prefix_w, start_u, children, key, root_flags, out);
             }
             done += rem;
         }
@@ -198,12 +257,9 @@ pub(crate) fn hash_pairs_16_trunc16_on(
 
     #[cfg(target_arch = "x86_64")]
     {
-        done += hash_pairs_x86(&prefix_w, start_u, children, key, root_flags, out, platform, crate::platform::wide_avx512());
+        done += hash_pairs_x86::<N>(&prefix_w, start_u, children, key, root_flags, out, platform, crate::platform::wide_avx512());
     }
 
-    // Tail (1 pair on wide AVX-512, 1..=2 pairs on AVX2/!wide AVX-512, < 8 on
-    // NEON, or full slice on SSE4.1/RISC-V). On AArch64, downgrade to own-core
-    // NEON so sub-8 tails never touch SME2.
     let rem = out.len() - done;
     if rem == 0 {
         return;
@@ -218,18 +274,17 @@ pub(crate) fn hash_pairs_16_trunc16_on(
     let serial_limit = 1usize;
     if rem <= serial_limit {
         for idx in done..out.len() {
-            let mut msg = [0u8; 48];
+            let mut msg = [0u8; MSG_LEN];
             msg[..12].copy_from_slice(prefix);
             msg[12..16].copy_from_slice(&wrapping_add_usize(start_u, idx).to_le_bytes());
-            msg[16..32].copy_from_slice(&children[2 * idx]);
-            msg[32..48].copy_from_slice(&children[2 * idx + 1]);
+            msg[16..16 + N].copy_from_slice(&children[2 * idx]);
+            msg[16 + N..MSG_LEN].copy_from_slice(&children[2 * idx + 1]);
             let h = crate::hash_serial_on(&msg, key, flags, tail_platform);
-            out[idx].copy_from_slice(&h.as_bytes()[..16]);
+            out[idx].copy_from_slice(&h.as_bytes()[..N]);
         }
         return;
     }
-    // Chunk tail in <= 16-pair stack batches so SSE4.1 / RISC-V / small tails stay bounded.
-    let mut tail_buf = [[0u8; 48]; 16];
+    let mut tail_buf = [[0u8; MSG_LEN]; 16];
     let mut off = done;
     while off < out.len() {
         let chunk = (out.len() - off).min(16);
@@ -238,10 +293,10 @@ pub(crate) fn hash_pairs_16_trunc16_on(
             let dst = &mut tail_buf[j];
             dst[..12].copy_from_slice(prefix);
             dst[12..16].copy_from_slice(&wrapping_add_usize(start_u, idx).to_le_bytes());
-            dst[16..32].copy_from_slice(&children[2 * idx]);
-            dst[32..48].copy_from_slice(&children[2 * idx + 1]);
+            dst[16..16 + N].copy_from_slice(&children[2 * idx]);
+            dst[16 + N..MSG_LEN].copy_from_slice(&children[2 * idx + 1]);
         }
-        crate::many::hash_many_trunc16_on(tail_buf[..chunk].as_flattened(), 48, 48, key, flags, &mut out[off..off + chunk], tail_platform);
+        crate::many::hash_many_trunc_on::<N>(tail_buf[..chunk].as_flattened(), MSG_LEN, MSG_LEN, key, flags, &mut out[off..off + chunk], tail_platform);
         off += chunk;
     }
 }
@@ -249,27 +304,28 @@ pub(crate) fn hash_pairs_16_trunc16_on(
 #[cfg(target_arch = "x86_64")]
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn hash_pairs_x86(
+fn hash_pairs_x86<const N: usize>(
     prefix_w: &[u32; 3],
     start_u: u32,
-    children: &[[u8; 16]],
+    children: &[[u8; N]],
     key: &CVWords,
     root_flags: u32,
-    out: &mut [[u8; 16]],
+    out: &mut [[u8; N]],
     platform: Platform,
     wide: bool,
 ) -> usize {
+    let (k512_x32, k512, k2) = x86_pairs_kernels::<N>();
     let mut done = 0usize;
 
     if matches!(platform, Platform::AVX512 { .. }) {
         let groups32 = out.len() / 32;
         if groups32 > 0 {
-            crate::ran_kernel(ffi_x86::blake3_servil_avx512_pairs16_x32_trunc16 as *const ());
+            crate::ran_kernel(k512_x32 as *const ());
             // Sound: `Platform::AVX512` verified AVX-512F+VL; `children` holds
-            // at least `64 * groups32` 16-byte items and `out` holds at least
-            // `32 * groups32` 16-byte slots.
+            // at least `64 * groups32` `N`-byte items and `out` holds at least
+            // `32 * groups32` `N`-byte slots matching `k512_x32`.
             unsafe {
-                ffi_x86::blake3_servil_avx512_pairs16_x32_trunc16(
+                k512_x32(
                     children.as_ptr().cast(),
                     groups32 as u64,
                     prefix_w.as_ptr(),
@@ -284,12 +340,12 @@ fn hash_pairs_x86(
         let groups16 = rem / 16;
         if groups16 > 0 {
             let u = wrapping_add_usize(start_u, done);
-            crate::ran_kernel(ffi_x86::blake3_servil_avx512_pairs16_trunc16 as *const ());
+            crate::ran_kernel(k512 as *const ());
             // Sound: `Platform::AVX512` verified AVX-512F+VL; `children[2 * done..]`
-            // holds at least `32 * groups16` 16-byte items and `out[done..]` holds
-            // at least `16 * groups16` 16-byte slots.
+            // holds at least `32 * groups16` `N`-byte items and `out[done..]` holds
+            // at least `16 * groups16` `N`-byte slots matching `k512`.
             unsafe {
-                ffi_x86::blake3_servil_avx512_pairs16_trunc16(
+                k512(
                     children[2 * done..].as_ptr().cast(),
                     groups16 as u64,
                     prefix_w.as_ptr(),
@@ -305,11 +361,11 @@ fn hash_pairs_x86(
             if done > 0 {
                 let tail_start = out.len() - 16;
                 let u = wrapping_add_usize(start_u, tail_start);
-                crate::ran_kernel(ffi_x86::blake3_servil_avx512_pairs16_trunc16 as *const ());
+                crate::ran_kernel(k512 as *const ());
                 // Sound: `done > 0` guarantees `out.len() >= 16`; recomputing
                 // overlapping trailing pairs writes identical bytes in place.
                 unsafe {
-                    ffi_x86::blake3_servil_avx512_pairs16_trunc16(
+                    k512(
                         children[2 * tail_start..].as_ptr().cast(),
                         1,
                         prefix_w.as_ptr(),
@@ -319,7 +375,7 @@ fn hash_pairs_x86(
                     );
                 }
             } else {
-                x86_pairs_tail::<16>(ffi_x86::blake3_servil_avx512_pairs16_trunc16, prefix_w, start_u, children, key, root_flags, out);
+                x86_pairs_tail::<N, 16>(k512, prefix_w, start_u, children, key, root_flags, out);
             }
             done += rem;
         }
@@ -330,12 +386,12 @@ fn hash_pairs_x86(
         let groups8 = rem / 8;
         if groups8 > 0 {
             let u = wrapping_add_usize(start_u, done);
-            crate::ran_kernel(ffi_x86::blake3_servil_avx2_pairs16_trunc16 as *const ());
+            crate::ran_kernel(k2 as *const ());
             // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; `children[2 * done..]`
-            // holds at least `16 * groups8` 16-byte items and `out[done..]` holds
-            // at least `8 * groups8` 16-byte slots.
+            // holds at least `16 * groups8` `N`-byte items and `out[done..]` holds
+            // at least `8 * groups8` `N`-byte slots matching `k2`.
             unsafe {
-                ffi_x86::blake3_servil_avx2_pairs16_trunc16(
+                k2(
                     children[2 * done..].as_ptr().cast(),
                     groups8 as u64,
                     prefix_w.as_ptr(),
@@ -351,11 +407,11 @@ fn hash_pairs_x86(
             if done > 0 {
                 let tail_start = out.len() - 8;
                 let u = wrapping_add_usize(start_u, tail_start);
-                crate::ran_kernel(ffi_x86::blake3_servil_avx2_pairs16_trunc16 as *const ());
+                crate::ran_kernel(k2 as *const ());
                 // Sound: `done > 0` guarantees `out.len() >= 8`; recomputing
                 // overlapping trailing pairs writes identical bytes in place.
                 unsafe {
-                    ffi_x86::blake3_servil_avx2_pairs16_trunc16(
+                    k2(
                         children[2 * tail_start..].as_ptr().cast(),
                         1,
                         prefix_w.as_ptr(),
@@ -365,7 +421,7 @@ fn hash_pairs_x86(
                     );
                 }
             } else {
-                x86_pairs_tail::<8>(ffi_x86::blake3_servil_avx2_pairs16_trunc16, prefix_w, start_u, children, key, root_flags, out);
+                x86_pairs_tail::<N, 8>(k2, prefix_w, start_u, children, key, root_flags, out);
             }
             done += rem;
         }
@@ -401,6 +457,30 @@ mod ffi_x86 {
             key: *const u32,
             out: *mut u8,
         );
+        pub(super) fn blake3_servil_avx512_pairs20_x32_trunc20(
+            children: *const u8,
+            groups: u64,
+            prefix: *const u32,
+            start_and_flags: u64,
+            key: *const u32,
+            out: *mut u8,
+        );
+        pub(super) fn blake3_servil_avx512_pairs20_trunc20(
+            children: *const u8,
+            groups: u64,
+            prefix: *const u32,
+            start_and_flags: u64,
+            key: *const u32,
+            out: *mut u8,
+        );
+        pub(super) fn blake3_servil_avx2_pairs20_trunc20(
+            children: *const u8,
+            groups: u64,
+            prefix: *const u32,
+            start_and_flags: u64,
+            key: *const u32,
+            out: *mut u8,
+        );
     }
 }
 
@@ -409,10 +489,23 @@ pub(crate) unsafe fn call_sme2_pairs(children: *const u8, prefix: *const u32, ke
     unsafe { ffi_sme2::blake3_servil_sme2_pairs16_trunc16(children, prefix, key, start_and_flags, out, groups) }
 }
 
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) unsafe fn call_sme2_pairs20(children: *const u8, prefix: *const u32, key: *const u32, start_and_flags: u64, out: *mut u8, groups: u64) -> u64 {
+    unsafe { ffi_sme2::blake3_servil_sme2_pairs20_trunc20(children, prefix, key, start_and_flags, out, groups) }
+}
+
 #[cfg(target_arch = "aarch64")]
 mod ffi_sme2 {
     unsafe extern "C" {
         pub(super) fn blake3_servil_sme2_pairs16_trunc16(
+            children: *const u8,
+            prefix: *const u32,
+            key: *const u32,
+            start_and_flags: u64,
+            out: *mut u8,
+            groups: u64,
+        ) -> u64;
+        pub(super) fn blake3_servil_sme2_pairs20_trunc20(
             children: *const u8,
             prefix: *const u32,
             key: *const u32,
@@ -434,6 +527,14 @@ mod ffi_neon {
             key: *const u32,
             out: *mut u8,
         );
+        pub(super) fn blake3_servil_neon_p11_pairs20_trunc20(
+            children: *const u8,
+            groups: u64,
+            prefix: *const u32,
+            start_and_flags: u64,
+            key: *const u32,
+            out: *mut u8,
+        );
     }
 }
 
@@ -442,20 +543,19 @@ mod tests {
     use super::*;
     use crate::Mode;
 
-    fn official_pair(mode: Mode, prefix: &[u8; 12], u: u32, left: &[u8; 16], right: &[u8; 16]) -> [u8; 16] {
-        let mut msg = [0u8; 48];
+    fn official_pair<const N: usize, const MSG_LEN: usize>(mode: Mode, prefix: &[u8; 12], u: u32, left: &[u8; N], right: &[u8; N]) -> [u8; N] {
+        let mut msg = [0u8; MSG_LEN];
         msg[..12].copy_from_slice(prefix);
         msg[12..16].copy_from_slice(&u.to_le_bytes());
-        msg[16..32].copy_from_slice(left);
-        msg[32..48].copy_from_slice(right);
+        msg[16..16 + N].copy_from_slice(left);
+        msg[16 + N..MSG_LEN].copy_from_slice(right);
         let full = crate::test::official::hash(mode, &msg);
-        let mut out = [0u8; 16];
-        out.copy_from_slice(&full[..16]);
+        let mut out = [0u8; N];
+        out.copy_from_slice(&full[..N]);
         out
     }
 
-    #[test]
-    fn pairs_direct_load_kernels_respect_guard_pages_across_tiers() {
+    fn check_guard_pages<const N: usize, const MSG_LEN: usize>() {
         use crate::test::guard::Guarded;
         crate::initialize();
         let prefix = *b"BLINCS-tree!";
@@ -483,19 +583,20 @@ mod tests {
             for start_u in [0u32, u32::MAX - 5] {
                 for pairs in [1usize, 2, 7, 8, 9, 10, 11, 15, 16, 17, 22, 24, 31, 32, 33, 43, 64] {
                     for at_end in [false, true] {
-                        let mut children = Guarded::new(pairs * 32, at_end);
-                        for (idx, item) in children.bytes().chunks_exact_mut(16).enumerate() {
+                        let mut children = Guarded::new(pairs * 2 * N, at_end);
+                        for (idx, item) in children.bytes().chunks_exact_mut(N).enumerate() {
                             for (j, b) in item.iter_mut().enumerate() {
                                 *b = ((idx.wrapping_mul(31) ^ j.wrapping_mul(19) ^ 0x6d) & 0xff) as u8;
                             }
                         }
-                        let mut out = Guarded::new(pairs * 16, at_end);
-                        let child_slice = children.bytes().as_chunks::<16>().0;
-                        let out_slice = out.bytes().as_chunks_mut::<16>().0;
-                        hash_pairs_16_trunc16_on(&prefix, start_u, child_slice, &crate::IV, 0, out_slice, platform);
+                        let mut out = Guarded::new(pairs * N, at_end);
+                        let child_slice = children.bytes().as_chunks::<N>().0;
+                        let out_slice = out.bytes().as_chunks_mut::<N>().0;
+                        hash_pairs_on::<N, MSG_LEN>(&prefix, start_u, child_slice, &crate::IV, 0, out_slice, platform);
                         for i in 0..pairs {
-                            let want = official_pair(Mode::Plain, &prefix, start_u.wrapping_add(i as u32), &child_slice[2 * i], &child_slice[2 * i + 1]);
-                            assert_eq!(out_slice[i], want, "pairs={pairs} start_u={start_u} at_end={at_end} i={i}");
+                            let want =
+                                official_pair::<N, MSG_LEN>(Mode::Plain, &prefix, start_u.wrapping_add(i as u32), &child_slice[2 * i], &child_slice[2 * i + 1]);
+                            assert_eq!(out_slice[i], want, "N={N} pairs={pairs} start_u={start_u} at_end={at_end} i={i}");
                         }
                     }
                 }
@@ -504,60 +605,88 @@ mod tests {
     }
 
     #[test]
+    fn pairs_direct_load_kernels_respect_guard_pages_across_tiers() {
+        check_guard_pages::<16, 48>();
+        check_guard_pages::<20, 56>();
+    }
+
+    #[test]
     fn pairs_whole_groups_take_direct_load_kernels() {
         crate::initialize();
         let prefix = *b"dispatch-chk";
         let platform = Platform::detect();
-        let (group_len, entry): (usize, usize) = match platform {
+        let (group_len, entry16, entry20): (usize, usize, usize) = match platform {
             #[cfg(target_arch = "aarch64")]
-            Platform::SME2 { .. } => (16, ffi_sme2::blake3_servil_sme2_pairs16_trunc16 as *const () as usize),
+            Platform::SME2 { .. } => {
+                (16, ffi_sme2::blake3_servil_sme2_pairs16_trunc16 as *const () as usize, ffi_sme2::blake3_servil_sme2_pairs20_trunc20 as *const () as usize)
+            }
             #[cfg(target_arch = "aarch64")]
-            Platform::NEON { .. } => (11, ffi_neon::blake3_servil_neon_p11_pairs16_trunc16 as *const () as usize),
+            Platform::NEON { .. } => (
+                11,
+                ffi_neon::blake3_servil_neon_p11_pairs16_trunc16 as *const () as usize,
+                ffi_neon::blake3_servil_neon_p11_pairs20_trunc20 as *const () as usize,
+            ),
             #[cfg(target_arch = "x86_64")]
-            Platform::AVX512 { .. } => (32, ffi_x86::blake3_servil_avx512_pairs16_x32_trunc16 as *const () as usize),
+            Platform::AVX512 { .. } => (
+                32,
+                ffi_x86::blake3_servil_avx512_pairs16_x32_trunc16 as *const () as usize,
+                ffi_x86::blake3_servil_avx512_pairs20_x32_trunc20 as *const () as usize,
+            ),
             #[cfg(target_arch = "x86_64")]
-            Platform::AVX2 { .. } => (8, ffi_x86::blake3_servil_avx2_pairs16_trunc16 as *const () as usize),
+            Platform::AVX2 { .. } => {
+                (8, ffi_x86::blake3_servil_avx2_pairs16_trunc16 as *const () as usize, ffi_x86::blake3_servil_avx2_pairs20_trunc20 as *const () as usize)
+            }
             #[cfg(target_arch = "x86_64")]
             Platform::SSE41 { .. } => return,
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV { .. } => return,
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM { .. } => return,
         };
-        let children = std::vec![[0x3cu8; 16]; 2 * group_len];
-        let mut out = std::vec![[0u8; 16]; group_len];
+        let children16 = std::vec![[0x3cu8; 16]; 2 * group_len];
+        let mut out16 = std::vec![[0u8; 16]; group_len];
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-        hash_pairs_16_trunc16_on(&prefix, 17, &children, &crate::IV, 0, &mut out, platform);
-        let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+        hash_pairs_16_trunc16_on(&prefix, 17, &children16, &crate::IV, 0, &mut out16, platform);
+        let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+
+        let children20 = std::vec![[0x5au8; 20]; 2 * group_len];
+        let mut out20 = std::vec![[0u8; 20]; group_len];
+        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+        hash_pairs_20_trunc20_on(&prefix, 17, &children20, &crate::IV, 0, &mut out20, platform);
+        let ran20 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+
         #[cfg(target_arch = "aarch64")]
         if matches!(platform, Platform::SME2 { .. }) {
-            let neon_entry = ffi_neon::blake3_servil_neon_p11_pairs16_trunc16 as *const () as usize;
-            assert!(ran.contains(&entry) || ran.contains(&neon_entry), "pairs group={group_len} did not dispatch to SME2 or NEON kernel");
-            // Verify `on_this_core()` stays off SME2 and uses NEON instead.
+            let neon16 = ffi_neon::blake3_servil_neon_p11_pairs16_trunc16 as *const () as usize;
+            let neon20 = ffi_neon::blake3_servil_neon_p11_pairs20_trunc20 as *const () as usize;
+            assert!(ran16.contains(&entry16) || ran16.contains(&neon16));
+            assert!(ran20.contains(&entry20) || ran20.contains(&neon20));
             let tree = crate::throughput::TreeHasher::new(Mode::Plain).on_this_core();
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            tree.hash_pairs_16_trunc16(&prefix, 17, &children, &mut out);
-            let on_core_ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-            assert!(on_core_ran.contains(&neon_entry) && !on_core_ran.contains(&entry), "on_this_core must use NEON and avoid SME2");
+            tree.hash_pairs_16_trunc16(&prefix, 17, &children16, &mut out16);
+            let on_core16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+            assert!(on_core16.contains(&neon16) && !on_core16.contains(&entry16));
+            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+            tree.hash_pairs_20_trunc20(&prefix, 17, &children20, &mut out20);
+            let on_core20 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+            assert!(on_core20.contains(&neon20) && !on_core20.contains(&entry20));
             return;
         }
-        assert!(ran.contains(&entry), "pairs group={group_len} did not dispatch to expected kernel");
+        assert!(ran16.contains(&entry16), "pairs16 group={group_len} did not dispatch to expected kernel");
+        assert!(ran20.contains(&entry20), "pairs20 group={group_len} did not dispatch to expected kernel");
     }
 
     #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn pairs_x86_small_batch_and_overlapping_tails_dispatch_and_wrap() {
+    fn check_x86_small_batch<const N: usize, const MSG_LEN: usize>() {
         crate::initialize();
-        let prefix = *b"x86-pairs16!";
-        let prefix_w = [
-            u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]),
-            u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]),
-            u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]),
-        ];
-        let p2 = ffi_x86::blake3_servil_avx2_pairs16_trunc16 as *const () as usize;
-        let p512 = ffi_x86::blake3_servil_avx512_pairs16_trunc16 as *const () as usize;
+        let prefix = *b"x86-pairsNN!";
+        let prefix_w = prefix_words(&prefix);
+        let (_, k512, k2) = x86_pairs_kernels::<N>();
+        let p2 = k2 as *const () as usize;
+        let p512 = k512 as *const () as usize;
         let key_bytes = [0x6bu8; 32];
         let counts = [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 24, 31, 32, 33];
 
-        // Test both wide=false and wide=true on AVX-512 when available, plus AVX2 and SSE4.1.
         let mut cases: std::vec::Vec<(Platform, bool)> = std::vec::Vec::new();
         if let Some(p) = Platform::avx512() {
             cases.push((p, false));
@@ -576,28 +705,28 @@ mod tests {
                 let rflags = u32::from(flags) | u32::from(crate::CHUNK_START | crate::CHUNK_END | crate::ROOT);
                 for start_u in [0u32, u32::MAX - 5] {
                     for &pairs in &counts {
-                        let children: std::vec::Vec<[u8; 16]> =
+                        let children: std::vec::Vec<[u8; N]> =
                             (0..2 * pairs).map(|idx| core::array::from_fn(|j| ((idx.wrapping_mul(43) ^ j.wrapping_mul(23) ^ 0x51) & 0xff) as u8)).collect();
-                        let mut out = std::vec![[0u8; 16]; pairs];
+                        let mut out = std::vec![[0u8; N]; pairs];
                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                        let done = hash_pairs_x86(&prefix_w, start_u, &children, &key, rflags, &mut out, platform, wide);
+                        let done = hash_pairs_x86::<N>(&prefix_w, start_u, &children, &key, rflags, &mut out, platform, wide);
                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                         match platform {
                             Platform::AVX512 { .. } => {
                                 let rem = pairs % 16;
                                 let min_pad = if wide { X86_PAIRS_PAD_MIN_WIDE } else { X86_PAIRS_PAD_MIN };
                                 let want_done = if rem < min_pad { pairs - rem } else { pairs };
-                                assert_eq!(done, want_done, "AVX512 wide={wide} pairs={pairs}");
+                                assert_eq!(done, want_done, "N={N} AVX512 wide={wide} pairs={pairs}");
                                 let want_p512 = (pairs % 32) >= 16 || (wide && rem >= X86_PAIRS_PAD_MIN_WIDE) || (!wide && rem >= 9);
                                 let want_p2 = !wide && (X86_PAIRS_PAD_MIN..=8).contains(&rem);
-                                assert_eq!(ran.contains(&p512), want_p512, "AVX512 wide={wide} pairs={pairs} p512");
-                                assert_eq!(ran.contains(&p2), want_p2, "AVX512 wide={wide} pairs={pairs} p2");
+                                assert_eq!(ran.contains(&p512), want_p512, "N={N} AVX512 wide={wide} pairs={pairs} p512");
+                                assert_eq!(ran.contains(&p2), want_p2, "N={N} AVX512 wide={wide} pairs={pairs} p2");
                             }
                             Platform::AVX2 { .. } => {
                                 let rem = pairs % 8;
                                 let want_done = if rem < X86_PAIRS_PAD_MIN { pairs - rem } else { pairs };
-                                assert_eq!(done, want_done, "AVX2 pairs={pairs}");
-                                assert_eq!(ran.contains(&p2), pairs >= X86_PAIRS_PAD_MIN, "AVX2 pairs={pairs} p2");
+                                assert_eq!(done, want_done, "N={N} AVX2 pairs={pairs}");
+                                assert_eq!(ran.contains(&p2), pairs >= X86_PAIRS_PAD_MIN, "N={N} AVX2 pairs={pairs} p2");
                                 assert!(!ran.contains(&p512));
                             }
                             Platform::SSE41 { .. } => {
@@ -606,19 +735,25 @@ mod tests {
                             }
                         }
                         for i in 0..done {
-                            let want = official_pair(mode, &prefix, start_u.wrapping_add(i as u32), &children[2 * i], &children[2 * i + 1]);
-                            assert_eq!(out[i], want, "wide={wide} pairs={pairs} start_u={start_u} lane={i}");
+                            let want = official_pair::<N, MSG_LEN>(mode, &prefix, start_u.wrapping_add(i as u32), &children[2 * i], &children[2 * i + 1]);
+                            assert_eq!(out[i], want, "N={N} wide={wide} pairs={pairs} start_u={start_u} lane={i}");
                         }
-                        // Also verify end-to-end `hash_pairs_16_trunc16_on` matches every slot.
-                        out.fill([0u8; 16]);
-                        hash_pairs_16_trunc16_on(&prefix, start_u, &children, &key, flags, &mut out, platform);
+                        out.fill([0u8; N]);
+                        hash_pairs_on::<N, MSG_LEN>(&prefix, start_u, &children, &key, flags, &mut out, platform);
                         for i in 0..pairs {
-                            let want = official_pair(mode, &prefix, start_u.wrapping_add(i as u32), &children[2 * i], &children[2 * i + 1]);
-                            assert_eq!(out[i], want, "e2e pairs={pairs} start_u={start_u} lane={i}");
+                            let want = official_pair::<N, MSG_LEN>(mode, &prefix, start_u.wrapping_add(i as u32), &children[2 * i], &children[2 * i + 1]);
+                            assert_eq!(out[i], want, "N={N} e2e pairs={pairs} start_u={start_u} lane={i}");
                         }
                     }
                 }
             }
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn pairs_x86_small_batch_and_overlapping_tails_dispatch_and_wrap() {
+        check_x86_small_batch::<16, 48>();
+        check_x86_small_batch::<20, 56>();
     }
 }

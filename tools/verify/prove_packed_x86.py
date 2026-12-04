@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Formally prove c/blake3_packed_x86-64_unix.S (all six direct-load
-Packed<16/32/48> kernels: AVX-512 and AVX2) equal to BLAKE3's Lean spec
-for ALL inputs, keys, and flags across groups in {0, 1, 2} under the
-System V x86-64 ABI.
+"""Formally prove c/blake3_packed_x86-64_unix.S (all twelve direct-load
+Packed<16/32/48/56> kernels: AVX-512 x32, AVX-512 x16, and AVX2 x8 across
+32-byte, trunc16, trunc20, and xof40 output modes) equal to BLAKE3's Lean spec
+for ALL inputs, keys, and flags across groups in {0, 1, 2} under System V x86-64.
 """
 import os
 import subprocess
@@ -21,6 +21,13 @@ from aarch64 import Ptr, Region, Unproved
 from prove_hybrid import byte_symbols, same
 from z3 import BitVec, BitVecVal, ZeroExt, simplify
 
+OUT_MODES = (
+    ("f32", 32, 0x000),
+    ("t16", 16, 0x100),
+    ("t20", 20, 0x200),
+    ("x40", 40, 0x400),
+)
+
 
 def assemble_so():
     obj = os.path.join(tempfile.mkdtemp(), "blake3_packed_x86.o")
@@ -30,10 +37,9 @@ def assemble_so():
     return x86.link(obj)
 
 
-def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
+def prove_kernel(so, name, lanes_per_group, nbytes, groups, mode_label, out_stride, mode_bit):
     n = lanes_per_group * groups
-    out_stride = 16 if trunc16 else 32
-    out_words = 4 if trunc16 else 8
+    out_words = out_stride // 4
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
@@ -42,7 +48,7 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
         "out": Region("out", max(out_stride * n, 1), True, None),
     }
     flags = BitVec("flags", 8)
-    flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
+    flags_arg = ZeroExt(56, flags) | BitVecVal(mode_bit, 64)
     args = [
         Ptr("input", 0),
         BitVecVal(groups, 64),
@@ -56,11 +62,11 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
     out = m.regions["out"]
     if groups == 0:
         if out.bytes:
-            raise Unproved(f"{name}: groups=0 wrote output bytes")
+            raise Unproved(f"{name} ({mode_label}): groups=0 wrote output bytes")
         return m.steps
 
     if any(i not in out.bytes for i in range(out_stride * n)):
-        raise Unproved(f"{name}: output not wholly written")
+        raise Unproved(f"{name} ({mode_label}): output not wholly written")
 
     key_words = [simplify(w) for w in spec.words(key)]
     zero = BitVecVal(0, 8)
@@ -74,7 +80,7 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
-                raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
+                raise Unproved(f"{name} ({mode_label}): lane {lane} word {wi} differs!")
     return m.steps
 
 
@@ -88,16 +94,15 @@ def main():
     ]
     cases = 0
     for prefix, lpg, suffix in specs:
-        for nbytes in (16, 32, 48):
+        for nbytes in (16, 32, 48, 56):
             name = f"{prefix}{nbytes}{suffix}"
-            for trunc16 in (False, True):
+            for mode_label, out_stride, mode_bit in OUT_MODES:
                 for groups in (0, 1, 2):
                     tk = time.monotonic()
-                    steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16)
+                    steps = prove_kernel(so, name, lpg, nbytes, groups, mode_label, out_stride, mode_bit)
                     cases += 1
-                    mode = "t16" if trunc16 else "f32"
                     print(
-                        f"PROVED {name:30s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
+                        f"PROVED {name:30s} {mode_label} groups={groups} ({lpg * groups:2d} symbolic lanes, "
                         f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
                     )
     print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")

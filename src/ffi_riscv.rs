@@ -104,54 +104,7 @@ fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u
     out
 }
 
-pub fn compress_in_place(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
-    crate::ran_kernel(compress_in_place as *const ());
-    let out = compress_asm(cv, block, block_len, counter, flags);
-    cv.copy_from_slice(&out[..8]);
-}
-
-pub fn compress_xof(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u8; 64] {
-    let out = compress_asm(cv, block, block_len, counter, flags);
-    let mut bytes = [0u8; 64];
-    for (i, word) in out.iter().enumerate() {
-        bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    bytes
-}
-
-pub fn hash_many<const N: usize>(
-    inputs: &[&[u8; N]],
-    key: &CVWords,
-    counter: u64,
-    increment_counter: IncrementCounter,
-    flags: u8,
-    flags_start: u8,
-    flags_end: u8,
-    out: &mut [u8],
-) {
-    const { assert!(N > 0 && N % BLOCK_LEN == 0, "hash_many inputs are whole blocks") };
-    assert!(inputs.len() <= out.len() / OUT_LEN);
-    crate::ran_kernel(hash_many::<N> as *const ());
-    let blocks = N / BLOCK_LEN;
-    for (idx, input) in inputs.iter().enumerate() {
-        let input_counter = if increment_counter.yes() { counter + idx as u64 } else { counter };
-        let mut cv = *key;
-        for (j, block) in input.chunks_exact(BLOCK_LEN).enumerate() {
-            let mut block_flags = flags;
-            if j == 0 {
-                block_flags |= flags_start;
-            }
-            if j + 1 == blocks {
-                block_flags |= flags_end;
-            }
-            compress_in_place(&mut cv, block.try_into().expect("whole block"), BLOCK_LEN as u8, input_counter, block_flags);
-        }
-        let dest = &mut out[idx * OUT_LEN..(idx + 1) * OUT_LEN];
-        for (i, word) in cv.iter().enumerate() {
-            dest[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
-        }
-    }
-}
+include!("ffi_scalar_tier2.rs");
 
 #[cfg(test)]
 mod tests {

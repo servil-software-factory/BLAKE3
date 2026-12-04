@@ -46,10 +46,17 @@ and the rest timed out or have no verdict.
   packaging is reproducible, so two honest builders agree, and neither's
   word is taken alone). 0.9.0's two b3sum programs were built in checkouts
   holding untracked files and say "dirty" (BLAKE3 #435); no step looked.
-- The pages: README.md, QUALITY.md, CHANGELOG.md changed since the
-  previous release (a release rewrites them for its readers), and the
-  README benchmark SVG (`docs/images/hash-epyc-128mib.svg`) matches this
-  release's X.Y.Z version (`python3 tools/sync_readme_charts.py`).
+- The pages & release hygiene: README.md, QUALITY.md, CHANGELOG.md changed
+  since the previous release (a release rewrites them for its readers),
+  the README benchmark SVG (`docs/images/hash-epyc-128mib.svg`) matches this
+  release's X.Y.Z version (`python3 tools/sync_readme_charts.py`), all crate
+  manifests (`Cargo.toml`, `version/Cargo.toml`, `threads/Cargo.toml`),
+  `tools/release/Cargo.lock`, and `CHANGELOG.md`'s top heading agree on the
+  exact release version, shipped documentation contains zero forbidden
+  terminology (`trust`/`trusted`/`untrusted`/`trustworthy`), and the commit
+  carries valid `git-bolt` headers (verified by `git-bolt check` when
+  installed, with any digest-bound tag `vX.Y.Z+blake3-<64-hex>` matching its
+  canonical BLAKE3 ID).
 
 By default the previous release is the nearest reachable v* tag other
 than the candidate. If a patch release is on a separate line, pass its
@@ -71,6 +78,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 
@@ -716,18 +724,187 @@ def mac_check(exchange, commit, old):
     return (NO_VERDICT if notes or status in ("no verdict", "cancelled") else False), note
 
 
+def _show_optional(commit, rel):
+    try:
+        return git("show", f"{commit}:{rel}")
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return None
+
+
 def readme_charts_result(commit):
     """Verify the README benchmark SVG at `commit` matches its Cargo.toml X.Y.Z."""
-    def show(rel):
-        try:
-            return git("show", f"{commit}:{rel}")
-        except subprocess.CalledProcessError:
-            return None
-
     return sync_readme_charts.check_chart_texts(
-        show("Cargo.toml"),
-        show(sync_readme_charts.CHARTS[0][1]),
+        _show_optional(commit, "Cargo.toml"),
+        _show_optional(commit, sync_readme_charts.CHARTS[0][1]),
     )
+
+
+# ASCII-letter word boundaries catch Markdown emphasis such as `__trusted__`
+# while avoiding false positives on words like `distrust` / `entrust`.
+FORBIDDEN_TERMINOLOGY = re.compile(r"(?<![A-Za-z])(?:trust|trusted|untrusted|trustworthy)(?![A-Za-z])", re.I)
+SHIPPED_DOCS = ("README.md", "QUALITY.md", "CHANGELOG.md", "CONTRIBUTING.md", "docs/quality-manual.md")
+VERSION_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\+(?:[0-9a-f]{40}|dev)$")
+CHANGELOG_HEADING_RE = re.compile(
+    r"^# blake3-servil ((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\+(?:[0-9a-f]{40}|dev))(?:[ \t,].*)?$"
+)
+PARITY_PACKAGES = (
+    ("blake3-servil-core", "Cargo.toml"),
+    ("blake3-servil-version", "version/Cargo.toml"),
+    ("blake3-servil", "threads/Cargo.toml"),
+)
+PARITY_PINS = (
+    ("Cargo.toml", "blake3-servil-version"),
+    ("threads/Cargo.toml", "blake3-servil-core"),
+)
+
+
+def _parse_toml_dict(text, path):
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        return None, f"{path} is invalid TOML ({e})"
+    if not isinstance(doc, dict):
+        return None, f"{path} did not parse to a TOML table"
+    return doc, None
+
+
+def version_parity_result(commit):
+    """Verify Cargo.toml, version/Cargo.toml, threads/Cargo.toml (plus exact
+    `=version` inter-crate pins), tools/release/Cargo.lock (all entries,
+    order-independently), and CHANGELOG.md's top heading all exist and agree on
+    the exact release version at `commit`."""
+    core_text = _show_optional(commit, "Cargo.toml")
+    if core_text is None:
+        return False, "Cargo.toml is missing or unreadable UTF-8 at this commit"
+    core_doc, err = _parse_toml_dict(core_text, "Cargo.toml")
+    if err:
+        return False, err
+    pkg = core_doc.get("package")
+    expected = pkg.get("version") if isinstance(pkg, dict) else None
+    if not isinstance(expected, str) or not VERSION_RE.fullmatch(expected):
+        return False, f"Cargo.toml package.version {expected!r} does not match X.Y.Z+(<40 hex>|dev)"
+
+    problems = []
+    parsed_manifests = {"Cargo.toml": core_doc}
+    for pkg_name, path in PARITY_PACKAGES[1:]:
+        text = _show_optional(commit, path)
+        if text is None:
+            problems.append(f"{path} ({pkg_name}) is missing at this commit")
+            continue
+        doc, perr = _parse_toml_dict(text, path)
+        if perr:
+            problems.append(perr)
+            continue
+        parsed_manifests[path] = doc
+        p = doc.get("package")
+        got = p.get("version") if isinstance(p, dict) else None
+        if not isinstance(got, str) or got != expected:
+            problems.append(f"{path} ({pkg_name}) has version {got!r}, expected {expected!r}")
+
+    for path, dep_name in PARITY_PINS:
+        doc = parsed_manifests.get(path)
+        if not doc:
+            continue
+        deps = doc.get("dependencies")
+        dep = deps.get(dep_name) if isinstance(deps, dict) else None
+        if dep is None:
+            problems.append(f"{path} is missing required dependency pin for {dep_name}")
+            continue
+        got_dep = dep.get("version") if isinstance(dep, dict) else (dep if isinstance(dep, str) else None)
+        if got_dep != f"={expected}":
+            problems.append(f"{path} pins {dep_name} to {got_dep!r}, expected '={expected}'")
+
+    lock_text = _show_optional(commit, "tools/release/Cargo.lock")
+    if lock_text is None:
+        problems.append("tools/release/Cargo.lock is missing at this commit")
+    else:
+        lock, lerr = _parse_toml_dict(lock_text, "tools/release/Cargo.lock")
+        if lerr:
+            problems.append(lerr)
+        else:
+            entries = lock.get("package")
+            if not isinstance(entries, list):
+                problems.append("tools/release/Cargo.lock has no [[package]] list")
+            else:
+                by_name = {}
+                for item in entries:
+                    if isinstance(item, dict) and isinstance(item.get("name"), str):
+                        by_name.setdefault(item["name"], []).append(item.get("version"))
+                for pkg_name, _path in PARITY_PACKAGES:
+                    vers = by_name.get(pkg_name, [])
+                    if vers != [expected]:
+                        problems.append(
+                            f"tools/release/Cargo.lock has {pkg_name}={vers!r}, expected [{expected!r}]"
+                        )
+
+    changelog = _show_optional(commit, "CHANGELOG.md")
+    if changelog is None:
+        problems.append("CHANGELOG.md is missing at this commit")
+    else:
+        first_line = changelog.replace("\r\n", "\n").split("\n", 1)[0]
+        hm = CHANGELOG_HEADING_RE.fullmatch(first_line)
+        if not hm:
+            problems.append(f"CHANGELOG.md top heading is malformed: {first_line!r}")
+        elif not expected.endswith("+dev") and hm.group(1) != expected:
+            problems.append(f"CHANGELOG.md heading has {hm.group(1)!r}, expected {expected!r}")
+
+    if problems:
+        return False, "; ".join(problems)
+    return True, ""
+
+
+def terminology_result(commit):
+    """Verify every required shipped doc at `commit` exists and contains zero
+    forbidden trust-wording (including Markdown `_trusted_` / `__trusted__`)."""
+    missing = []
+    hits = []
+    for path in SHIPPED_DOCS:
+        text = _show_optional(commit, path)
+        if text is None:
+            missing.append(path)
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            m = FORBIDDEN_TERMINOLOGY.search(line)
+            if m:
+                hits.append(f"{path}:{lineno} ({m.group(0)!r})")
+                if len(hits) >= 5:
+                    break
+        if len(hits) >= 5:
+            break
+    problems = []
+    if missing:
+        problems.append("missing required shipped doc(s): " + ", ".join(missing))
+    if hits:
+        problems.append("forbidden wording found in " + ", ".join(hits) + " (use reliance/relying on/verify)")
+    if problems:
+        return False, "; ".join(problems)
+    return True, ""
+
+
+def bolt_integrity_result(commit):
+    """Verify `commit` carries valid `git-bolt` headers, passes `git-bolt check`
+    (fail-closed if `git-bolt` is unavailable), and agrees with any local
+    digest-bound tag pointing at `commit`."""
+    try:
+        raw = git("cat-file", "-p", commit)
+    except subprocess.CalledProcessError as e:
+        return False, f"cannot read commit object {commit}: {e}"
+    hdr_err = release_artifacts.bolt_headers_problems(raw)
+    if hdr_err:
+        return False, f"commit {commit[:12]} lacks valid git-bolt headers: {hdr_err}"
+    try:
+        tags = git("tag", "--points-at", commit).split()
+    except subprocess.CalledProcessError as e:
+        return False, f"cannot enumerate tags on {commit[:12]}: {e}"
+    try:
+        bid = release_artifacts.bolt_commit_id(ROOT, commit)
+    except release_artifacts.NotARelease as e:
+        return False, str(e)
+    for tag in tags:
+        m = release_artifacts.TAG_DIGEST_BOUND.fullmatch(tag)
+        if m and m.group(2) != bid:
+            return False, f"digest-bound tag {tag} disagrees with git-bolt id {bid}"
+    return True, ""
 
 
 def main():
@@ -792,6 +969,9 @@ def main():
     else:
         step("pages read fresh for the first release", None, "no previous release: read README.md, QUALITY.md and CHANGELOG.md as a newcomer would, and record it in the release issue")
     step("README benchmark charts match this release", *readme_charts_result(commit))
+    step("version parity across manifests, lockfile, and CHANGELOG", *version_parity_result(commit))
+    step("shipped docs terminology hygiene", *terminology_result(commit))
+    step("git-bolt carrying commit and digest-bound tag integrity", *bolt_integrity_result(commit))
 
     failing = sum(1 for r in results if r is False or r is None)
     undecided = sum(1 for r in results if r in (TIMED_OUT, NO_VERDICT))

@@ -126,7 +126,7 @@ jobs:
           syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
           test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
           bad=$(printf '%s\n' "$syms" \
-            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.)|^(memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)$' || true)
           test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target: $bad" >&2; exit 1; }
         done
 
@@ -175,8 +175,72 @@ jobs:
         syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
         test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
         bad=$(printf '%s\n' "$syms" \
-          | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+          | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.)|^(memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)$' || true)
         test -z "$bad" || { echo "unexpected undefined bare-metal symbols for riscv64imac-unknown-none-elf: $bad" >&2; exit 1; }
+
+  cortex_m_tier2:
+    # Tier 2 (#616): Arm Cortex-M (Armv8-M Mainline & Armv8.1-M) correctness
+    # under QEMU semihosting on both mps2-an505 (Cortex-M33, soft-float) and
+    # mps3-an547 (Cortex-M55, hard-float), bare-metal llvm-nm symbol check,
+    # Z3 formal proof of c/blake3_scalar_thumbv8m.S, and QEMU instruction-model
+    # cross-check. Correctness only, never timing.
+    name: "Arm Cortex-M Tier 2 (QEMU mps2-an505/mps3-an547 + Z3 proof)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - run: sh tools/ci-rust.sh stable
+    - name: install qemu-system-arm and clang
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y --no-install-recommends qemu-system-arm clang
+        qemu-system-arm --version | head -n 1
+    - name: bare-metal no_std builds & undefined-symbol checks (thumbv8m.main-none-eabi{,hf}, scalar + Helium MVE)
+      run: |
+        rustup target add thumbv8m.main-none-eabi thumbv8m.main-none-eabihf
+        rustup component add llvm-tools
+        llvm_nm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin/llvm-nm"
+        test -x "$llvm_nm"
+        check_rlib() {
+          target=$1; flags=$2; dir=$3
+          rlib=$(CARGO_TARGET_DIR="$PWD/$dir" RUSTFLAGS="$flags" sh tools/ci-locked.sh build -p blake3-servil-core --release --lib --target "$target" --message-format=json \
+            | python3 -c 'import json,sys; print([f for line in sys.stdin if (m:=json.loads(line)).get("reason")=="compiler-artifact" and m.get("target",{}).get("name")=="blake3_servil_core" for f in m.get("filenames",[]) if f.endswith(".rlib")][-1])')
+          test -f "$rlib" || { echo "missing $rlib" >&2; exit 1; }
+          syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
+          test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
+          bad=$(printf '%s\n' "$syms" \
+            | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|__aeabi_)|^(memcpy|memmove|memset|memcmp|bcmp)$' || true)
+          test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target ($flags): $bad" >&2; exit 1; }
+        }
+        check_rlib thumbv8m.main-none-eabi "-D warnings" target/cm-sym-eabi
+        check_rlib thumbv8m.main-none-eabihf "-D warnings" target/cm-sym-eabihf
+        check_rlib thumbv8m.main-none-eabihf "-D warnings -C target-cpu=cortex-m55" target/cm-sym-m55
+    - name: QEMU mps2-an505 (Cortex-M33) & mps3-an547 (Cortex-M55 scalar + Helium MVE) bare-metal suite
+      run: |
+        CORTEX_M_BOARD=an505 cargo build --release --offline --manifest-path tools/cortex_m_test/Cargo.toml --target thumbv8m.main-none-eabi --target-dir target/cm-an505
+        timeout 60 qemu-system-arm -machine mps2-an505 -cpu cortex-m33 -nographic -monitor none -serial none \
+          -semihosting-config enable=on,target=native \
+          -kernel target/cm-an505/thumbv8m.main-none-eabi/release/cortex-m-test
+        CORTEX_M_BOARD=an547 cargo build --release --offline --manifest-path tools/cortex_m_test/Cargo.toml --target thumbv8m.main-none-eabihf --target-dir target/cm-an547
+        timeout 60 qemu-system-arm -machine mps3-an547 -cpu cortex-m55 -nographic -monitor none -serial none \
+          -semihosting-config enable=on,target=native \
+          -kernel target/cm-an547/thumbv8m.main-none-eabihf/release/cortex-m-test
+        CORTEX_M_BOARD=an547 CORTEX_M_EXPECT_MVE=1 RUSTFLAGS="-C target-cpu=cortex-m55" cargo build --release --offline --manifest-path tools/cortex_m_test/Cargo.toml --target thumbv8m.main-none-eabihf --target-dir target/cm-an547-mve
+        timeout 60 qemu-system-arm -machine mps3-an547 -cpu cortex-m55 -nographic -monitor none -serial none \
+          -semihosting-config enable=on,target=native \
+          -kernel target/cm-an547-mve/thumbv8m.main-none-eabihf/release/cortex-m-test
+    - name: Thumb-2 & Helium MVE generator byte-match, Z3 formal proofs, and QEMU model cross-checks
+      run: |
+        python3 tools/gen_thumb_scalar.py | cmp - c/blake3_scalar_thumbv8m.S
+        python3 tools/gen_mve.py | cmp - c/blake3_mve_thumbv8m.S
+        llvm_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin"
+        url="https://files.pythonhosted.org/packages/04/bd/0f7c575074092d7606751245a1e3577cf5ab922c2a59389f39c4f037c749/z3_solver-5.4.1.0-py3-none-manylinux_2_27_x86_64.whl"
+        curl -sSfL --retry 3 -o "$RUNNER_TEMP/z3.whl" "$url"
+        echo "e680ce083683abca5d07c3e55c2f620ff9a29cb91c548eeeea27ae29e8060522  $RUNNER_TEMP/z3.whl" | sha256sum -c
+        test "$(python3 tools/blake3_ref.py "$RUNNER_TEMP/z3.whl")" = "17da9aa2b71726d8805fe4dba2c98d74a7e8f61d3db7b7bf829dd7f6a8f6acde  $RUNNER_TEMP/z3.whl"
+        python3 -m zipfile -e "$RUNNER_TEMP/z3.whl" "$RUNNER_TEMP/z3"
+        PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" python3 tools/verify/prove_thumb.py
+        PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" python3 tools/verify/cross_check_thumb.py 40
 
   aarch64_without_sme2:
     # The AArch64 paths our machines (an M4 Max and a VM on it) never run:

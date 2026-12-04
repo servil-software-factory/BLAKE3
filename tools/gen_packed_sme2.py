@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Generate direct-load AArch64 SME2 (SVL=512-bit, 16 lanes/group) kernels for
-Packed<16>, Packed<32>, and Packed<48> (#501).
+Packed<16>, Packed<32>, Packed<48>, and Packed<56> (#501, N=20).
 
 AArch64 ABI:
   fn(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64
      x0                x1               w2          x3            x4
 Returns SVL in 32-bit lanes (16 on Apple M4/M6; does work only when == 16 and groups > 0).
-Zero 8 KiB stack buffer, zero pointer table, persistent key in ZA3.S and IV in ZA2.S,
-contiguous predicated ld1w directly into ZA0.S pipelined inside rounds 0..3,
-and all zero-word message adds omitted at generation time.
+`flags` bits `0..7` carry BLAKE3 root flags; mutually exclusive output mode bits:
+  - `0`     : 32-byte digests
+  - `0x100` : 16-byte truncated digests (`trunc16`)
+  - `0x200` : 20-byte truncated digests (`trunc20`)
+  - `0x400` : 40-byte single-block XOF digests (`xof40`)
 """
 IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A]
 SCHEDULE = [
@@ -35,6 +37,20 @@ def emit_load_row(row_idx, nbytes):
         f"    add x8, x0, #{off}",
         f"    ld1w {{ za0h.s[{sel}, {sl}] }}, p1/z, [x8]",
     ]
+
+
+def emit_store_za1_rows(out_stride, pred="p2"):
+    L = []
+    for row_idx in range(16):
+        sel = ZA_SELS[row_idx // 4]
+        sl = row_idx % 4
+        off = row_idx * out_stride
+        if off == 0:
+            L.append(f"    st1w {{ za1h.s[{sel}, {sl}] }}, {pred}, [x3]")
+        else:
+            L.append(f"    add x8, x3, #{off}")
+            L.append(f"    st1w {{ za1h.s[{sel}, {sl}] }}, {pred}, [x8]")
+    return L
 
 
 def emit_half_round(quads, sched, base, nwords, prefetch_rows=()):
@@ -91,9 +107,7 @@ def emit_kernel(name, nbytes):
     e(f"b.ne L_{name}_early")
     e(f"cbz x4, L_{name}_early")
 
-    # Respect AAPCS64 TPIDR2_EL0 reserved bytes [10..15]: if nonzero, decline
-    # with 0 without touching stack, TPIDR2_EL0, or ZA so the wrapper falls
-    # back to NEON.
+    # Respect AAPCS64 TPIDR2_EL0 reserved bytes [10..15]: decline cleanly if nonzero.
     e("mrs x16, tpidr2_el0")
     e(f"cbz x16, L_{name}_tpidr2_ok")
     e("ldrh w15, [x16, #10]")
@@ -134,6 +148,10 @@ def emit_kernel(name, nbytes):
     e("ptrue p0.s")
     e(f"mov x8, #{nwords}")
     e("whilelo p1.s, xzr, x8")
+    e("mov x8, #5")
+    e("whilelo p2.s, xzr, x8")
+    e("mov x8, #10")
+    e("whilelo p3.s, xzr, x8")
 
     e("mov w12, #0")
     e("mov w13, #4")
@@ -176,6 +194,8 @@ def emit_kernel(name, nbytes):
         e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
     if nwords >= 12:
         e("mov { z24.s - z27.s }, za0v.s[w14, 0:3]")
+    if nwords >= 14:
+        e("mov { z28.s - z31.s }, za0v.s[w15, 0:3]")
 
     e(f"add x0, x0, #{16 * nbytes}")
     e("cmp x4, #1")
@@ -202,12 +222,15 @@ def emit_kernel(name, nbytes):
     for i in range(4):
         e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
     e(f"tbnz w2, #8, L_{name}_t16")
+    e(f"tbnz w2, #9, L_{name}_t20")
+    e(f"tbnz w2, #10, L_{name}_x40")
+
     for i in range(4, 8):
         e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
 
     # Mirror z0..z7 into both halves of ZA1 (cols 0..7 and 8..15), pack
     # adjacent 32-byte lanes with `ext #32`, and emit 8 full-line 64-byte
-    # unmasked `st1w p0` stores (eliminating 16 partial `st1w za1h, p2` stores).
+    # unmasked `st1w p0` stores.
     e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
     e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
     e("mov za1v.s[w14, 0:3], { z0.s - z3.s }")
@@ -227,8 +250,7 @@ def emit_kernel(name, nbytes):
     e("add x3, x3, #512")
     e(f"b L_{name}_next")
 
-    # 16-byte truncated output (256 B/group): in-register transpose z0..z3
-    # into 4 full-line 64-byte `st1w p0` stores (zero ZA tile traffic).
+    # 16-byte truncated output (256 B/group): in-register transpose into 4 `st1w p0`.
     L.append(f"L_{name}_t16:")
     e("zip1 z4.s, z0.s, z1.s")
     e("zip2 z5.s, z0.s, z1.s")
@@ -246,6 +268,29 @@ def emit_kernel(name, nbytes):
     e("add x8, x3, #192")
     e("st1w { z3.s }, p0, [x8]")
     e("add x3, x3, #256")
+    e(f"b L_{name}_next")
+
+    # 20-byte truncated output (320 B/group): ZA1 transpose + predicated 5-word stores (p2).
+    L.append(f"L_{name}_t20:")
+    e("eor z4.d, z4.d, z12.d")
+    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+    L.extend(emit_store_za1_rows(20, "p2"))
+    e("add x3, x3, #320")
+    e(f"b L_{name}_next")
+
+    # 40-byte single-block XOF output (640 B/group): ZA1 transpose + predicated 10-word stores (p3).
+    L.append(f"L_{name}_x40:")
+    for i in range(4, 8):
+        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    e("mov { z16.s - z19.s }, za3h.s[w12, 0:3]")
+    e("eor z8.d, z8.d, z16.d")
+    e("eor z9.d, z9.d, z17.d")
+    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+    e("mov za1v.s[w14, 0:3], { z8.s - z11.s }")
+    L.extend(emit_store_za1_rows(40, "p3"))
+    e("add x3, x3, #640")
 
     L.append(f"L_{name}_next:")
     e("subs x4, x4, #1")
@@ -273,10 +318,10 @@ def emit_kernel(name, nbytes):
 
 def main():
     parts = [
-        "// Generated by tools/gen_packed_sme2.py; direct-load SME2 Packed<16/32/48> contract in its header.",
+        "// Generated by tools/gen_packed_sme2.py; direct-load SME2 Packed<16/32/48/56> contract in its header.",
         ".arch armv9-a+sme2\n.text",
     ]
-    for n in (16, 32, 48):
+    for n in (16, 32, 48, 56):
         parts.append(emit_kernel(f"blake3_servil_sme2_packed{n}", n))
     parts.append('#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif')
     print("\n\n".join(parts))

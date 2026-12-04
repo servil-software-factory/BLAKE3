@@ -5,48 +5,8 @@
 use super::{FindHitCtx, TRUNC16_LEN, base_and_word, mask_and_target_u64, pack_flags_and_len, run_find_loop, wrapping_add_usize};
 use crate::{BLOCK_LEN, CVWords, OUT_LEN, platform::Platform};
 
-type Sme2CounterFn = unsafe extern "C" fn(*const u32, *const u32, u64, u64, *mut u8, u64) -> u64;
-type Sme2FindFn = unsafe extern "C" fn(*const u32, *const u32, u64, u64, u64, u64) -> u64;
-type NeonCounterFn = unsafe extern "C" fn(*const u32, *const u32, u64, u64, *mut u8, u64);
-type NeonFindFn = unsafe extern "C" fn(*const u32, *const u32, u64, u64, u64, u64) -> u64;
-
-#[inline]
-pub(super) fn sme2_counter_kernel(blen_u8: u8) -> Sme2CounterFn {
-    match blen_u8 {
-        ..=16 => ffi_sme2::blake3_servil_sme2_counter_w4,
-        ..=36 => ffi_sme2::blake3_servil_sme2_counter_w9,
-        ..=52 => ffi_sme2::blake3_servil_sme2_counter_w13,
-        _ => ffi_sme2::blake3_servil_sme2_counter_w16,
-    }
-}
-
-#[inline]
-pub(super) fn sme2_find_kernel(blen_u8: u8) -> Sme2FindFn {
-    match blen_u8 {
-        ..=16 => ffi_sme2::blake3_servil_sme2_find_w4,
-        ..=36 => ffi_sme2::blake3_servil_sme2_find_w9,
-        ..=52 => ffi_sme2::blake3_servil_sme2_find_w13,
-        _ => ffi_sme2::blake3_servil_sme2_find_w16,
-    }
-}
-
-#[inline]
-pub(super) fn neon_counter_kernel(blen_u8: u8) -> NeonCounterFn {
-    match blen_u8 {
-        ..=16 => ffi_neon::blake3_servil_neon_p11_counter_w4,
-        ..=36 => ffi_neon::blake3_servil_neon_p11_counter_w9,
-        _ => ffi_neon::blake3_servil_neon_p11_counter_w16,
-    }
-}
-
-#[inline]
-pub(super) fn neon_find_kernel(blen_u8: u8) -> NeonFindFn {
-    match blen_u8 {
-        ..=16 => ffi_neon::blake3_servil_neon_p11_find_w4,
-        ..=36 => ffi_neon::blake3_servil_neon_p11_find_w9,
-        _ => ffi_neon::blake3_servil_neon_p11_find_w16,
-    }
-}
+pub(super) use ffi_neon::{neon_counter_kernel, neon_find_kernel};
+pub(super) use ffi_sme2::{sme2_counter_kernel, sme2_find_kernel};
 
 pub(super) fn hash_counter_groups<const OUT: usize>(
     tmpl_words: &[u32; 16],
@@ -177,74 +137,33 @@ pub(crate) unsafe fn call_sme2_find(template: *const u32, key: *const u32, base_
 }
 
 pub(super) mod ffi_sme2 {
-    unsafe extern "C" {
-        pub fn blake3_servil_sme2_counter_w4(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64;
-        pub fn blake3_servil_sme2_counter_w9(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64;
-        pub fn blake3_servil_sme2_counter_w13(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64;
-        pub fn blake3_servil_sme2_counter_w16(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64;
-        pub fn blake3_servil_sme2_find_w4(
-            template: *const u32,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-            groups: u64,
-        ) -> u64;
-        pub fn blake3_servil_sme2_find_w9(
-            template: *const u32,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-            groups: u64,
-        ) -> u64;
-        pub fn blake3_servil_sme2_find_w13(
-            template: *const u32,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-            groups: u64,
-        ) -> u64;
-        pub fn blake3_servil_sme2_find_w16(
-            template: *const u32,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-            groups: u64,
-        ) -> u64;
-    }
+    declare_counter_tier!(
+        sme2_counter_kernel(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64;
+        blake3_servil_sme2_counter_w4,
+        blake3_servil_sme2_counter_w9,
+        blake3_servil_sme2_counter_w13,
+        blake3_servil_sme2_counter_w16,
+    );
+    declare_counter_tier!(
+        sme2_find_kernel(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, mask_and_target: u64, groups: u64) -> u64;
+        blake3_servil_sme2_find_w4,
+        blake3_servil_sme2_find_w9,
+        blake3_servil_sme2_find_w13,
+        blake3_servil_sme2_find_w16,
+    );
 }
 
 pub(super) mod ffi_neon {
-    unsafe extern "C" {
-        pub fn blake3_servil_neon_p11_counter_w4(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64);
-        pub fn blake3_servil_neon_p11_counter_w9(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64);
-        pub fn blake3_servil_neon_p11_counter_w16(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64);
-        pub fn blake3_servil_neon_p11_find_w4(
-            template: *const u32,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-            groups: u64,
-        ) -> u64;
-        pub fn blake3_servil_neon_p11_find_w9(
-            template: *const u32,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-            groups: u64,
-        ) -> u64;
-        pub fn blake3_servil_neon_p11_find_w16(
-            template: *const u32,
-            key: *const u32,
-            base_and_word: u64,
-            flags_and_len: u64,
-            mask_and_target: u64,
-            groups: u64,
-        ) -> u64;
-    }
+    declare_counter_tier!(
+        neon_counter_kernel(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64);
+        blake3_servil_neon_p11_counter_w4,
+        blake3_servil_neon_p11_counter_w9,
+        blake3_servil_neon_p11_counter_w16,
+    );
+    declare_counter_tier!(
+        neon_find_kernel(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, mask_and_target: u64, groups: u64) -> u64;
+        blake3_servil_neon_p11_find_w4,
+        blake3_servil_neon_p11_find_w9,
+        blake3_servil_neon_p11_find_w16,
+    );
 }

@@ -191,9 +191,9 @@ impl<'a> Batch<'a> {
 
 /// The batch calls' input: messages of one length, prepared so that a
 /// call reads them as they are. [`Batch`] holds them in aligned blocks for any
-/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 48) hold fixed-width
-/// messages end to end. Sealed: the crate's types and fixed-width byte-array
-/// slices alone.
+/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, 48, or 56) hold
+/// fixed-width messages end to end. Sealed: the crate's types and fixed-width
+/// byte-array slices alone.
 pub trait Prepared: sealed::Sealed {
     /// The messages' bytes, one every `slot` bytes.
     #[doc(hidden)]
@@ -321,7 +321,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48);
+impl_prepared_slice!(16, 32, 48, 56);
 
 #[cfg(test)]
 mod test {
@@ -422,6 +422,13 @@ mod test {
                 hash_many(mode, s48.as_slice(), &mut out48);
                 for (i, m) in s48.iter().enumerate() {
                     assert_eq!(out48[i], *crate::convenience::hash_with(mode, m).as_bytes());
+                }
+
+                let s56: Vec<[u8; 56]> = (0..count).map(|i| [(i as u8).wrapping_mul(11); 56]).collect();
+                let mut out56 = vec![[0u8; 32]; count];
+                hash_many(mode, s56.as_slice(), &mut out56);
+                for (i, m) in s56.iter().enumerate() {
+                    assert_eq!(out56[i], *crate::convenience::hash_with(mode, m).as_bytes());
                 }
             }
         }
