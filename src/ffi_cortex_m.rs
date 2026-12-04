@@ -8,6 +8,7 @@
 compile_error!("Cortex-M Thumb-2 kernels require a little-endian target");
 
 use core::mem::MaybeUninit;
+use core::num::NonZeroU32;
 
 use crate::{BLOCK_LEN, CVWords, IncrementCounter, OUT_LEN};
 
@@ -25,43 +26,49 @@ mod asm {
 
 /// Advance a single 32-byte (`IN == 32, OUT == 16`) or 36-byte (`IN == 36, OUT == 20`)
 /// BLINCS WOTS chain for `steps >= 1` iterations inside a single Thumb-2 loop
-/// (`c/blake3_chain_thumbv8m.S`, Z3-proved by `prove_thumb.py`), preserving
-/// `CCR.UNALIGN_TRP = 1` safety on arbitrarily aligned `init` slices.
-pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: u32, key: &CVWords, root_flags: u8) -> [u8; OUT] {
+/// (`c/blake3_chain_thumbv8m.S`), preserving `CCR.UNALIGN_TRP = 1` safety on
+/// arbitrarily aligned `init` slices.
+///
+/// Verification & stack boundary: `prove_thumb.py` Z3-proves the assembly
+/// kernels against BLAKE3's Lean spec for `steps in {1, 2, 3}` (generalization
+/// to `steps >= 4` relies on the loop reloading every working register each
+/// iteration and is cross-checked on QEMU up to `steps = 255` with `u32::MAX`
+/// wraparound). Like the x86-64 and AArch64 chain kernels, neither the Rust
+/// wrapper nor the Thumb-2 frame zeroizes stack temporaries on return.
+pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; OUT] {
     const {
         assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20));
     }
-    assert!(steps >= 1, "chain kernel requires steps >= 1");
     let mut msg = [0u32; 9];
+    let words = IN / 4;
     if (init.as_ptr() as usize) & 3 == 0 {
         let src = init.as_ptr().cast::<u32>();
-        let words = IN / 4;
         // Sound: `init` is 4-byte aligned and holds `IN = 4 * words` initialized bytes.
         unsafe {
             core::ptr::copy_nonoverlapping(src, msg.as_mut_ptr(), words);
         }
     } else {
-        let mut padded = [0u8; BLOCK_LEN];
-        padded[..IN].copy_from_slice(init);
-        let mut unpacked = MaybeUninit::<[u32; 16]>::uninit();
-        // Sound: `padded` has 64 readable bytes; `unpack16` uses byte-only `ldrb.w`
-        // (100% CCR.UNALIGN_TRP = 1 safe) and initializes all 16 words of `unpacked`.
-        unsafe {
-            asm::blake3_servil_unpack16_thumbv8m(padded.as_ptr(), unpacked.as_mut_ptr().cast::<u32>());
-            let words = unpacked.assume_init();
-            msg.copy_from_slice(&words[..9]);
+        // Read byte-by-byte via `read_volatile::<u8>` so LLVM cannot coalesce
+        // into unaligned `ldr`/`ldm` word loads (which fault under
+        // `CCR.UNALIGN_TRP = 1` on `thumbv8m.main-*` targets without `+strict-align`).
+        let p = init.as_ptr();
+        for (w, dst) in msg[..words].iter_mut().enumerate() {
+            let base = w * 4;
+            // Sound: `base + 3 < IN`, so all 4 byte offsets are in-bounds of `init`.
+            let (b0, b1, b2, b3) =
+                unsafe { (p.add(base).read_volatile(), p.add(base + 1).read_volatile(), p.add(base + 2).read_volatile(), p.add(base + 3).read_volatile()) };
+            *dst = u32::from_le_bytes([b0, b1, b2, b3]);
         }
     }
     // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 9 readable/writable
-    // aligned u32 words, and `steps >= 1`. `prove_thumb.py` proves steps in {1, 2, 3}
-    // against BLAKE3's Lean spec; generalization to all `steps >= 1` holds because the
-    // straight-line loop body reloads every register each iteration and carries only
-    // `[sp, #0..#36]`, saved pointers/flags, and the remaining step counter.
+    // aligned u32 words, and `steps` is `NonZeroU32` (`>= 1`). Kernel ABI and
+    // functional correctness are Z3-proved for steps in {1, 2, 3} and cross-checked
+    // on QEMU through `steps = 255`.
     unsafe {
         if IN == 32 {
-            asm::blake3_servil_chain32_trunc16_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps);
+            asm::blake3_servil_chain32_trunc16_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
         } else {
-            asm::blake3_servil_chain36_trunc20_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps);
+            asm::blake3_servil_chain36_trunc20_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
         }
     }
     let mut out = [0u8; OUT];
@@ -77,17 +84,20 @@ pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN],
 /// `blake3_servil_unpack16_thumbv8m` helper (cannot be folded to unaligned
 /// `ldr` by LLVM, preserving `CCR.UNALIGN_TRP = 1` safety).
 #[inline]
-fn aligned_block_words(block: &[u8; BLOCK_LEN], scratch: &mut MaybeUninit<[u32; 16]>) -> *const u32 {
+fn aligned_block_words<'a>(block: &'a [u8; BLOCK_LEN], scratch: &'a mut MaybeUninit<[u32; 16]>) -> &'a [u32; 16] {
     if (block.as_ptr() as usize) & 3 == 0 {
-        block.as_ptr().cast::<u32>()
+        // Sound: `block` is 4-byte aligned, initialized for 64 bytes, and on a
+        // little-endian target (enforced at compile time above) has identical
+        // layout to `[u32; 16]`.
+        unsafe { &*block.as_ptr().cast::<[u32; 16]>() }
     } else {
         // Sound: `block` has 64 readable bytes (any alignment) and `scratch`
         // has 16 writable 4-byte-aligned u32 words; `unpack16` is Z3-proved to
         // initialize all 64 bytes using byte-only `ldrb.w` loads.
         unsafe {
             asm::blake3_servil_unpack16_thumbv8m(block.as_ptr(), scratch.as_mut_ptr().cast::<u32>());
+            scratch.assume_init_ref()
         }
-        scratch.as_ptr().cast::<u32>()
     }
 }
 
@@ -105,57 +115,50 @@ fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u
     let meta = [counter_lo, counter_hi, u32::from(block_len), u32::from(flags)];
     let mut out = [0u32; 16];
     let mut scratch = MaybeUninit::<[u32; 16]>::uninit();
-    let block_ptr = aligned_block_words(block, &mut scratch);
-    // Sound: `cv` is 8 readable u32 words, `block_ptr` points to 16 readable
-    // initialized 4-byte-aligned u32 words, `meta` is 4 readable u32 words,
-    // and `out` is 16 writable u32 words; proved by prove_thumb.py.
+    let block_words = aligned_block_words(block, &mut scratch);
+    // Sound: `cv` is 8 readable u32 words, `block_words` is 16 readable
+    // 4-byte-aligned u32 words, `meta` is 4 readable u32 words, and `out` is
+    // 16 writable u32 words; kernel proved by `prove_thumb.py`, Rust wrapper
+    // tested by `cortex_m_test`.
     unsafe {
-        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr(), block_ptr, meta.as_ptr(), out.as_mut_ptr());
+        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr(), block_words.as_ptr(), meta.as_ptr(), out.as_mut_ptr());
     }
     out
 }
 
 /// In-place 8-word compression on Cortex-M: dispatches `block_len <= 36`
-/// (verified zero tail `m[9..15] == 0`) to the zero-word-pruned
-/// `blake3_servil_compress8_w36a_thumbv8m` kernel (accelerating 32 B / 36 B
-/// WOTS chains and short hashes by ~24% while remaining bit-exact even if a
-/// caller supplies non-zero trailing words).
+/// (with verified zero tail `m[9..15] == 0`) to the zero-word-pruned
+/// `blake3_servil_compress8_w36a_thumbv8m` kernel (732 vs 874 insns,
+/// accelerating 32 B / 36 B WOTS chains and short hashes while remaining
+/// bit-exact with `compress16a` even if a caller passes non-zero words 9..15).
 fn compress_in_place_asm(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
     let cbytes = counter.to_le_bytes();
     let counter_lo = u32::from_le_bytes([cbytes[0], cbytes[1], cbytes[2], cbytes[3]]);
     let counter_hi = u32::from_le_bytes([cbytes[4], cbytes[5], cbytes[6], cbytes[7]]);
     let meta = [counter_lo, counter_hi, u32::from(block_len), u32::from(flags)];
     let mut scratch = MaybeUninit::<[u32; 16]>::uninit();
-    let block_ptr = aligned_block_words(block, &mut scratch);
-    if block_len <= 36 {
-        // Sound: `block_ptr` points to 16 initialized, 4-byte-aligned u32 words.
-        // For spec-conforming zero-padded blocks (`block[block_len..64] == 0`),
-        // `tail_or == 0` is determined solely by public `block_len`. Checking
-        // words 9..15 guarantees exact equivalence with `compress16a` even if a
-        // caller passes non-zero padding bytes.
-        let tail_or = unsafe {
-            let mut acc = 0u32;
-            for i in 9..16 {
-                acc |= *block_ptr.add(i);
-            }
-            acc
-        };
-        if tail_or == 0 {
-            // Sound: `cv` is 8 readable/writable u32 words, `block_ptr` holds
-            // 16 readable 4-byte-aligned u32 words with words 9..15 verified 0,
-            // and `meta` is 4 readable u32 words; proved by prove_thumb.py.
-            unsafe {
-                asm::blake3_servil_compress8_w36a_thumbv8m(cv.as_mut_ptr(), block_ptr, meta.as_ptr());
-            }
-            return;
+    let block_words = aligned_block_words(block, &mut scratch);
+    // For spec-conforming zero-padded callers (`block[block_len..64] == 0`),
+    // `tail_or == 0` depends solely on public `block_len`. Checking words 9..15
+    // keeps dispatch bit-exact with `compress16a` even if a non-conforming
+    // caller supplies non-zero trailing words (constant-time guarantee applies
+    // only to conforming zero-padded blocks).
+    if block_len <= 36 && block_words[9..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
+        // Sound: `cv` is 8 readable/writable u32 words, `block_words` holds
+        // 16 readable 4-byte-aligned u32 words with words 9..15 verified 0,
+        // and `meta` is 4 readable u32 words; kernel proved by `prove_thumb.py`,
+        // Rust dispatch tested by `cortex_m_test`.
+        unsafe {
+            asm::blake3_servil_compress8_w36a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
         }
+        return;
     }
     let mut out = [0u32; 16];
-    // Sound: `cv` is 8 readable u32 words, `block_ptr` holds 16 readable
-    // initialized 4-byte-aligned u32 words, `meta` holds 4 readable u32 words,
-    // and `out` holds 16 writable u32 words; proved by prove_thumb.py.
+    // Sound: `cv` is 8 readable u32 words, `block_words` holds 16 readable
+    // 4-byte-aligned u32 words, `meta` holds 4 readable u32 words, and `out`
+    // holds 16 writable u32 words; kernel proved by `prove_thumb.py`.
     unsafe {
-        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr(), block_ptr, meta.as_ptr(), out.as_mut_ptr());
+        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr(), block_words.as_ptr(), meta.as_ptr(), out.as_mut_ptr());
     }
     cv.copy_from_slice(&out[..8]);
 }

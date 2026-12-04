@@ -253,6 +253,80 @@ class ThumbVerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(Unproved, "symbolic subs flag"):
             thumb.step(m, 28, 4, "subs.w", ["r4", "r4", "#1"])
 
+    def test_adds_rejects_symbolic_flag(self):
+        m = _machine()
+        m.r["r4"] = BitVec("sym_steps", 32)
+        with self.assertRaisesRegex(Unproved, "symbolic adds flag"):
+            thumb.step(m, 0, 4, "adds.w", ["r4", "r4", "#1"])
+
+    def test_bne_rejects_out_of_range_target(self):
+        code = {
+            0x0: (4, "subs.w", ["r0", "r0", "#1"]),
+            0x4: (2, "bne", ["0x100"]),
+            0x6: (2, "bx", ["lr"]),
+        }
+        regions = {
+            "stack": Region("stack", 1024, True, None, align=8),
+            "return": Region("return", 0, False, None, align=4),
+        }
+        m = Machine(code, regions, allow_mve=False)
+        m.r["r0"] = BitVecVal(2, 32)
+        with self.assertRaisesRegex(Unproved, "outside disassembled kernel"):
+            thumb.run(m, 0x0)
+
+    def test_subs_bne_loop_preserves_flag_across_str_and_counts_exact(self):
+        code = {
+            0x0: (4, "add.w", ["r1", "r1", "#7"]),
+            0x4: (4, "subs.w", ["r3", "r3", "#1"]),
+            0x8: (4, "str.w", ["r1", "[r2, #0]"]),
+            0xC: (2, "bne", ["0x0"]),
+            0xE: (2, "bx", ["lr"]),
+        }
+        regions = {
+            "scratch": Region("scratch", 4, True, None, align=4),
+            "stack": Region("stack", 1024, True, None, align=8),
+            "return": Region("return", 0, False, None, align=4),
+        }
+        m = Machine(code, regions, allow_mve=False)
+        m.r["r1"] = BitVecVal(0, 32)
+        m.r["r2"] = Ptr("scratch", 0)
+        m.r["r3"] = BitVecVal(5, 32)
+        thumb.run(m, 0x0)
+        s = Solver()
+        s.add(m.r["r1"] != BitVecVal(35, 32))
+        self.assertEqual(s.check(), unsat)
+
+    def test_w36_bounds_and_unpack16_align1_reject_faults(self):
+        msg_bytes = [BitVec(f"m{i}", 8) for i in range(36)]
+        code_oob = {0x0: (4, "ldr.w", ["r0", "[r1, #36]"]), 0x4: (2, "bx", ["lr"])}
+        m_oob = Machine(
+            code_oob,
+            {
+                "msg9": Region("msg9", 36, False, lambda o: msg_bytes[o], align=4),
+                "stack": Region("stack", 1024, True, None, align=8),
+                "return": Region("return", 0, False, None, align=4),
+            },
+            allow_mve=False,
+        )
+        m_oob.r["r1"] = Ptr("msg9", 0)
+        with self.assertRaises(Unproved):
+            thumb.run(m_oob, 0x0)
+
+        src_bytes = [BitVec(f"s{i}", 8) for i in range(64)]
+        code_unalign = {0x0: (4, "ldr.w", ["r2", "[r0, #0]"]), 0x4: (2, "bx", ["lr"])}
+        m_unalign = Machine(
+            code_unalign,
+            {
+                "src": Region("src", 64, False, lambda o: src_bytes[o], align=1),
+                "stack": Region("stack", 1024, True, None, align=8),
+                "return": Region("return", 0, False, None, align=4),
+            },
+            allow_mve=False,
+        )
+        m_unalign.r["r0"] = Ptr("src", 0)
+        with self.assertRaises(Unproved):
+            thumb.run(m_unalign, 0x0)
+
 
 if __name__ == "__main__":
     unittest.main()

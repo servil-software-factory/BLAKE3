@@ -17,6 +17,11 @@
 //! All dispatch, padding, and longest-processing-time (LPT) lane-refilling
 //! decisions depend solely on `init.len()`, `steps`, `Mode` discriminant, and
 //! `Platform` — never on key bytes or chain values.
+//!
+//! Stack hygiene boundary: like the other low-level hashing helpers in this
+//! crate, these kernels do not zeroize caller or callee stack frames after
+//! return. Callers handling secret chain material on shared-stack systems must
+//! scrub or isolate stack memory at the boundary they control.
 
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
@@ -74,21 +79,21 @@ fn hash_chain_serial_one<const IN: usize, const OUT: usize>(init: &[u8; IN], ste
     const {
         assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20));
     }
-    if steps == 0 {
+    let Some(nz_steps) = core::num::NonZeroU32::new(steps) else {
         let mut out = [0u8; OUT];
         out.copy_from_slice(&init[16..IN]);
         return out;
-    }
+    };
     let root_flags = flags + ROOT_BLOCK_FLAGS;
     #[cfg(target_arch = "arm")]
     if matches!(platform, Platform::CortexM) {
-        return crate::cortex_m::hash_chain_one::<IN, OUT>(init, steps, key, root_flags);
+        return crate::cortex_m::hash_chain_one::<IN, OUT>(init, nz_steps, key, root_flags);
     }
     let mut block = [0u8; BLOCK_LEN];
     block[..IN].copy_from_slice(init);
     let mut step = u32::from_le_bytes([init[12], init[13], init[14], init[15]]);
     let block_len = u8::try_from(IN).expect("chain input length fits in u8");
-    for _ in 0..steps {
+    for _ in 0..nz_steps.get() {
         block[12..16].copy_from_slice(&step.to_le_bytes());
         let mut cv = *key;
         platform.compress_in_place(&mut cv, &block, block_len, 0, root_flags);

@@ -41,18 +41,45 @@ def same(a, b):
     return s.check() == unsat
 
 
-def prove_compress16(obj):
+def _load_kernel(obj, name, mcpu="cortex-m33"):
     syms = thumb.symbols(obj)
-    for name in ("blake3_servil_compress16a_thumbv8m", "blake3_servil_compress16a_thumbv8m_end"):
-        if name not in syms:
-            raise Unproved(f"symbol {name} not found in assembled kernel")
-    entry = syms["blake3_servil_compress16a_thumbv8m"]
-    stop = syms["blake3_servil_compress16a_thumbv8m_end"]
+    for sym in (name, f"{name}_end"):
+        if sym not in syms:
+            raise Unproved(f"symbol {sym} not found in assembled kernel")
+    entry = syms[name]
+    stop = syms[f"{name}_end"]
     if not entry < stop:
-        raise Unproved(f"kernel end ({stop:#x}) is not after entry ({entry:#x})")
-    code = thumb.disassemble(obj, entry, stop)
+        raise Unproved(f"{name} end ({stop:#x}) is not after entry ({entry:#x})")
+    code = thumb.disassemble(obj, entry, stop, mcpu=mcpu)
     if not code:
-        raise Unproved("no instructions disassembled")
+        raise Unproved(f"no instructions disassembled for {name}")
+    return entry, code
+
+
+def _seed_abi(m, tag):
+    saved = {}
+    for i in range(4, 12):
+        v = BitVec(f"{tag}_r{i}", 32)
+        m.r[f"r{i}"] = v
+        saved[f"r{i}"] = v
+    # Caller-saved r12 seeded symbolically so uninitialized reads fail proof.
+    m.r["r12"] = BitVec(f"{tag}_r12", 32)
+    sp0 = m.r["sp"]
+    if sp0.offset % 8 != 0:
+        raise Unproved(f"initial sp not 8-byte aligned in {tag}: {sp0!r}")
+    return sp0, saved
+
+
+def _check_abi(m, sp0, saved, label):
+    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
+        raise Unproved(f"sp not restored in {label}: {m.r['sp']!r} vs {sp0!r}")
+    for rname, val in saved.items():
+        if not same(m.r[rname], val):
+            raise Unproved(f"callee-saved {rname} changed in {label}")
+
+
+def prove_compress16(obj):
+    entry, code = _load_kernel(obj, "blake3_servil_compress16a_thumbv8m")
 
     cv_bytes = [BitVec(f"cv{i}", 8) for i in range(32)]
     block_bytes = [BitVec(f"in{i}", 8) for i in range(64)]
@@ -83,15 +110,7 @@ def prove_compress16(obj):
         "return": Region("return", 0, False, None, align=4),
     }
     m = Machine(code, regions, allow_mve=False)
-
-    saved = {}
-    for i in range(4, 12):
-        v = BitVec(f"r{i}_in", 32)
-        m.r[f"r{i}"] = v
-        saved[f"r{i}"] = v
-    m.r["r12"] = BitVec("r12_in", 32)
-    sp0 = m.r["sp"]
-    assert sp0.offset % 8 == 0
+    sp0, saved = _seed_abi(m, "c16")
 
     m.r["r0"] = Ptr("cv", 0)
     m.r["r1"] = Ptr("block", 0)
@@ -99,13 +118,7 @@ def prove_compress16(obj):
     m.r["r3"] = Ptr("out", 0)
 
     thumb.run(m, entry)
-
-    # Calling convention: sp restored (and 8-byte aligned), r4..r11 unchanged.
-    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
-        raise Unproved(f"sp not restored: {m.r['sp']!r} vs {sp0!r}")
-    for name, val in saved.items():
-        if not same(m.r[name], val):
-            raise Unproved(f"callee-saved {name} changed")
+    _check_abi(m, sp0, saved, "compress16a")
 
     # All 16 output words must equal BLAKE3's Lean specification.
     got = spec.words([regions["out"].read_byte(i) for i in range(64)])
@@ -123,17 +136,7 @@ def prove_compress16(obj):
 
 
 def prove_compress4_mve(obj):
-    syms = thumb.symbols(obj)
-    for name in ("blake3_servil_compress4_mve", "blake3_servil_compress4_mve_end"):
-        if name not in syms:
-            raise Unproved(f"symbol {name} not found in assembled MVE kernel")
-    entry = syms["blake3_servil_compress4_mve"]
-    stop = syms["blake3_servil_compress4_mve_end"]
-    if not entry < stop:
-        raise Unproved(f"MVE kernel end ({stop:#x}) is not after entry ({entry:#x})")
-    code = thumb.disassemble(obj, entry, stop, mcpu="cortex-m55")
-    if not code:
-        raise Unproved("no MVE instructions disassembled")
+    entry, code = _load_kernel(obj, "blake3_servil_compress4_mve", mcpu="cortex-m55")
 
     # 4 independent symbolic lanes: each lane has its own CV, 64-byte block,
     # 64-bit counter, 8-bit block_len, and 8-bit flags.
@@ -168,16 +171,10 @@ def prove_compress4_mve(obj):
         "return": Region("return", 0, False, None, align=4),
     }
     m = Machine(code, regions)
-
-    saved_r = {}
-    for i in range(4, 12):
-        v = BitVec(f"r{i}_in", 32)
-        m.r[f"r{i}"] = v
-        saved_r[f"r{i}"] = v
+    sp0, saved_r = _seed_abi(m, "mve")
     # Seed unconstrained caller-saved registers symbolically too so any read
-    # of an uninitialized scratch register (e.g. q0..q3, r3, r12) fails the proof.
+    # of an uninitialized scratch register (e.g. q0..q3, r3) fails the proof.
     m.r["r3"] = BitVec("r3_in", 32)
-    m.r["r12"] = BitVec("r12_in", 32)
     for q in range(4):
         m.set_q(f"q{q}", [BitVec(f"q{q}_l{l}_in", 32) for l in range(4)])
     saved_q = {}
@@ -185,8 +182,6 @@ def prove_compress4_mve(obj):
         lanes = [BitVec(f"q{q}_l{l}_in", 32) for l in range(4)]
         m.set_q(f"q{q}", lanes)
         saved_q[f"q{q}"] = lanes
-    sp0 = m.r["sp"]
-    assert sp0.offset % 8 == 0
 
     m.r["r0"] = Ptr("cv4", 0)
     m.r["r1"] = Ptr("msg4", 0)
@@ -195,11 +190,7 @@ def prove_compress4_mve(obj):
     thumb.run(m, entry)
 
     # AAPCS-VFP / MVE ABI preservation: sp, r4..r11, and q4..q7 (d8..d15).
-    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
-        raise Unproved(f"sp not restored in MVE kernel: {m.r['sp']!r} vs {sp0!r}")
-    for name, val in saved_r.items():
-        if not same(m.r[name], val):
-            raise Unproved(f"callee-saved {name} changed in MVE kernel")
+    _check_abi(m, sp0, saved_r, "MVE kernel")
     for qname, lanes in saved_q.items():
         for l, (g, w) in enumerate(zip(m.qreg(qname), lanes)):
             if not same(g, w):
@@ -223,17 +214,7 @@ def prove_compress4_mve(obj):
 
 
 def prove_compress8_w36(obj):
-    syms = thumb.symbols(obj)
-    for name in ("blake3_servil_compress8_w36a_thumbv8m", "blake3_servil_compress8_w36a_thumbv8m_end"):
-        if name not in syms:
-            raise Unproved(f"symbol {name} not found in assembled kernel")
-    entry = syms["blake3_servil_compress8_w36a_thumbv8m"]
-    stop = syms["blake3_servil_compress8_w36a_thumbv8m_end"]
-    if not entry < stop:
-        raise Unproved(f"w36 kernel end ({stop:#x}) is not after entry ({entry:#x})")
-    code = thumb.disassemble(obj, entry, stop)
-    if not code:
-        raise Unproved("no instructions disassembled for w36")
+    entry, code = _load_kernel(obj, "blake3_servil_compress8_w36a_thumbv8m")
 
     cv_bytes = [BitVec(f"cv36_{i}", 8) for i in range(32)]
     msg_bytes = [BitVec(f"m36_{i}", 8) for i in range(36)]
@@ -261,27 +242,14 @@ def prove_compress8_w36(obj):
         "return": Region("return", 0, False, None, align=4),
     }
     m = Machine(code, regions, allow_mve=False)
-
-    saved = {}
-    for i in range(4, 12):
-        v = BitVec(f"r{i}_in36", 32)
-        m.r[f"r{i}"] = v
-        saved[f"r{i}"] = v
-    m.r["r12"] = BitVec("r12_in36", 32)
-    sp0 = m.r["sp"]
-    assert sp0.offset % 8 == 0
+    sp0, saved = _seed_abi(m, "w36")
 
     m.r["r0"] = Ptr("cv", 0)
     m.r["r1"] = Ptr("msg9", 0)
     m.r["r2"] = Ptr("meta", 0)
 
     thumb.run(m, entry)
-
-    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
-        raise Unproved(f"sp not restored in w36: {m.r['sp']!r} vs {sp0!r}")
-    for name, val in saved.items():
-        if not same(m.r[name], val):
-            raise Unproved(f"callee-saved {name} changed in w36")
+    _check_abi(m, sp0, saved, "w36")
 
     got = spec.words([regions["cv"].read_byte(i) for i in range(32)])
     want = spec.compress(
@@ -298,17 +266,7 @@ def prove_compress8_w36(obj):
 
 
 def prove_unpack16(obj):
-    syms = thumb.symbols(obj)
-    for name in ("blake3_servil_unpack16_thumbv8m", "blake3_servil_unpack16_thumbv8m_end"):
-        if name not in syms:
-            raise Unproved(f"symbol {name} not found in assembled kernel")
-    entry = syms["blake3_servil_unpack16_thumbv8m"]
-    stop = syms["blake3_servil_unpack16_thumbv8m_end"]
-    if not entry < stop:
-        raise Unproved(f"unpack16 end ({stop:#x}) is not after entry ({entry:#x})")
-    code = thumb.disassemble(obj, entry, stop)
-    if not code:
-        raise Unproved("no instructions disassembled for unpack16")
+    entry, code = _load_kernel(obj, "blake3_servil_unpack16_thumbv8m")
     src_bytes = [BitVec(f"u_src{i}", 8) for i in range(64)]
     regions = {
         # align=1 enforces byte-only loads (ldrb.w), proving CCR.UNALIGN_TRP=1 safety!
@@ -318,20 +276,11 @@ def prove_unpack16(obj):
         "return": Region("return", 0, False, None, align=4),
     }
     m = Machine(code, regions, allow_mve=False)
-    saved = {}
-    for i in range(4, 12):
-        v = BitVec(f"u_r{i}", 32)
-        m.r[f"r{i}"] = v
-        saved[f"r{i}"] = v
-    sp0 = m.r["sp"]
+    sp0, saved = _seed_abi(m, "unpack16")
     m.r["r0"] = Ptr("src", 0)
     m.r["r1"] = Ptr("dst", 0)
     thumb.run(m, entry)
-    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
-        raise Unproved("sp not restored in unpack16")
-    for name, val in saved.items():
-        if not same(m.r[name], val):
-            raise Unproved(f"callee-saved {name} changed in unpack16")
+    _check_abi(m, sp0, saved, "unpack16")
     for i in range(64):
         if not same(regions["dst"].read_byte(i), src_bytes[i]):
             raise Unproved(f"unpack16 byte {i} differs")
@@ -339,17 +288,7 @@ def prove_unpack16(obj):
 
 
 def prove_chain(obj, name, active_words, out_words, steps_list=(1, 2, 3)):
-    syms = thumb.symbols(obj)
-    for sym in (name, f"{name}_end"):
-        if sym not in syms:
-            raise Unproved(f"symbol {sym} not found in assembled chain kernel")
-    entry = syms[name]
-    stop = syms[f"{name}_end"]
-    if not entry < stop:
-        raise Unproved(f"{name} end ({stop:#x}) is not after entry ({entry:#x})")
-    code = thumb.disassemble(obj, entry, stop)
-    if not code:
-        raise Unproved(f"no instructions disassembled for {name}")
+    entry, code = _load_kernel(obj, name)
 
     block_len = 4 * active_words
     for steps in steps_list:
@@ -364,13 +303,7 @@ def prove_chain(obj, name, active_words, out_words, steps_list=(1, 2, 3)):
             "return": Region("return", 0, False, None, align=4),
         }
         m = Machine(code, regions, allow_mve=False)
-        saved = {}
-        for i in range(4, 12):
-            v = BitVec(f"{name}_s{steps}_r{i}", 32)
-            m.r[f"r{i}"] = v
-            saved[f"r{i}"] = v
-        m.r["r12"] = BitVec(f"{name}_s{steps}_r12", 32)
-        sp0 = m.r["sp"]
+        sp0, saved = _seed_abi(m, f"{name}_s{steps}")
 
         m.r["r0"] = Ptr("key", 0)
         m.r["r1"] = Ptr("msg", 0)
@@ -378,12 +311,7 @@ def prove_chain(obj, name, active_words, out_words, steps_list=(1, 2, 3)):
         m.r["r3"] = BitVecVal(steps, 32)
 
         thumb.run(m, entry, limit=25000)
-
-        if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
-            raise Unproved(f"sp not restored in {name} (steps={steps})")
-        for rname, val in saved.items():
-            if not same(m.r[rname], val):
-                raise Unproved(f"callee-saved {rname} changed in {name} (steps={steps})")
+        _check_abi(m, sp0, saved, f"{name} (steps={steps})")
 
         key_w = spec.words(key_bytes)
         cur_w = list(spec.words(msg_bytes))

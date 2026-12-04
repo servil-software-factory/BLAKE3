@@ -152,6 +152,20 @@ fn check(cond: bool, msg: &[u8]) {
     }
 }
 
+fn chain_ref<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: u32) -> [u8; OUT] {
+    let mut cur = *init;
+    let mut step_w = u32::from_le_bytes([cur[12], cur[13], cur[14], cur[15]]);
+    for _ in 0..steps {
+        cur[12..16].copy_from_slice(&step_w.to_le_bytes());
+        let d = hash(&cur);
+        cur[16..IN].copy_from_slice(&d.as_bytes()[..OUT]);
+        step_w = step_w.wrapping_add(1);
+    }
+    let mut out = [0u8; OUT];
+    out.copy_from_slice(&cur[16..IN]);
+    out
+}
+
 fn run_tests() {
     puts(b"CORTEX_M_TEST: start\n\0");
 
@@ -255,14 +269,7 @@ fn run_tests() {
             c32_u_in[off..off + 32].copy_from_slice(&c32_ref);
             let c32_u_slot: &[u8; 32] = c32_u_in[off..off + 32].try_into().unwrap();
             unalign_tree.hash_chains_32_trunc16(core::slice::from_ref(c32_u_slot), 3, &mut c32_out);
-            let mut step_w = u32::from_le_bytes([c32_ref[12], c32_ref[13], c32_ref[14], c32_ref[15]]);
-            for _ in 0..3 {
-                c32_ref[12..16].copy_from_slice(&step_w.to_le_bytes());
-                let d = hash(&c32_ref);
-                c32_ref[16..32].copy_from_slice(&d.as_bytes()[..16]);
-                step_w = step_w.wrapping_add(1);
-            }
-            check(&c32_out[0] == &c32_ref[16..32], b"unaligned chain32 mismatch\0");
+            check(c32_out[0] == chain_ref::<32, 16>(&c32_ref, 3), b"unaligned chain32 mismatch\0");
 
             let mut c36_ref = [0u8; 36];
             c36_ref.copy_from_slice(&aligned_bytes[..36]);
@@ -271,14 +278,7 @@ fn run_tests() {
             c36_u_in[off..off + 36].copy_from_slice(&c36_ref);
             let c36_u_slot: &[u8; 36] = c36_u_in[off..off + 36].try_into().unwrap();
             unalign_tree.hash_chains_36_trunc20(core::slice::from_ref(c36_u_slot), 3, &mut c36_out);
-            let mut step_w = u32::from_le_bytes([c36_ref[12], c36_ref[13], c36_ref[14], c36_ref[15]]);
-            for _ in 0..3 {
-                c36_ref[12..16].copy_from_slice(&step_w.to_le_bytes());
-                let d = hash(&c36_ref);
-                c36_ref[16..36].copy_from_slice(&d.as_bytes()[..20]);
-                step_w = step_w.wrapping_add(1);
-            }
-            check(&c36_out[0] == &c36_ref[16..36], b"unaligned chain36 mismatch\0");
+            check(c36_out[0] == chain_ref::<36, 20>(&c36_ref, 3), b"unaligned chain36 mismatch\0");
         }
 
         write_volatile(ccr, old_ccr);
@@ -421,16 +421,7 @@ fn run_tests() {
     let mut chain_out = [[0u8; 16]; 5];
     tree.hash_chains_varlen_32_trunc16(&chain_in, &steps, &mut chain_out);
     for i in 0..5 {
-        let mut cur = [0u8; 32];
-        cur.copy_from_slice(&chain_in[i]);
-        let mut step_w = u32::from_le_bytes([cur[12], cur[13], cur[14], cur[15]]);
-        for _ in 0..steps[i] {
-            cur[12..16].copy_from_slice(&step_w.to_le_bytes());
-            let d = hash(&cur);
-            cur[16..32].copy_from_slice(&d.as_bytes()[..16]);
-            step_w = step_w.wrapping_add(1);
-        }
-        check(&chain_out[i] == &cur[16..32], b"varlen chain mismatch\0");
+        check(chain_out[i] == chain_ref::<32, 16>(&chain_in[i], steps[i]), b"varlen chain mismatch\0");
     }
     let mut chain36_in = [[0u8; 36]; 5];
     for (i, c) in chain36_in.iter_mut().enumerate() {
@@ -445,16 +436,7 @@ fn run_tests() {
     let mut chain36_out = [[0u8; 20]; 5];
     tree.hash_chains_varlen_36_trunc20(&chain36_in, &steps, &mut chain36_out);
     for i in 0..5 {
-        let mut cur = [0u8; 36];
-        cur.copy_from_slice(&chain36_in[i]);
-        let mut step_w = u32::from_le_bytes([cur[12], cur[13], cur[14], cur[15]]);
-        for _ in 0..steps[i] {
-            cur[12..16].copy_from_slice(&step_w.to_le_bytes());
-            let d = hash(&cur);
-            cur[16..36].copy_from_slice(&d.as_bytes()[..20]);
-            step_w = step_w.wrapping_add(1);
-        }
-        check(&chain36_out[i] == &cur[16..36], b"varlen chain36 mismatch\0");
+        check(chain36_out[i] == chain_ref::<36, 20>(&chain36_in[i], steps[i]), b"varlen chain36 mismatch\0");
     }
 
     // counter range + find

@@ -169,14 +169,18 @@ void _start(void) {
     __asm__ volatile("dsb\\nisb" ::: "memory");
 
     uint32_t out[16];
+    uint32_t out_z[16];
     uint32_t cv36[8];
     uint32_t aligned[16];
     for (uint32_t i = 0; i < NUM_CASES; i++) {
         const struct TestCase *tc = &CASES[i];
         blake3_servil_unpack16_thumbv8m(tc->block + tc->offset, aligned);
         uint32_t abi_err = call_checked(tc->cv, aligned, tc->meta, out, tc->saved);
+        for (int w = 9; w < 16; w++) aligned[w] = 0;
+        abi_err |= call_checked(tc->cv, aligned, tc->meta, out_z, tc->saved);
         for (int w = 0; w < 8; w++) cv36[w] = tc->cv[w];
         abi_err |= call_checked_w36(cv36, aligned, tc->meta, tc->saved);
+        for (int w = 0; w < 8; w++) abi_err |= (cv36[w] ^ out_z[w]);
         put_str("CASE ");
         put_hex32(i);
         put_str(" ");
@@ -676,8 +680,268 @@ def check_mve(qemu, n):
     print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random 4-lane MVE cases ({4 * len(seen_indices)} compressions, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
 
 
+HARNESS_CHAIN_C = """\
+#include <stdint.h>
+
+extern void blake3_servil_chain32_trunc16_thumbv8m(
+    const uint32_t key[8],
+    uint32_t msg8[8],
+    uint32_t root_flags,
+    uint32_t steps);
+
+extern void blake3_servil_chain36_trunc20_thumbv8m(
+    const uint32_t key[8],
+    uint32_t msg9[9],
+    uint32_t root_flags,
+    uint32_t steps);
+
+struct ChainCase {
+    uint32_t key[8];
+    uint32_t msg[9];
+    uint32_t root_flags;
+    uint32_t steps;
+    uint32_t saved[8];
+};
+
+#include "chain_cases.h"
+
+static inline uint32_t semihost(uint32_t op, uint32_t arg) {
+    register uint32_t r0 __asm__("r0") = op;
+    register uint32_t r1 __asm__("r1") = arg;
+    __asm__ volatile("bkpt #0xab" : "+r"(r0) : "r"(r1) : "memory");
+    return r0;
+}
+
+static void put_str(const char *s) {
+    (void)semihost(0x04, (uint32_t)(uintptr_t)s);
+}
+
+static void put_hex32(uint32_t v) {
+    static const char HEX[16] = "0123456789abcdef";
+    char buf[9];
+    for (int i = 0; i < 8; i++) {
+        buf[i] = HEX[(v >> (28 - 4 * i)) & 0xf];
+    }
+    buf[8] = '\\0';
+    put_str(buf);
+}
+
+static void exit_qemu(uint32_t code) {
+    uint32_t blk[2] = { 0x20026u, code };
+    (void)semihost(0x20, (uint32_t)(uintptr_t)blk);
+    for (;;) { __asm__ volatile("wfi"); }
+}
+
+__attribute__((naked))
+static uint32_t call_chain32_checked(
+    const uint32_t *key,
+    uint32_t *msg8,
+    uint32_t root_flags,
+    uint32_t steps,
+    const uint32_t *saved_in)
+{
+    __asm__ volatile(
+        "push.w {r4-r11, lr}\\n"
+        "ldr.w r12, [sp, #36]\\n"
+        "ldmia r12, {r4-r11}\\n"
+        "push.w {r12}\\n"
+        "bl blake3_servil_chain32_trunc16_thumbv8m\\n"
+        "pop.w {r12}\\n"
+        "movs r0, #0\\n"
+        "ldr.w r1, [r12, #0]\\n  eor.w r1, r1, r4\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #4]\\n  eor.w r1, r1, r5\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #8]\\n  eor.w r1, r1, r6\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #12]\\n eor.w r1, r1, r7\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #16]\\n eor.w r1, r1, r8\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #20]\\n eor.w r1, r1, r9\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #24]\\n eor.w r1, r1, r10\\n orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #28]\\n eor.w r1, r1, r11\\n orr.w r0, r0, r1\\n"
+        "pop.w {r4-r11, pc}\\n"
+    );
+}
+
+__attribute__((naked))
+static uint32_t call_chain36_checked(
+    const uint32_t *key,
+    uint32_t *msg9,
+    uint32_t root_flags,
+    uint32_t steps,
+    const uint32_t *saved_in)
+{
+    __asm__ volatile(
+        "push.w {r4-r11, lr}\\n"
+        "ldr.w r12, [sp, #36]\\n"
+        "ldmia r12, {r4-r11}\\n"
+        "push.w {r12}\\n"
+        "bl blake3_servil_chain36_trunc20_thumbv8m\\n"
+        "pop.w {r12}\\n"
+        "movs r0, #0\\n"
+        "ldr.w r1, [r12, #0]\\n  eor.w r1, r1, r4\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #4]\\n  eor.w r1, r1, r5\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #8]\\n  eor.w r1, r1, r6\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #12]\\n eor.w r1, r1, r7\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #16]\\n eor.w r1, r1, r8\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #20]\\n eor.w r1, r1, r9\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #24]\\n eor.w r1, r1, r10\\n orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #28]\\n eor.w r1, r1, r11\\n orr.w r0, r0, r1\\n"
+        "pop.w {r4-r11, pc}\\n"
+    );
+}
+
+void _start(void) {
+    volatile uint32_t *ccr = (volatile uint32_t *)0xE000ED14u;
+    *ccr |= (1u << 3);
+    __asm__ volatile("dsb\\nisb" ::: "memory");
+
+    uint32_t msg32[8];
+    uint32_t msg36[9];
+    for (uint32_t i = 0; i < NUM_CHAIN_CASES; i++) {
+        const struct ChainCase *tc = &CHAIN_CASES[i];
+        for (int w = 0; w < 8; w++) msg32[w] = tc->msg[w];
+        for (int w = 0; w < 9; w++) msg36[w] = tc->msg[w];
+        uint32_t abi_err = call_chain32_checked(tc->key, msg32, tc->root_flags, tc->steps, tc->saved);
+        abi_err |= call_chain36_checked(tc->key, msg36, tc->root_flags, tc->steps, tc->saved);
+        put_str("CHAIN ");
+        put_hex32(i);
+        put_str(" ");
+        put_hex32(abi_err);
+        for (int w = 0; w < 8; w++) {
+            put_str(" ");
+            put_hex32(msg32[w]);
+        }
+        for (int w = 0; w < 9; w++) {
+            put_str(" ");
+            put_hex32(msg36[w]);
+        }
+        put_str("\\n");
+    }
+    exit_qemu(0);
+}
+"""
+
+
+def run_chain_model(code, entry, active_words, key, msg, root_flags, steps, saved):
+    key_b = b"".join(struct.pack("<I", w) for w in key)
+    msg_b = b"".join(struct.pack("<I", w) for w in msg[:active_words])
+    nbytes = 4 * active_words
+    regions = {
+        "key": Region("key", 32, False, lambda o: BitVecVal(key_b[o], 8), align=4),
+        "msg": Region("msg", nbytes, True, lambda o: BitVecVal(msg_b[o], 8), align=4),
+        "stack": Region("stack", 4096, True, None, align=8),
+        "return": Region("return", 0, False, None, align=4),
+    }
+    m = Machine(code, regions, allow_mve=False)
+    for i in range(8):
+        m.r[f"r{4 + i}"] = BitVecVal(saved[i], 32)
+    m.r["r0"] = Ptr("key", 0)
+    m.r["r1"] = Ptr("msg", 0)
+    m.r["r2"] = BitVecVal(root_flags, 32)
+    m.r["r3"] = BitVecVal(steps, 32)
+    thumb.run(m, entry, limit=max(25000, steps * 1000))
+    out_bytes = bytes(simplify(regions["msg"].read_byte(o)).as_long() for o in range(nbytes))
+    out_words = list(struct.unpack(f"<{active_words}I", out_bytes))
+    saved_after = [simplify(m.r[f"r{4 + i}"]).as_long() for i in range(8)]
+    if saved_after != saved:
+        raise AssertionError(f"chain model r4..r11 clobbered: {saved_after} != {saved}")
+    return out_words
+
+
+def check_chains(qemu):
+    """Cross-check chain32_trunc16 and chain36_trunc20 (subs/bne loop & step wrap)
+    against QEMU cortex-m33 under CCR.UNALIGN_TRP = 1."""
+    rng = random.Random(0x620_C8A1)
+    step_counts = [1, 2, 3, 4, 8, 16, 255]
+    cases = []
+    for i, steps in enumerate(step_counts):
+        key = [rng.getrandbits(32) for _ in range(8)]
+        msg = [rng.getrandbits(32) for _ in range(9)]
+        if i % 2 == 1:
+            msg[3] = 0xFFFFFFFE  # force u32::MAX wraparound inside the loop
+        root_flags = 0x0B if i % 3 == 0 else (0x1B if i % 3 == 1 else 0x4B)
+        saved = [rng.getrandbits(32) for _ in range(8)]
+        cases.append((key, msg, root_flags, steps, saved))
+
+    src_asm = os.path.join(ROOT_DIR, "c", "blake3_chain_thumbv8m.S")
+    obj_asm = thumb.assemble(src_asm)
+    syms = thumb.symbols(obj_asm)
+    e32, s32 = syms["blake3_servil_chain32_trunc16_thumbv8m"], syms["blake3_servil_chain32_trunc16_thumbv8m_end"]
+    c32 = thumb.disassemble(obj_asm, e32, s32)
+    e36, s36 = syms["blake3_servil_chain36_trunc20_thumbv8m"], syms["blake3_servil_chain36_trunc20_thumbv8m_end"]
+    c36 = thumb.disassemble(obj_asm, e36, s36)
+
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "chain_cases.h"), "w") as f:
+        f.write(f"#define NUM_CHAIN_CASES {len(cases)}u\n")
+        f.write("static const struct ChainCase CHAIN_CASES[NUM_CHAIN_CASES] = {\n")
+        for key, msg, root_flags, steps, saved in cases:
+            f.write("  {\n")
+            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in key) + " },\n")
+            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in msg) + " },\n")
+            f.write(f"    0x{root_flags:08x}u, {steps}u,\n")
+            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in saved) + " },\n")
+            f.write("  },\n")
+        f.write("};\n")
+
+    c_path = os.path.join(d, "chain_harness.c")
+    o_path = os.path.join(d, "chain_harness.o")
+    ld_path = os.path.join(d, "link.ld")
+    elf_path = os.path.join(d, "chain_harness.elf")
+    with open(c_path, "w") as f:
+        f.write(HARNESS_CHAIN_C)
+    with open(ld_path, "w") as f:
+        f.write(LINKER_SCRIPT)
+
+    clang = thumb._clang()
+    subprocess.run(
+        [clang, "--target=thumbv8m.main-none-eabi", "-mcpu=cortex-m33", "-O2", "-ffreestanding", "-nostdlib", "-c", c_path, "-o", o_path],
+        check=True,
+    )
+    lld_bin, lld_pre = _lld()
+    subprocess.run([lld_bin, *lld_pre, "-T", ld_path, o_path, obj_asm, "-o", elf_path], check=True)
+
+    proc = subprocess.run(
+        [
+            qemu, "-machine", "mps2-an505", "-cpu", "cortex-m33",
+            "-nographic", "-monitor", "none", "-serial", "none",
+            "-semihosting-config", "enable=on,target=native",
+            "-kernel", elf_path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+
+    seen = set()
+    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
+        if not line.startswith("CHAIN "):
+            continue
+        parts = line.split()
+        idx = int(parts[1], 16)
+        if not (0 <= idx < len(cases)) or idx in seen:
+            raise AssertionError(f"unexpected or duplicate QEMU chain case index {idx}")
+        abi_err = int(parts[2], 16)
+        if abi_err != 0:
+            raise AssertionError(f"chain case {idx}: QEMU reported callee-saved clobber mask {abi_err:#x}")
+        qemu_32 = [int(w, 16) for w in parts[3:11]]
+        qemu_36 = [int(w, 16) for w in parts[11:20]]
+        key, msg, root_flags, steps, saved = cases[idx]
+        mod_32 = run_chain_model(c32, e32, 8, key, msg, root_flags, steps, saved)
+        mod_36 = run_chain_model(c36, e36, 9, key, msg, root_flags, steps, saved)
+        if qemu_32 != mod_32:
+            raise AssertionError(f"chain32 case {idx} (steps={steps}) mismatch:\n  QEMU : {qemu_32}\n  model: {mod_32}")
+        if qemu_36 != mod_36:
+            raise AssertionError(f"chain36 case {idx} (steps={steps}) mismatch:\n  QEMU : {qemu_36}\n  model: {mod_36}")
+        seen.add(idx)
+
+    if seen != set(range(len(cases))):
+        raise AssertionError(f"expected chain cases 0..{len(cases) - 1}, parsed {len(seen)} (stderr={proc.stderr!r})")
+    print(f"cross_check_thumb: {len(seen)}/{len(cases)} chain32+chain36 cases (steps={step_counts}, u32 wrap, UNALIGN_TRP=1, ABI check) match QEMU cortex-m33 bit-for-bit")
+
+
 if __name__ == "__main__":
     main()
     qemu = _qemu()
     if qemu:
+        check_chains(qemu)
         check_mve(qemu, int(sys.argv[1]) if len(sys.argv) > 1 else 40)

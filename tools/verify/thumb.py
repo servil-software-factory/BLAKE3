@@ -312,6 +312,19 @@ def _check_gpr(name, allow_lr=True):
     return r
 
 
+def _operand2_rhs(m, ops, mnem):
+    rhs = m.reg(_check_gpr(ops[2], allow_lr=True))
+    if len(ops) == 4:
+        sm = re.fullmatch(r"ror\s+#(\d+)", ops[3].strip(), re.I)
+        if not sm:
+            raise Unproved(f"unmodelled {mnem} shift {ops[3]!r}")
+        sh = int(sm.group(1))
+        if not (1 <= sh <= 31):
+            raise Unproved(f"unexpected {mnem} ror shift {sh}")
+        rhs = RotateRight(rhs, sh)
+    return rhs
+
+
 def step(m, pc, sz, mnem, ops):
     base_mnem = mnem[:-2] if mnem.endswith(".w") else mnem
     if not m.allow_mve and base_mnem.startswith("v"):
@@ -405,7 +418,9 @@ def step(m, pc, sz, mnem, ops):
         m.set(dst, res)
         if base_mnem == "adds":
             val = simplify(res)
-            m.z = (val.as_long() == 0) if is_bv_value(val) else None
+            if not is_bv_value(val):
+                raise Unproved(f"symbolic adds flag at {pc:#x}: {val!r}")
+            m.z = val.as_long() == 0
         return nxt
 
     if base_mnem == "subs" and len(ops) == 3 and ops[2].strip().startswith("#"):
@@ -421,40 +436,24 @@ def step(m, pc, sz, mnem, ops):
     if base_mnem == "bne" and len(ops) == 1:
         if m.z is None:
             raise Unproved(f"bne with unknown Z flag at {pc:#x}")
-        tm = re.match(r"(?:0x)?([0-9a-fA-F]+)", ops[0].strip())
+        tm = re.match(r"(?:0x)?([0-9a-fA-F]+)(?:\s|<|$)", ops[0].strip())
         if not tm:
             raise Unproved(f"unparsed bne target {ops[0]!r}")
         tgt = int(tm.group(1), 16)
+        if m.code and tgt not in m.code:
+            raise Unproved(f"bne target {tgt:#x} outside disassembled kernel at {pc:#x}")
         return nxt if m.z else tgt
 
     if base_mnem == "add" and len(ops) in (3, 4):
         dst = _check_gpr(ops[0], allow_lr=False)
         lhs = _check_gpr(ops[1], allow_lr=True)
-        rhs = m.reg(_check_gpr(ops[2], allow_lr=True))
-        if len(ops) == 4:
-            sm = re.fullmatch(r"ror\s+#(\d+)", ops[3].strip(), re.I)
-            if not sm:
-                raise Unproved(f"unmodelled add shift {ops[3]!r}")
-            sh = int(sm.group(1))
-            if not (1 <= sh <= 31):
-                raise Unproved(f"unexpected add ror shift {sh}")
-            rhs = RotateRight(rhs, sh)
-        m.set(dst, m.reg(lhs) + rhs)
+        m.set(dst, m.reg(lhs) + _operand2_rhs(m, ops, "add"))
         return nxt
 
     if base_mnem == "eor" and len(ops) in (3, 4):
         dst = _check_gpr(ops[0], allow_lr=False)
         lhs = _check_gpr(ops[1], allow_lr=True)
-        rhs = m.reg(_check_gpr(ops[2], allow_lr=True))
-        if len(ops) == 4:
-            sm = re.fullmatch(r"ror\s+#(\d+)", ops[3].strip(), re.I)
-            if not sm:
-                raise Unproved(f"unmodelled eor shift {ops[3]!r}")
-            sh = int(sm.group(1))
-            if not (1 <= sh <= 31):
-                raise Unproved(f"unexpected eor ror shift {sh}")
-            rhs = RotateRight(rhs, sh)
-        m.set(dst, m.reg(lhs) ^ rhs)
+        m.set(dst, m.reg(lhs) ^ _operand2_rhs(m, ops, "eor"))
         return nxt
 
     if base_mnem == "ror" and len(ops) == 3:
