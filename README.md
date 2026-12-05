@@ -6,7 +6,7 @@ A fast [BLAKE3](https://blake3.io) implementation for 64-bit Arm and x86-64, fro
 **Before 1.0.** The Servil Software Factory aims at software that serves its users reliably
 and loyally; [its page](https://github.com/servil-software-factory) says how, and what it
 promises for a project it supports. It counts a project as supported from version 1.0.
-blake3-servil is at 0.15: [SECURITY.md](SECURITY.md) says what we do
+blake3-servil is at 0.16: [SECURITY.md](SECURITY.md) says what we do
 about a vulnerability today, and the API may still change between minor versions.
 
 ## How fast
@@ -70,7 +70,7 @@ version names the commit of its code, so the version alone identifies
 what you have (`blake3_servil::BUILD_VERSION` exposes it; the standalone
 `servil-software-factory/b3sum` tool prints its own repository's build version). The code after a release reads `X.Y.Z+dev`, "newer than
 X.Y.Z", and a build of it prints its commit too, and from a dirty tree the
-Git tree id of its working tree: `0.15.0+dev.<commit>.dirty.<tree>`. Write
+Git tree id of its working tree: `0.16.0+dev.<commit>.dirty.<tree>`. Write
 it whole wherever you write it: tools that check it may come.
 
 ```rust
@@ -78,7 +78,7 @@ blake3_servil::initialize(); // once, before any other call
 let hash = blake3_servil::convenience::hash(b"foobarbaz");
 ```
 
-`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `&[[u8; 16/32/48/56]]` packed batch hashing (`hash_many`, direct truncated `hash_many_trunc16` / `hash_many_trunc20`, and 40-byte XOF `hash_xof_40`), in-place Merkle pair folding (`hash_pairs_16_trunc16`, `hash_pairs_20_trunc20`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, stack-waved `hash_each`, fused multi-step hash chains (`hash_chains_32_trunc16`, `hash_chains_varlen_32_trunc16`, `hash_chains_36_trunc20`, `hash_chains_varlen_36_trunc20`), and single-template `hash_counter_range` / `hash_counter_range_trunc16` / `find_counter_range` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux and macOS. `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `Batch::new` and 128-byte-aligned `Packed<16/32/48/56>`, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::with_owners` + `Pipeline::owned`, fixed-length `Batch`es and `Packed<16/32/48/56>` batches via `Pipeline::with_batches`, and per-message `Mode` via `Pipeline::message_with`).
+`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `&[[u8; 16/32/48/56]]` packed batch hashing (`hash_many`, direct truncated `hash_many_trunc16` / `hash_many_trunc20` / `hash_many_trunc24`, and 40/48-byte XOF `hash_many_xof40` / `hash_many_xof48`), in-place Merkle pair folding (`hash_pairs_16_trunc16`, `hash_pairs_20_trunc20`, `hash_pairs_24_trunc24`), zero-`unsafe` Merkle authentication-path climbs (`hash_merkle_path_16`, `hash_merkle_path_20`, `hash_merkle_path_24`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, stack-waved `hash_each`, fused multi-step hash chains (`hash_chains_32_trunc16`, `hash_chains_varlen_32_trunc16`, `hash_chains_36_trunc20`, `hash_chains_varlen_36_trunc20`, `hash_chains_40_trunc24`, `hash_chains_varlen_40_trunc24`), and single-template `hash_counter_range` / `hash_counter_range_trunc16` / `find_counter_range` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux and macOS. `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `Batch::new` and 128-byte-aligned `Packed<16/32/48/56>`, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::with_owners` + `Pipeline::owned`, fixed-length `Batch`es and `Packed<16/32/48/56>` batches via `Pipeline::with_batches`, and per-message `Mode` via `Pipeline::message_with`).
 
 The [crate documentation](https://servil-software-factory.github.io/BLAKE3/blake3_servil/) covers the
 calls for programs that hash a lot.
