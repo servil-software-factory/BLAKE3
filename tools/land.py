@@ -58,6 +58,8 @@ multi-round reviews of tools and lists slowed down landings.)
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -69,16 +71,41 @@ ELSEWHERE = ("tests aarch64", "tests arm64")
 RECORDABLE = ELSEWHERE + LOCAL + ("cells", "review", "long proofs")
 PERF_CODE = (
     "src/", "c/", "build.rs", "Cargo.toml", "Cargo.lock",
-    "threads/src/", "threads/build.rs", "threads/Cargo.toml", "threads/Cargo.lock",
+    "threads/src/", "threads/build.rs", "threads/Cargo.toml",
     "version/src/", "version/Cargo.toml",
 )
+# Assembly `.S` files under c/ that are never compiled on macOS arm64 (Apple M6
+# `mac-m6-timing`): changes restricted to these cannot be observed by `cells`.
+# Token-bounded so unrelated filenames cannot accidentally match.
+NON_MAC_ASM_RE = re.compile(r"(?:^|[_-])(?:x86|avx\d*|sse\d*|riscv\d*|thumb\w*|mve|output8|output16)(?:[_.-]|$)", re.I)
 SHIPPED_CODE = (
     "src/", "c/", "build.rs", "Cargo.toml",
     "threads/src/", "threads/build.rs", "threads/Cargo.toml",
     "version/src/", "version/Cargo.toml",
 )
-PROOF_INPUTS = ("c/", "c2sp/", "tools/verify/", "tools/gen_neon_hybrid.py", "tools/gen_sme2_hybrid.py", "tools/gen_x86.py", "tools/gen_x86_chunk_root.py",
-                "tools/gen_avx512_32.py", "tools/gen_output8.py", "tools/gen_output16.py")
+
+
+def _discover_proof_inputs():
+    """Auto-discover proof input prefixes from tools/verify/long-proofs.sh's
+    `inputs=$(...)` line, failing closed if the file is missing or empty."""
+    base = ["c/", "c2sp/", "tools/verify/"]
+    lp = os.path.join(ROOT, "tools", "verify", "long-proofs.sh")
+    with open(lp) as f:
+        text = f.read()
+    found = []
+    for line in text.splitlines():
+        if line.startswith("inputs=$("):
+            found = re.findall(r"tools/gen_[A-Za-z0-9_]+\.py", line)
+            break
+    if not found:
+        raise RuntimeError(f"land: failed to discover proof generator inputs from {lp}")
+    for tok in found:
+        if tok not in base:
+            base.append(tok)
+    return tuple(base)
+
+
+PROOF_INPUTS = _discover_proof_inputs()
 
 
 def git(*args):
@@ -97,7 +124,12 @@ def _matches(path, rules):
 
 
 def is_perf(path):
-    return _matches(path, PERF_CODE)
+    if not _matches(path, PERF_CODE):
+        return False
+    if path.startswith("c/") and path.endswith(".S"):
+        if NON_MAC_ASM_RE.search(os.path.basename(path)):
+            return False
+    return True
 
 
 def is_shipped(path):
@@ -229,9 +261,12 @@ def run_local(sha):
     subprocess.run(["git", "-C", ROOT, "worktree", "remove", "--force", tree], capture_output=True)
     git("worktree", "add", "-q", "--detach", tree, sha)
     env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(ROOT, "tmp", "land", "target"))
+    causal_bin = shutil.which("cargo-causal")
+    if not causal_bin:
+        sys.exit("land: missing `cargo-causal` binary (install from servil-software-factory/cargo-causal >= 2d8a4d5)")
     steps = {
         "check-builds": [["sh", "tools/check-builds.sh"]],
-        "causal": [["python3", "tools/causal_check.py", "--base", "origin/next", "--head", sha]],
+        "causal": [[causal_bin, "--base", "origin/next", "--head", sha]],
     }
     for gate, commands in steps.items():
         log = os.path.join(ROOT, "tmp", "land", f"{sha}-{gate.replace(' ', '-')}.log")

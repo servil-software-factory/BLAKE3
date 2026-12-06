@@ -1391,6 +1391,22 @@ class ReleaseHygiene(unittest.TestCase):
                  patch.object(check.release_artifacts, "bolt_commit_id", return_value=bid):
                 self.assertEqual(check.named_previous(c14, bound_tag), bound_tag)
 
+    def test_readme_charts_rejects_png_and_stale_svg_version(self):
+        cargo = '[package]\nname = "blake3-servil-core"\nversion = "0.16.0+dev"\n'
+        good_svg = "<svg>BLAKE3-Servil 0.16.0</svg>"
+        stale_svg = "<svg>BLAKE3-Servil 0.15.0</svg>"
+        cases = {
+            "Cargo.toml": cargo,
+            check.sync_readme_charts.CHARTS[0][1]: good_svg,
+            "README.md": "![a](docs/images/release-0160.svg)\n![b](docs/images/extra.png)\n",
+            "docs/images/release-0160.svg": stale_svg,
+        }
+        with patch.object(check, "_show_optional", side_effect=lambda _c, rel: cases.get(rel)):
+            ok, msg = check.readme_charts_result("HEAD")
+        self.assertFalse(ok)
+        self.assertIn("raster PNG", msg)
+        self.assertIn("does not mention release version 0.16.0", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

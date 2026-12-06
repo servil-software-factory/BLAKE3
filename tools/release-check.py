@@ -731,12 +731,38 @@ def _show_optional(commit, rel):
         return None
 
 
+README_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((docs/images/[^)\s]+)\)")
+
+
 def readme_charts_result(commit):
-    """Verify the README benchmark SVG at `commit` matches its Cargo.toml X.Y.Z."""
-    return sync_readme_charts.check_chart_texts(
-        _show_optional(commit, "Cargo.toml"),
+    """Verify every README benchmark chart at `commit` is SVG (never PNG),
+    exists in the tree, and carries the Cargo.toml X.Y.Z release version."""
+    cargo_text = _show_optional(commit, "Cargo.toml")
+    ok, msg = sync_readme_charts.check_chart_texts(
+        cargo_text,
         _show_optional(commit, sync_readme_charts.CHARTS[0][1]),
     )
+    if not ok:
+        return ok, msg
+    readme = _show_optional(commit, "README.md") or ""
+    ver = None
+    if cargo_text:
+        m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)', cargo_text, re.M)
+        if m:
+            ver = m.group(1)
+    problems = []
+    for rel in sorted(set(README_IMAGE_RE.findall(readme))):
+        if rel.lower().endswith(".png"):
+            problems.append(f"README links raster PNG {rel} (embed vector SVG instead)")
+            continue
+        svg = _show_optional(commit, rel)
+        if svg is None:
+            problems.append(f"README links missing chart {rel}")
+        elif ver and ver not in svg:
+            problems.append(f"{rel} does not mention release version {ver}")
+    if problems:
+        return False, "; ".join(problems)
+    return True, ""
 
 
 # ASCII-letter word boundaries catch Markdown emphasis such as `__trusted__`

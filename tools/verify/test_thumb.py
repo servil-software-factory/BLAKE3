@@ -86,7 +86,7 @@ class ThumbVerifierTests(unittest.TestCase):
     def test_access_below_active_sp_rejected(self):
         m = _machine()
         m.r["r4"] = BitVecVal(0x11223344, 32)
-        with self.assertRaisesRegex(Unproved, "below active stack pointer"):
+        with self.assertRaisesRegex(Unproved, "below live stack pointer"):
             thumb.step(m, 0, 4, "str.w", ["r4", "[sp, #-4]"])
 
     def test_disassembly_halfword_gap_rejected(self):

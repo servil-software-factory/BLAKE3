@@ -105,8 +105,9 @@ figure names its machine.
     heap-backed owned batches live on `throughput::OwnedBatch` (`Vec<Block>`,
     `'static`, no `Cow`), `Prepared` is a single `unsafe`-sealed trait shared
     by both crates, `throughput::{hash_many, hash_many_trunc16}` are
-    re-exported directly from `core`, `Packed<N>` implements `Prepared` only
-    for valid widths `N ∈ {16, 32, 48}`, and the duplicate `Prepared` impls on
+    re-exported directly from `core`, `Packed<N>` keeps its generic
+    `Prepared` implementation (enforcing `N ∈ {16, 32, 48}` at construction),
+    and the duplicate `Prepared` impls on
     `Vec<[u8; N]>` / `Box<[[u8; N]]>` were removed (pass `&vec[..]` /
     `&boxed[..]` to `hash_many*`, or `OwnedBatch` / `Packed<N>` to
     `Pipeline::new`).

@@ -173,6 +173,12 @@ impl<const N: usize> Packed<N> {
     const FITS: () = assert!(N == 16 || N == 32 || N == 48, "Packed holds messages of 16, 32, or 48 bytes");
 
     /// `count` messages of zeros, resident from the making.
+    ///
+    /// Invalid widths fail at compile time:
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<17>::new(1);
+    /// ```
     pub fn new(count: usize) -> Self {
         let () = Self::FITS;
         let bytes = count.checked_mul(N).expect("Packed byte length overflow");
@@ -217,31 +223,25 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
     }
 }
 
-macro_rules! impl_prepared_packed {
-    ($($n:literal),+) => {
-        $(
-            // Sound: `Packed<$n>` stores `count` contiguous `$n`-byte messages with `message_len == slot == $n`.
-            #[doc(hidden)]
-            unsafe impl PreparedSealed for Packed<$n> {}
-            impl Prepared for Packed<$n> {
-                #[inline]
-                fn bytes(&self) -> &[u8] {
-                    Packed::bytes(self)
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    $n
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    $n
-                }
-            }
-        )+
-    };
+// Sound: `Packed<N>` can only be constructed via `Packed::new`, which enforces
+// `const FITS: () = assert!(N == 16 || N == 32 || N == 48)` at compile time,
+// and stores `count` contiguous `N`-byte messages with `message_len == slot == N`.
+#[doc(hidden)]
+unsafe impl<const N: usize> PreparedSealed for Packed<N> {}
+impl<const N: usize> Prepared for Packed<N> {
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        Packed::bytes(self)
+    }
+    #[inline]
+    fn message_len(&self) -> usize {
+        N
+    }
+    #[inline]
+    fn slot(&self) -> usize {
+        N
+    }
 }
-
-impl_prepared_packed!(16, 32, 48);
 
 #[cfg(test)]
 mod test {
@@ -457,5 +457,15 @@ mod test {
         let mut tree_out = [[0u8; 32]; 6];
         crate::throughput::TreeHasher::new(Mode::Plain).hash_many(&batch, &mut tree_out);
         assert_eq!(tree_out, out_core);
+
+        // Generic `Packed<N>` callers (e.g. `fn<const N: usize>(leaves: &Packed<N>)`) satisfy `Prepared`.
+        fn hash_generic_packed<const N: usize>(leaves: &Packed<N>, out: &mut [[u8; 32]]) {
+            hash_many(Mode::Plain, leaves, out);
+        }
+        let mut p16 = Packed::<16>::new(4);
+        p16[2].fill(0x55);
+        let mut p16_out = [[0u8; 32]; 4];
+        hash_generic_packed(&p16, &mut p16_out);
+        assert_eq!(p16_out[2], *crate::convenience::hash(&[0x55u8; 16]).as_bytes());
     }
 }

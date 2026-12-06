@@ -15,6 +15,7 @@ import tempfile
 import os
 
 from z3 import BitVec, BitVecVal, Concat, Extract, SignExt, ZeroExt
+import mem_contract
 
 
 class Unproved(Exception):
@@ -85,24 +86,16 @@ class Machine:
         self.x[name] = val
 
     def access(self, addr, n, write):
-        if not isinstance(addr, Ptr):
-            raise Unproved(f"access through a non-pointer {addr!r}")
-        if not isinstance(addr.offset, int):
-            raise Unproved(f"access with a symbolic offset at {addr!r} (offsets must stay concrete)")
-        r = self.regions.get(addr.region)
-        if r is None:
-            raise Unproved(f"access to {addr.region}, which is not memory")
-        if not (0 <= addr.offset and addr.offset + n <= r.size):
-            raise Unproved(f"{'write' if write else 'read'} of {n} bytes at {addr} outside {r.name} [0, {r.size})")
-        if addr.region == "stack":
-            sp = self.x["sp"]
-            if not isinstance(sp, Ptr) or sp.region != "stack":
-                raise Unproved(f"stack access with non-stack sp {sp!r}")
-            if addr.offset < sp.offset:
-                raise Unproved(f"{'write' if write else 'read'} below live stack pointer {addr} < {sp}")
-        if write and not r.writable:
-            raise Unproved(f"write to read-only {r.name}")
-        return r
+        return mem_contract.check_memory_access(
+            self.regions,
+            self.x.get("sp"),
+            addr,
+            n,
+            write,
+            ptr_cls=Ptr,
+            err_cls=Unproved,
+            require_concrete_offset=True,
+        )
 
     def load(self, addr, n, signed):
         r = self.access(addr, n, False)

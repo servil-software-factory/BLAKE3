@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import mem_contract
 
 from z3 import BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt, Z3_OP_BLSHR, is_app_of, is_bv_value, simplify
 
@@ -184,29 +185,18 @@ class Machine:
         self.q[norm_qreg(name)] = list(lanes)
 
     def access(self, addr, n, write, elem_align=None):
-        if not isinstance(addr, Ptr):
-            raise Unproved(f"access through non-pointer {addr!r}")
-        if not isinstance(addr.offset, int):
-            raise Unproved(f"symbolic memory offset {addr!r}")
-        reg = self.regions.get(addr.region)
-        if reg is None:
-            raise Unproved(f"access to non-memory region {addr.region!r}")
-        if not (0 <= addr.offset and addr.offset + n <= reg.size):
-            raise Unproved(f"{'write' if write else 'read'} of {n}B at {addr} outside {reg.name} [0, {reg.size})")
-        if addr.region == "stack":
-            sp = self.r["sp"]
-            if not isinstance(sp, Ptr) or sp.region != "stack":
-                raise Unproved(f"stack access with non-stack sp {sp!r}")
-            if addr.offset < sp.offset:
-                raise Unproved(f"{'write' if write else 'read'} below active stack pointer {addr} < {sp}")
-        if write and not reg.writable:
-            raise Unproved(f"write to read-only region {reg.name}")
         req_align = n if elem_align is None else elem_align
-        if req_align > 1 and (reg.align % req_align != 0 or addr.offset % req_align != 0):
-            raise Unproved(
-                f"unaligned {n}-byte {'write' if write else 'read'} (need {req_align}B align) at {addr} (region align={reg.align})"
-            )
-        return reg
+        return mem_contract.check_memory_access(
+            self.regions,
+            self.r.get("sp"),
+            addr,
+            n,
+            write,
+            ptr_cls=Ptr,
+            err_cls=Unproved,
+            require_concrete_offset=True,
+            req_align=req_align,
+        )
 
     def set_sp(self, new_sp):
         if not isinstance(new_sp, Ptr) or new_sp.region != "stack":

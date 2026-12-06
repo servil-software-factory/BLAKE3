@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "threads", "version"]
+exclude = ["supercop/crypto_hash/blake3/rust_servil", "test_vectors", "tools/cortex_m_test"]
+
 [package]
 name = "blake3-servil-core"
 # BLAKE3-Servil's own version series, from 0.1.0, based on upstream BLAKE3 1.8.7:

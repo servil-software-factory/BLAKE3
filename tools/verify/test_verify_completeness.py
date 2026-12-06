@@ -110,5 +110,27 @@ class VerifyCompletenessTests(unittest.TestCase):
             self.assertIn(required, self.ci, f"{required!r} must run in .github/workflows/ci.yml")
 
 
+    def test_every_isa_verifier_uses_shared_mem_contract(self):
+        """Every ISA machine model must delegate memory-access safety to mem_contract.check_memory_access
+        (or inherit aarch64.Machine, as x86.py does) so #634-class omissions cannot recur."""
+        for fname in ("aarch64.py", "thumb.py", "riscv64.py"):
+            txt = (VERIFY / fname).read_text()
+            self.assertIn("mem_contract.check_memory_access", txt, f"{fname} must use shared mem_contract.check_memory_access")
+        x86_txt = (VERIFY / "x86.py").read_text()
+        self.assertIn("super().access(", x86_txt, "x86.py must delegate access() to aarch64.Machine")
+
+    def test_land_proof_inputs_cover_all_check_builds_generators(self):
+        import sys
+        tools_dir = str(REPO / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import land
+        cb = (REPO / "tools" / "check-builds.sh").read_text()
+        gens = sorted(set(re.findall(r"tools/gen_[A-Za-z0-9_]+\.py", cb)))
+        self.assertTrue(gens, "check-builds.sh should list generators")
+        for g in gens:
+            self.assertIn(g, land.PROOF_INPUTS, f"{g} missing from land.PROOF_INPUTS")
+
+
 if __name__ == "__main__":
     unittest.main()
