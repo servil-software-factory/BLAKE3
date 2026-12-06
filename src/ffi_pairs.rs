@@ -10,9 +10,10 @@ use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
 /// Minimum pairs remainder routed through the 11-lane NEON pairs kernel
 /// (overlapping in-place when `done > 0`, padded stack tail when `done == 0`;
-/// measured `-6.8%` faster at `n = 7` on AmpereOne vs `hash_many` fallback).
+/// 6 lets 6-pair Merkle remainders run in one p11 call while keeping <= 5 pairs
+/// on 4-lane NEON).
 #[cfg(target_arch = "aarch64")]
-const NEON_PAIRS_PAD_MIN: usize = 7;
+const NEON_PAIRS_PAD_MIN: usize = 6;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
 /// stay serial for lone batches on AVX2 and `!wide` AVX-512; measured on EPYC
 /// 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster for `3..=7` pairs).

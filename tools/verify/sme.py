@@ -157,6 +157,15 @@ def step(m, pc, mnem, ops):
         a, b = m.v[d], m.v[zreg(ops[2])[0]]
         m.v[d] = [RotateRight(x ^ y, k % 32) if k % 32 else x ^ y for x, y in zip(a, b)]
         return True
+    if mnem == "mov" and size == "d" and len(ops) == 2:
+        src_r, src_sz = zreg(ops[1])
+        if src_r is not None and src_sz == "d":
+            m.v[d] = list(m.v[src_r])
+            return True
+    if mnem == "orr" and size == "d" and len(ops) == 3:
+        a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
+        m.v[d] = [x | y for x, y in zip(a, b)]
+        return True
     if mnem == "eor" and size == "d" and len(ops) == 3:
         a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
         m.v[d] = [x ^ y for x, y in zip(a, b)]

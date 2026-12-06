@@ -286,3 +286,15 @@ class SmePredicatedZaMoveTests(unittest.TestCase):
             want = 0x100 + i if i % 2 == 0 else 0x200 + 16 * 3 + i
             self.assertEqual(aarch64.concrete(m.za[0][3][i]), want)
 
+    def test_unpredicated_z_mov_and_orr(self):
+        import aarch64, sme
+        m = self.make_machine(streaming=True, with_za=False)
+        m.v[24] = [BitVecVal(0x1000 + i, 32) for i in range(sme.LANES)]
+        m.v[25] = [BitVecVal(0x00F0 + i, 32) for i in range(sme.LANES)]
+        self.assertTrue(sme.step(m, 0, "mov", ["z16.d", "z24.d"]))
+        self.assertEqual([aarch64.concrete(w) for w in m.v[16]], [0x1000 + i for i in range(sme.LANES)])
+        self.assertTrue(sme.step(m, 0, "orr", ["z17.d", "z24.d", "z25.d"]))
+        self.assertEqual([aarch64.concrete(w) for w in m.v[17]], [(0x1000 + i) | (0x00F0 + i) for i in range(sme.LANES)])
+        self.assertFalse(sme.step(m, 0, "mov", ["z16.d", "z24.s"]))
+
+
