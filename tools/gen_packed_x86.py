@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Generate direct-load x86-64 AVX-512 and AVX2 kernels for Packed<16>,
-Packed<32>, and Packed<48> (#501).
+Packed<32>, Packed<48>, and Packed<64> (#501, #639).
 
 Every kernel hashes contiguous packed one-block messages directly from input
 memory with zero stack expansion, zero pointer table, and zero-word message
 adds omitted at generation time.
 
-System V x86-64 ABI (all six kernels):
+System V x86-64 ABI (all eleven kernels):
   fn(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8)
      rdi               rsi          rdx              ecx         r8
-  - blake3_servil_avx512_packed{16,32,48}_x32: 32 messages/group (2x16 interleaved)
-  - blake3_servil_avx512_packed{16,32,48}:     16 messages/group, 0-byte stack frame
-  - blake3_servil_avx2_packed{16,32,48}:        8 messages/group, 544-byte frame
+  - blake3_servil_avx512_packed{16,32,48,64}_x32: 32 messages/group (2x16 interleaved)
+  - blake3_servil_avx512_packed{16,32,48,64}:     16 messages/group, 0-byte stack frame
+  - blake3_servil_avx2_packed{16,32,48}:           8 messages/group, 544-byte frame
   Requires groups >= 1 (returns immediately if groups == 0).
   `flags` carries `CHUNK_START | CHUNK_END | ROOT | mode_flags` in bits `0..7`
   and an optional `trunc16` output flag in bit `8` (`0x100`): when bit `8` is
@@ -56,6 +56,58 @@ def transpose4x4(a, b, c, d, t0, t1, t2, t3):
     ]
 
 
+def emit_avx512_load(L, nbytes, in_off=0):
+    e = lambda s: L.append(f"    {s}")
+    if nbytes == 16:
+        for p in range(4):
+            e(f"vmovdqu32 zmm{16 + p}, zmmword ptr [rdi + {in_off + 64 * p}]")
+        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
+    elif nbytes == 32:
+        for p in range(4):
+            e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {in_off + 128 * p}]")
+            e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {in_off + 128 * p + 64}]")
+            e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm1, 0x88")
+            e(f"vshufi32x4 zmm{20 + p}, zmm0, zmm1, 0xdd")
+        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
+        L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
+    elif nbytes == 48:
+        for p in range(4):
+            base = in_off + 192 * p
+            e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {base}]")
+            e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {base + 64}]")
+            e(f"vmovdqu32 zmm2, zmmword ptr [rdi + {base + 128}]")
+            e("vshufi32x4 zmm28, zmm1, zmm2, 0x12")
+            e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm28, 0x8c")
+            e("vshufi32x4 zmm28, zmm0, zmm1, 0x01")
+            e("vshufi32x4 zmm29, zmm1, zmm2, 0x23")
+            e(f"vshufi32x4 zmm{20 + p}, zmm28, zmm29, 0x88")
+            e("vshufi32x4 zmm28, zmm0, zmm1, 0x12")
+            e(f"vshufi32x4 zmm{24 + p}, zmm28, zmm2, 0xc8")
+        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
+        L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
+        L.extend(transpose4x4("zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31"))
+    elif nbytes == 64:
+        # Four 64-byte messages per p-group (16 full ZMM loads -> 4 x 4x4 transposes).
+        for p in range(4):
+            base = in_off + 256 * p
+            e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {base}]")
+            e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {base + 64}]")
+            e(f"vmovdqu32 zmm2, zmmword ptr [rdi + {base + 128}]")
+            e(f"vmovdqu32 zmm3, zmmword ptr [rdi + {base + 192}]")
+            e("vshufi32x4 zmm4, zmm0, zmm1, 0x44")
+            e("vshufi32x4 zmm5, zmm2, zmm3, 0x44")
+            e(f"vshufi32x4 zmm{16 + p}, zmm4, zmm5, 0x88")
+            e(f"vshufi32x4 zmm{20 + p}, zmm4, zmm5, 0xdd")
+            e("vshufi32x4 zmm4, zmm0, zmm1, 0xee")
+            e("vshufi32x4 zmm5, zmm2, zmm3, 0xee")
+            e(f"vshufi32x4 zmm{24 + p}, zmm4, zmm5, 0x88")
+            e(f"vshufi32x4 zmm{28 + p}, zmm4, zmm5, 0xdd")
+        for b in (16, 20, 24, 28):
+            L.extend(transpose4x4(f"zmm{b}", f"zmm{b + 1}", f"zmm{b + 2}", f"zmm{b + 3}", "zmm0", "zmm1", "zmm2", "zmm3"))
+    else:
+        raise ValueError(nbytes)
+
+
 def emit_avx512(name, nbytes):
     nwords = nbytes // 4
     L = [
@@ -78,36 +130,7 @@ def emit_avx512(name, nbytes):
     L.append(".p2align 5")
     L.append(f"{loop_lbl}:")
 
-    if nbytes == 16:
-        for p in range(4):
-            e(f"vmovdqu32 zmm{16 + p}, zmmword ptr [rdi + {64 * p}]")
-        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-    elif nbytes == 32:
-        for p in range(4):
-            e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {128 * p}]")
-            e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {128 * p + 64}]")
-            e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm1, 0x88")
-            e(f"vshufi32x4 zmm{20 + p}, zmm0, zmm1, 0xdd")
-        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-        L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
-    elif nbytes == 48:
-        for p in range(4):
-            base = 192 * p
-            e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {base}]")
-            e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {base + 64}]")
-            e(f"vmovdqu32 zmm2, zmmword ptr [rdi + {base + 128}]")
-            e("vshufi32x4 zmm28, zmm1, zmm2, 0x12")
-            e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm28, 0x8c")
-            e("vshufi32x4 zmm28, zmm0, zmm1, 0x01")
-            e("vshufi32x4 zmm29, zmm1, zmm2, 0x23")
-            e(f"vshufi32x4 zmm{20 + p}, zmm28, zmm29, 0x88")
-            e("vshufi32x4 zmm28, zmm0, zmm1, 0x12")
-            e(f"vshufi32x4 zmm{24 + p}, zmm28, zmm2, 0xc8")
-        L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-        L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
-        L.extend(transpose4x4("zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31"))
-    else:
-        raise ValueError(nbytes)
+    emit_avx512_load(L, nbytes, in_off=0)
 
     for i in range(8):
         e(f"vpbroadcastd zmm{i}, dword ptr [rdx + {4 * i}]")
@@ -253,36 +276,7 @@ def emit_avx512_x32(name, nbytes):
     L.append(f"{loop_lbl}:")
 
     for in_off, dst_off in ((0, F_MA), (16 * nbytes, F_MB)):
-        if nbytes == 16:
-            for p in range(4):
-                e(f"vmovdqu32 zmm{16 + p}, zmmword ptr [rdi + {in_off + 64 * p}]")
-            L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-        elif nbytes == 32:
-            for p in range(4):
-                e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {in_off + 128 * p}]")
-                e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {in_off + 128 * p + 64}]")
-                e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm1, 0x88")
-                e(f"vshufi32x4 zmm{20 + p}, zmm0, zmm1, 0xdd")
-            L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-            L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
-        elif nbytes == 48:
-            for p in range(4):
-                base = in_off + 192 * p
-                e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {base}]")
-                e(f"vmovdqu32 zmm1, zmmword ptr [rdi + {base + 64}]")
-                e(f"vmovdqu32 zmm2, zmmword ptr [rdi + {base + 128}]")
-                e("vshufi32x4 zmm28, zmm1, zmm2, 0x12")
-                e(f"vshufi32x4 zmm{16 + p}, zmm0, zmm28, 0x8c")
-                e("vshufi32x4 zmm28, zmm0, zmm1, 0x01")
-                e("vshufi32x4 zmm29, zmm1, zmm2, 0x23")
-                e(f"vshufi32x4 zmm{20 + p}, zmm28, zmm29, 0x88")
-                e("vshufi32x4 zmm28, zmm0, zmm1, 0x12")
-                e(f"vshufi32x4 zmm{24 + p}, zmm28, zmm2, 0xc8")
-            L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm28", "zmm29", "zmm30", "zmm31"))
-            L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm28", "zmm29", "zmm30", "zmm31"))
-            L.extend(transpose4x4("zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31"))
-        else:
-            raise ValueError(nbytes)
+        emit_avx512_load(L, nbytes, in_off=in_off)
         for i in range(nwords):
             e(f"vmovdqa32 zmmword ptr [rsp + {dst_off + 64 * i}], zmm{16 + i}")
 
@@ -604,12 +598,12 @@ def emit_avx2(name, nbytes):
 
 def main():
     parts = [
-        "// Generated by tools/gen_packed_x86.py; direct-load Packed<16/32/48> contract in its header.",
+        "// Generated by tools/gen_packed_x86.py; direct-load Packed<16/32/48/64> contract in its header.",
         ".intel_syntax noprefix\n.text",
     ]
-    for n in (16, 32, 48):
+    for n in (16, 32, 48, 64):
         parts.append(emit_avx512_x32(f"blake3_servil_avx512_packed{n}_x32", n))
-    for n in (16, 32, 48):
+    for n in (16, 32, 48, 64):
         parts.append(emit_avx512(f"blake3_servil_avx512_packed{n}", n))
     for n in (16, 32, 48):
         parts.append(emit_avx2(f"blake3_servil_avx2_packed{n}", n))

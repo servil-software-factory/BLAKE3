@@ -82,6 +82,20 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
     if len == BLOCK_LEN && outputs.len() >= 2 {
         crate::ran(crate::Ran::BlockRun);
         assert_slots(input, len, slot, outputs.len());
+        #[cfg(target_arch = "x86_64")]
+        if matches!(platform, Platform::AVX512 { .. }) && outputs.len() >= 16 {
+            return hash_run_packed64(input, key, flags, outputs, platform);
+        }
+        // On Apple Silicon (`apple_cores()`), `shared-os` 64-message `LentBatches`
+        // contends for `Sme2Turn` with a slow-state SME2 sibling (~25.8 ns/msg):
+        // speeding the NEON side below ~14 ns/msg phase-locks turn handoff and
+        // pulls 35% of batches onto slow-state SME2 (+17% on M6), whereas
+        // batches >= 128 stay cleanly faster (-6.8%..-12.9% on M6). Non-Apple
+        // NEON has no SME2 turn contention and wins from 11 messages upward.
+        #[cfg(target_arch = "aarch64")]
+        if matches!(platform, Platform::NEON { .. }) && outputs.len() >= if crate::neon_hybrid::apple_cores() { 128 } else { 11 } {
+            return hash_run_packed64(input, key, flags, outputs, platform);
+        }
         for (messages, digests) in input.chunks(BLOCK_LEN * TABLE).zip(outputs.chunks_mut(TABLE)) {
             let _ = hash_run(messages, key, flags, digests, platform);
         }
@@ -171,8 +185,18 @@ fn hash_packed_expand(input: &[u8], len: usize, key: &CVWords, flags: u8, output
 
 #[inline(never)]
 fn hash_packed_expand_trunc<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
-    let mut blocks = [crate::block::Block::ZERO; 16];
     let mut full = [[0u8; OUT_LEN]; 16];
+    if len == BLOCK_LEN {
+        for (messages, digests) in input.chunks(BLOCK_LEN * 16).zip(outputs.chunks_mut(16)) {
+            let n = digests.len();
+            hash_run(messages, key, flags, &mut full[..n], platform);
+            for (dst, src) in digests.iter_mut().zip(&full[..n]) {
+                dst.copy_from_slice(&src[..OUT]);
+            }
+        }
+        return;
+    }
+    let mut blocks = [crate::block::Block::ZERO; 16];
     for (messages, digests) in input.chunks(len * 16).zip(outputs.chunks_mut(16)) {
         let bytes = crate::block::Block::bytes_mut(&mut blocks);
         for (i, message) in messages.chunks_exact(len).enumerate() {
@@ -208,9 +232,30 @@ fn packed_rem_serial_limit(platform: Platform) -> usize {
     }
 }
 
+/// Contiguous fixed-length single-block messages routed directly through
+/// `ffi_packed` truncated kernels (`16`, `32`, `48`, or `64` B).
+///
+/// On x86-64 below AVX-512 (`AVX2` / `SSE41`), `output8`/`sse41` + `TRUNC_TILE`
+/// beats `packed64` for 64-byte truncated digests (`13.02` vs `13.50 ns/comp`
+/// on Zen 3); on AVX-512 (`-36.9%`), NEON (`-14.1%`), SME2, and MVE
+/// (`hash_packed_mve` in `ffi_cortex_m`), `packed64` wins cleanly (#639).
+#[inline]
+fn use_packed_for_trunc(len: usize, slot: usize, platform: Platform) -> bool {
+    if !(matches!(len, 16 | 32 | 48 | 64) && slot == len) {
+        return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if len == BLOCK_LEN && !matches!(platform, Platform::AVX512 { .. }) {
+        return false;
+    }
+    let _ = platform;
+    true
+}
+
 /// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT == 16`)
 /// for every message, writing truncated digests directly from the packed SIMD
-/// kernels when `packed(len, slot)` holds (`16`, `32`, or `48` B).
+/// kernels when `use_packed_for_trunc(len, slot, platform)` holds (`16`, `32`,
+/// `48`, or `64` B).
 pub(crate) fn hash_many_trunc_on<const OUT: usize>(
     input: &[u8],
     len: usize,
@@ -230,7 +275,7 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
         }
         return;
     }
-    if packed(len, slot) {
+    if use_packed_for_trunc(len, slot, platform) {
         let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
         let rem = outputs.len() - done;
         if rem > 0 {
@@ -655,6 +700,26 @@ pub(crate) fn sme2_sized(len: usize, slot: usize, count: usize) -> bool {
         || (len > BLOCK_LEN && len <= CHUNK_LEN && count >= SME2_TAIL_MIN)
         || (chunked(len) && count >= sme2_chunked_min(len))
         || len >= crate::SME2_SIZED_LEN
+}
+
+/// Direct-load `packed64` path for `OUT == 32` batches (`>= 16` on AVX-512,
+/// `>= 11` on NEON), kept out of line so small `hash_run` batches (`64 B x 3`)
+/// pay zero prologue or spill overhead (#639).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(never)]
+fn hash_run_packed64(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+    let done = crate::ffi_packed::hash_packed_groups::<OUT_LEN>(messages, BLOCK_LEN, key, flags, outputs, platform);
+    let rem = outputs.len() - done;
+    if rem == 0 {
+        return;
+    }
+    let messages = &messages[done * BLOCK_LEN..];
+    let outputs = &mut outputs[done..];
+    if rem == 1 {
+        outputs[0] = *crate::hash_serial_on(messages, key, flags, platform).as_bytes();
+        return;
+    }
+    let _ = hash_run(messages, key, flags, outputs, platform);
 }
 
 /// Up to TABLE one-block messages (N = BLOCK_LEN, whole blocks) in
