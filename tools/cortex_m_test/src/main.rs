@@ -343,6 +343,20 @@ fn run_tests() {
         check(&out16[i] == &expect.as_bytes()[..16], b"hash_many_trunc16 mismatch\0");
     }
 
+    let mut packed64 = [[0u8; 64]; 19];
+    for (i, slot) in packed64.iter_mut().enumerate() {
+        for (j, b) in slot.iter_mut().enumerate() {
+            *b = ((i * 29 + j * 11 + 5) & 0xff) as u8;
+        }
+    }
+    tree.hash_many(&packed64[..], &mut out32);
+    tree.hash_many_trunc16(&packed64[..], &mut out16);
+    for i in 0..19 {
+        let expect = hash(&packed64[i]);
+        check(&out32[i] == expect.as_bytes(), b"packed64 hash_many mismatch\0");
+        check(&out16[i] == &expect.as_bytes()[..16], b"packed64 hash_many_trunc16 mismatch\0");
+    }
+
     // pairs16_trunc16 (in-place and disjoint, with u32 wraparound)
     let prefix = *b"cortex-m-p16";
     let mut children = [[0u8; 16]; 26];

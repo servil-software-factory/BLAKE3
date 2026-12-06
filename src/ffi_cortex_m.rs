@@ -438,7 +438,7 @@ pub(crate) fn hash_pairs_mve<const N: usize, const MSG_LEN: usize>(
     done
 }
 
-/// Hash contiguous packed messages (`len` in `{16, 32, 48}`, `OUT` in
+/// Hash contiguous packed messages (`len` in `{16, 32, 48, 64}`, `OUT` in
 /// `{16, 32}`) in 4-lane Helium MVE quads (+ 3-message padded tail).
 #[cfg(blake3_cortex_m_mve)]
 pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT]]) -> usize {
