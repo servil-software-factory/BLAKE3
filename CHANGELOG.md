@@ -5,8 +5,8 @@ figure names its machine.
 
 ## Added
 
-- **`Prepared` for `&[[u8; 64]]` (`#635`):**
-  - Added `Prepared` implementation for `[[u8; 64]]` slices (matching `16`, `32`, and `48`) so callers can pass 64-byte single-block batches (including unaligned slices) directly to `hash_many`, `hash_many_trunc16`, and `hash_many_multithreaded`.
+- **`Prepared` for `&[[u8; 64]]` and `Packed<64>` (`#635`, `#639`):**
+  - Added `Prepared` implementation for `[[u8; 64]]` slices and `Packed<64>` (matching `16`, `32`, and `48`) so callers can pass 64-byte single-block batches directly to `hash_many`, `hash_many_trunc16`, and `hash_many_multithreaded`.
 - **Zero-`unsafe` Merkle authentication-path climb API (`#627` `b2981f5c`):**
   - Added portable, `#![no_std]`, zero-`unsafe`, zero-allocation
     `throughput::hash_merkle_path_16` (plus matching `TreeHasher` and
@@ -21,6 +21,21 @@ figure names its machine.
 
 ## Faster
 
+- **Direct-load 64-byte single-block (`packed64`) SIMD fast path (`#639`):**
+  - Added formally Z3-proved direct-load 64-byte kernels (`avx512_packed64_x32`,
+    `avx512_packed64`, `sme2_packed64`, `neon_p11_packed64`, plus Cortex-M Helium
+    MVE `hash_packed_mve`) writing 16-byte truncated or 32-byte full digests
+    directly with zero pointer table and zero stack expansion.
+  - Routed `hash_many_trunc16` on 64-byte single-block batches through `packed64`
+    on AVX-512, SME2, NEON, and MVE (keeping AVX2/SSE4.1 on `output8`/`sse41`
+    where Zen 3 and Ice Lake small tails are faster), and routed 32-byte
+    `hash_many` 64-byte runs (`>= 16` on AVX-512, `>= 11` on NEON) through an
+    out-of-line `hash_run_packed64` helper (preserving `64 B x 3` latency).
+  - Measured interleaved A/B speedups on 64-byte batches (`trunc16` / `full32`):
+    - AMD Ryzen 7 9700X (Zen 5): `n = 32` `-43.1%` / `-34.6%`, `n = 104` `-24.8%` / `-16.5%`, `n = 1024` `-38.2%` / `-33.4%`, `n = 11528` `-36.1%` / `-26.6%`.
+    - AMD EPYC 9255 (Zen 5): `n = 32` `-44.6%` / `-35.1%`, `n = 104` `-24.1%` / `-14.7%`, `n = 1024` `-38.9%` / `-33.3%`, `n = 11528` `-36.3%` / `-30.4%`.
+    - Intel Xeon Gold 6330 (Ice Lake): `n = 16` `-25.5%` / `0%`, `n = 32` `-17.6%` / `-1.2%`, `n = 104` `-11.1%` / `-2.0%`, `n = 1024` `-10.9%` / `-3.0%`.
+    - AmpereOne VM (AArch64 NEON): `n = 32` `-14.1%` / `-9.6%`, `n = 104` `-15.2%` / `-13.1%`, `n = 1024` `-15.5%` / `-12.9%`, `n = 11528` `-13.6%` / `-13.2%`.
 - **Branchless child placement in `hash_merkle_path_16` (`#641`):**
   - Replaced data-dependent `if swap` child placement in both
     `climb_path_scalar` (packing each 16-byte child into two `u64` halves with

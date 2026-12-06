@@ -148,8 +148,8 @@ struct Line([u8; 128]);
 /// `count` messages of `N` bytes each, packed end to end with nothing
 /// between them, on a 128-byte boundary: a compact layout for many
 /// short messages of one length (a Merkle layer's leaves or digests)
-/// without per-message block padding in caller memory (`N` is 16, 32, or
-/// 48; backing storage is `N` bytes per message rounded up once to a
+/// without per-message block padding in caller memory (`N` is 16, 32, 48,
+/// or 64; backing storage is `N` bytes per message rounded up once to a
 /// 128-byte line). It reads and writes as a `[[u8; N]]`
 /// (`leaves[i] = digest`), and the batch calls take it as they take a
 /// [`Batch`]. For `Packed<32>` with an even count, the digests can also
@@ -162,7 +162,7 @@ struct Line([u8; 128]);
 ///   allocation's trailing padding.
 /// - `DerefMut` lets the caller replace message bytes without changing the
 ///   count or accessing trailing padding.
-/// - `Prepared` lends the contiguous 16-, 32-, or 48-byte messages
+/// - `Prepared` lends the contiguous 16-, 32-, 48-, or 64-byte messages
 ///   directly to batch calls.
 pub struct Packed<const N: usize> {
     lines: Vec<Line>,
@@ -170,7 +170,7 @@ pub struct Packed<const N: usize> {
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () = assert!(N == 16 || N == 32 || N == 48, "Packed holds messages of 16, 32, or 48 bytes");
+    const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 64, "Packed holds messages of 16, 32, 48, or 64 bytes");
 
     /// `count` messages of zeros, resident from the making.
     ///
@@ -359,6 +359,32 @@ mod test {
         check::<16>();
         check::<32>();
         check::<48>();
+        check::<64>();
+    }
+
+    #[test]
+    fn packed_64_matches_hash_many_and_trunc16() {
+        crate::initialize();
+        let key = [0x5au8; 32];
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil packed64 test")] {
+            for count in [0usize, 1, 2, 3, 8, 9, 11, 16, 17, 32, 43, 64, 104] {
+                let mut packed = Packed::<64>::new(count);
+                for (i, slot) in packed.iter_mut().enumerate() {
+                    for (j, b) in slot.iter_mut().enumerate() {
+                        *b = ((i.wrapping_mul(41).wrapping_add(j.wrapping_mul(17))) ^ 0x3c) as u8;
+                    }
+                }
+                let mut out32 = vec![[0u8; 32]; count];
+                let mut out16 = vec![[0u8; 16]; count];
+                hash_many(mode, &packed, &mut out32);
+                crate::throughput::hash_many_trunc16(mode, &packed, &mut out16);
+                for (i, slot) in packed.iter().enumerate() {
+                    let want = *crate::convenience::hash_with(mode, slot).as_bytes();
+                    assert_eq!(out32[i], want, "Packed<64> full32 count={count} i={i}");
+                    assert_eq!(out16[i], want[..16], "Packed<64> trunc16 count={count} i={i}");
+                }
+            }
+        }
     }
 
     #[test]

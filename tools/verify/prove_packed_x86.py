@@ -82,13 +82,13 @@ def main():
     t0 = time.monotonic()
     so = assemble_so()
     specs = [
-        ("blake3_servil_avx512_packed", 32, "_x32"),
-        ("blake3_servil_avx512_packed", 16, ""),
-        ("blake3_servil_avx2_packed", 8, ""),
+        ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64)),
+        ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64)),
+        ("blake3_servil_avx2_packed", 8, "", (16, 32, 48)),
     ]
     cases = 0
-    for prefix, lpg, suffix in specs:
-        for nbytes in (16, 32, 48):
+    for prefix, lpg, suffix, widths in specs:
+        for nbytes in widths:
             name = f"{prefix}{nbytes}{suffix}"
             for trunc16 in (False, True):
                 for groups in (0, 1, 2):

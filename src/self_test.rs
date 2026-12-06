@@ -604,8 +604,9 @@ mod test {
                 Platform::AVX512 => {
                     let legacy = crate::avx512::ffi::blake3_servil_hash_many_avx512 as *const () as usize;
                     let wide: std::vec::Vec<usize> = crate::avx512_32::entries().into_iter().map(|(_, p)| p as usize).collect();
+                    let packed: std::vec::Vec<usize> = crate::ffi_packed::entries_avx512().into_iter().map(|(_, p)| p as usize).collect();
                     assert!(
-                        widths.iter().any(|&(entry, count)| (entry == legacy || wide.contains(&entry)) && count >= 16),
+                        widths.iter().any(|&(entry, count)| (entry == legacy || wide.contains(&entry) || packed.contains(&entry)) && count >= 16),
                         "startup self-test must reach the 16-lane AVX-512 FFI entry directly, saw {widths:?}"
                     );
                 }
