@@ -5,6 +5,8 @@ figure names its machine.
 
 ## Added
 
+- **`hash_counter_range_xof40` & `hash_counter_range_xof48` across all backends (`#632` `d8895404`):**
+  - Generalized `flags_and_len` bit 16 into a 2-bit `out_mode` (`0=32 B, 1=16 B, 2=40 B XOF, 3=48 B XOF`) across AVX-512 (`x32`/`x16`), AVX2 (`x8`), AArch64 SME2 (`18`-lane), AArch64 NEON (`11`-lane), and Arm Cortex-M55/M85 Helium MVE, formally Z3-proved across `out_mode` `0..=3` in `prove_counter_{x86,aarch64}.py` and exposed on `throughput` and `TreeHasher` in both `blake3-servil-core` and `blake3-servil`.
 - **Zero-`unsafe` Merkle authentication-path climb APIs (`#627` `b2981f5c`):**
   - Added portable, `#![no_std]`, zero-`unsafe`, zero-allocation
     `throughput::hash_merkle_path_16`, `hash_merkle_path_20`, and
@@ -17,7 +19,7 @@ figure names its machine.
     - AmpereOne VM (AArch64): `N=16 -28.5%`, `N=20 -28.7%`, `N=24 -24.7%`.
     - AMD EPYC 7443 (Zen 3): `N=16 -16.0%`, `N=20 -12.2%`, `N=24 -7.7%`.
     - Intel Xeon Gold 6330 (Ice Lake): `N=16 -6.8%`, `N=20 -6.9%`, `N=24 -4.7%`.
-- **24-byte (`N = 24`) BLINCS-160 SIMD + Cortex-M batch, XOF, Merkle-pair, and chain suite (`#624` `f41c5d01`, `#625` `8408eee9`):**
+- **24-byte (`N = 24`, 192-bit) SIMD + Cortex-M batch, XOF, Merkle-pair, and chain suite (`#624` `f41c5d01`, `#625` `8408eee9`):**
   - Added `throughput::hash_many_trunc24` (`&mut [[u8; 24]]`),
     `throughput::hash_many_xof48` (`&mut [[u8; 48]]`, single-compression 48-byte
     XOF), `throughput::hash_pairs_24_trunc24` (`12 B prefix + u32 counter + two
@@ -34,6 +36,12 @@ figure names its machine.
 
 ## Faster
 
+- **Cortex-M33/M55 stack (`-87%`) & Flash (`-22%..-25%`) reductions, 4-lane Helium MVE batch dispatch, and zero-word-pruned Thumb-2/MVE kernels (`#629` `a4ed04b6`, `#632` `d8895404`):**
+  - Hashed the 100-byte XOF self-test directly through `ChunkState` (`self_test::xof` stack `27,200 B -> <680 B`, `-97.5%`) and tuned Cortex-M staging (`MAX_SIMD_DEGREE = 4`, `ROW = 4`, `ROWS = 2`), cutting `initialize()` peak stack `-87%` (`~51.7 KiB -> ~6.7 KiB`) and `probe_hasher` stack `-83%` on M33 (`38.3 KiB -> 6,528 B`, `size_of::<Hasher>()` `27 KiB -> 3.5 KiB`) and `-74.9%` on M55 (`38.3 KiB -> 9,600 B`, `size_of::<Hasher>()` `6.5 KiB`).
+  - Emitted per-function ELF `.text.<symbol>` sections across all Thumb-2 and MVE kernels (`-21.9%` Flash on M33 `36,324 -> 28,368 B`, `-24.6%` Flash on M55 MVE `74,408 -> 56,122 B` via `--gc-sections`).
+  - Wired 4-lane Helium MVE `compress4_mve` across `hash_pairs_{16,20,24}`, `hash_packed_groups`, `hash_run_short`, and `hash_counter_groups`, and added zero-word-pruned Thumb-2 (`compress8_w16a` `652` insns, `compress8_w48a` `780`, `compress8_w64a` `844`) and 4-lane MVE (`compress4_w4_mve`, `compress4_w8_mve`, `compress4_w12_mve`, `compress4_w4_xof12_mve`, `compress4_xof12_mve`) kernels — all 18 Thumb-2 and MVE kernels formally Z3-proved in `prove_thumb.py` and QEMU-verified on MPS2-AN505 / MPS3-AN547.
+- **`Packed<64>` direct-load trunc/XOF SIMD kernels, Round-0 hoisting across pairs/counter/merkle_path, and `chain_x32` step-0/store optimizations (`#630` `245d6d2c`):**
+  - Added `Packed<64>` direct-load SIMD kernels for `hash_many_trunc{16,20,24}` and `hash_many_xof{40,48}` (`-36.9%` on Zen 5 `x86-9700x` `5.017 -> 3.168 ns/c` and `-14.1%` on AmpereOne `45.409 -> 38.994 ns/c` for 64 B `trunc24`), hoisted Round-0 constant columns across `pairs{16,20,24}`, `counter_w4` (`-5.6%` Zen 5, `-6.4%` Zen 3, `-2.7%` AmpereOne), and `merkle_path` (`-1.8%` Zen 3, `-1.7%` AmpereOne), and eliminated AVX-512 `chain_x32` step-0 stack spills (`-6.0%` on `chain40 steps=1` Zen 5).
 - **Round-0 key/zero fusion and hoisting across AVX2, AVX-512, SME2, and NEON chains, plus AArch64 short-batch tuning (`#626` `3aaa069a`, `#628` `a19b5523`):**
   - Pre-broadcast and hoisted Round-0 loop-invariant state across AVX2 fixed
     chains (`-2.3%` cycles on Zen 3 KeyGen, `-1.5%` on Sign) and SME2 `za0h`
@@ -45,15 +53,15 @@ figure names its machine.
     with `402/402` Z3 proofs (`237` x86 + `165` AArch64) and `674/674`
     `cross_check_x86.py` forms.
   - Unified `packed_rem_serial` for AArch64 `rem <= 2` (`-5.3%` on AmpereOne
-    `12x12` FORS batches) and `NEON_PAIRS_PAD_MIN = 7` (`-6.8%` at `n = 7` on
+    `12x12` short batches) and `NEON_PAIRS_PAD_MIN = 7` (`-6.8%` at `n = 7` on
     AmpereOne, removing `NEON_PAIRS_OVERLAP_MIN`).
 - **AVX-512 32-lane double-pumped varlen chains and Round-0 constant-prefix hoisting (`#623` `a7caed75`):**
   - Added Z3-proved 32-lane double-pumped AVX-512 variable-length chain kernels
     with latency-aware dispatch on wide AVX-512 (Zen 5) and Round-0 constant-prefix
     hoisting in `emit_avx512_x32`.
   - Measured on AMD EPYC 9255 (Zen 5 AVX-512) vs `73f8ce2f`:
-    - `chain32_varlen` 180 (`BLINCS-128` 5-layer sign): `10,338 -> 7,251 ns` (`-29.9%`).
-    - `chain36_varlen` 220 (`BLINCS-144` 5-layer sign): `12,222 -> 8,663 ns` (`-29.1%`).
+    - `chain32_varlen` (180 chains, 5-layer workload): `10,338 -> 7,251 ns` (`-29.9%`).
+    - `chain36_varlen` (220 chains, 5-layer workload): `12,222 -> 8,663 ns` (`-29.1%`).
     - `chain32_fixed` `4608x15`: `231.2 -> 228.1 us` (`-1.3%`); `chain36_fixed`
       `5632x15`: `286.0 -> 281.8 us` (`-1.5%`); latency-bound verify waves flat.
 - **Arm Cortex-M33/M4 Thumb-2 and Cortex-M55/M85 Helium MVE chain & compression speedups (`#620` `f7dd5ee9`, `#622` `057a0b29`):**
