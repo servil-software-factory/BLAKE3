@@ -488,22 +488,16 @@ def cross_check_rvv(tmp, rng):
     return total
 
 
-def main():
-    cases = int(sys.argv[1]) if len(sys.argv) > 1 else 40
-    tmp = tempfile.mkdtemp()
-    obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
-    syms = riscv64.symbols(obj)
-    entry = syms["blake3_servil_compress16_riscv64"]
-    code = riscv64.disassemble(obj, entry, syms["blake3_servil_compress16_riscv64_end"])
-
-    harness_s = os.path.join(tmp, "harness.S")
-    harness_o = os.path.join(tmp, "harness.o")
-    exe = os.path.join(tmp, "harness")
+def cross_check_scalar(tmp, obj, syms, sym, cpu, mattr, cases, rng):
+    entry = syms[sym]
+    code = riscv64.disassemble(obj, entry, syms[f"{sym}_end"], mattr=mattr)
+    harness_s = os.path.join(tmp, f"harness_{sym}.S")
+    harness_o = os.path.join(tmp, f"harness_{sym}.o")
+    exe = os.path.join(tmp, f"harness_{sym}")
     with open(harness_s, "w") as f:
-        f.write(HARNESS)
+        f.write(HARNESS.replace("call blake3_servil_compress16_riscv64", f"call {sym}", 1))
     subprocess.run([riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-nostdlib", "-c", harness_s, "-o", harness_o], check=True)
-
-    rng = random.Random(0xB3A5EED)
+    qemu = os.environ.get("RISCV_QEMU", "qemu-riscv64")
     for case in range(cases):
         cv = bytes(rng.randrange(256) for _ in range(32))
         block = bytes(rng.randrange(256) for _ in range(64))
@@ -516,28 +510,42 @@ def main():
             f.write(case_include(cv, block, counter, block_len, flags))
         subprocess.run([riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-nostdlib", "-c", case_s, "-o", case_o], check=True)
         subprocess.run([riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-nostdlib", "-static", "-fuse-ld=lld", harness_o, case_o, obj, "-o", exe], check=True)
-        raw = subprocess.run([os.environ.get("RISCV_QEMU", "qemu-riscv64"), exe], capture_output=True, check=True).stdout
+        raw = subprocess.run([qemu, "-cpu", cpu, exe], capture_output=True, check=True).stdout
         if len(raw) != 72:
-            print(f"case {case}: qemu wrote {len(raw)} bytes, expected 72")
-            return 1
+            print(f"{sym} case {case}: qemu wrote {len(raw)} bytes, expected 72")
+            return False
         qemu_words = list(struct.unpack("<16I", raw[:64]))
         (status,) = struct.unpack("<Q", raw[64:])
         if status != 0:
-            print(f"case {case}: kernel changed callee-saved registers or sp (mask {status:#x})")
-            return 1
+            print(f"{sym} case {case}: kernel changed callee-saved registers or sp (mask {status:#x})")
+            return False
         try:
             machine_words = concrete_run(code, entry, cv, block, counter, block_len, flags)
         except riscv64.Unproved as e:
-            print(f"case {case}: symbolic machine refused a concrete input: {e}")
-            return 1
+            print(f"{sym} case {case}: symbolic machine refused a concrete input: {e}")
+            return False
         if qemu_words != machine_words:
-            print(f"case {case}: MISMATCH\n qemu:   {qemu_words}\n machine:{machine_words}")
-            return 1
+            print(f"{sym} case {case}: MISMATCH\n qemu:   {qemu_words}\n machine:{machine_words}")
+            return False
+    return True
+
+
+def main():
+    cases = int(sys.argv[1]) if len(sys.argv) > 1 else 40
+    tmp = tempfile.mkdtemp()
+    obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
+    syms = riscv64.symbols(obj)
+
+    rng = random.Random(0xB3A5EED)
+    if not cross_check_scalar(tmp, obj, syms, "blake3_servil_compress16_riscv64", "rv64", None, cases, rng):
+        return 1
+    if not cross_check_scalar(tmp, obj, syms, "blake3_servil_compress16_riscv64_zbb", "rv64,zbb=true", "+zbb", cases, rng):
+        return 1
 
     rvv_cases = cross_check_rvv(tmp, rng)
     if rvv_cases < 0:
         return 1
-    print(f"cross_check_riscv: {cases} scalar + {rvv_cases} RVV (Zve32x/Zvkb, vlen=128,256) concrete cases match QEMU")
+    print(f"cross_check_riscv: {cases} RV64I + {cases} Zbb + {rvv_cases} RVV (Zve32x/Zvkb, vlen=128,256) concrete cases match QEMU")
     return 0
 
 

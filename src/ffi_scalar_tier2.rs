@@ -3,7 +3,7 @@
 // Cortex-M Helium MVE builds, `hash4_mve` under `#[cfg(blake3_cortex_m_mve)]`).
 
 pub fn compress_in_place(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
-    crate::ran_kernel(compress_in_place as *const ());
+    crate::ran_kernel(compress_kernel_addr());
     compress_in_place_asm(cv, block, block_len, counter, flags);
 }
 

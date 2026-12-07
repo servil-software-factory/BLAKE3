@@ -164,6 +164,13 @@ jobs:
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64"
         BLAKE3_EMULATED: 1
+    - name: core lib tests, as rv64 Zbb (QEMU, scalar roriw without RVV)
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --target riscv64gc-unknown-linux-musl -E 'test(asm_matches_rust_reference) or test(rvv_dispatch_and_fail_closed_match_scalar) or test(test_hash_many) or test(merkle_path)'
+      env:
+        RUSTFLAGS: "-C target-feature=+crt-static"
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64,zbb=true"
+        BLAKE3_EMULATED: 1
     - name: core lib tests, as rv64 Zve32x VLEN=128 (QEMU, integer-only RVV 1.0)
       run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
       env:

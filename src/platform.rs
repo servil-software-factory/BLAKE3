@@ -1023,6 +1023,41 @@ fn sme2_reported() -> bool {
     false
 }
 
+/// Cached RISC-V extension probe bits (`bit 0 = probed`, `bit 1 = Zve32x + VLEN >= 128`,
+/// `bit 2 = Zvkb`, `bit 3 = Zbb`).
+#[cfg(target_arch = "riscv64")]
+fn riscv_caps_bits() -> u8 {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    const PROBED: u8 = 1 << 0;
+    const ZVE32X: u8 = 1 << 1;
+    const ZVKB: u8 = 1 << 2;
+    const ZBB: u8 = 1 << 3;
+    static CACHE: AtomicU8 = AtomicU8::new(0);
+    let cached = CACHE.load(Ordering::Acquire);
+    if cached & PROBED != 0 {
+        return cached;
+    }
+    let (reported_zve32x, reported_zvkb, reported_zbb) = riscv_caps_reported();
+    let mut bits = PROBED;
+    if reported_zbb {
+        bits |= ZBB;
+    }
+    if reported_zve32x {
+        // Sound: `riscv_caps_reported()` confirmed `Zve32x` (or `V`), so `csrr vlenb` is legal.
+        let vlenb = unsafe { crate::riscv::rvv_vlenb() };
+        if vlenb >= 16 && vlenb.is_power_of_two() {
+            let lanes = (vlenb / 4).min(crate::riscv::MAX_RVV_LANES);
+            crate::riscv::set_rvv_lanes(lanes);
+            bits |= ZVE32X;
+            if reported_zvkb {
+                bits |= ZVKB;
+            }
+        }
+    }
+    CACHE.store(bits, Ordering::Release);
+    bits
+}
+
 /// Probe RISC-V RVV 1.0 integer vector (`Zve32x` / `V`) and `Zvkb` support,
 /// returning `(has_zve32x_vlen128, has_zvkb)`. On Linux uses raw `SYS_riscv_hwprobe`
 /// (258) with an `AT_HWCAP` fallback for pre-6.4 kernels; on bare-metal uses
@@ -1030,46 +1065,20 @@ fn sme2_reported() -> bool {
 /// before advertising vector capability and caching `lanes = (vlenb / 4).min(16)`.
 #[cfg(target_arch = "riscv64")]
 pub(crate) fn riscv_rvv_detected() -> (bool, bool) {
-    use core::sync::atomic::{AtomicU8, Ordering};
-    // 0 = unknown, 1 = scalar, 2 = Zve32x, 3 = Zve32x + Zvkb.
-    static CACHE: AtomicU8 = AtomicU8::new(0);
-    match CACHE.load(Ordering::Acquire) {
-        3 => (true, true),
-        2 => (true, false),
-        1 => (false, false),
-        _ => {
-            let (zve32x, zvkb) = riscv_rvv_probe_uncached();
-            let code = if zve32x && zvkb {
-                3
-            } else if zve32x {
-                2
-            } else {
-                1
-            };
-            CACHE.store(code, Ordering::Release);
-            (zve32x, zve32x && zvkb)
-        }
-    }
+    let bits = riscv_caps_bits();
+    (bits & (1 << 1) != 0, bits & (1 << 2) != 0)
 }
 
+/// True when the RISC-V CPU supports the `Zbb` scalar bit-manipulation
+/// extension (`roriw`), enabling the 41%-shorter scalar compression kernel (#597).
 #[cfg(target_arch = "riscv64")]
-fn riscv_rvv_probe_uncached() -> (bool, bool) {
-    let (reported_zve32x, reported_zvkb) = riscv_rvv_reported();
-    if !reported_zve32x {
-        return (false, false);
-    }
-    // Sound: `riscv_rvv_reported()` confirmed `Zve32x` (or `V`), so `csrr vlenb` is legal.
-    let vlenb = unsafe { crate::riscv::rvv_vlenb() };
-    if vlenb < 16 || !vlenb.is_power_of_two() {
-        return (false, false);
-    }
-    let lanes = (vlenb / 4).min(crate::riscv::MAX_RVV_LANES);
-    crate::riscv::set_rvv_lanes(lanes);
-    (true, reported_zvkb)
+#[inline]
+pub(crate) fn riscv_zbb_detected() -> bool {
+    riscv_caps_bits() & (1 << 3) != 0
 }
 
 #[cfg(all(target_arch = "riscv64", target_os = "linux"))]
-fn riscv_rvv_reported() -> (bool, bool) {
+fn riscv_caps_reported() -> (bool, bool, bool) {
     #[repr(C)]
     struct RiscvHwprobe {
         key: i64,
@@ -1078,6 +1087,7 @@ fn riscv_rvv_reported() -> (bool, bool) {
     const SYS_RISCV_HWPROBE: usize = 258;
     const RISCV_HWPROBE_KEY_IMA_EXT_0: i64 = 4;
     const RISCV_HWPROBE_IMA_V: u64 = 1 << 2;
+    const RISCV_HWPROBE_EXT_ZBB: u64 = 1 << 4;
     const RISCV_HWPROBE_EXT_ZVKB: u64 = 1 << 19;
     const RISCV_HWPROBE_EXT_ZVE32X: u64 = 1 << 37;
 
@@ -1106,7 +1116,8 @@ fn riscv_rvv_reported() -> (bool, bool) {
         // immediately afterward before advertising RVV capability.
         let has_zve32x = (pair.value & (RISCV_HWPROBE_IMA_V | RISCV_HWPROBE_EXT_ZVE32X)) != 0;
         let has_zvkb = has_zve32x && (pair.value & RISCV_HWPROBE_EXT_ZVKB) != 0;
-        return (has_zve32x, has_zvkb);
+        let has_zbb = (pair.value & RISCV_HWPROBE_EXT_ZBB) != 0;
+        return (has_zve32x, has_zvkb, has_zbb);
     }
 
     // Fallback for pre-6.4 Linux kernels lacking `riscv_hwprobe`: check AT_HWCAP 'V' bit.
@@ -1120,14 +1131,15 @@ fn riscv_rvv_reported() -> (bool, bool) {
     const HWCAP_V: c_ulong = 1 << 21;
     // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
     let hwcap = unsafe { getauxval(AT_HWCAP) };
-    (hwcap & HWCAP_V != 0, false)
+    (hwcap & HWCAP_V != 0, false, false)
 }
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-fn riscv_rvv_reported() -> (bool, bool) {
+fn riscv_caps_reported() -> (bool, bool, bool) {
     let has_zve32x = cfg!(any(target_feature = "zve32x", target_feature = "v"));
     let has_zvkb = has_zve32x && cfg!(target_feature = "zvkb");
-    (has_zve32x, has_zvkb)
+    let has_zbb = cfg!(target_feature = "zbb");
+    (has_zve32x, has_zvkb, has_zbb)
 }
 
 #[cfg(test)]

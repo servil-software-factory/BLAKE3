@@ -456,6 +456,53 @@ class RiscvRvvModelTests(unittest.TestCase):
         finally:
             Path(bad_guard_path).unlink(missing_ok=True)
 
+        # Fault (d): mutate one Zbb `roriw t4, t4, 16` -> `roriw t4, t4, 15` in scalar Zbb kernel.
+        scalar_src = (Path(__file__).resolve().parents[2] / "c" / "blake3_scalar_riscv64.S").read_text()
+        self.assertIn("roriw t4, t4, 16", scalar_src)
+        bad_zbb = scalar_src.replace("roriw t4, t4, 16", "roriw t4, t4, 15", 1)
+        with tempfile.NamedTemporaryFile("w", suffix=".S", delete=False) as tf:
+            tf.write(bad_zbb)
+            bad_zbb_path = tf.name
+        try:
+            obj = riscv64.assemble(bad_zbb_path)
+            with self.assertRaises(riscv64.Unproved):
+                prove_riscv.prove_compress16(obj, "blake3_servil_compress16_riscv64_zbb", mattr="+zbb", timeout_ms=500)
+        finally:
+            Path(bad_zbb_path).unlink(missing_ok=True)
+
+    def test_zbb_roriw_semantics_and_planted_fault(self):
+        # Portable symbolic test: verify Zbb `roriw` matches 3-instruction RV64I
+        # 32-bit right rotate + sign-extension across shifts {7, 8, 12, 16}, and
+        # that an off-by-one shift is rejected by `prove_riscv.same`.
+        import prove_riscv
+        x = BitVec("x_in", 64)
+        for sh in (7, 8, 12, 16):
+            m_zbb = _rv_machine({0: ("roriw", ["t0", "a0", str(sh)]), 4: ("ret", [])})
+            m_zbb.x["a0"] = x
+            riscv64.run(m_zbb, 0)
+
+            m_rv64i = _rv_machine({
+                0: ("srliw", ["t1", "a0", str(sh)]),
+                4: ("slliw", ["t0", "a0", str(32 - sh)]),
+                8: ("or", ["t0", "t0", "t1"]),
+                12: ("ret", []),
+            })
+            m_rv64i.x["a0"] = x
+            riscv64.run(m_rv64i, 0)
+            self.assertTrue(prove_riscv.same(m_zbb.x["t0"], m_rv64i.x["t0"]), f"roriw shift {sh} disagreed with RV64I")
+
+            # Upper 32 bits must sign-extend bit 31 of the rotated word (concrete edge check).
+            m_hi = _rv_machine({0: ("roriw", ["t0", "a0", str(sh)]), 4: ("ret", [])})
+            m_hi.x["a0"] = BitVecVal(0x1234_5678_0000_0001 << (sh - 1), 64)
+            riscv64.run(m_hi, 0)
+            self.assertEqual(simplify(m_hi.x["t0"]).as_long(), 0xFFFF_FFFF_8000_0000)
+
+            # Planted fault: shift off by one must NOT prove equal.
+            m_bad = _rv_machine({0: ("roriw", ["t0", "a0", str(sh - 1)]), 4: ("ret", [])})
+            m_bad.x["a0"] = x
+            riscv64.run(m_bad, 0)
+            self.assertFalse(prove_riscv.same(m_bad.x["t0"], m_rv64i.x["t0"]))
+
 
 if __name__ == "__main__":
     unittest.main()

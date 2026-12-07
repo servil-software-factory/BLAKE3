@@ -1,9 +1,10 @@
-"""A symbolic RV64I + RVV 1.0 (Zve32x + Zvkb) machine for proving the RISC-V
-Tier 2 scalar (#598) and vector (#631) kernels.
+"""A symbolic RV64I + Zbb + RVV 1.0 (Zve32x + Zvkb) machine for proving the
+RISC-V Tier 2 scalar (#598, #597) and vector (#631) kernels.
 
 Instruction subset:
-- Scalar RV64I: addi, addiw, addw, andi, beq, beqz, bne, bnez, j, lbu, ld, li,
-  lui, lw, mv, or, ret, sd, slli, slliw, srli, srliw, sw, xor, zext.b.
+- Scalar RV64I + Zbb: addi, addiw, addw, andi, beq, beqz, bne, bnez, j, lbu,
+  ld, li, lui, lw, mv, or, ret, roriw, sd, slli, slliw, srli, srliw, sw, xor,
+  zext.b.
 - Vector RVV 1.0 (Zve32x, SEW=32, LMUL=1, ta, ma): csrr (vlenb), vsetvli,
   vle32.v, vse32.v, vmv.v.x, vmv.v.v, vadd.vv, vadd.vi, vxor.vv, vor.vv,
   vsrl.vi, vsll.vi.
@@ -237,6 +238,8 @@ def step(m, pc, mnem, ops):
         m.set(dst, LShR(r(ops[1]), _imm(ops[2])))
     elif mnem == "srliw":
         m.set(dst, SignExt(32, LShR(Extract(31, 0, r(ops[1])), _imm(ops[2]))))
+    elif mnem == "roriw":
+        m.set(dst, SignExt(32, _rot32(Extract(31, 0, r(ops[1])), _imm(ops[2]))))
     elif mnem == "or":
         m.set(dst, r(ops[1]) | r(ops[2]))
     elif mnem == "xor":

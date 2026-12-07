@@ -232,6 +232,11 @@ fn aligned_block_words<'a>(block: &'a [u8; BLOCK_LEN], scratch: &'a mut MaybeUni
 /// array so all 4 arguments pass in `r0..r3` with identical AAPCS layout on
 /// both soft-float (`thumbv8m.main-none-eabi`) and hard-float
 /// (`thumbv8m.main-none-eabihf`) targets.
+#[inline]
+fn compress_kernel_addr() -> *const () {
+    compress_in_place as *const ()
+}
+
 fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u32; 16] {
     let cbytes = counter.to_le_bytes();
     let counter_lo = u32::from_le_bytes([cbytes[0], cbytes[1], cbytes[2], cbytes[3]]);

@@ -49,16 +49,17 @@ def same(a, b, timeout_ms=120_000):
     raise Unproved(f"Z3 returned {res} (timeout/inconclusive at {timeout_ms} ms)")
 
 
-def prove_compress16(obj, timeout_ms=120_000):
+def prove_compress16(obj, sym="blake3_servil_compress16_riscv64", mattr=None, timeout_ms=120_000):
     syms = riscv64.symbols(obj)
-    for name in ("blake3_servil_compress16_riscv64", "blake3_servil_compress16_riscv64_end"):
+    end_sym = f"{sym}_end"
+    for name in (sym, end_sym):
         if name not in syms:
             raise Unproved(f"symbol {name} not found in the assembled kernel")
-    entry = syms["blake3_servil_compress16_riscv64"]
-    stop = syms["blake3_servil_compress16_riscv64_end"]
+    entry = syms[sym]
+    stop = syms[end_sym]
     if not entry < stop:
         raise Unproved(f"kernel end ({stop:#x}) is not after its entry ({entry:#x})")
-    code = riscv64.disassemble(obj, entry, stop)
+    code = riscv64.disassemble(obj, entry, stop, mattr=mattr)
     if not code:
         raise Unproved("no instructions disassembled for the kernel")
 
@@ -377,8 +378,11 @@ def prove_chain32_rvv(obj, name, vlen, vl, steps, timeout_ms=120_000):
 def main():
     t0 = time.time()
     obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
-    n = prove_compress16(obj)
-    print(f"prove_riscv: compress16 proved ({n} instructions, {time.time() - t0:.1f}s)")
+    n = prove_compress16(obj, "blake3_servil_compress16_riscv64")
+    print(f"prove_riscv: compress16 (RV64I) proved ({n} instructions, {time.time() - t0:.1f}s)")
+    t1 = time.time()
+    n_zbb = prove_compress16(obj, "blake3_servil_compress16_riscv64_zbb", mattr="+zbb")
+    print(f"prove_riscv: compress16_zbb (RV64I+Zbb) proved ({n_zbb} instructions, {time.time() - t1:.1f}s)")
 
     rvv_obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_rvv_riscv64.S"))
     for vlen in (128, 256):
