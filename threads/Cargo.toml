@@ -1,6 +1,6 @@
 [package]
 name = "blake3-servil"
-version = "0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b"
+version = "0.16.0+5df9c97022e6db0e6704569acae159002db9b052"
 authors = ["John Servil", "Devon Jonte", "Sam Shackleton"]
 description = "the BLAKE3 hash function on every core: blake3-servil-core's kernels behind a shared thread pool"
 repository = "https://github.com/servil-software-factory/BLAKE3"
@@ -13,7 +13,7 @@ include = ["/src", "/LICENSE-*"]
 [dependencies]
 # The one-thread library: the kernels and their proofs, the Hasher, the
 # direct and grouped calls. This crate re-exports it whole.
-blake3-servil-core = { version = "=0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b", path = ".." }
+blake3-servil-core = { version = "=0.16.0+5df9c97022e6db0e6704569acae159002db9b052", path = ".." }
 
 [target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dev-dependencies]
 libc = { version = "0.2", default-features = false }
@@ -23,15 +23,7 @@ blake3 = { version = "=1.8.7", default-features = false, features = ["std"] }
 # tests/shuttle_*.rs: the pool's handshakes under a model checker (pinned and line-by-line audited).
 shuttle = { version = "=0.8.1", default-features = false }
 
-# The test profile the root crate uses (a crate outside a workspace reads its
-# own): tests optimized with debug assertions and overflow checks on.
-[profile.test]
-opt-level = 3
-codegen-units = 16
-incremental = false
-debug = false
-debug-assertions = true
-overflow-checks = true
+# Tests inherit `[profile.test]` from the workspace root `Cargo.toml`.
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_policy as policy
 
 CHECKOUT = Path("/stage/checkout")
-MEMBERS_LIST = ["checkout/version", "checkout", "checkout/threads", "checkout/test_vectors"]
+MEMBERS_LIST = ["version", ".", "threads", "test_vectors"]
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -49,8 +49,8 @@ class Strangers(unittest.TestCase):
     def test_an_extra_member_added_to_workspace_toml_is_caught_too(self):
         extra = package("copied", "copied")
         metadata = {"packages": OURS + [extra], "workspace_members": ALL_FOUR_IDS + [extra["id"]]}
-        wrong = policy.strangers(metadata, CHECKOUT, ALL_FOUR, workspace_members_list=MEMBERS_LIST + ["checkout/copied"])
-        self.assertTrue(any("workspace.toml lists members" in w for w in wrong), wrong)
+        wrong = policy.strangers(metadata, CHECKOUT, ALL_FOUR, workspace_members_list=MEMBERS_LIST + ["copied"])
+        self.assertTrue(any("Cargo.toml [workspace].members lists" in w for w in wrong), wrong)
         self.assertTrue(any("copied 1.0.0 is taken by path" in w for w in wrong), wrong)
 
     def test_a_package_with_an_expected_name_in_another_folder_is_a_stranger(self):

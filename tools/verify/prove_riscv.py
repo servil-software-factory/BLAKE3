@@ -17,7 +17,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
-from z3 import BitVec, ZeroExt, Solver, unsat
+from z3 import BitVec, ZeroExt, Solver, sat, unsat
 
 import riscv64
 from riscv64 import Machine, Ptr, Region, Unproved
@@ -27,8 +27,10 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 STACK = 1 << 16
 
 
-def same(a, b):
-    """Whether two terms are equal for all inputs (normal form, then solver)."""
+def same(a, b, timeout_ms=120_000):
+    """Whether two terms are equal for all inputs (normal form, then solver).
+    Raises `Unproved` on Z3 `unknown`/timeout instead of conflating solver
+    inconclusiveness with a semantic counterexample (`sat`)."""
     import canon
     import terms
     if a.eq(b):
@@ -36,12 +38,17 @@ def same(a, b):
     if canon.canon(a) == canon.canon(b):
         return True
     s = Solver()
-    s.set("timeout", 120_000)
+    s.set("timeout", timeout_ms)
     s.add(a != b)
-    return s.check() == unsat
+    res = s.check()
+    if res == unsat:
+        return True
+    if res == sat:
+        return False
+    raise Unproved(f"Z3 returned {res} (timeout/inconclusive at {timeout_ms} ms)")
 
 
-def prove_compress16(obj):
+def prove_compress16(obj, timeout_ms=120_000):
     syms = riscv64.symbols(obj)
     for name in ("blake3_servil_compress16_riscv64", "blake3_servil_compress16_riscv64_end"):
         if name not in syms:
@@ -97,7 +104,7 @@ def prove_compress16(obj):
     if not (isinstance(m.x["ra"], Ptr) and m.x["ra"].region == "return" and m.x["ra"].offset == 0):
         raise Unproved("ra changed")
     for name, val in saved.items():
-        if not same(m.x[name], val):
+        if not same(m.x[name], val, timeout_ms=timeout_ms):
             raise Unproved(f"callee-saved {name} changed")
 
     # The 16 output words equal the specification's.
@@ -105,7 +112,7 @@ def prove_compress16(obj):
     want = spec.compress(spec.words(cv_bytes), spec.words(block_bytes),
                          counter, ZeroExt(24, block_len), ZeroExt(24, flags))
     for i, (g, w) in enumerate(zip(got, want)):
-        if not same(g, w):
+        if not same(g, w, timeout_ms=timeout_ms):
             raise Unproved(f"output word {i} differs from the specification")
     return len(code)
 

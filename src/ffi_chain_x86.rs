@@ -1,7 +1,6 @@
 //! x86-64 AVX-512 (32-lane double-pumped, 16-lane, and single-entry 16-lane
 //! varlen) and AVX2 (8-lane and single-entry 8-lane varlen) fused multi-step
-//! hash-chain FFI wrappers for 32-byte (`chain32_trunc16`, #584) and 36-byte
-//! (`chain36_trunc20`, N=20) chain slots.
+//! hash-chain FFI wrappers for 32-byte (`chain32_trunc16`, #584) slots.
 
 use super::{STACK_QUEUE_CAP, hash_chain_padded};
 use crate::{CVWords, platform::Platform};
@@ -10,6 +9,20 @@ use crate::{CVWords, platform::Platform};
 /// loops (on AVX-512/AVX2, 2 serial chains cost ~6.4 us/59 steps vs ~4.5 us
 /// for an 8-lane padded AVX2 burst).
 pub(super) const PAD_SIMD_MIN: usize = 2;
+
+/// Minimum active nonzero chains and effective parallelism (`total_work / max_step`)
+/// required for 32-lane double-pumped AVX-512 varlen (`~108 ns/step`) to beat
+/// 16-lane in-register AVX-512 varlen (`~80 ns/step`) on wide AVX-512 (Zen 5).
+/// Measured on EPYC 9255:
+/// - `n = 180` (`work = 1,855, max = 15`): `10,338 -> 7,251 ns` (`-29.9%`)
+/// - `n = 220` (`work = 2,205, max = 15`): `12,222 -> 8,663 ns` (`-29.1%`)
+/// - Latency-bound waves (`n = 36, work = 169 <= 22 * 12 = 264`;
+///   `n = 44, work = 219 <= 22 * 13 = 286`) stay on 16-lane (`1,137 ns` / `1,442 ns`),
+///   avoiding latency-bound slowdowns.
+const X32_VARLEN_MIN_NZ: usize = 24;
+/// Minimum `total_work / max_step` ratio for 32-lane double-pumped AVX-512 varlen
+/// dispatch (see [`X32_VARLEN_MIN_NZ`] above).
+const X32_VARLEN_WORK_RATIO: u64 = 22;
 
 type FixedKernel = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, u32);
 type VarlenKernel = unsafe extern "C" fn(*const u8, *const u32, *const usize, u64, *const u32, *mut u8);
@@ -20,18 +33,18 @@ const fn fixed_kernels<const IN: usize, const OUT: usize>() -> (FixedKernel, Fix
         (32, 16) => {
             (ffi_x86::blake3_servil_avx512_chain32_x32_trunc16, ffi_x86::blake3_servil_avx512_chain32_trunc16, ffi_x86::blake3_servil_avx2_chain32_trunc16)
         }
-        (36, 20) => {
-            (ffi_x86::blake3_servil_avx512_chain36_x32_trunc20, ffi_x86::blake3_servil_avx512_chain36_trunc20, ffi_x86::blake3_servil_avx2_chain36_trunc20)
-        }
         _ => panic!("unsupported chain shape"),
     }
 }
 
 #[inline]
-const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (VarlenKernel, VarlenKernel) {
+const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (VarlenKernel, VarlenKernel, VarlenKernel) {
     match (IN, OUT) {
-        (32, 16) => (ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16, ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16),
-        (36, 20) => (ffi_x86::blake3_servil_avx512_chain36_varlen_trunc20, ffi_x86::blake3_servil_avx2_chain36_varlen_trunc20),
+        (32, 16) => (
+            ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16,
+            ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16,
+            ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16,
+        ),
         _ => panic!("unsupported chain shape"),
     }
 }
@@ -40,17 +53,28 @@ const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (VarlenKernel, V
 /// in-assembly counting sort and `st == 0` copy over `0..n`; non-null `order`
 /// runs the LPT-ordered wave of `n` distinct indices `< init.len()`).
 ///
+/// On wide AVX-512 cores (Zen 5), throughput-bound waves (`active_nz >= 24` and
+/// `total_work > 22 * max_step`) dispatch to the 32-lane double-pumped `x32_varlen`
+/// kernel (Phase 1 32-lane dual-pump -> Phase 2 16-lane in-register -> Phase 3
+/// inline scalar lone-outlier drain).
+///
 /// # Safety
 /// Caller must verify `platform` is `AVX512` or `AVX2`, `init.len() == steps.len() == out.len()`,
 /// `PAD_SIMD_MIN <= n <= STACK_QUEUE_CAP <= 128`, and either `order` is null with
 /// `n == init.len()` and every `steps[i] <= 64`, or `order` points to `n` distinct
-/// indices `< init.len()` with `steps[idx] > 0`.
+/// indices `< init.len()` with `steps[idx] > 0`. `active_nz`, `total_work`, and
+/// `max_step` are dispatch-tuning hints only; both AVX-512 kernels satisfy the same
+/// memory and functional contract for any contract-valid input. Nothing on the stack
+/// or in vector registers is wiped on return (matching the crate's crash-only contract).
 #[inline]
 unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
     init: &[[u8; IN]],
     steps: &[u32],
     order: *const usize,
     n: usize,
+    active_nz: usize,
+    total_work: u64,
+    max_step: u32,
     key: &CVWords,
     rflags: u32,
     out: &mut [[u8; OUT]],
@@ -62,8 +86,14 @@ unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
         return false;
     };
     let n_and_flags = u64::from(n_u32) | (u64::from(rflags) << 32);
-    let (k_avx512, k_avx2) = varlen_kernels::<IN, OUT>();
-    let kernel = if matches!(platform, Platform::AVX512 { .. }) { k_avx512 } else { k_avx2 };
+    let (k_avx512_x32, k_avx512, k_avx2) = varlen_kernels::<IN, OUT>();
+    let kernel = if matches!(platform, Platform::AVX512 { .. }) {
+        let use_x32 =
+            active_nz >= X32_VARLEN_MIN_NZ && total_work > X32_VARLEN_WORK_RATIO.saturating_mul(u64::from(max_step)) && crate::platform::wide_avx512();
+        if use_x32 { k_avx512_x32 } else { k_avx512 }
+    } else {
+        k_avx2
+    };
     crate::ran_kernel(kernel as *const ());
     // Sound: caller established the AVX-512/AVX2 platform, equal slice lengths,
     // `n <= u32::MAX`, `usize` is 64-bit, `key` holds 8 `u32` words, and `order`
@@ -72,6 +102,40 @@ unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
         kernel(init.as_ptr().cast(), steps.as_ptr(), order, n_and_flags, key.as_ptr(), out.as_mut_ptr().cast());
     }
     true
+}
+
+/// Direct test hook to exercise the 32-lane double-pumped AVX-512 varlen kernel
+/// on any AVX-512 host (regardless of `wide_avx512()`).
+///
+/// # Safety
+/// Caller must verify `platform` is `AVX512`, `init.len() == steps.len() == out.len()`,
+/// and either `order` is `None` with `init.len() <= 128` and every `steps[i] <= 64`,
+/// or `order` is `Some(ord)` with distinct in-bounds indices `< init.len()` whose `steps > 0`.
+#[cfg(test)]
+pub(super) unsafe fn call_avx512_x32_varlen_direct<const IN: usize, const OUT: usize>(
+    init: &[[u8; IN]],
+    steps: &[u32],
+    order: Option<&[usize]>,
+    key: &CVWords,
+    rflags: u32,
+    out: &mut [[u8; OUT]],
+    platform: Platform,
+) {
+    assert!(matches!(platform, Platform::AVX512 { .. }));
+    assert_eq!(init.len(), steps.len());
+    assert_eq!(init.len(), out.len());
+    let (ord_ptr, n) = match order {
+        Some(ord) => (ord.as_ptr(), ord.len()),
+        None => (core::ptr::null(), init.len()),
+    };
+    let n_u32 = u32::try_from(n).expect("n fits u32");
+    let n_and_flags = u64::from(n_u32) | (u64::from(rflags) << 32);
+    let (k_avx512_x32, _, _) = varlen_kernels::<IN, OUT>();
+    crate::ran_kernel(k_avx512_x32 as *const ());
+    // Sound: AVX-512 platform verified above; caller established the slice and `order` contracts.
+    unsafe {
+        k_avx512_x32(init.as_ptr().cast(), steps.as_ptr(), ord_ptr, n_and_flags, key.as_ptr(), out.as_mut_ptr().cast());
+    }
 }
 
 /// Fast-path whole-slice varlen entry for waves with `<= 128` chains and
@@ -97,12 +161,18 @@ pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: us
         return false;
     }
     let mut nz = 0usize;
+    let mut total_work = 0u64;
+    let mut max_step = 0u32;
     for &st in steps {
         if st > 64 {
             return false;
         }
         if st != 0 {
             nz += 1;
+            total_work += u64::from(st);
+            if st > max_step {
+                max_step = st;
+            }
         }
     }
     if nz < PAD_SIMD_MIN {
@@ -110,7 +180,7 @@ pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: us
     }
     // Sound: platform, equal lengths, `PAD_SIMD_MIN <= init.len() <= STACK_QUEUE_CAP`,
     // and `steps[i] <= 64` are verified above for the null-`order` whole-slice contract.
-    unsafe { call_varlen_x86(init, steps, core::ptr::null(), init.len(), key, rflags, out, platform) }
+    unsafe { call_varlen_x86(init, steps, core::ptr::null(), init.len(), nz, total_work, max_step, key, rflags, out, platform) }
 }
 
 /// Evaluate an entire LPT-ordered wave directly against caller slices (`init`,
@@ -124,7 +194,8 @@ pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usi
     init: &[[u8; IN]],
     steps: &[u32],
     order: &[usize],
-    _total_work: u64,
+    total_work: u64,
+    max_step: u32,
     key: &CVWords,
     rflags: u32,
     out: &mut [[u8; OUT]],
@@ -140,7 +211,7 @@ pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usi
     }
     // Sound: platform, equal lengths, and `PAD_SIMD_MIN <= order.len() <= STACK_QUEUE_CAP`
     // are verified above; caller guarantees distinct in-bounds `order` indices with `steps > 0`.
-    unsafe { call_varlen_x86(init, steps, order.as_ptr(), order.len(), key, rflags, out, platform) }
+    unsafe { call_varlen_x86(init, steps, order.as_ptr(), order.len(), order.len(), total_work, max_step, key, rflags, out, platform) }
 }
 
 pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
@@ -228,24 +299,20 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
 }
 
 #[cfg(test)]
-pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 4] {
+pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 2] {
     [
         ("avx2_chain32_trunc16", ffi_x86::blake3_servil_avx2_chain32_trunc16 as *const ()),
         ("avx2_chain32_varlen_trunc16", ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16 as *const ()),
-        ("avx2_chain36_trunc20", ffi_x86::blake3_servil_avx2_chain36_trunc20 as *const ()),
-        ("avx2_chain36_varlen_trunc20", ffi_x86::blake3_servil_avx2_chain36_varlen_trunc20 as *const ()),
     ]
 }
 
 #[cfg(test)]
-pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 6] {
+pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 4] {
     [
         ("avx512_chain32_x32_trunc16", ffi_x86::blake3_servil_avx512_chain32_x32_trunc16 as *const ()),
         ("avx512_chain32_trunc16", ffi_x86::blake3_servil_avx512_chain32_trunc16 as *const ()),
         ("avx512_chain32_varlen_trunc16", ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16 as *const ()),
-        ("avx512_chain36_x32_trunc20", ffi_x86::blake3_servil_avx512_chain36_x32_trunc20 as *const ()),
-        ("avx512_chain36_trunc20", ffi_x86::blake3_servil_avx512_chain36_trunc20 as *const ()),
-        ("avx512_chain36_varlen_trunc20", ffi_x86::blake3_servil_avx512_chain36_varlen_trunc20 as *const ()),
+        ("avx512_chain32_x32_varlen_trunc16", ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16 as *const ()),
     ]
 }
 
@@ -253,6 +320,14 @@ mod ffi_x86 {
     unsafe extern "C" {
         pub fn blake3_servil_avx512_chain32_x32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
         pub fn blake3_servil_avx512_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
+        pub fn blake3_servil_avx512_chain32_x32_varlen_trunc16(
+            init: *const u8,
+            steps: *const u32,
+            order: *const usize,
+            n_and_flags: u64,
+            key: *const u32,
+            out: *mut u8,
+        );
         pub fn blake3_servil_avx512_chain32_varlen_trunc16(
             init: *const u8,
             steps: *const u32,
@@ -263,25 +338,6 @@ mod ffi_x86 {
         );
         pub fn blake3_servil_avx2_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
         pub fn blake3_servil_avx2_chain32_varlen_trunc16(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx512_chain36_x32_trunc20(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx512_chain36_trunc20(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx512_chain36_varlen_trunc20(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx2_chain36_trunc20(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx2_chain36_varlen_trunc20(
             init: *const u8,
             steps: *const u32,
             order: *const usize,

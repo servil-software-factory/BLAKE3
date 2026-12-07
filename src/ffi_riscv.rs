@@ -104,6 +104,11 @@ fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u
     out
 }
 
+fn compress_in_place_asm(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+    let out = compress_asm(cv, block, block_len, counter, flags);
+    cv.copy_from_slice(&out[..8]);
+}
+
 include!("ffi_scalar_tier2.rs");
 
 #[cfg(test)]

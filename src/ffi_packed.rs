@@ -1,14 +1,14 @@
 //! Direct-load SIMD kernels for contiguous `Packed<16>`, `Packed<32>`,
-//! `Packed<48>`, and `Packed<56>` batches across AVX-512, AVX2, Apple/AArch64
-//! SME2, and AArch64 NEON `8+3` (#501, #583, N=20).
+//! `Packed<48>`, and `Packed<64>` batches across AVX-512, AVX2, Apple/AArch64
+//! SME2, and AArch64 NEON `8+3` (#501, #583, #639).
 //!
 //! Full SIMD groups read contiguous packed messages directly from `input` into
-//! `outputs` (`16`, `20`, `32`, or `40`-byte XOF digests) with zero 8 KiB
+//! `outputs` (`16` or `32`-byte digests) with zero 8 KiB
 //! stack expansion and zero zero-word message additions; on AArch64 NEON,
 //! `8..=10`-message remainders also finish in one 11-lane call — in place over
 //! the final 11 messages when a prior group already ran (`done > 0`, zero
 //! scratch and zero copies), or via an out-of-line size-matched `[[u8; N]; 11]`
-//! input scratch (`176`/`352`/`528`/`616` B) and `[[u8; OUT]; 11]` output
+//! input scratch (`176`/`352`/`528`/`704` B) and `[[u8; OUT]; 11]` output
 //! scratch for a lone `8..=10`-message batch (#583).
 
 use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
@@ -16,12 +16,6 @@ use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 /// Bit 8 of `root_flags` requests 16-byte truncated digests (`OUT == 16`).
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
 const PACKED_TRUNC16_BIT: u32 = 0x100;
-/// Bit 9 of `root_flags` requests 20-byte truncated digests (`OUT == 20`).
-#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
-const PACKED_TRUNC20_BIT: u32 = 0x200;
-/// Bit 10 of `root_flags` requests 40-byte single-block XOF digests (`OUT == 40`).
-#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
-const PACKED_XOF40_BIT: u32 = 0x400;
 
 /// Minimum AArch64 NEON remainder count hashed by padding into one 11-lane
 /// `blake3_servil_neon_p11_packed{16,32,48}` call instead of expanding into a
@@ -43,9 +37,10 @@ const PACKED_XOF40_BIT: u32 = 0x400;
 /// `20261128T034802Z-john-example-blincs586`) showed `+4.3..+8.5 ns` overhead
 /// on tails and `+384 B` on `many::hash_packed`'s common frame. When a prior
 /// group already ran (`done > 0`), at least 11 contiguous messages exist in
-/// place, so the tail re-runs the final 11 slots directly with zero scratch or
-/// copies; only a lone `8..=10` batch uses the out-of-line size-matched
-/// `neon_packed_tail::<N>` (`[[0u8; N]; 11]`) scratch.
+/// place, so the tail re-runs the final 11 slots directly (overlapping
+/// `11 - rem` already-computed slots) with zero scratch or copies; only a lone
+/// `8..=10` batch uses the out-of-line size-matched `neon_packed_tail::<N>`
+/// (`[[0u8; N]; 11]`) scratch.
 #[cfg(target_arch = "aarch64")]
 const NEON_PACKED_PAD_MIN: usize = 8;
 
@@ -56,8 +51,8 @@ fn neon_packed_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const
         16 => ffi_neon::blake3_servil_neon_p11_packed16,
         32 => ffi_neon::blake3_servil_neon_p11_packed32,
         48 => ffi_neon::blake3_servil_neon_p11_packed48,
-        56 => ffi_neon::blake3_servil_neon_p11_packed56,
-        _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+        64 => ffi_neon::blake3_servil_neon_p11_packed64,
+        _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
     }
 }
 
@@ -94,13 +89,27 @@ unsafe fn call_neon_packed(
 }
 
 /// Minimum x86-64 AVX-512 / AVX2 remainder padded directly into a packed SIMD
-/// kernel (`16`-lane AVX-512 or `8`-lane AVX2) rather than falling back to
-/// `hash_packed_expand` (`Block::ZERO` + `output8`/`output16` descriptors).
-/// Measured across EPYC 9255 (Zen 5), Xeon Ice Lake, and Zen 3: `N = 1..=2`
-/// are fastest serially, while `N = 3..=15` win -22%..-56% via padded packed
-/// SIMD (and zero-copy overlapping tails when `done > 0`).
+/// kernel (`32`/`16`-lane AVX-512 or `8`-lane AVX2) rather than falling back to
+/// `hash_packed_expand` (`Block::ZERO` + `output8`/`output16` descriptors;
+/// measured on EPYC 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster).
 #[cfg(target_arch = "x86_64")]
 const X86_PACKED_PAD_MIN: usize = 3;
+/// Minimum remainder for zero-copy in-place overlapping 8-lane AVX2 tail when
+/// `done > 0` (beats 2 serial calls on Zen 3 for `N = 18 = 16 + 2`).
+#[cfg(target_arch = "x86_64")]
+const X86_PACKED_OVERLAP_MIN: usize = 2;
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn avx512_packed_x32_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8) {
+    match len {
+        16 => ffi_x86::blake3_servil_avx512_packed16_x32,
+        32 => ffi_x86::blake3_servil_avx512_packed32_x32,
+        48 => ffi_x86::blake3_servil_avx512_packed48_x32,
+        64 => ffi_x86::blake3_servil_avx512_packed64_x32,
+        _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
+    }
+}
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -109,8 +118,8 @@ fn avx512_packed_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *con
         16 => ffi_x86::blake3_servil_avx512_packed16,
         32 => ffi_x86::blake3_servil_avx512_packed32,
         48 => ffi_x86::blake3_servil_avx512_packed48,
-        56 => ffi_x86::blake3_servil_avx512_packed56,
-        _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+        64 => ffi_x86::blake3_servil_avx512_packed64,
+        _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
     }
 }
 
@@ -121,8 +130,7 @@ fn avx2_packed_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const
         16 => ffi_x86::blake3_servil_avx2_packed16,
         32 => ffi_x86::blake3_servil_avx2_packed32,
         48 => ffi_x86::blake3_servil_avx2_packed48,
-        56 => ffi_x86::blake3_servil_avx2_packed56,
-        _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+        _ => unreachable!("asserted len in {{16, 32, 48}}"),
     }
 }
 
@@ -135,8 +143,8 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
     root_flags: u32,
     outputs: &mut [[u8; OUT]],
 ) {
-    const { assert!(N == 16 || N == 32 || N == 48 || N == 56, "packed messages are 16, 32, 48, or 56 bytes") };
-    const { assert!(OUT == 16 || OUT == 20 || OUT == 32 || OUT == 40, "packed outputs are 16, 20, 32, or 40 bytes") };
+    const { assert!(N == 16 || N == 32 || N == 48 || N == 64, "packed messages are 16, 32, 48, or 64 bytes") };
+    const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     const { assert!(W == 8 || W == 16, "x86 packed tail width is 8 or 16") };
     assert!((X86_PACKED_PAD_MIN..W).contains(&outputs.len()), "x86 packed tail count must be in {X86_PACKED_PAD_MIN}..{W}");
     assert_eq!(input.len(), outputs.len() * N, "x86 packed tail input size mismatch");
@@ -156,8 +164,8 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
 fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) {
-    const { assert!(N == 16 || N == 32 || N == 48 || N == 56, "packed messages are 16, 32, 48, or 56 bytes") };
-    const { assert!(OUT == 16 || OUT == 20 || OUT == 32 || OUT == 40, "packed outputs are 16, 20, 32, or 40 bytes") };
+    const { assert!(N == 16 || N == 32 || N == 48 || N == 64, "packed messages are 16, 32, 48, or 64 bytes") };
+    const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     assert!((NEON_PACKED_PAD_MIN..11).contains(&outputs.len()), "NEON packed tail count must be in {NEON_PACKED_PAD_MIN}..11");
     assert_eq!(input.len(), outputs.len() * N, "NEON packed tail input size mismatch");
     let kernel = neon_packed_kernel(N);
@@ -175,23 +183,16 @@ fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWord
 
 /// Hash full SIMD groups (and padded or overlapping small-batch remainders on
 /// x86-64 AVX-512/AVX2 and AArch64 NEON) of `len`-byte packed messages (`len`
-/// in `{16, 32, 48, 56}`) on `platform`, writing one `OUT`-byte digest (`16`,
-/// `20`, `32`, or `40` XOF) per message to `outputs` and returning the number
-/// of messages hashed.
+/// in `{16, 32, 48, 64}`) on `platform`, writing one `OUT`-byte digest (`16` or
+/// `32`) per message to `outputs` and returning the number of messages hashed.
 ///
 /// Requires `input.len() == len * outputs.len()`.
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
 pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) -> usize {
-    const { assert!(OUT == 16 || OUT == 20 || OUT == 32 || OUT == 40, "packed outputs are 16, 20, 32, or 40 bytes") };
-    assert!(matches!(len, 16 | 32 | 48 | 56), "packed messages are 16, 32, 48, or 56 bytes, not {len}");
+    const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
+    assert!(matches!(len, 16 | 32 | 48 | 64), "packed messages are 16, 32, 48, or 64 bytes, not {len}");
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
-    let out_bit = match OUT {
-        16 => PACKED_TRUNC16_BIT,
-        20 => PACKED_TRUNC20_BIT,
-        32 => 0,
-        40 => PACKED_XOF40_BIT,
-        _ => unreachable!(),
-    };
+    let out_bit = if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 };
     let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | out_bit;
     let mut done = 0usize;
 
@@ -203,14 +204,15 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
                 16 => ffi_sme2::blake3_servil_sme2_packed16,
                 32 => ffi_sme2::blake3_servil_sme2_packed32,
                 48 => ffi_sme2::blake3_servil_sme2_packed48,
-                56 => ffi_sme2::blake3_servil_sme2_packed56,
-                _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+                64 => ffi_sme2::blake3_servil_sme2_packed64,
+                _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
             };
             // Sound: `Platform::SME2` verified SME2 support; `input` holds at
             // least `16 * groups * len` bytes and `outputs` holds at least
-            // `16 * groups` 32-byte slots. The kernel checks SVL == 16 via
-            // `rdsvl` before touching ZA/streaming state and returns the live
-            // SVL; only when it returns 16 were the outputs written.
+            // `16 * groups` writable `OUT`-byte slots (matching mode bits in `root_flags`).
+            // The kernel checks SVL == 16 via `rdsvl` before touching ZA/streaming
+            // state and returns the live SVL; only when it returns 16 were the
+            // outputs written.
             let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
             if svl == 16 {
                 crate::ran_kernel(kernel as *const ());
@@ -230,7 +232,7 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
             // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
             // `input[done * len..]` has at least `11 * groups * len` readable
             // bytes and `outputs[done..]` has at least `11 * groups` writable
-            // 32-byte slots.
+            // `OUT`-byte slots (matching mode bits in `root_flags`).
             unsafe {
                 call_neon_packed(kernel, input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast());
             }
@@ -242,14 +244,13 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
                 // At least 11 contiguous messages already sit at the end of
                 // `input` / `outputs` (`done >= 11` after NEON or `>= 16` after
                 // SME2): finish the final 11 slots in place with zero scratch
-                // buffer, zero zero-fill, and zero copies (1..=3 overlapping
-                // digests are recomputed to identical bytes).
+                // buffer, zero zero-fill, and zero copies.
                 let tail_start = outputs.len() - 11;
                 let kernel = neon_packed_kernel(len);
                 // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-                // `done > 0` and `rem >= 8` guarantee `outputs.len() >= 11`, so
+                // `done > 0` guarantees `outputs.len() >= 11`, so
                 // `input[tail_start * len..]` has `11 * len` readable bytes and
-                // `outputs[tail_start..]` has 11 writable 32-byte slots.
+                // `outputs[tail_start..]` has 11 writable `OUT`-byte slots.
                 unsafe {
                     call_neon_packed(kernel, input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
                 }
@@ -258,8 +259,8 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
                     16 => neon_packed_tail::<16, OUT>(input, key, root_flags, outputs),
                     32 => neon_packed_tail::<32, OUT>(input, key, root_flags, outputs),
                     48 => neon_packed_tail::<48, OUT>(input, key, root_flags, outputs),
-                    56 => neon_packed_tail::<56, OUT>(input, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+                    64 => neon_packed_tail::<64, OUT>(input, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
                 }
             }
             done += rem;
@@ -270,6 +271,11 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
     #[cfg(target_arch = "x86_64")]
     {
         done += hash_packed_groups_x86::<OUT>(input, len, key, root_flags, outputs, platform, crate::platform::wide_avx512());
+    }
+
+    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+    if OUT <= 32 {
+        done += crate::cortex_m::hash_packed_mve::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
     }
 
     done
@@ -291,14 +297,9 @@ fn hash_packed_groups_x86<const OUT: usize>(
     if matches!(platform, Platform::AVX512 { .. }) {
         let groups32 = outputs.len() / 32;
         if groups32 > 0 {
-            let kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8) = match len {
-                16 => ffi_x86::blake3_servil_avx512_packed16_x32,
-                32 => ffi_x86::blake3_servil_avx512_packed32_x32,
-                48 => ffi_x86::blake3_servil_avx512_packed48_x32,
-                56 => ffi_x86::blake3_servil_avx512_packed56_x32,
-                _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
-            };
+            let kernel = avx512_packed_x32_kernel(len);
             crate::ran_kernel(kernel as *const ());
+            crate::ran_kernel_width(kernel as *const (), groups32 * 32);
             // Sound: `Platform::AVX512` verified AVX-512F+VL; `input` holds at
             // least `32 * groups32 * len` readable bytes and `outputs` holds at
             // least `32 * groups32` writable `OUT`-byte slots.
@@ -308,10 +309,33 @@ fn hash_packed_groups_x86<const OUT: usize>(
             done += groups32 * 32;
         }
         let rem = outputs.len() - done;
+        // When `done > 0` (`outputs.len() >= 32`), the 32-lane kernel is already
+        // hot in L1I, so an overlapping `x32` tail finishes `rem >= 17` cleanly
+        // with zero extra code footprint. For `17..=31` (`done == 0`), fall
+        // through to the 16-lane kernel + fast tail so small verify workloads
+        // never pull a cold 14 KiB `x32` kernel into the 32 KiB L1I cache.
+        if wide && done > 0 && rem >= 17 {
+            let kernel = avx512_packed_x32_kernel(len);
+            let tail_start = outputs.len() - 32;
+            crate::ran_kernel(kernel as *const ());
+            crate::ran_kernel_width(kernel as *const (), 32);
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; top-of-function
+            // asserted `input.len() == outputs.len() * len` and `done > 0`
+            // guarantees `outputs.len() >= 32`, so `input[tail_start * len..]`
+            // has `32 * len` readable bytes and `outputs[tail_start..]` has
+            // `32` writable `OUT`-byte slots. Recomputing overlapping trailing
+            // lanes writes identical deterministic digests in place.
+            unsafe {
+                kernel(input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
+            }
+            done += rem;
+        }
+        let rem = outputs.len() - done;
         let groups = rem / 16;
         if groups > 0 {
             let kernel = avx512_packed_kernel(len);
             crate::ran_kernel(kernel as *const ());
+            crate::ran_kernel_width(kernel as *const (), groups * 16);
             // Sound: `Platform::AVX512` verified AVX-512F+VL; `input[done * len..]`
             // holds at least `16 * groups * len` readable bytes and `outputs[done..]`
             // holds at least `16 * groups` writable `OUT`-byte slots.
@@ -330,6 +354,7 @@ fn hash_packed_groups_x86<const OUT: usize>(
             if done > 0 {
                 let tail_start = outputs.len() - 16;
                 crate::ran_kernel(kernel as *const ());
+                crate::ran_kernel_width(kernel as *const (), 16);
                 // Sound: `done > 0` guarantees `outputs.len() >= 16`; recomputing
                 // overlapping trailing lanes writes identical bytes in place.
                 unsafe {
@@ -340,15 +365,18 @@ fn hash_packed_groups_x86<const OUT: usize>(
                     16 => x86_packed_tail::<16, OUT, 16>(kernel, input, key, root_flags, outputs),
                     32 => x86_packed_tail::<32, OUT, 16>(kernel, input, key, root_flags, outputs),
                     48 => x86_packed_tail::<48, OUT, 16>(kernel, input, key, root_flags, outputs),
-                    56 => x86_packed_tail::<56, OUT, 16>(kernel, input, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+                    64 => x86_packed_tail::<64, OUT, 16>(kernel, input, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
                 }
             }
             done += rem;
         }
     }
 
-    if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+    // For 64-byte messages, AVX2's `output8` beats an 8-lane packed64 kernel
+    // (13.02 vs 13.50 ns/comp on Zen 3; 250 vs 284 ns at n=3 on Ice Lake), so
+    // only 16/32/48-byte messages use the AVX2 packed path (#639).
+    if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) && len != crate::BLOCK_LEN {
         let rem = outputs.len() - done;
         let groups = rem / 8;
         if groups > 0 {
@@ -364,7 +392,8 @@ fn hash_packed_groups_x86<const OUT: usize>(
             done += groups * 8;
         }
         let rem = outputs.len() - done;
-        if rem >= X86_PACKED_PAD_MIN {
+        let min_pad = if done > 0 { X86_PACKED_OVERLAP_MIN } else { X86_PACKED_PAD_MIN };
+        if rem >= min_pad {
             let kernel = avx2_packed_kernel(len);
             if done > 0 {
                 let tail_start = outputs.len() - 8;
@@ -379,8 +408,7 @@ fn hash_packed_groups_x86<const OUT: usize>(
                     16 => x86_packed_tail::<16, OUT, 8>(kernel, input, key, root_flags, outputs),
                     32 => x86_packed_tail::<32, OUT, 8>(kernel, input, key, root_flags, outputs),
                     48 => x86_packed_tail::<48, OUT, 8>(kernel, input, key, root_flags, outputs),
-                    56 => x86_packed_tail::<56, OUT, 8>(kernel, input, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+                    _ => unreachable!("asserted len in {{16, 32, 48}}"),
                 }
             }
             done += rem;
@@ -391,12 +419,11 @@ fn hash_packed_groups_x86<const OUT: usize>(
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
-pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 4] {
+pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 3] {
     [
         ("avx2_packed16", ffi_x86::blake3_servil_avx2_packed16 as *const ()),
         ("avx2_packed32", ffi_x86::blake3_servil_avx2_packed32 as *const ()),
         ("avx2_packed48", ffi_x86::blake3_servil_avx2_packed48 as *const ()),
-        ("avx2_packed56", ffi_x86::blake3_servil_avx2_packed56 as *const ()),
     ]
 }
 
@@ -406,11 +433,11 @@ pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 8] {
         ("avx512_packed16", ffi_x86::blake3_servil_avx512_packed16 as *const ()),
         ("avx512_packed32", ffi_x86::blake3_servil_avx512_packed32 as *const ()),
         ("avx512_packed48", ffi_x86::blake3_servil_avx512_packed48 as *const ()),
-        ("avx512_packed56", ffi_x86::blake3_servil_avx512_packed56 as *const ()),
+        ("avx512_packed64", ffi_x86::blake3_servil_avx512_packed64 as *const ()),
         ("avx512_packed16_x32", ffi_x86::blake3_servil_avx512_packed16_x32 as *const ()),
         ("avx512_packed32_x32", ffi_x86::blake3_servil_avx512_packed32_x32 as *const ()),
         ("avx512_packed48_x32", ffi_x86::blake3_servil_avx512_packed48_x32 as *const ()),
-        ("avx512_packed56_x32", ffi_x86::blake3_servil_avx512_packed56_x32 as *const ()),
+        ("avx512_packed64_x32", ffi_x86::blake3_servil_avx512_packed64_x32 as *const ()),
     ]
 }
 
@@ -420,15 +447,17 @@ mod ffi_x86 {
         pub fn blake3_servil_avx512_packed16_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_packed32_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_packed48_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_packed56_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_packed64_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+
         pub fn blake3_servil_avx512_packed16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_packed48(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_packed56(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_packed64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+
         pub fn blake3_servil_avx2_packed16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_packed48(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx2_packed56(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+
     }
 }
 
@@ -440,7 +469,7 @@ pub(crate) unsafe fn call_sme2_packed(len: usize, input: *const u8, key: *const 
             16 => ffi_sme2::blake3_servil_sme2_packed16(input, key, flags, out, groups),
             32 => ffi_sme2::blake3_servil_sme2_packed32(input, key, flags, out, groups),
             48 => ffi_sme2::blake3_servil_sme2_packed48(input, key, flags, out, groups),
-            56 => ffi_sme2::blake3_servil_sme2_packed56(input, key, flags, out, groups),
+            64 => ffi_sme2::blake3_servil_sme2_packed64(input, key, flags, out, groups),
             _ => unreachable!("packed width {len}"),
         }
     }
@@ -452,7 +481,8 @@ mod ffi_sme2 {
         pub fn blake3_servil_sme2_packed16(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
         pub fn blake3_servil_sme2_packed32(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
         pub fn blake3_servil_sme2_packed48(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
-        pub fn blake3_servil_sme2_packed56(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
+        pub fn blake3_servil_sme2_packed64(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
+
     }
 }
 
@@ -462,7 +492,8 @@ mod ffi_neon {
         pub fn blake3_servil_neon_p11_packed16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_packed48(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_neon_p11_packed56(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_neon_p11_packed64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+
     }
 }
 
@@ -499,18 +530,18 @@ mod tests {
     }
 
     #[test]
-    fn packed_16_32_48_56_match_official_across_counts_and_modes() {
+    fn packed_16_32_48_64_match_official_across_counts_and_modes() {
         check_width::<16>();
         check_width::<32>();
         check_width::<48>();
-        check_width::<56>();
+        check_width::<64>();
     }
 
     #[test]
     fn packed_whole_groups_take_direct_load_kernels() {
         crate::initialize();
         let platform = Platform::detect();
-        let (group_len, entries): (usize, [usize; 4]) = match platform {
+        let (group_len, entries): (usize, [usize; 3]) = match platform {
             #[cfg(target_arch = "aarch64")]
             Platform::SME2 { .. } => (
                 16,
@@ -518,7 +549,6 @@ mod tests {
                     ffi_sme2::blake3_servil_sme2_packed16 as *const () as usize,
                     ffi_sme2::blake3_servil_sme2_packed32 as *const () as usize,
                     ffi_sme2::blake3_servil_sme2_packed48 as *const () as usize,
-                    ffi_sme2::blake3_servil_sme2_packed56 as *const () as usize,
                 ],
             ),
             #[cfg(target_arch = "aarch64")]
@@ -528,7 +558,6 @@ mod tests {
                     ffi_neon::blake3_servil_neon_p11_packed16 as *const () as usize,
                     ffi_neon::blake3_servil_neon_p11_packed32 as *const () as usize,
                     ffi_neon::blake3_servil_neon_p11_packed48 as *const () as usize,
-                    ffi_neon::blake3_servil_neon_p11_packed56 as *const () as usize,
                 ],
             ),
             #[cfg(target_arch = "x86_64")]
@@ -538,7 +567,6 @@ mod tests {
                     ffi_x86::blake3_servil_avx512_packed16 as *const () as usize,
                     ffi_x86::blake3_servil_avx512_packed32 as *const () as usize,
                     ffi_x86::blake3_servil_avx512_packed48 as *const () as usize,
-                    ffi_x86::blake3_servil_avx512_packed56 as *const () as usize,
                 ],
             ),
             #[cfg(target_arch = "x86_64")]
@@ -548,7 +576,6 @@ mod tests {
                     ffi_x86::blake3_servil_avx2_packed16 as *const () as usize,
                     ffi_x86::blake3_servil_avx2_packed32 as *const () as usize,
                     ffi_x86::blake3_servil_avx2_packed48 as *const () as usize,
-                    ffi_x86::blake3_servil_avx2_packed56 as *const () as usize,
                 ],
             ),
             #[cfg(target_arch = "x86_64")]
@@ -559,7 +586,7 @@ mod tests {
             Platform::CortexM { .. } => return, // Tier 2 scalar: no packed kernel dispatch
         };
 
-        for (idx, len) in [16usize, 32, 48, 56].into_iter().enumerate() {
+        for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {
             #[cfg(target_arch = "aarch64")]
             let below_group = if matches!(platform, Platform::NEON { .. }) { NEON_PACKED_PAD_MIN - 1 } else { group_len - 1 };
             #[cfg(target_arch = "x86_64")]
@@ -571,7 +598,6 @@ mod tests {
                 ffi_x86::blake3_servil_avx512_packed16_x32 as *const () as usize,
                 ffi_x86::blake3_servil_avx512_packed32_x32 as *const () as usize,
                 ffi_x86::blake3_servil_avx512_packed48_x32 as *const () as usize,
-                ffi_x86::blake3_servil_avx512_packed56_x32 as *const () as usize,
             ][idx];
             for (count, reached) in [(group_len, true), (2 * group_len, true), (below_group, false)] {
                 let mut input = std::vec![0u8; count * len];
@@ -592,6 +618,50 @@ mod tests {
                 }
             }
         }
+
+        // Verify direct packed64 dispatch for `hash_many_trunc16` (AVX-512,
+        // SME2, NEON) and 32-byte `hash_many` (AVX-512, non-Apple NEON; #639).
+        #[cfg(target_arch = "x86_64")]
+        if matches!(platform, Platform::AVX512 { .. }) {
+            for (count, expected) in [
+                (16usize, ffi_x86::blake3_servil_avx512_packed64 as *const () as usize),
+                (32usize, ffi_x86::blake3_servil_avx512_packed64_x32 as *const () as usize),
+            ] {
+                let input = std::vec![0x5Au8; count * 64];
+                let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+                let mut out16 = std::vec![[0u8; 16]; count];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
+                let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(ran32.contains(&expected) && ran32.len() == 1, "avx512 packed64 full32 count={count}: {ran32:?}");
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                crate::many::hash_many_trunc16_on(&input, 64, 64, &crate::IV, 0, &mut out16, platform);
+                let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(ran16.contains(&expected) && ran16.len() == 1, "avx512 packed64 trunc16 count={count}: {ran16:?}");
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let expected64 = match platform {
+                Platform::SME2 { .. } => ffi_sme2::blake3_servil_sme2_packed64 as *const () as usize,
+                Platform::NEON { .. } => ffi_neon::blake3_servil_neon_p11_packed64 as *const () as usize,
+            };
+            for count in [group_len, 2 * group_len] {
+                let input = std::vec![0x5Au8; count * 64];
+                let mut out16 = std::vec![[0u8; 16]; count];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                crate::many::hash_many_trunc16_on(&input, 64, 64, &crate::IV, 0, &mut out16, platform);
+                let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(ran16.contains(&expected64) && ran16.len() == 1, "aarch64 packed64 trunc16 count={count}: {ran16:?}");
+                if matches!(platform, Platform::NEON { .. }) && !crate::neon_hybrid::apple_cores() {
+                    let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+                    crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                    crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
+                    let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert!(ran32.contains(&expected64) && ran32.len() == 1, "non-Apple NEON packed64 full32 count={count}: {ran32:?}");
+                }
+            }
+        }
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -605,10 +675,11 @@ mod tests {
         let avx512_entries = entries_avx512();
         let rflags = u32::from(crate::CHUNK_START | crate::CHUNK_END | crate::ROOT) | PACKED_TRUNC16_BIT;
         for wide in [false, true] {
-            for (idx, len) in [16usize, 32, 48, 56].into_iter().enumerate() {
-                let p2 = avx2_entries[idx].1 as usize;
+            for (idx, len) in [16usize, 32, 48, 64].into_iter().enumerate() {
+                let p2 = if len == crate::BLOCK_LEN { 0 } else { avx2_entries[idx].1 as usize };
                 let p512 = avx512_entries[idx].1 as usize;
-                for count in [1usize, 2, 3, 7, 8, 9, 10, 15, 16, 17, 18, 19, 24, 25, 31, 32, 33] {
+                let p512_x32 = avx512_entries[idx + 4].1 as usize;
+                for count in 1usize..=64 {
                     let mut input = std::vec![0u8; count * len];
                     for (i, b) in input.iter_mut().enumerate() {
                         *b = ((i.wrapping_mul(37) ^ len.wrapping_mul(11) ^ 0x5c) & 0xff) as u8;
@@ -617,13 +688,21 @@ mod tests {
                     crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                     let done = hash_packed_groups_x86::<16>(&input, len, crate::IV, rflags, &mut out, avx512, wide);
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    let rem = count % 16;
-                    let want_done = if rem <= 2 { count - rem } else { count };
+                    let rem32 = count % 32;
+                    let wide_x32_tail = wide && count >= 32 && rem32 >= 17;
+                    let rem16 = if wide_x32_tail { 0 } else { count % 16 };
+                    let avx512_tail = !wide_x32_tail && ((wide && rem16 >= 3) || (!wide && rem16 >= 9));
+                    let avx2_tail = len != crate::BLOCK_LEN && !wide_x32_tail && ((!wide && (3..=8).contains(&rem16)) || (count >= 16 && rem16 == 2));
+                    let want_done = if wide_x32_tail || avx512_tail || avx2_tail { count } else { count - rem16 };
                     assert_eq!(done, want_done, "wide={wide} len={len} count={count}");
-                    let want_p512 = (count % 32) >= 16 || (wide && rem >= 3) || (!wide && rem >= 9);
-                    let want_p2 = !wide && (3..=8).contains(&rem);
+                    let want_x32 = count >= 32;
+                    let want_p512 = !wide_x32_tail && ((rem32 >= 16) || avx512_tail);
+                    let want_p2 = avx2_tail;
+                    assert_eq!(ran.contains(&p512_x32), want_x32, "wide={wide} len={len} count={count} x32");
                     assert_eq!(ran.contains(&p512), want_p512, "wide={wide} len={len} count={count} p512");
-                    assert_eq!(ran.contains(&p2), want_p2, "wide={wide} len={len} count={count} p2");
+                    if p2 != 0 {
+                        assert_eq!(ran.contains(&p2), want_p2, "wide={wide} len={len} count={count} p2");
+                    }
                     for i in 0..done {
                         let want = crate::test::official::hash(Mode::Plain, &input[i * len..(i + 1) * len]);
                         assert_eq!(out[i], want[..16], "wide={wide} len={len} count={count} lane={i}");
@@ -653,13 +732,13 @@ mod tests {
             ffi_neon::blake3_servil_neon_p11_packed16 as *const () as usize,
             ffi_neon::blake3_servil_neon_p11_packed32 as *const () as usize,
             ffi_neon::blake3_servil_neon_p11_packed48 as *const () as usize,
-            ffi_neon::blake3_servil_neon_p11_packed56 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed64 as *const () as usize,
         ];
         let key_bytes = [0x42u8; 32];
         let ctx = "blake3-servil neon packed tail test";
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(ctx)] {
             let (key, flags) = mode.key_and_flags();
-            for (idx, len) in [16usize, 32, 48, 56].into_iter().enumerate() {
+            for (idx, len) in [16usize, 32, 48, 64].into_iter().enumerate() {
                 for (count, want_done, want_ran) in [
                     (NEON_PACKED_PAD_MIN - 1, 0, false),
                     (NEON_PACKED_PAD_MIN, NEON_PACKED_PAD_MIN, true),
@@ -716,10 +795,10 @@ mod tests {
                 ffi_sme2::blake3_servil_sme2_packed16 as *const () as usize,
                 ffi_sme2::blake3_servil_sme2_packed32 as *const () as usize,
                 ffi_sme2::blake3_servil_sme2_packed48 as *const () as usize,
-                ffi_sme2::blake3_servil_sme2_packed56 as *const () as usize,
+                ffi_sme2::blake3_servil_sme2_packed64 as *const () as usize,
             ];
             let (key, flags) = Mode::Keyed(&key_bytes).key_and_flags();
-            for (idx, len) in [16usize, 32, 48, 56].into_iter().enumerate() {
+            for (idx, len) in [16usize, 32, 48, 64].into_iter().enumerate() {
                 for (count, want_done, want_neon) in
                     [(23, 16, false), (24, 24, true), (25, 25, true), (26, 26, true), (27, 27, true), (40, 40, true), (41, 41, true), (42, 42, true)]
                 {
@@ -763,7 +842,7 @@ mod tests {
         let own = Platform::own_core();
         let platforms: &[Platform] = if own == detected { &[detected] } else { &[detected, own] };
         for &platform in platforms {
-            for len in [16usize, 32, 48, 56] {
+            for len in [16usize, 32, 48, 64] {
                 for count in [8usize, 10, 11, 16, 19, 21, 22, 24, 26, 27, 32, 43] {
                     for at_end in [false, true] {
                         let mut input = Guarded::new(count * len, at_end);
@@ -809,7 +888,7 @@ mod tests {
             }
         }
         for &platform in &platforms {
-            for len in [16usize, 32, 48, 56] {
+            for len in [16usize, 32, 48, 64] {
                 for count in [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 22, 32, 33, 43, 64] {
                     for at_end in [false, true] {
                         let mut input = Guarded::new(count * len, at_end);
@@ -825,20 +904,6 @@ mod tests {
                         for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out_slice.iter()).enumerate() {
                             assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg)[..16], "trunc16 len={len} count={count} at_end={at_end} i={i}");
                         }
-                        let mut out20 = Guarded::new(count * 20, at_end);
-                        let out20_slice = out20.bytes().as_chunks_mut::<20>().0;
-                        crate::many::hash_many_trunc20_on(input.bytes(), len, len, &crate::IV, 0, out20_slice, platform);
-                        for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out20_slice.iter()).enumerate() {
-                            assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg)[..20], "trunc20 len={len} count={count} at_end={at_end} i={i}");
-                        }
-                        let mut out40 = Guarded::new(count * 40, at_end);
-                        let out40_slice = out40.bytes().as_chunks_mut::<40>().0;
-                        crate::many::hash_many_xof40_on(input.bytes(), len, len, &crate::IV, 0, out40_slice, platform);
-                        for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out40_slice.iter()).enumerate() {
-                            let mut want = [0u8; 40];
-                            blake3::Hasher::new().update(msg).finalize_xof().fill(&mut want);
-                            assert_eq!(*got, want, "xof40 len={len} count={count} at_end={at_end} i={i}");
-                        }
                     }
                 }
             }
@@ -846,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "packed messages are 16, 32, 48, or 56 bytes")]
+    #[should_panic(expected = "packed messages are 16, 32, 48, or 64 bytes")]
     fn hash_packed_groups_rejects_invalid_len() {
         crate::initialize();
         // Use 1 output (below every packed SIMD group width of 4/8/16) so even

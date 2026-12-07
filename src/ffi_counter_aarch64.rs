@@ -1,6 +1,6 @@
-//! AArch64 SME2 + 2-integer hybrid (18-lane, `w4/w9/w13/w16`) and NEON 8+3
-//! (11-lane, `w4/w9/w16`) zero-word-pruned counter-range and early-exit `find`
-//! FFI wrappers (#511, #585).
+//! AArch64 SME2 (pure 16-lane `w4`, 18-lane SME2 + 2-integer hybrid `w9/w13/w16`)
+//! and NEON 8+3 (11-lane, `w4/w9/w16`) zero-word-pruned counter-range and
+//! early-exit `find` FFI wrappers (#511, #585, #636).
 
 use super::{FindHitCtx, TRUNC16_LEN, base_and_word, mask_and_target_u64, pack_flags_and_len, run_find_loop, wrapping_add_usize};
 use crate::{BLOCK_LEN, CVWords, OUT_LEN, platform::Platform};
@@ -25,7 +25,8 @@ pub(super) fn hash_counter_groups<const OUT: usize>(
     let mut done = 0usize;
 
     if matches!(platform, Platform::SME2 { .. }) {
-        let groups = out.len() / 18;
+        let lanes = if blen_u8 <= 16 { 16 } else { 18 };
+        let groups = out.len() / lanes;
         if groups != 0 {
             let turn = crate::platform::Sme2Turn::take(platform, true);
             if matches!(turn.platform(), Platform::SME2 { .. }) {
@@ -33,16 +34,16 @@ pub(super) fn hash_counter_groups<const OUT: usize>(
                 // Sound: `Platform::SME2` verified SME2 support; `tmpl_words` holds
                 // 16 readable `u32` words with zero words past the tier width,
                 // `key` holds 8 readable `u32` words, `counter_word < tier_words`,
-                // and `out` holds at least `18 * groups` writable `OUT`-byte slots.
+                // and `out` holds at least `lanes * groups` writable `OUT`-byte slots.
                 // The kernel checks SVL == 16 and `TPIDR2_EL0` reserved bytes
                 // before touching ZA/streaming state and returns 16 only when all
-                // `18 * groups` digests were written.
+                // `lanes * groups` digests were written.
                 let svl = unsafe {
                     kernel(tmpl_words.as_ptr(), key.as_ptr(), base_and_word(start, counter_word), flags_and_len, out.as_mut_ptr().cast(), groups as u64)
                 };
                 if svl == 16 {
                     crate::ran_kernel(kernel as *const ());
-                    done += groups * 18;
+                    done += groups * lanes;
                 }
             }
             // Drop `turn` before NEON or scalar tail runs so concurrent callers

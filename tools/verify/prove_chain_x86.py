@@ -86,7 +86,7 @@ def prove_fixed(so, name, lanes_per_group, steps, groups, in_bytes=32, out_bytes
     return m.steps
 
 
-def prove_varlen(so, name, steps_list, use_csort=False, in_bytes=32, out_bytes=16):
+def prove_varlen(so, name, steps_list, use_csort=False, in_bytes=32, out_bytes=16, preserve_order=False):
     n_total = len(steps_list)
     in_words = in_bytes // 4
     out_words = out_bytes // 4
@@ -95,7 +95,8 @@ def prove_varlen(so, name, steps_list, use_csort=False, in_bytes=32, out_bytes=1
         arg_n = n_total
         expected_written = list(range(n_total))
     else:
-        order_list = sorted([i for i, st in enumerate(steps_list) if st > 0], key=lambda i: -steps_list[i])
+        nz = [i for i, st in enumerate(steps_list) if st > 0]
+        order_list = nz if preserve_order else sorted(nz, key=lambda i: -steps_list[i])
         arg_n = len(order_list)
         expected_written = order_list
 
@@ -162,9 +163,6 @@ def main():
         ("blake3_servil_avx512_chain32_x32_trunc16", 32, 32, 16),
         ("blake3_servil_avx512_chain32_trunc16", 16, 32, 16),
         ("blake3_servil_avx2_chain32_trunc16", 8, 32, 16),
-        ("blake3_servil_avx512_chain36_x32_trunc20", 32, 36, 20),
-        ("blake3_servil_avx512_chain36_trunc20", 16, 36, 20),
-        ("blake3_servil_avx2_chain36_trunc20", 8, 36, 20),
     ]:
         for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
             tk = time.monotonic()
@@ -213,15 +211,47 @@ def main():
         ([1] * 128, True),
         ([0] + [1] * 129, False),
     ]
+    avx512_x32_scheds = [
+        ([], False, False),
+        ([], True, False),
+        ([0, 0, 0], True, False),
+        ([3], False, False),
+        ([0, 2, 0], True, False),
+        ([3, 1, 2], True, False),
+        ([2] * 16, True, False),
+        ([2] * 17, True, False),
+        ([2] * 24, True, False),  # X32_VARLEN_MIN_NZ gate minimum
+        ([2] * 31, True, False),  # 31 nz: Group B partial
+        ([2] * 32, True, False),  # simultaneous A+B deactivation to 0 survivors
+        ([3] + [2] * 31, True, False),  # simultaneous A+B deactivation directly to lone scalar (Phase 1 -> Phase 3)
+        ([3] * 4 + [2] * 28, True, False),  # simultaneous A+B deactivation to 4 survivors (Phase 1 -> Phase 2)
+        ([3] * 16 + [2] * 16, True, False),
+        ([2] * 16 + [3] * 16, False, True),  # preserve_order: Group B genuinely outlasts Group A (chk_onlyB!)
+        ([1] * 16 + [4] * 16 + [1] * 4, False, True),  # preserve_order: Group B outlasts Group A while refill is pending!
+        ([5] + [1] * 32, True, False),  # 33 nz: Phase 1 refill -> lone scalar
+        ([4] + [2] * 15 + [1] * 19 + [0], True, False),  # 35 nz: refill -> Phase 2 -> lone scalar
+        ([5, 3, 2] + [1] * 32, False, False),  # external order: 35 nz -> refill -> Phase 2 -> scalar
+        ([2] * 47, True, False),  # 47 nz boundary
+        ([2] * 48, True, False),  # 48 nz boundary
+        ([2] * 49, True, False),  # 49 nz boundary
+        ([65, 2] + [1] * 32, False, False),  # external order with steps > 64 (proves full u32 counter!)
+        ([0] * 104 + [2] * 24, True, False),  # null order n=128 with 104 interleaved zeros + 24 nz
+        ([64] + [1] * 126 + [0], True, False),
+        ([1] * 128, True, False),
+        ([0] + [1] * 129, False, False),  # n=130 (>128) external order skipping index 0 (129 active indices)
+    ]
     for name, ib, ob, clist in [
+        ("blake3_servil_avx512_chain32_x32_varlen_trunc16", 32, 16, avx512_x32_scheds),
         ("blake3_servil_avx512_chain32_varlen_trunc16", 32, 16, avx512_scheds),
         ("blake3_servil_avx2_chain32_varlen_trunc16", 32, 16, avx2_scheds),
-        ("blake3_servil_avx512_chain36_varlen_trunc20", 36, 20, avx512_scheds),
-        ("blake3_servil_avx2_chain36_varlen_trunc20", 36, 20, avx2_scheds),
     ]:
-        for steps_list, use_csort in clist:
+        for item in clist:
+            steps_list, use_csort = item[0], item[1]
+            preserve_order = item[2] if len(item) > 2 else False
             tk = time.monotonic()
-            nsteps = prove_varlen(so, name, steps_list, use_csort=use_csort, in_bytes=ib, out_bytes=ob)
+            nsteps = prove_varlen(
+                so, name, steps_list, use_csort=use_csort, in_bytes=ib, out_bytes=ob, preserve_order=preserve_order
+            )
             cases += 1
             print(
                 f"PROVED {name:42s} csort={str(use_csort):5s} n={len(steps_list):2d} "

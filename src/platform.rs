@@ -1,12 +1,14 @@
 use crate::{BLOCK_LEN, CHUNK_LEN, CVWords, IncrementCounter};
 
 // The most chunks one call hashes: AVX-512's 32 on x86-64, SME2's 128 on
-// AArch64. Every platform hashes at least four, so the walk's arrays
-// (src/tree.rs) hold two values or more.
+// AArch64, 4 on Arm Cortex-M. Every platform hashes at least four, so the
+// walk's arrays (src/tree.rs) hold two values or more.
 #[cfg(target_arch = "aarch64")]
 // See sme2::DEGREE.
 pub(crate) const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(target_arch = "arm")]
+pub(crate) const MAX_SIMD_DEGREE: usize = 4;
+#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
 pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 
 const fn checked_degree(d: usize) -> usize {
@@ -651,6 +653,8 @@ mod x86_bits {
     pub const AVX512: u8 = 8;
     /// AVX-512 on a CPU where the 32-input kernels pay ([`super::wide_cpu`]).
     pub const WIDE: u8 = 16;
+    /// CPUID leaf 0 vendor is `"AuthenticAMD"`.
+    pub const AMD: u8 = 32;
     pub const READ: u8 = 128;
 }
 
@@ -714,11 +718,15 @@ fn read_cpu_words() -> CpuWords {
         return CpuWords::default();
     }
     let leaf1 = arch::__cpuid(1);
-    let mut words = CpuWords { leaf1_eax: leaf1.eax, leaf1_ecx: leaf1.ecx, ..CpuWords::default() };
+    let mut words = CpuWords {
+        leaf1_eax: leaf1.eax,
+        leaf1_ecx: leaf1.ecx,
+        amd: (leaf0.ebx, leaf0.edx, leaf0.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163), // "AuthenticAMD"
+        ..CpuWords::default()
+    };
     if os_saves_avx(leaf1.ecx) {
         // Sound: OSXSAVE (bit 27) says the OS enabled XGETBV.
         words.xcr0 = u32::from_le_bytes(unsafe { arch::_xgetbv(0) }.to_le_bytes()[..4].try_into().unwrap());
-        words.amd = (leaf0.ebx, leaf0.edx, leaf0.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163); // "AuthenticAMD"
         if cpuid_has_leaf(leaf0.eax, 7) {
             words.leaf7_ebx = arch::__cpuid_count(7, 0).ebx;
         }
@@ -737,6 +745,9 @@ fn read_cpu_words() -> CpuWords {
 const fn features_of(words: CpuWords) -> u8 {
     use x86_bits::*;
     let mut features = READ;
+    if words.amd {
+        features |= AMD;
+    }
     let sse41_bits = (1 << 9) | (1 << 19);
     let has_sse41 = words.leaf1_ecx & sse41_bits == sse41_bits;
     if has_sse41 {
@@ -793,6 +804,13 @@ const fn wide_cpu(amd: bool, family: u32) -> bool {
 pub fn wide_avx512() -> bool {
     // The bit comes only with AVX-512 (read_x86_features).
     x86_features() & x86_bits::WIDE != 0
+}
+
+/// Whether this x86-64 CPU reports vendor `"AuthenticAMD"` in CPUID leaf 0.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn amd_x86() -> bool {
+    x86_features() & x86_bits::AMD != 0
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1105,6 +1123,7 @@ mod x86_features_test {
                                 let avx512 = avx2 && [1, 2, 5, 6, 7].iter().all(|&n| bit(xcr0, n)) && bit(ebx, 16) && bit(ebx, 31);
                                 let wide = avx512 && amd && family >= 0x1A;
                                 let want = READ
+                                    | if amd { AMD } else { 0 }
                                     | if sse41 { SSE41 } else { 0 }
                                     | if avx2 { AVX2 } else { 0 }
                                     | if avx512 { AVX512 } else { 0 }
@@ -1153,7 +1172,7 @@ mod x86_features_test {
             assert_eq!(words.leaf7_ebx & (1 << 5) != 0, std::is_x86_feature_detected!("avx2"));
             assert_eq!(words.leaf7_ebx & (1 << 3) != 0, std::is_x86_feature_detected!("bmi1"), "leaf 7's EBX, by a bit the kernels do not use");
         } else {
-            assert_eq!((words.xcr0, words.leaf7_ebx, words.amd), (0, 0, false), "unread words are zero");
+            assert_eq!((words.xcr0, words.leaf7_ebx), (0, 0), "unread words are zero");
         }
     }
 
@@ -1188,13 +1207,14 @@ mod x86_features_test {
         // rightly on every CPU: a vendor or a family misread on an Intel
         // machine changed no feature there, and no test saw it.
         let words = super::read_cpu_words();
-        if super::os_saves_avx(words.leaf1_ecx) {
-            assert_eq!(words.amd, amd, "the vendor CPUID's leaf 0 names");
-        }
+        assert_eq!(words.amd, amd, "the vendor CPUID's leaf 0 names");
         assert_eq!(super::family(words.leaf1_eax), family, "leaf 1's family");
         // What the dispatch reads, against the same independent reading.
         #[cfg(target_arch = "x86_64")]
-        assert_eq!(super::wide_avx512(), want, "wide_avx512 on vendor {amd}, family {family:#x}");
+        {
+            assert_eq!(super::wide_avx512(), want, "wide_avx512 on vendor {amd}, family {family:#x}");
+            assert_eq!(super::amd_x86(), amd, "amd_x86 on vendor {amd}");
+        }
     }
 
     /// The detection functions answer as the standard library does, each
@@ -1269,7 +1289,7 @@ mod compress_bounds_test {
         assert_eq!(turn.simd_degree(), Platform::detect().simd_degree());
         assert_eq!(turn.is_sme2(), expected_sme2);
         assert_eq!(Platform::detect().is_sme2(), expected_sme2);
-        assert_eq!(crate::thread_support::has_sme2(), expected_sme2);
+        assert_eq!(crate::__private::has_sme2(), expected_sme2);
         assert!(!Platform::own_core().is_sme2());
         assert!(!super::Sme2Turn::take(Platform::own_core(), true).is_sme2());
         // A second acquire while `turn` is held falls back off SME2, reports
@@ -1290,7 +1310,7 @@ mod compress_bounds_test {
         #[cfg(not(target_arch = "aarch64"))]
         {
             assert!(!turn.is_sme2());
-            assert!(!crate::thread_support::has_sme2());
+            assert!(!crate::__private::has_sme2());
         }
     }
 }

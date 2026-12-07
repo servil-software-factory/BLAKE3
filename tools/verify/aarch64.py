@@ -16,6 +16,7 @@ reference manual, and cross-checked on the CPU (cross_check.py).
 
 import re
 import subprocess
+import mem_contract
 import terms
 from z3 import (BitVec, BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt,
                 SignExt, ULT, simplify, is_bv_value, BoolRef, Not, And, Or, If, UGE, ULE, Solver, unsat,
@@ -316,23 +317,17 @@ class Machine:
 
     # Memory.
     def access(self, addr, n, write):
-        if not isinstance(addr, Ptr):
-            raise Unproved(f"access through a non-pointer {addr}")
-        r = self.regions.get(addr.region)
-        if r is None:
-            raise Unproved(f"access to {addr.region}, which is not memory")
-        lo = r.lo if r.name != "stack" else self.x["sp"].offset
-        if isinstance(addr.offset, int) and isinstance(r.size, int):
-            inside = lo <= addr.offset and addr.offset + n <= r.size
-        else:
-            # Offsets and sizes on lengths: in bounds under the run's assumptions.
-            off = as_bv(addr.offset)
-            inside = _in_bounds(self, as_bv(lo), off, n, as_bv(r.size))
-        if not inside:
-            raise Unproved(f"{'write' if write else 'read'} of {n} bytes at {addr} outside [{lo}, {r.size})")
-        if write and not r.writable:
-            raise Unproved(f"write to read-only {r.name}")
-        return r
+        return mem_contract.check_memory_access(
+            self.regions,
+            self.x.get("sp"),
+            addr,
+            n,
+            write,
+            ptr_cls=Ptr,
+            err_cls=Unproved,
+            require_concrete_offset=False,
+            symbolic_in_bounds=lambda lo, off, sz, rsize: _in_bounds(self, as_bv(lo), as_bv(off), sz, as_bv(rsize)),
+        )
 
     def _read_bytes(self, r, addr, n):
         parts = []

@@ -318,8 +318,8 @@ mod pipeline;
 
 // What src/pipeline.rs takes from its crate's root: the core library's
 // own items, as threads/src/lib.rs names them.
+pub(crate) use blake3_servil_core::__private::assert_slots;
 pub(crate) use blake3_servil_core::BLOCK_LEN;
-pub(crate) use blake3_servil_core::thread_support::assert_slots;
 pub(crate) use blake3_servil_core::{CHUNK_LEN, Hash, Mode, OUT_LEN, convenience};
 pub(crate) mod throughput {
     pub use blake3_servil::throughput::*;
@@ -372,7 +372,7 @@ mod lanes {
                 let bytes = unsafe { core::slice::from_raw_parts(m.input, m.len) };
                 if let Some((message_len, slot)) = self.batch {
                     let digests = unsafe { core::slice::from_raw_parts_mut(m.out as *mut [u8; crate::OUT_LEN], m.len / slot) };
-                    let part = unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) };
+                    let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot) };
                     tree.hash_many(&part, digests);
                 } else {
                     let hash = tree.hash(bytes);
@@ -729,7 +729,7 @@ fn owned_messages_complete_and_wake_the_caller() {
     check(|| {
         with_workers(2, || {
             let (inputs, want) = inputs_of(&[0, 100, 1024, 5 * ROOM_LEN + 3, 64]);
-            let mut pipe = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 2, rooms: 0 });
+            let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
             let mut outstanding = 0;
             for (tag, bytes) in inputs.iter().enumerate() {
                 if outstanding == 2 {
@@ -966,7 +966,7 @@ fn batches_are_whole_when_their_events_come() {
                     check_event(&mut pipe);
                     outstanding -= 1;
                 }
-                let mut batch = throughput::Batch::new(message_len, count);
+                let mut batch = throughput::OwnedBatch::new(message_len, count);
                 for i in 0..count {
                     batch.set(i, &input(message_len, (tag * 31 + i) as u8));
                 }
@@ -993,7 +993,7 @@ fn a_pipeline_with_no_pool_slot_does_its_own_work() {
             let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
             through_rooms(&mut pipe, 2, &inputs, &want);
             let (owned, owned_want) = inputs_of(&[100, 5 * ROOM_LEN + 3]);
-            let mut owners = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 2, rooms: 0 });
+            let mut owners = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
             for (tag, bytes) in owned.iter().enumerate() {
                 let message = block_on(owners.message(tag, None));
                 owners.owned(message, bytes.clone());

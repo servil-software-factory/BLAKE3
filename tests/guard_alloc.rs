@@ -154,4 +154,86 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
         let expected: [u8; 32] = core::array::from_fn(|j| low_byte(i * 19 + j));
         assert_eq!(packed_out[i], official(Mode::Plain, &expected), "packed {i}");
     }
+
+    // 5. 0.16.0 BLINCS/packed64/merkle/chain/pairs/counter APIs under exact-sized trailing guard pages.
+    let packed64: Vec<[u8; 64]> = (0..35).map(|i| core::array::from_fn(|j| low_byte(i * 23 + j * 7 + 1))).collect();
+    let mut packed64_out32 = vec![[0u8; 32]; packed64.len()];
+    let mut packed64_out16 = vec![[0u8; 16]; packed64.len()];
+    hash_many(Mode::Plain, packed64.as_slice(), &mut packed64_out32);
+    hash_many_trunc16(Mode::Plain, packed64.as_slice(), &mut packed64_out16);
+    for (i, msg) in packed64.iter().enumerate() {
+        let want = official(Mode::Plain, msg);
+        assert_eq!(packed64_out32[i], want, "packed64 full32 {i}");
+        assert_eq!(packed64_out16[i], want[..16], "packed64 trunc16 {i}");
+    }
+
+    let pfx = *b"guard-pfx-01";
+    let children: Vec<[u8; 16]> = (0..70).map(|i| core::array::from_fn(|j| low_byte(i * 11 + j))).collect();
+    let mut parents = vec![[0u8; 16]; 35];
+    hash_pairs_16_trunc16(Mode::Plain, &pfx, 100, &children, &mut parents);
+    for i in 0..parents.len() {
+        let mut msg = [0u8; 48];
+        msg[..12].copy_from_slice(&pfx);
+        msg[12..16].copy_from_slice(&(100u32 + u32::try_from(i).unwrap()).to_le_bytes());
+        msg[16..32].copy_from_slice(&children[2 * i]);
+        msg[32..48].copy_from_slice(&children[2 * i + 1]);
+        assert_eq!(parents[i], official(Mode::Plain, &msg)[..16], "pairs16 {i}");
+    }
+
+    let sibs: Vec<[u8; 16]> = (0..14).map(|i| core::array::from_fn(|j| low_byte(i * 41 + j + 3))).collect();
+    let leaf: [u8; 16] = core::array::from_fn(|j| low_byte(j * 5 + 9));
+    let got_root = hash_merkle_path_16(Mode::Plain, &pfx, 0, 0x2A5D, &leaf, &sibs);
+    let mut want_node = leaf;
+    let mut idx = 0x2A5Du64;
+    for (h, sib) in sibs.iter().enumerate() {
+        let swap = (idx & 1) != 0;
+        idx >>= 1;
+        let mut msg = [0u8; 48];
+        msg[..12].copy_from_slice(&pfx);
+        msg[3] = low_byte(h);
+        msg[12..16].copy_from_slice(&u32::try_from(idx).unwrap().to_le_bytes());
+        if swap {
+            msg[16..32].copy_from_slice(sib);
+            msg[32..48].copy_from_slice(&want_node);
+        } else {
+            msg[16..32].copy_from_slice(&want_node);
+            msg[32..48].copy_from_slice(sib);
+        }
+        want_node.copy_from_slice(&official(Mode::Plain, &msg)[..16]);
+    }
+    assert_eq!(got_root, want_node, "merkle_path_16");
+
+    let chains: Vec<[u8; 32]> = (0..35).map(|i| core::array::from_fn(|j| low_byte(i * 17 + j * 3))).collect();
+    let mut chain_fixed = vec![[0u8; 16]; chains.len()];
+    let mut chain_varlen = vec![[0u8; 16]; chains.len()];
+    let steps: Vec<u32> = (0..chains.len()).map(|i| u32::try_from(i % 7).unwrap()).collect();
+    hash_chains_32_trunc16(Mode::Plain, &chains, 3, &mut chain_fixed);
+    hash_chains_varlen_32_trunc16(Mode::Plain, &chains, &steps, &mut chain_varlen);
+    for (i, init) in chains.iter().enumerate() {
+        let advance = |n: u32| {
+            let mut slot = *init;
+            let mut st = u32::from_le_bytes([slot[12], slot[13], slot[14], slot[15]]);
+            for _ in 0..n {
+                slot[12..16].copy_from_slice(&st.to_le_bytes());
+                let d = official(Mode::Plain, &slot);
+                slot[16..32].copy_from_slice(&d[..16]);
+                st = st.wrapping_add(1);
+            }
+            let mut out = [0u8; 16];
+            out.copy_from_slice(&slot[16..32]);
+            out
+        };
+        assert_eq!(chain_fixed[i], advance(3), "chain_fixed {i}");
+        assert_eq!(chain_varlen[i], advance(steps[i]), "chain_varlen {i}");
+    }
+
+    let mut tmpl = [0u8; 36];
+    tmpl[..12].copy_from_slice(&pfx);
+    let mut ctr_out = vec![[0u8; 16]; 35];
+    hash_counter_range_trunc16(Mode::Plain, &tmpl, 3, 50, &mut ctr_out);
+    for (i, got) in ctr_out.iter().enumerate() {
+        let mut msg = tmpl;
+        msg[12..16].copy_from_slice(&(50u32 + u32::try_from(i).unwrap()).to_le_bytes());
+        assert_eq!(*got, official(Mode::Plain, &msg)[..16], "counter_trunc16 {i}");
+    }
 }

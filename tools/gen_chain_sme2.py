@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """Generate c/blake3_chain_sme2_aarch64.S: AArch64 SME2 + integer hybrid fused
-multi-step hash-chain kernels for 32-byte (`chain32_trunc16`, #584/#607) and
-36-byte (`chain36_trunc20`, N=20) chain slots.
+multi-step hash-chain kernels for 32-byte (`chain32_trunc16`, #584/#607) slots.
 
-Exports four kernels:
+Exports two kernels:
 1. `blake3_servil_sme2_chain32_trunc16` — fixed-step 19-lane (16 SME2 + 3 int) 32 B -> 16 B.
 2. `blake3_servil_sme2_chain32_varlen_trunc16` — single-entry 18-lane varlen 32 B -> 16 B.
-3. `blake3_servil_sme2_chain36_trunc20` — fixed-step 19-lane (16 SME2 + 3 int) 36 B -> 20 B.
-4. `blake3_servil_sme2_chain36_varlen_trunc20` — single-entry 18-lane varlen 36 B -> 20 B.
 
 x18 untouched; d8-d15 and x19-x30 preserved.
 
@@ -61,28 +58,28 @@ def emit_addr_stride(e, dst, base, idx, stride):
     elif stride == 20:
         e(f"add {dst}, {idx}, {idx}, lsl #2")
         e(f"add {dst}, {base}, {dst}, lsl #2")
+    elif stride == 24:
+        e(f"add {dst}, {idx}, {idx}, lsl #1")
+        e(f"add {dst}, {base}, {dst}, lsl #3")
     elif stride == 36:
         e(f"add {dst}, {idx}, {idx}, lsl #3")
         e(f"add {dst}, {base}, {dst}, lsl #2")
+    elif stride == 40:
+        e(f"add {dst}, {idx}, {idx}, lsl #2")
+        e(f"add {dst}, {base}, {dst}, lsl #3")
     else:
         raise ValueError(stride)
 
 
-def sme2_step_insns(pred_sel=None, nwords=8):
-    """One full 7-round SME2 compression + in-register feedback + step+=1 for 16 chains.
-    - nwords == 8: z16..z18 prefix, z19 step, z20..z23 state[0..3], z28 = 1.
-    - nwords == 9: z16..z18 prefix, z19 step, z20..z23 state[0..3], z28 = state[4], z27 = 1.
+def sme2_hoist_r0_insns(nwords=8):
+    """Pre-bake Round-0 loop-invariant state into za0h.s[w12..w15, 0:3] once per 16-chain group:
+    - za0h[w12, 0:3] = [v0_done, a1_half, key2 + key6, key3 + key7]
+    - za0h[w13, 0:3] = [v4_done, b1_half, key6,        key7]
+    - za0h[w14, 0:3] = [v8_done, c1_half, IV2,         IV3]
+    - za0h[w15, 0:3] = [v12_done, d1_half, in_bytes,   flags]
     """
     in_bytes = 4 * nwords
-    one_reg = "z28" if nwords == 8 else "z27"
-    msg_z = lambda idx: f"z{16 + idx}" if idx < 8 else "z28"
-    L = []
-    if pred_sel is not None:
-        L.extend([
-            f"cmphi {pred_sel}.s, p0/z, z24.s, z25.s",
-            f"add z24.s, {pred_sel}/m, z24.s, z26.s",
-        ])
-    L.extend([
+    return [
         "mov { z0.s - z3.s }, za3h.s[w12, 0:3]",
         "mov { z4.s - z7.s }, za3h.s[w13, 0:3]",
         "mov { z8.s - z11.s }, za2h.s[w12, 0:3]",
@@ -90,10 +87,94 @@ def sme2_step_insns(pred_sel=None, nwords=8):
         "mov z13.s, #0",
         f"mov z14.s, #{in_bytes}",
         f"dup z15.s, {FLAGS_REG}",
-    ])
+        # Pre-add key[2]+key[6] into z2 and key[3]+key[7] into z3; run Half-1 of Col 0 (m0=z16) and Col 1 (m2=z18).
+        "add z0.s, z0.s, z4.s",
+        "add z1.s, z1.s, z5.s",
+        "add z2.s, z2.s, z6.s",
+        "add z3.s, z3.s, z7.s",
+        "add z0.s, z0.s, z16.s",
+        "add z1.s, z1.s, z18.s",
+        "xar z12.s, z12.s, z0.s, #16",
+        "xar z13.s, z13.s, z1.s, #16",
+        "add z8.s, z8.s, z12.s",
+        "add z9.s, z9.s, z13.s",
+        "xar z4.s, z4.s, z8.s, #12",
+        "xar z5.s, z5.s, z9.s, #12",
+        # Finish Half-2 of Col 0 (m1=z17); Col 1 stops after Half-1 (before m3=z19 step).
+        "add z0.s, z0.s, z4.s",
+        "add z0.s, z0.s, z17.s",
+        "xar z12.s, z12.s, z0.s, #8",
+        "add z8.s, z8.s, z12.s",
+        "xar z4.s, z4.s, z8.s, #7",
+        "mov za0h.s[w12, 0:3], { z0.s - z3.s }",
+        "mov za0h.s[w13, 0:3], { z4.s - z7.s }",
+        "mov za0h.s[w14, 0:3], { z8.s - z11.s }",
+        "mov za0h.s[w15, 0:3], { z12.s - z15.s }",
+    ]
+
+
+def sme2_step_insns(pred_sel=None, nwords=8, hoisted_r0=False):
+    """One full 7-round SME2 compression + in-register feedback + step+=1 for 16 chains.
+    - nwords == 8: z16..z18 prefix, z19 step, z20..z23 state[0..3], z28 = 1.
+    - nwords == 9: z16..z18 prefix, z19 step, z20..z23 state[0..3], z28 = state[4], z27 = 1.
+    - nwords == 10: z16..z18 prefix, z19 step, z20..z23 state[0..3], z28 = state[4], z29 = state[5], z27 = 1.
+    """
+    in_bytes = 4 * nwords
+    one_reg = "z28" if nwords == 8 else "z27"
+    msg_z = lambda idx: f"z{16 + idx}" if idx < 8 else f"z{20 + idx}"
+    L = []
+    if pred_sel is not None:
+        L.extend([
+            f"cmphi {pred_sel}.s, p0/z, z24.s, z25.s",
+            f"add z24.s, {pred_sel}/m, z24.s, z26.s",
+        ])
+    if hoisted_r0:
+        L.extend([
+            "mov { z0.s - z3.s }, za0h.s[w12, 0:3]",
+            "mov { z4.s - z7.s }, za0h.s[w13, 0:3]",
+            "mov { z8.s - z11.s }, za0h.s[w14, 0:3]",
+            "mov { z12.s - z15.s }, za0h.s[w15, 0:3]",
+            # Round 0 Cols: Col 0 complete, Half-Col 1 complete, z2=k2+k6, z3=k3+k7.
+            # Run Half-1 of Cols 2 & 3 (m4=z20, m6=z22).
+            "add z2.s, z2.s, z20.s",
+            "add z3.s, z3.s, z22.s",
+            "xar z14.s, z14.s, z2.s, #16",
+            "xar z15.s, z15.s, z3.s, #16",
+            "add z10.s, z10.s, z14.s",
+            "add z11.s, z11.s, z15.s",
+            "xar z6.s, z6.s, z10.s, #12",
+            "xar z7.s, z7.s, z11.s, #12",
+            # Run Half-2 of Cols 1, 2, 3 (m3=z19, m5=z21, m7=z23).
+            "add z1.s, z1.s, z5.s",
+            "add z2.s, z2.s, z6.s",
+            "add z3.s, z3.s, z7.s",
+            "add z1.s, z1.s, z19.s",
+            "add z2.s, z2.s, z21.s",
+            "add z3.s, z3.s, z23.s",
+            "xar z13.s, z13.s, z1.s, #8",
+            "xar z14.s, z14.s, z2.s, #8",
+            "xar z15.s, z15.s, z3.s, #8",
+            "add z9.s, z9.s, z13.s",
+            "add z10.s, z10.s, z14.s",
+            "add z11.s, z11.s, z15.s",
+            "xar z5.s, z5.s, z9.s, #7",
+            "xar z6.s, z6.s, z10.s, #7",
+            "xar z7.s, z7.s, z11.s, #7",
+        ])
+    else:
+        L.extend([
+            "mov { z0.s - z3.s }, za3h.s[w12, 0:3]",
+            "mov { z4.s - z7.s }, za3h.s[w13, 0:3]",
+            "mov { z8.s - z11.s }, za2h.s[w12, 0:3]",
+            "mov z12.s, #0",
+            "mov z13.s, #0",
+            f"mov z14.s, #{in_bytes}",
+            f"dup z15.s, {FLAGS_REG}",
+        ])
     for r in range(7):
         sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+        phases = ((DIAGS, 8),) if (hoisted_r0 and r == 0) else ((COLS, 0), (DIAGS, 8))
+        for quads, base in phases:
             cols = [(ai, bi, ci, di, sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, b, _, _, _, _ in cols:
@@ -121,18 +202,24 @@ def sme2_step_insns(pred_sel=None, nwords=8):
     if pred_sel is None:
         for i in range(4):
             L.append(f"eor z{20 + i}.d, z{i}.d, z{8 + i}.d")
-        if nwords == 9:
+        if nwords >= 9:
             L.append("eor z28.d, z4.d, z12.d")
+        if nwords == 10:
+            L.append("eor z29.d, z5.d, z13.d")
         L.append(f"add z19.s, z19.s, {one_reg}.s")
     else:
         for i in range(4):
             L.append(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
-        if nwords == 9:
+        if nwords >= 9:
             L.append("eor z4.d, z4.d, z12.d")
+        if nwords == 10:
+            L.append("eor z5.d, z5.d, z13.d")
         for i in range(4):
             L.append(f"sel z{20 + i}.s, {pred_sel}, z{i}.s, z{20 + i}.s")
-        if nwords == 9:
+        if nwords >= 9:
             L.append(f"sel z28.s, {pred_sel}, z4.s, z28.s")
+        if nwords == 10:
+            L.append(f"sel z29.s, {pred_sel}, z5.s, z29.s")
         L.append(f"add z19.s, {pred_sel}/m, z19.s, {one_reg}.s")
     return L
 
@@ -170,9 +257,12 @@ def int_lane_step_insns(buf_off, nwords=8):
         L.append(f"eor {s[i]}, {s[i]}, {s[8 + i]}")
     L.append(f"stp {s[0]}, {s[1]}, [sp, #{buf_off + 16}]")
     L.append(f"stp {s[2]}, {s[3]}, [sp, #{buf_off + 24}]")
-    if nwords == 9:
+    if nwords >= 9:
         L.append(f"eor {s[4]}, {s[4]}, {s[12]}")
         L.append(f"str {s[4]}, [sp, #{buf_off + 32}]")
+    if nwords == 10:
+        L.append(f"eor {s[5]}, {s[5]}, {s[13]}")
+        L.append(f"str {s[5]}, [sp, #{buf_off + 36}]")
     L.append(f"ldr {INT_M}, [sp, #{buf_off + 12}]")
     L.append(f"add {INT_M}, {INT_M}, #1")
     L.append(f"str {INT_M}, [sp, #{buf_off + 12}]")
@@ -260,8 +350,8 @@ def emit_kernel(name, nwords=8):
     e("ptrue p0.s")
     e(f"mov x8, #{nwords}")
     e("whilelo p1.s, xzr, x8")
-    if out_words == 5:
-        e("mov x8, #5")
+    if out_words >= 5:
+        e(f"mov x8, #{out_words}")
         e("whilelo p3.s, xzr, x8")
 
     e("mov w12, #0")
@@ -298,7 +388,7 @@ def emit_kernel(name, nwords=8):
             e(f"ld1w {{ za0h.s[{sel}, {sl}] }}, p1/z, [x8]")
     e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
     e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
-    if nwords == 9:
+    if nwords >= 9:
         e("mov { z28.s - z31.s }, za0v.s[w14, 0:3]")
 
     for idx, buf_off in ((0, F_INT0), (1, F_INT1), (2, F_INT2)):
@@ -320,20 +410,45 @@ def emit_kernel(name, nwords=8):
             e(f"stp x1, x2, [sp, #{buf_off}]")
             e("ldp x1, x2, [x8, #16]")
             e(f"stp x1, x2, [sp, #{buf_off + 16}]")
-            e("ldr w1, [x8, #32]")
-            e(f"str w1, [sp, #{buf_off + 32}]")
+            if nwords == 9:
+                e("ldr w1, [x8, #32]")
+                e(f"str w1, [sp, #{buf_off + 32}]")
+            else:
+                e("ldr x1, [x8, #32]")
+                e(f"str x1, [sp, #{buf_off + 32}]")
     e(f"add x0, x0, #{19 * in_bytes}")
     e(f"str x0, [sp, #{F_INIT}]")
+
+    for ins in sme2_hoist_r0_insns(nwords=nwords):
+        e(ins)
 
     e(f"ldr {STEP_REG}, [sp, #{F_STEPS}]")
 
     L.append(f"{step_lbl}:")
-    sme_insns = sme2_step_insns(pred_sel=None, nwords=nwords)
+    sme_insns = sme2_step_insns(pred_sel=None, nwords=nwords, hoisted_r0=True)
     int_insns = (
         int_lane_step_insns(F_INT0, nwords=nwords)
         + int_lane_step_insns(F_INT1, nwords=nwords)
         + int_lane_step_insns(F_INT2, nwords=nwords)
     )
+    # Invariant: ZA slice selectors w12..w15 and hoisted za0h state must never be clobbered inside L_step.
+    pinned_sels = {"w12", "w13", "w14", "w15", "x12", "x13", "x14", "x15"}
+    for ins in int_insns:
+        op, rest = ins.split(None, 1)
+        if op not in ("str", "stp"):
+            ops = [o.strip().rstrip("!") for o in rest.split(",")]
+            dests = ops[:2] if op == "ldp" else ops[:1]
+            for dst in dests:
+                assert dst not in pinned_sels, f"int_lane_step_insns clobbered pinned ZA selector {dst}: {ins}"
+            assert not any(tok.endswith("!") and tok.strip("[]!") in pinned_sels for tok in rest.split(",")), (
+                f"int_lane_step_insns writeback clobbered pinned ZA selector: {ins}"
+            )
+    for ins in sme_insns:
+        op, rest = ins.split(None, 1)
+        dst = rest.split(",")[0].strip()
+        assert not (dst.startswith("za0") or (op in ("ld1w", "zero") and "za0" in rest)), (
+            f"sme2_step_insns overwrote hoisted za0h: {ins}"
+        )
     for ins in interleave(sme_insns, int_insns):
         e(ins)
     e(f"subs {STEP_REG}, {STEP_REG}, #1")
@@ -368,18 +483,23 @@ def emit_kernel(name, nwords=8):
         for r_idx in range(16):
             sel = ZA_SELS[r_idx // 4]
             sl = r_idx % 4
-            off = 20 * r_idx
+            off = out_bytes * r_idx
             if off == 0:
                 e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p3, [x4]")
             else:
                 e(f"add x8, x4, #{off}")
                 e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p3, [x8]")
         for idx, buf_off in ((0, F_INT0), (1, F_INT1), (2, F_INT2)):
-            e(f"add x8, x4, #{320 + 20 * idx}")
+            e(f"add x8, x4, #{16 * out_bytes + out_bytes * idx}")
             e(f"ldp x1, x2, [sp, #{buf_off + 16}]")
-            e(f"ldr w3, [sp, #{buf_off + 32}]")
-            e("stp x1, x2, [x8, #0]")
-            e("str w3, [x8, #16]")
+            if out_words == 5:
+                e(f"ldr w3, [sp, #{buf_off + 32}]")
+                e("stp x1, x2, [x8, #0]")
+                e("str w3, [x8, #16]")
+            else:
+                e(f"ldr x3, [sp, #{buf_off + 32}]")
+                e("stp x1, x2, [x8, #0]")
+                e("str x3, [x8, #16]")
     e(f"add x4, x4, #{19 * out_bytes}")
     e(f"str x4, [sp, #{F_OUT}]")
 
@@ -446,8 +566,13 @@ def emit_varlen_kernel(name, nwords=8):
     V_IDX = ((V_REM + 72 + 15) // 16) * 16
     V_DUMP_ST = ((V_IDX + 144 + 63) // 64) * 64
     V_DUMP_PFX = V_DUMP_ST + 256
-    V_DUMP_W4 = V_DUMP_PFX + 256 if out_words == 5 else None
-    V_COUNTS = (V_DUMP_W4 + 64) if V_DUMP_W4 is not None else (V_DUMP_PFX + 256)
+    V_DUMP_W4 = V_DUMP_PFX + 256 if out_words >= 5 else None
+    V_DUMP_W5 = V_DUMP_W4 + 64 if out_words == 6 else None
+    V_COUNTS = (
+        (V_DUMP_W5 + 64)
+        if V_DUMP_W5 is not None
+        else ((V_DUMP_W4 + 64) if V_DUMP_W4 is not None else (V_DUMP_PFX + 256))
+    )
     V_LOCAL_ORD = ((V_COUNTS + 72 + 15) // 16) * 16
     V_FRAME = ((V_LOCAL_ORD + 1024 + 63) // 64) * 64
     OUTLIER_GAP = 20
@@ -508,10 +633,14 @@ def emit_varlen_kernel(name, nwords=8):
     e("ldp x2, x3, [x8, #16]")
     if out_words == 5:
         e("ldr w5, [x8, #32]")
+    elif out_words == 6:
+        e("ldr x5, [x8, #32]")
     emit_addr_stride(e, "x8", "x24", "x0", out_bytes)
     e("stp x2, x3, [x8, #0]")
     if out_words == 5:
         e("str w5, [x8, #16]")
+    elif out_words == 6:
+        e("str x5, [x8, #16]")
     e(f"b L_{name}_csort_p1_next")
     L.append(f"L_{name}_csort_nz:")
     e("ldrb w5, [x9, x4]")
@@ -628,7 +757,7 @@ def emit_varlen_kernel(name, nwords=8):
     e("mov w12, #0")
     e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
     e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
-    if nwords == 9:
+    if nwords >= 9:
         e("mov { z28.s - z31.s }, za0v.s[w14, 0:3]")
 
     for lane_idx, buf_off in ((16, V_INT0), (17, V_INT1)):
@@ -643,6 +772,9 @@ def emit_varlen_kernel(name, nwords=8):
         if nwords == 9:
             e("ldr w1, [x8, #32]")
             e(f"str w1, [sp, #{buf_off + 32}]")
+        elif nwords == 10:
+            e("ldr x1, [x8, #32]")
+            e(f"str x1, [sp, #{buf_off + 32}]")
         e("ldr w1, [x23, x11, lsl #2]")
         e(f"str w1, [x9, #{4 * lane_idx}]")
         e(f"str x11, [x10, #{8 * lane_idx}]")
@@ -702,10 +834,13 @@ def emit_varlen_kernel(name, nwords=8):
     if V_DUMP_W4 is not None:
         e(f"add x8, sp, #{V_DUMP_W4}")
         e("st1w { z28.s }, p0, [x8]")
+    if V_DUMP_W5 is not None:
+        e(f"add x8, sp, #{V_DUMP_W5}")
+        e("st1w { z29.s }, p0, [x8]")
     e("mov w12, #0")
     e("mov za0v.s[w12, 0:3], { z16.s - z19.s }")
     e("mov za0v.s[w13, 0:3], { z20.s - z23.s }")
-    if nwords == 9:
+    if nwords >= 9:
         e("mov za0v.s[w14, 0:3], { z28.s - z31.s }")
     e(f"ldr x7, [sp, #{V_ORDER}]")
     e(f"add x11, sp, #{V_DUMP_ST}")
@@ -723,6 +858,10 @@ def emit_varlen_kernel(name, nwords=8):
         e(f"add x2, sp, #{V_DUMP_W4}")
         e("ldr w2, [x2, x1, lsl #2]")
         e("str w2, [x8, #16]")
+    if V_DUMP_W5 is not None:
+        e(f"add x2, sp, #{V_DUMP_W5}")
+        e("ldr w2, [x2, x1, lsl #2]")
+        e("str w2, [x8, #20]")
     e("cmp x0, x28")
     e(f"b.hs L_{name}_p1_sme_idle")
     e("ldr x5, [x7, x0, lsl #3]")
@@ -744,7 +883,7 @@ def emit_varlen_kernel(name, nwords=8):
     e("mov w12, #0")
     e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
     e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
-    if nwords == 9:
+    if nwords >= 9:
         e("mov { z28.s - z31.s }, za0v.s[w14, 0:3]")
 
     L.append(f"L_{name}_p1_int:")
@@ -763,6 +902,9 @@ def emit_varlen_kernel(name, nwords=8):
         if out_words == 5:
             e(f"ldr w2, [sp, #{buf_off + 32}]")
             e("str w2, [x8, #16]")
+        elif out_words == 6:
+            e(f"ldr x2, [sp, #{buf_off + 32}]")
+            e("str x2, [x8, #16]")
         e("cmp x0, x28")
         e(f"b.hs {idle_l}")
         e("ldr x5, [x7, x0, lsl #3]")
@@ -774,6 +916,9 @@ def emit_varlen_kernel(name, nwords=8):
         if nwords == 9:
             e("ldr w2, [x8, #32]")
             e(f"str w2, [sp, #{buf_off + 32}]")
+        elif nwords == 10:
+            e("ldr x2, [x8, #32]")
+            e(f"str x2, [sp, #{buf_off + 32}]")
         e("ldr w4, [x23, x5, lsl #2]")
         e(f"str w4, [x9, #{4 * lane_idx}]")
         e(f"str x5, [x10, #{8 * lane_idx}]")
@@ -881,6 +1026,9 @@ def emit_varlen_kernel(name, nwords=8):
         if out_words == 5:
             e(f"ldr w2, [sp, #{buf_off + 32}]")
             e("str w2, [x8, #16]")
+        elif out_words == 6:
+            e(f"ldr x2, [sp, #{buf_off + 32}]")
+            e("str x2, [x8, #16]")
         e("mov x8, #-1")
         e(f"str x8, [x10, #{8 * lane_idx}]")
         L.append(f"{done_l}:")
@@ -892,6 +1040,9 @@ def emit_varlen_kernel(name, nwords=8):
     if V_DUMP_W4 is not None:
         e(f"add x8, sp, #{V_DUMP_W4}")
         e("st1w { z28.s }, p0, [x8]")
+    if V_DUMP_W5 is not None:
+        e(f"add x8, sp, #{V_DUMP_W5}")
+        e("st1w { z29.s }, p0, [x8]")
     e(f"cbz w2, L_{name}_p3_smstop")
     emit_transpose_store_4vecs(e, ("z16", "z17", "z18", "z19"), V_DUMP_PFX)
     L.append(f"L_{name}_p3_smstop:")
@@ -911,6 +1062,9 @@ def emit_varlen_kernel(name, nwords=8):
             if nwords == 9:
                 e(f"ldr w2, [sp, #{buf_off + 32}]")
                 e(f"str w2, [sp, #{V_INT0 + 32}]")
+            elif nwords == 10:
+                e(f"ldr x2, [sp, #{buf_off + 32}]")
+                e(f"str x2, [sp, #{V_INT0 + 32}]")
         e(f"add x10, sp, #{V_IDX}")
         e(f"ldr x22, [x10, #{8 * lane_idx}]")
         e(f"b L_{name}_p3_run_outlier")
@@ -937,6 +1091,10 @@ def emit_varlen_kernel(name, nwords=8):
         e(f"add x2, sp, #{V_DUMP_W4}")
         e("ldr w2, [x2, x1, lsl #2]")
         e("str w2, [x8, #16]")
+    if V_DUMP_W5 is not None:
+        e(f"add x2, sp, #{V_DUMP_W5}")
+        e("ldr w2, [x2, x1, lsl #2]")
+        e("str w2, [x8, #20]")
     e(f"b L_{name}_p3_sme_next")
     L.append(f"L_{name}_p3_sme_outlier:")
     e("mov x22, x5")
@@ -956,6 +1114,10 @@ def emit_varlen_kernel(name, nwords=8):
         e(f"add x8, sp, #{V_DUMP_W4}")
         e("ldr w2, [x8, x1, lsl #2]")
         e(f"str w2, [sp, #{V_INT0 + 32}]")
+    if V_DUMP_W5 is not None:
+        e(f"add x8, sp, #{V_DUMP_W5}")
+        e("ldr w2, [x8, x1, lsl #2]")
+        e(f"str w2, [sp, #{V_INT0 + 36}]")
     L.append(f"L_{name}_p3_sme_next:")
     e("add x1, x1, #1")
     e("cmp x1, #16")
@@ -973,6 +1135,9 @@ def emit_varlen_kernel(name, nwords=8):
     if out_words == 5:
         e(f"ldr w2, [sp, #{V_INT0 + 32}]")
         e("str w2, [x8, #16]")
+    elif out_words == 6:
+        e(f"ldr x2, [sp, #{V_INT0 + 32}]")
+        e("str x2, [x8, #16]")
     e(f"ldr w4, [sp, #{V_REM + 64}]")
     e(f"ldr w5, [sp, #{V_REM + 68}]")
     e("orr w4, w4, w5")
@@ -1006,8 +1171,6 @@ def main():
         ".arch armv9-a+sme2\n.text",
         emit_kernel("blake3_servil_sme2_chain32_trunc16", 8),
         emit_varlen_kernel("blake3_servil_sme2_chain32_varlen_trunc16", 8),
-        emit_kernel("blake3_servil_sme2_chain36_trunc20", 9),
-        emit_varlen_kernel("blake3_servil_sme2_chain36_varlen_trunc20", 9),
         '#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif',
     ]
     print("\n\n".join(parts))

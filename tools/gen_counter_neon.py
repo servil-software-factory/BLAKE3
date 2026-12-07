@@ -54,7 +54,8 @@ F_CW = 944      # u64 counter_word (0..n_words-1)
 F_AUX = 952     # u64 trunc16 flag (counter) or groups_done (find)
 F_OFF0 = 960    # [0, 1, 2, 3] (16 B, 16-byte aligned)
 F_OFF1 = 976    # [4, 5, 6, 7] (16 B, 16-byte aligned)
-FRAME = 992
+F_R0 = 992      # 64 B: hoisted S0[0..15] for n_words == 4 (Cols 2 & 3 precomputed)
+FRAME = 1056
 
 SC_REGS = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
 
@@ -86,20 +87,25 @@ def scalar_one(s_idx, n_words, mode):
     e("str w27, [x24, x30]")
     e("add w27, w27, #1")
 
-    for i in range(0, 8, 2):
-        e(f"ldp {s[i]}, {s[i + 1]}, [x26, #{4 * i}]")
-    e(f"ldp {s[8]}, {s[9]}, [sp, #{F_IVT}]")
-    e(f"ldp {s[10]}, {s[11]}, [sp, #{F_IVT + 8}]")
-    e(f"mov {s[12]}, wzr")
-    e(f"mov {s[13]}, wzr")
-    e(f"ldr {s[14]}, [sp, #{F_BLEN}]")
-    e(f"mov {s[15]}, w28")
+    if n_words == 4:
+        for i in range(16):
+            e(f"ldr {s[i]}, [sp, #{F_R0 + 4 * i}]")
+    else:
+        for i in range(0, 8, 2):
+            e(f"ldp {s[i]}, {s[i + 1]}, [x26, #{4 * i}]")
+        e(f"ldp {s[8]}, {s[9]}, [sp, #{F_IVT}]")
+        e(f"ldp {s[10]}, {s[11]}, [sp, #{F_IVT + 8}]")
+        e(f"mov {s[12]}, wzr")
+        e(f"mov {s[13]}, wzr")
+        e(f"ldr {s[14]}, [sp, #{F_BLEN}]")
+        e(f"mov {s[15]}, w28")
 
     for r in range(7):
         sched = SCHEDULE[r]
         for quads, base in ((COLS, 0), (DIAGS, 8)):
+            active_quads = quads[:2] if (n_words == 4 and r == 0 and base == 0) else quads
             for half, (r1, r2) in ((0, (16, 12)), (1, (8, 7))):
-                for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
+                for (ai, bi, ci, di), k in zip(active_quads, range(0, 2 * len(active_quads), 2)):
                     a, b, c, d = s[ai], s[bi], s[ci], s[di]
                     word = sched[base + k + half]
                     if word < n_words:
@@ -164,11 +170,11 @@ def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my, n_words):
 def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base, n_words):
     if spill_d:
         out = []
-        for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
+        for (ai, bi, ci, di), k in zip(quads, range(0, 2 * len(quads), 2)):
             out.extend(neon_quad_g(base_reg, ai, bi, ci, di, msg_base, sched[base + k], sched[base + k + 1], n_words))
         return out
     cols = [(f"v{base_reg + ai}", f"v{base_reg + bi}", f"v{base_reg + ci}", f"v{base_reg + di}", sched[base + k], sched[base + k + 1])
-            for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
+            for (ai, bi, ci, di), k in zip(quads, range(0, 2 * len(quads), 2))]
     home = [b for _, b, _, _, _, _ in cols]
     at, spare = list(home), "v30"
     out = []
@@ -187,7 +193,7 @@ def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base, n_words
         e(f"add {c}.4s, {c}.4s, {d}.4s")
     for _, b, c, _, _, _ in cols:
         e(f"eor {b}.16b, {b}.16b, {c}.16b")
-    for j in range(4):
+    for j in range(len(cols)):
         e(f"shl {spare}.4s, {at[j]}.4s, #20")
         e(f"sri {spare}.4s, {at[j]}.4s, #12")
         at[j], spare = spare, at[j]
@@ -195,7 +201,7 @@ def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base, n_words
         if my < n_words:
             e(f"ldr q28, [sp, #{msg_base + 16 * my}]")
             e(f"add {a}.4s, {a}.4s, v28.4s")
-    for j in range(4):
+    for j in range(len(cols)):
         e(f"add {cols[j][0]}.4s, {cols[j][0]}.4s, {at[j]}.4s")
     for a, _, _, d, _, _ in cols:
         e(f"eor {d}.16b, {d}.16b, {a}.16b")
@@ -203,9 +209,9 @@ def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base, n_words
         e(f"tbl {d}.16b, {{{d}.16b}}, v31.16b")
     for _, _, c, d, _, _ in cols:
         e(f"add {c}.4s, {c}.4s, {d}.4s")
-    for j in range(4):
+    for j in range(len(cols)):
         e(f"eor {at[j]}.16b, {at[j]}.16b, {cols[j][2]}.16b")
-    for j in reversed(range(4)):
+    for j in reversed(range(len(cols))):
         e(f"shl {spare}.4s, {at[j]}.4s, #25")
         e(f"sri {spare}.4s, {at[j]}.4s, #7")
         at[j], spare = spare, at[j]
@@ -305,6 +311,58 @@ def emit_kernel(name, n_words, mode):
         e(f"str q0, [sp, #{F_MSG0 + 16 * w}]")
         e(f"str q0, [sp, #{F_MSG1 + 16 * w}]")
 
+    if n_words == 4:
+        # Precompute hoisted S0[0..15] (Cols 2 & 3 finished) into [sp, #F_R0].
+        for i, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
+            e(f"ldr w6, [x26, #{off}]")
+            e(f"str w6, [sp, #{F_R0 + 4 * i}]")
+        for i in (0, 1):
+            e(f"ldr w6, [sp, #{F_IVT + 4 * i}]")
+            e(f"str w6, [sp, #{F_R0 + 4 * (8 + i)}]")
+        e(f"str wzr, [sp, #{F_R0 + 48}]")
+        e(f"str wzr, [sp, #{F_R0 + 52}]")
+        # Col 2 (2, 6, 10, 14) with m4 = m5 = 0, d_init = block_len:
+        e("ldr w6, [x26, #8]")
+        e("ldr w7, [x26, #24]")
+        e("add w6, w6, w7")
+        e(f"ldr w8, [sp, #{F_BLEN}]")
+        e("eor w8, w8, w6")
+        e("ror w8, w8, #16")
+        e(f"ldr w9, [sp, #{F_IVT + 8}]")
+        e("add w9, w9, w8")
+        e("eor w7, w7, w9")
+        e("ror w7, w7, #12")
+        e("add w6, w6, w7")
+        e("eor w8, w8, w6")
+        e("ror w8, w8, #8")
+        e("add w9, w9, w8")
+        e("eor w7, w7, w9")
+        e("ror w7, w7, #7")
+        e(f"str w6, [sp, #{F_R0 + 8}]")
+        e(f"str w7, [sp, #{F_R0 + 24}]")
+        e(f"str w9, [sp, #{F_R0 + 40}]")
+        e(f"str w8, [sp, #{F_R0 + 56}]")
+        # Col 3 (3, 7, 11, 15) with m6 = m7 = 0, d_init = flags:
+        e("ldr w6, [x26, #12]")
+        e("ldr w7, [x26, #28]")
+        e("add w6, w6, w7")
+        e("eor w8, w28, w6")
+        e("ror w8, w8, #16")
+        e(f"ldr w9, [sp, #{F_IVT + 12}]")
+        e("add w9, w9, w8")
+        e("eor w7, w7, w9")
+        e("ror w7, w7, #12")
+        e("add w6, w6, w7")
+        e("eor w8, w8, w6")
+        e("ror w8, w8, #8")
+        e("add w9, w9, w8")
+        e("eor w7, w7, w9")
+        e("ror w7, w7, #7")
+        e(f"str w6, [sp, #{F_R0 + 12}]")
+        e(f"str w7, [sp, #{F_R0 + 28}]")
+        e(f"str w9, [sp, #{F_R0 + 44}]")
+        e(f"str w8, [sp, #{F_R0 + 60}]")
+
     L.append(f"{loop_lbl}:")
 
     e(f"ldr w6, [sp, #{F_BASE}]")
@@ -323,28 +381,40 @@ def emit_kernel(name, n_words, mode):
     e("add w6, w6, #11")
     e(f"str w6, [sp, #{F_BASE}]")
 
-    for i in range(8):
-        e(f"ldr w6, [x26, #{4 * i}]")
-        e(f"dup v{i}.4s, w6")
-        e(f"mov v{16 + i}.16b, v{i}.16b")
-    for i in range(4):
-        e(f"ldr w6, [sp, #{F_IVT + 4 * i}]")
-        e(f"dup v{8 + i}.4s, w6")
-        e(f"mov v{24 + i}.16b, v{8 + i}.16b")
-    e("movi v12.4s, #0")
-    e("movi v13.4s, #0")
-    e(f"ldr w6, [sp, #{F_BLEN}]")
-    e("dup v14.4s, w6")
-    e("dup v15.4s, w28")
-    e(f"stp q12, q13, [sp, #{F_DSPILL}]")
-    e(f"stp q14, q15, [sp, #{F_DSPILL + 32}]")
+    if n_words == 4:
+        for i in range(12):
+            e(f"ldr w6, [sp, #{F_R0 + 4 * i}]")
+            e(f"dup v{i}.4s, w6")
+            e(f"mov v{16 + i}.16b, v{i}.16b")
+        for i in range(4):
+            e(f"ldr w6, [sp, #{F_R0 + 4 * (12 + i)}]")
+            e(f"dup v{12 + i}.4s, w6")
+        e(f"stp q12, q13, [sp, #{F_DSPILL}]")
+        e(f"stp q14, q15, [sp, #{F_DSPILL + 32}]")
+    else:
+        for i in range(8):
+            e(f"ldr w6, [x26, #{4 * i}]")
+            e(f"dup v{i}.4s, w6")
+            e(f"mov v{16 + i}.16b, v{i}.16b")
+        for i in range(4):
+            e(f"ldr w6, [sp, #{F_IVT + 4 * i}]")
+            e(f"dup v{8 + i}.4s, w6")
+            e(f"mov v{24 + i}.16b, v{8 + i}.16b")
+        e("movi v12.4s, #0")
+        e("movi v13.4s, #0")
+        e(f"ldr w6, [sp, #{F_BLEN}]")
+        e("dup v14.4s, w6")
+        e("dup v15.4s, w28")
+        e(f"stp q12, q13, [sp, #{F_DSPILL}]")
+        e(f"stp q14, q15, [sp, #{F_DSPILL + 32}]")
 
     neon_stream = []
     for r in range(7):
         sched = SCHEDULE[r]
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            neon_stream.extend(neon_quad_half_step(0, False, quads, sched, base, F_MSG0, n_words))
-            neon_stream.extend(neon_quad_half_step(16, True, quads, sched, base, F_MSG1, n_words))
+            active_quads = quads[:2] if (n_words == 4 and r == 0 and base == 0) else quads
+            neon_stream.extend(neon_quad_half_step(0, False, active_quads, sched, base, F_MSG0, n_words))
+            neon_stream.extend(neon_quad_half_step(16, True, active_quads, sched, base, F_MSG1, n_words))
 
     scalar_stream = []
     for s_idx in range(3):

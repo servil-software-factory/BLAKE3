@@ -6,10 +6,10 @@
     python3 tools/dependency_policy.py vet ARGS...  cargo vet ARGS on the release workspace and the tree's
                                                     audits (diff, certify, add-exemption, prune ...)
 
-What is checked is the locked release workspace (tools/release/workspace.toml
-and tools/release/Cargo.lock), under every feature, covering all five crates
-in the release workspace (`blake3-servil-version`, `blake3-servil-core`,
-`blake3-servil`, `blake3-servil-c`, and `test_vectors`).
+What is checked is the locked release workspace (root `Cargo.toml`
+and `tools/release/Cargo.lock`), under every feature, covering all four crates
+in the workspace (`blake3-servil-version`, `blake3-servil-core`,
+`blake3-servil`, and `test_vectors`).
 
 Each invocation stages its own private temporary directory under target/ (cleaned up on exit), holding a
 copy of the tracked files as the working tree has them, so concurrent runs never collide and a planted
@@ -33,7 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 AUDITS = Path("tools") / "release" / "supply-chain"
-# All five crates in the repository workspace (tools/release/workspace.toml).
+# All four crates in the repository workspace (root Cargo.toml).
 OURS = {
     "blake3-servil-version": "version",
     "blake3-servil-core": ".",
@@ -61,9 +61,9 @@ def staged():
                                          capture_output=True, text=True).stdout.split("\0") if n]
     with tempfile.TemporaryDirectory(prefix="dependency-policy-", dir=target_dir) as tmp:
         stage = Path(tmp)
-        _copy_tracked(stage / "release" / "checkout", tracked)
-        shutil.copy(stage / "release" / "checkout" / "tools" / "release" / "workspace.toml", stage / "release" / "Cargo.toml")
-        shutil.copy(stage / "release" / "checkout" / "tools" / "release" / "Cargo.lock", stage / "release" / "Cargo.lock")
+        checkout = stage / "release" / "checkout"
+        _copy_tracked(checkout, tracked)
+        shutil.copy(checkout / "tools" / "release" / "Cargo.lock", checkout / "Cargo.lock")
         shutil.copy(ROOT / "deny.toml", stage / "deny.toml")
         shutil.copytree(ROOT / AUDITS, stage / "supply-chain")
         yield stage
@@ -71,8 +71,8 @@ def staged():
 
 def strangers(metadata, checkout, expected_members, workspace_members_list=None, ours=OURS):
     """What is wrong with the packages that have no source, in `cargo metadata`'s account of a graph:
-    - If `workspace_members_list` is given (from tools/release/workspace.toml), it must name the four
-      checkout folders alone.
+    - If `workspace_members_list` is given (from root Cargo.toml `[workspace].members`), it must name
+      the four checkout folders alone.
     - Cargo's own `workspace_members` must resolve to exactly `expected_members` (catching implicit
       members that Cargo pulls into a workspace).
     - Every package with `source is None` must match one of `ours` by both name and manifest path.
@@ -80,11 +80,11 @@ def strangers(metadata, checkout, expected_members, workspace_members_list=None,
     checkout = Path(checkout).resolve()
     wrong = []
     if workspace_members_list is not None:
-        expected_folders = {f"checkout/{folder}" if folder != "." else "checkout" for folder in ours.values()}
+        expected_folders = set(ours.values())
         if set(workspace_members_list) != expected_folders:
             extra = sorted(set(workspace_members_list) - expected_folders)
             missing = sorted(expected_folders - set(workspace_members_list))
-            wrong.append(f"tools/release/workspace.toml lists members {sorted(workspace_members_list)}; expected {sorted(expected_folders)}"
+            wrong.append(f"Cargo.toml [workspace].members lists {sorted(workspace_members_list)}; expected {sorted(expected_folders)}"
                          + (f" (unexpected: {extra})" if extra else "") + (f" (missing: {missing})" if missing else ""))
     by_id = {p["id"]: p for p in metadata["packages"]}
     actual_members = {by_id[mid]["name"] if mid in by_id else mid for mid in metadata.get("workspace_members", [])}
@@ -123,8 +123,8 @@ def check_graph(manifest, checkout, expected_members, deny_config, audit_store, 
     for line in wrong:
         say(f"dependency policy: {line}")
     names = ["by path"] if wrong else []
-    deny = run("cargo", "deny", "--color", "never", "--manifest-path", manifest, "--locked", "--config", deny_config,
-               "check", "-D", "index-failure")
+    deny = run("cargo", "deny", "--color", "never", "--workspace", "--manifest-path", manifest, "--locked",
+               "--config", deny_config, "check", "-D", "index-failure")
     if deny.returncode:
         names += re.findall(r"(\w+) FAILED", deny.stdout + deny.stderr) or ["cargo-deny"]
     vet = run("cargo", "vet", "--manifest-path", manifest, "--store-path", audit_store, "--locked")
@@ -133,12 +133,13 @@ def check_graph(manifest, checkout, expected_members, deny_config, audit_store, 
 
 def failed(stage, say=print, environment=None):
     """Check the locked release workspace, returning `{"release": [failed]}`."""
-    release_manifest = stage / "release" / "Cargo.toml"
+    checkout = stage / "release" / "checkout"
+    release_manifest = checkout / "Cargo.toml"
     members_list = tomllib.loads(release_manifest.read_text())["workspace"]["members"]
     deny_config = stage / "deny.toml"
     audit_store = stage / "supply-chain"
     return {
-        "release": check_graph(release_manifest, stage / "release" / "checkout", set(OURS), deny_config, audit_store,
+        "release": check_graph(release_manifest, checkout, set(OURS), deny_config, audit_store,
                                workspace_members_list=members_list, ours=OURS, say=say, environment=environment),
     }
 
@@ -198,8 +199,8 @@ def strip_audit_evidence(stage, crate, replace_with=()):
                         for version, criteria in replace_with)
         config = store / "config.toml"
         config.write_text(config.read_text() + extra)
-    subprocess.run(["cargo", "vet", "fmt", "--manifest-path", stage / "release" / "Cargo.toml", "--store-path", store],
-                   cwd=stage / "release", check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["cargo", "vet", "fmt", "--manifest-path", stage / "release" / "checkout" / "Cargo.toml", "--store-path", store],
+                   cwd=stage / "release" / "checkout", check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def edit(path, pattern, replacement):
@@ -244,7 +245,7 @@ def a_vulnerable_version(stage):
         'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
         'checksum = "b35204fbdc0b3f4446b89fc1ac2cf84a8a68971995d0bf2e925ec7cd960f9cb3"\n'
     )
-    checkout, lock = stage / "release" / "checkout", stage / "release" / "Cargo.lock"
+    checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
     add_section_dep(checkout / "threads" / "Cargo.toml", "dev-dependencies", 'bytes = "=1.11.0"')
     edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "bytes",\n')
     with open(lock, "a") as f:
@@ -258,7 +259,7 @@ def no_licence_exception(stage):
 
 def a_crate_by_path_inside(stage):
     """An extra MIT crate copied inside the checkout and taken by path as a dev-dependency."""
-    checkout, lock = stage / "release" / "checkout", stage / "release" / "Cargo.lock"
+    checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
     _write_path_crate(checkout / "copied", "copied", "MIT")
     add_section_dep(checkout / "threads" / "Cargo.toml", "dev-dependencies", 'copied = { path = "../copied" }')
     edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "copied",\n')
@@ -268,10 +269,10 @@ def a_crate_by_path_inside(stage):
 
 def a_dev_only_gpl_crate_outside(stage):
     """A GPL-3.0-only crate staged OUTSIDE the workspace root and referenced solely from [dev-dependencies]:
-    Cargo keeps workspace_members at 5, so only include-dev = true rejects its licence."""
+    Cargo keeps workspace_members at 4, so only include-dev = true rejects its licence."""
     outside = stage / "outside" / "dev_gpl"
     _write_path_crate(outside, "dev_gpl", "GPL-3.0-only")
-    manifest, lock = stage / "release" / "checkout" / "threads" / "Cargo.toml", stage / "release" / "Cargo.lock"
+    manifest, lock = stage / "release" / "checkout" / "threads" / "Cargo.toml", stage / "release" / "checkout" / "Cargo.lock"
     add_section_dep(manifest, "dev-dependencies", 'dev_gpl = { path = "../../../outside/dev_gpl" }')
     edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "dev_gpl",\n')
     with open(lock, "a") as f:
@@ -284,7 +285,7 @@ def an_optional_feature_gpl_crate(stage):
     outside = stage / "outside" / "opt_gpl"
     _write_path_crate(outside, "opt_gpl", "GPL-3.0-only")
     manifest = stage / "release" / "checkout" / "Cargo.toml"
-    lock = stage / "release" / "Cargo.lock"
+    lock = stage / "release" / "checkout" / "Cargo.lock"
     add_section_dep(manifest, "dependencies", 'opt_gpl = { path = "../../outside/opt_gpl", optional = true }')
     edit(lock, r'(name = "blake3-servil-core"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "opt_gpl",\n')
     with open(lock, "a") as f:
@@ -299,20 +300,20 @@ def no_audit_record_libc(stage):
 def optional_feature_only_safe_to_run(stage):
     """Plant an optional feature depending on safe-to-run-only arrayvec: default builds ignore it, so ONLY
     deploy-strength checking under --all-features catches it."""
-    ver = locked_version(stage / "release" / "Cargo.lock", "arrayvec")
+    ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "arrayvec")
     strip_audit_evidence(stage, "arrayvec", replace_with=[(ver, "agent-safe-to-run")])
     add_section_dep(stage / "release" / "checkout" / "Cargo.toml", "dependencies",
                     f'arrayvec = {{ version = "={ver}", default-features = false, optional = true }}')
-    edit(stage / "release" / "Cargo.lock", r'(name = "blake3-servil-core"\nversion = "[^"]*"\ndependencies = \[\n)',
+    edit(stage / "release" / "checkout" / "Cargo.lock", r'(name = "blake3-servil-core"\nversion = "[^"]*"\ndependencies = \[\n)',
          r'\g<1> "arrayvec",\n')
 
 
 def arrayvec_in_what_ships(stage):
     """arrayvec is safe-to-run only (tests); adding it to blake3-servil's normal dependencies must fail audits."""
-    pkg = locked_package(stage / "release" / "Cargo.lock", "arrayvec")
+    pkg = locked_package(stage / "release" / "checkout" / "Cargo.lock", "arrayvec")
     ver = pkg["version"]
     strip_audit_evidence(stage, "arrayvec", replace_with=[(ver, "agent-safe-to-run")])
-    checkout, lock = stage / "release" / "checkout", stage / "release" / "Cargo.lock"
+    checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
     add_section_dep(checkout / "threads" / "Cargo.toml", "dependencies", f'arrayvec = "{ver}"')
     edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "arrayvec",\n')
 
@@ -320,7 +321,7 @@ def arrayvec_in_what_ships(stage):
 def libc_in_what_ships(stage):
     """libc is exempted at safe-to-run only (dev/test); promoting it to blake3-servil's
     normal [dependencies] must fail audits without changing the audit store."""
-    ver = locked_version(stage / "release" / "Cargo.lock", "libc")
+    ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "libc")
     checkout = stage / "release" / "checkout"
     add_section_dep(checkout / "threads" / "Cargo.toml", "dependencies", f'libc = "{ver}"')
 
@@ -328,7 +329,7 @@ def libc_in_what_ships(stage):
 def an_unread_index(stage):
     """Vendored beside the workspace manifest and a Cargo home with no crates.io index: no
     version's yank status can be read. Copy any cached advisory DB so cargo-deny need not re-clone it."""
-    folder = stage / "release"
+    folder = stage / "release" / "checkout"
     vendored = subprocess.run(["cargo", "vendor", "--locked", "vendor"], cwd=folder, check=True, capture_output=True, text=True)
     (folder / ".cargo").mkdir()
     (folder / ".cargo" / "config.toml").write_text(vendored.stdout)

@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::panic::AssertUnwindSafe;
 
 use blake3_servil::convenience::{self, Hasher};
-use blake3_servil::throughput::{self, Batch, Packed, TreeHasher};
+use blake3_servil::throughput::{self, OwnedBatch, Packed, TreeHasher};
 use blake3_servil::{Mode, initialize};
 
 #[test]
@@ -119,7 +119,7 @@ fn hasher_write_and_update_reader_and_poison_refusal() {
 fn tree_hasher_accepts_owning_batch_and_packed_and_returns_std_reader() {
     initialize();
     let tree = TreeHasher::new(Mode::Plain);
-    let mut batch = Batch::new(100, 17);
+    let mut batch = OwnedBatch::new(100, 17);
     for i in 0..17 {
         batch.set(i, &[i as u8; 100]);
     }

@@ -4,8 +4,7 @@
 
 pub fn compress_in_place(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
     crate::ran_kernel(compress_in_place as *const ());
-    let out = compress_asm(cv, block, block_len, counter, flags);
-    cv.copy_from_slice(&out[..8]);
+    compress_in_place_asm(cv, block, block_len, counter, flags);
 }
 
 pub fn compress_xof(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u8; 64] {

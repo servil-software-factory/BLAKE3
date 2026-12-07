@@ -21,6 +21,21 @@ MX, MY, ROT = "t5", "t6", "a6"
 MSG_OFF = 96  # stack offset of the 16 message words (frame is 160 bytes)
 
 
+def emit_const32(out, reg, val):
+    """Emit concrete RV64I `lui` + `addiw` loading sign-extended 32-bit `val`
+    into `reg`, avoiding assembler-dependent `li` pseudo-op expansion (#633).
+    Using `addiw` (rather than `addi`) is sound for all 2^32 values including
+    the `0x7ffff800..=0x7fffffff` carry-into-bit-31 boundary."""
+    lo = val & 0xFFF
+    if lo >= 0x800:
+        lo -= 0x1000
+    hi = ((val - lo) >> 12) & 0xFFFFF
+    out.append(f"        lui {reg}, 0x{hi:x}")
+    if lo != 0:
+        lo_s = f"-0x{-lo:x}" if lo < 0 else f"0x{lo:x}"
+        out.append(f"        addiw {reg}, {reg}, {lo_s}")
+
+
 def schedules():
     sched = [list(range(16))]
     for _ in range(6):
@@ -95,9 +110,9 @@ def main():
     # Load the chaining value into v0..v7.
     for i in range(8):
         out.append(f"        lw {V[i]}, {4 * i}(a0)")
-    # v8..v11 = IV[0..4].
+    # v8..v11 = IV[0..4] (concrete lui+addi so proved bytes do not vary by LLVM version, #633).
     for i in range(4):
-        out.append(f"        li {V[8 + i]}, 0x{IV[i]:08x}")
+        emit_const32(out, V[8 + i], IV[i])
     # v12 = counter low, v13 = counter high (sign-extended 32-bit words).
     out.append(f"        slliw {V[12]}, a3, 0")
     out.append(f"        srli {V[13]}, a3, 32")

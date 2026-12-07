@@ -6,23 +6,33 @@ use crate::{BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, OUT_LEN, PARENT, ROOT}
 use crate::{CVBytes as Cv, MAX_DEPTH};
 const DEPTH: usize = MAX_DEPTH + 1;
 
-/// The most values a row holds: x86-64 Linux's widest kernels' lanes. The
-/// same on every target (the C header gives a hasher's size as one
-/// number); kernels that cut wider (the SME2 unit's) make no rows.
+/// The most values a row holds: x86-64 Linux's widest kernels' lanes (32) on
+/// 64-bit targets, or 4 on Arm Cortex-M (`target_arch = "arm"`, which `build.rs`
+/// restricts strictly to `thumbv8m.main-none-eabi{,hf}`) so `Hasher` and
+/// `CvStack` fit comfortably inside microcontroller SRAM.
+#[cfg(not(target_arch = "arm"))]
 pub const ROW: usize = 32;
+#[cfg(target_arch = "arm")]
+pub const ROW: usize = 4;
 /// The rows a stack holds at once (the sizes from a group of 16 chunks up
 /// to 2 MiB); a row past them is condensed to its one value.
+#[cfg(not(target_arch = "arm"))]
 const ROWS: usize = 8;
+#[cfg(target_arch = "arm")]
+const ROWS: usize = 2;
 /// The most values a stack's rows hold after their first layer of parents:
-/// half of `ROWS * ROW` (4 KiB).
+/// half of `ROWS * ROW` (4 KiB on 64-bit, 128 B on Arm Cortex-M).
 const HALF_RUN: usize = ROWS * ROW / 2;
 /// The most children `CvStack::condense` passes to `Hooks::parents` in one
-/// call: `2 * ROW` (64 children, 2 KiB of scratch; every supported target has
-/// `2 * MAX_SIMD_DEGREE >= 64`).
+/// call: `2 * ROW` (64 children on 64-bit, 8 on Arm Cortex-M; every supported
+/// target has `2 * MAX_SIMD_DEGREE >= TILE`).
 const TILE: usize = 2 * ROW;
 // Exact compile-time bounds for HALF_RUN and TILE (also stops equivalent
 // mutants on their arithmetic).
+#[cfg(not(target_arch = "arm"))]
 const _: () = assert!(ROW / 8 == 4);
+#[cfg(target_arch = "arm")]
+const _: () = assert!(ROW == 4 && ROWS == 2);
 const _: () = assert!(2 * HALF_RUN == ROWS * ROW);
 const _: () = assert!(TILE == 2 * ROW && TILE <= 2 * MAX_SIMD_DEGREE);
 
@@ -202,7 +212,11 @@ impl CvStack {
             assert_eq!((2 * made, places), (fill, made), "a parent for every two children, each in its place");
             len += made;
         };
-        for width in [ROW, ROW / 2, ROW / 4, ROW / 8] {
+        #[cfg(not(target_arch = "arm"))]
+        const WIDTHS: [usize; 4] = [ROW, ROW / 2, ROW / 4, ROW / 8];
+        #[cfg(target_arch = "arm")]
+        const WIDTHS: [usize; 1] = [ROW];
+        for width in WIDTHS {
             let mut left = live;
             for _ in 0..live.count_ones() {
                 let i = left.trailing_zeros() as usize;

@@ -237,22 +237,22 @@ pub(crate) enum Kind {
 /// short path, inlined beside, read it back from there even where it is a
 /// constant (a store, a load and two compares on every short call).
 #[inline(always)]
-pub(crate) fn parts<'a>(mode: crate::Mode<'a>) -> (Kind, Option<&'a [u8; crate::KEY_LEN]>, &'a str) {
+pub(crate) fn parts<'a>(mode: crate::Mode<'a>) -> (Kind, Option<&'a [u8; crate::KEY_LEN]>, Option<&'a crate::ContextKey>, &'a str) {
     match mode {
-        crate::Mode::Plain => (Kind::Plain, None, ""),
-        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), ""),
-        crate::Mode::DeriveKey(context) => (Kind::DeriveKey, None, context),
-        crate::Mode::DeriveKeyWith(key) => (Kind::DeriveKeyWith, Some(key), ""),
+        crate::Mode::Plain => (Kind::Plain, None, None, ""),
+        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), None, ""),
+        crate::Mode::DeriveKey(context) => (Kind::DeriveKey, None, None, context),
+        crate::Mode::DeriveKeyWith(key) => (Kind::DeriveKeyWith, None, Some(key), ""),
     }
 }
 
 /// The mode [`parts`] took apart.
-fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, context: &'a str) -> crate::Mode<'a> {
+fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, ctx_key: Option<&'a crate::ContextKey>, context: &'a str) -> crate::Mode<'a> {
     match kind {
         Kind::Plain => crate::Mode::Plain,
         Kind::Keyed => crate::Mode::Keyed(key.expect("a keyed mode's key")),
         Kind::DeriveKey => crate::Mode::DeriveKey(context),
-        Kind::DeriveKeyWith => crate::Mode::DeriveKeyWith(key.expect("a context key")),
+        Kind::DeriveKeyWith => crate::Mode::DeriveKeyWith(ctx_key.expect("a context key")),
     }
 }
 
@@ -262,8 +262,8 @@ fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, context: &'a str
 /// `TreeHasher::new` inlined there, hash_multithreaded of 256 B read 6.3%
 /// slower on a Ryzen 9700X).
 #[inline(never)]
-pub(crate) fn hash_in(kind: Kind, key: Option<&[u8; crate::KEY_LEN]>, context: &str, input: &[u8]) -> Hash {
-    hash_over_pool(&TreeHasher::new(whole(kind, key, context)), input)
+pub(crate) fn hash_in(kind: Kind, key: Option<&[u8; crate::KEY_LEN]>, ctx_key: Option<&crate::ContextKey>, context: &str, input: &[u8]) -> Hash {
+    hash_over_pool(&TreeHasher::new(whole(kind, key, ctx_key, context)), input)
 }
 
 /// [`hash_many_over_pool`] in the mode of these [`parts`], out of line as
@@ -272,11 +272,12 @@ pub(crate) fn hash_in(kind: Kind, key: Option<&[u8; crate::KEY_LEN]>, context: &
 pub(crate) fn hash_many_in(
     kind: Kind,
     key: Option<&[u8; crate::KEY_LEN]>,
+    ctx_key: Option<&crate::ContextKey>,
     context: &str,
     batch: crate::throughput::Part,
     outputs: &mut [[u8; crate::OUT_LEN]],
 ) {
-    hash_many_over_pool(&TreeHasher::new(whole(kind, key, context)), batch, outputs)
+    hash_many_over_pool(&TreeHasher::new(whole(kind, key, ctx_key, context)), batch, outputs)
 }
 
 /// The hash of `input`, of MIN_SPLIT_LEN bytes or more, in `tree`'s mode,
@@ -359,7 +360,7 @@ pub(crate) fn prepare_thread() {
     let _ = sources::try_job_source();
     #[cfg(target_arch = "aarch64")]
     if crate::has_sme2() {
-        blake3_servil_core::thread_support::prepare_sme2_scratch();
+        blake3_servil_core::__private::prepare_sme2_scratch();
     }
 }
 
@@ -537,7 +538,7 @@ fn started<T>(spawned: std::io::Result<T>) -> T {
 }
 
 /// Say why, and end the process, from a thread the pool's callers may be
-/// waiting on. Delegates to `blake3_servil_core::thread_support::fail_stop`
+/// waiting on. Delegates to `blake3_servil_core::__private::fail_stop`
 /// (see `self_test::fail_stop_bytes` for the best-effort `alarm(1)`/`poll(0)`/
 /// `write(2)`/`alarm(0)` + `abort()` sequence and its signal/socket caveats).
 ///
@@ -548,7 +549,7 @@ fn started<T>(spawned: std::io::Result<T>) -> T {
 /// thread (`AbortOnUnwind`, a worker's own) say their words that way.
 #[cold]
 pub(crate) fn stop(why: &str) -> ! {
-    blake3_servil_core::thread_support::fail_stop(why)
+    blake3_servil_core::__private::fail_stop(why)
 }
 
 #[cfg(test)]
@@ -880,7 +881,11 @@ fn hash_mt(input: &[u8], mode: crate::Mode) -> Hash {
 /// plain messages of `message_len` bytes in their whole blocks.
 #[cfg(test)]
 fn hash_many_mt(input: &[u8], message_len: usize, outputs: &mut [[u8; crate::OUT_LEN]]) {
-    crate::throughput::hash_many_multithreaded(crate::Mode::Plain, &crate::throughput::Batch::in_place(&crate::test::blocks(input), message_len), outputs);
+    crate::throughput::hash_many_multithreaded(
+        crate::Mode::Plain,
+        &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(input), message_len),
+        outputs,
+    );
 }
 
 /// [`cut_with_prefix`] with no prefix (the tests').
@@ -3070,7 +3075,7 @@ fn forked() -> ! {
 
 /// Whether every worker is parked, and the SME2 thread where there is
 /// one: false before the pool exists, and until every one of its threads
-/// has started and found nothing to do ([`crate::__all_workers_parked`],
+/// has started and found nothing to do ([`crate::__private::all_workers_parked`],
 /// for tests: the SME2 thread's start, its name freed as it begins, fell
 /// inside a test's allocation window when only the workers were waited for).
 pub(crate) fn all_workers_parked() -> bool {
@@ -4290,7 +4295,7 @@ impl Task {
                 let digests = unsafe { core::slice::from_raw_parts_mut(m.out as *mut [u8; crate::OUT_LEN], count) };
                 // Sound: the Pipeline keeps a validated `Prepared` batch's
                 // slots alive until the group publishes `completed_epoch`.
-                let part = unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) };
+                let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot) };
                 tree.hash_many(&part, digests);
             }
             return;
@@ -4334,7 +4339,7 @@ fn sme2_serve() -> ! {
     // Prepare the flat-walk scratch before reporting parked, so the
     // first task on this worker allocates nothing.
     #[cfg(target_arch = "aarch64")]
-    blake3_servil_core::thread_support::prepare_sme2_scratch();
+    blake3_servil_core::__private::prepare_sme2_scratch();
     loop {
         if let Some(item) = sources::take_stream_item() {
             match item {
@@ -5144,7 +5149,7 @@ mod test {
         crate::initialize_multithreaded(core::num::NonZeroUsize::new(2));
         assert!(!sources::open(), "at rest, nothing is open");
         let digest = {
-            let mut pipe = Pipeline::new(crate::Mode::Plain, Limits { messages: 2, rooms: 1 });
+            let mut pipe: Pipeline<_> = Pipeline::new(crate::Mode::Plain, Limits { messages: 2, rooms: 1 });
             assert!(sources::open(), "a pipeline open");
             block_on(async {
                 let mut m = pipe.message((), None).await;
@@ -5535,7 +5540,11 @@ mod test {
             }
             let input = &owned[..];
             let mut want = vec![[0u8; crate::OUT_LEN]; count];
-            crate::throughput::hash_many(crate::Mode::Plain, &crate::throughput::Batch::in_place(&crate::test::blocks(input), message_len), &mut want);
+            crate::throughput::hash_many(
+                crate::Mode::Plain,
+                &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(input), message_len),
+                &mut want,
+            );
             for (i, digest) in want.iter().enumerate().take(200) {
                 assert_eq!(*digest, *crate::convenience::hash(&input[i * slot..][..message_len]).as_bytes(), "message {i}");
             }
@@ -5554,7 +5563,11 @@ mod test {
         crate::test::paint_test_input(&mut buffer);
         let count = buffer.len() / crate::BLOCK_LEN;
         let mut want = vec![[0u8; crate::OUT_LEN]; count];
-        crate::throughput::hash_many(crate::Mode::Plain, &crate::throughput::Batch::in_place(&crate::test::blocks(&buffer), crate::BLOCK_LEN), &mut want);
+        crate::throughput::hash_many(
+            crate::Mode::Plain,
+            &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(&buffer), crate::BLOCK_LEN),
+            &mut want,
+        );
         let tree_want = crate::convenience::hash(&buffer);
         let (want, buffer) = (&want[..], &buffer[..]);
         let barrier = std::sync::Barrier::new(16);

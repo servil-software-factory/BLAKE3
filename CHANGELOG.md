@@ -1,3 +1,171 @@
+# blake3-servil 0.16.0+5df9c97022e6db0e6704569acae159002db9b052, against blake3-servil 0.15.0
+
+What changed since `0.15.0`, each item with its issue or commit. Every
+figure names its machine.
+
+## Added
+
+- **`Prepared` for `&[[u8; 64]]` and `Packed<64>` (`#635`, `#639`):**
+  - Added `Prepared` implementation for `[[u8; 64]]` slices and `Packed<64>` (matching `16`, `32`, and `48`) so callers can pass 64-byte single-block batches directly to `hash_many`, `hash_many_trunc16`, and `hash_many_multithreaded`.
+- **Zero-`unsafe` Merkle authentication-path climb API (`#627` `b2981f5c`):**
+  - Added portable, `#![no_std]`, zero-`unsafe`, zero-allocation
+    `throughput::hash_merkle_path_16` (plus matching `TreeHasher` and
+    `blake3-servil` wrappers) with `CPUID` leaf-0 `AuthenticAMD` detection
+    selecting the zero-word-pruned scalar path on AMD x86-64 / AArch64 /
+    RISC-V and in-place platform compression on Intel x86-64 and Cortex-M.
+  - Measured 42-level climb speedups vs sequential `TreeHasher::hash`:
+    - AMD Ryzen 7 9700X (Zen 5): `-50.9%`.
+    - AmpereOne VM (AArch64): `-28.5%`.
+    - AMD EPYC 7443 (Zen 3): `-16.0%`.
+    - Intel Xeon Gold 6330 (Ice Lake): `-6.8%`.
+
+## Faster
+
+- **Direct-load 64-byte single-block (`packed64`) SIMD fast path (`#639`):**
+  - Added formally Z3-proved direct-load 64-byte kernels (`avx512_packed64_x32`,
+    `avx512_packed64`, `sme2_packed64`, `neon_p11_packed64`, plus Cortex-M Helium
+    MVE `hash_packed_mve`) writing 16-byte truncated or 32-byte full digests
+    directly with zero pointer table and zero stack expansion.
+  - Routed `hash_many_trunc16` on 64-byte single-block batches through `packed64`
+    on AVX-512, SME2, NEON, and MVE (keeping AVX2/SSE4.1 on `output8`/`sse41`
+    where Zen 3 and Ice Lake small tails are faster), and routed 32-byte
+    `hash_many` 64-byte runs (`>= 16` on AVX-512, `>= 11` on non-Apple NEON)
+    through an out-of-line `hash_run_packed64` helper (preserving `64 B x 3`
+    latency and Apple Silicon `FEAT_SHA3`/`Sme2Turn` `Pipeline` dispatch).
+  - Measured interleaved A/B speedups on 64-byte batches (`trunc16` / `full32`):
+    - AMD Ryzen 7 9700X (Zen 5): `n = 32` `-43.1%` / `-34.6%`, `n = 104` `-24.8%` / `-16.5%`, `n = 1024` `-38.2%` / `-33.4%`, `n = 11528` `-36.1%` / `-26.6%`.
+    - AMD EPYC 9255 (Zen 5): `n = 32` `-44.6%` / `-35.1%`, `n = 104` `-24.1%` / `-14.7%`, `n = 1024` `-38.9%` / `-33.3%`, `n = 11528` `-36.3%` / `-30.4%`.
+    - Intel Xeon Gold 6330 (Ice Lake): `n = 16` `-25.5%` / `0%`, `n = 32` `-17.6%` / `-1.2%`, `n = 104` `-11.1%` / `-2.0%`, `n = 1024` `-10.9%` / `-3.0%`.
+    - AmpereOne VM (AArch64 NEON): `n = 32` `-14.1%` / `-9.6%`, `n = 104` `-15.2%` / `-13.1%`, `n = 1024` `-15.5%` / `-12.9%`, `n = 11528` `-13.6%` / `-13.2%`.
+- **Pure 16-lane SME2 `counter_w4`, NEON varlen fast-init, and Round-0 chain hoisting (`#636` `b7385c70`, `#638` `701cfbe2`):**
+  - Replaced the hybrid `16+2` SME2 `counter_w4` kernel with a pure 16-lane
+    register-resident kernel (`-1,249` net LOC, eliminating Apple M6
+    CPU↔SME2 store-ordering drains and ZA0 spills), added fast-zero `V_CNT`
+    and `max_steps` early-out in NEON varlen chains, and lowered
+    `NEON_PAIRS_PAD_MIN` from `7` to `6`.
+  - Hoisted loop-invariant Round-0 Col 0 / Half-Col 1 in AArch64 NEON `p11`
+    fixed chains (`-1.49%` on AmpereOne), replaced scalar init with NEON 4×4
+    `trn1`/`trn2` transpose for `n >= 11` varlen chains, and hoisted Round-0
+    Col 0 into unused ZMM registers in AVX-512 `x16` fixed (`-1.30%` on Intel
+    Xeon Gold 6330 Ice Lake) and `x32` varlen Phase 2 (`-3.20%` on AMD Ryzen 7
+    9700X Zen 5; `-2.27%` on AMD EPYC 9255 Zen 5).
+- **Branchless child placement in `hash_merkle_path_16` (`#641`):**
+  - Replaced data-dependent `if swap` child placement in both
+    `climb_path_scalar` (packing each 16-byte child into two `u64` halves with
+    4 `core::hint::select_unpredictable` calls, lowering cleanly to 4 `cmovne`
+    on x86-64 and 4 `csel` on AArch64 with zero branches) and
+    `climb_path_inplace` (branchless 32-bit `select_unpredictable` keeping
+    `cur` in `[u32; 4]` with zero 32->64 store-forwarding stall).
+  - Measured interleaved A/B speedups on random-index 35-level / 42-level climbs:
+    - AMD EPYC 9255 (Zen 5): `-9.4%` (`1697 -> 1538 ns`) / `-9.1%` (`2035 -> 1849 ns`).
+    - AMD Ryzen 7 9700X (Zen 5): `-8.8%` (`1334 -> 1216 ns`) / `-8.8%` (`1597 -> 1457 ns`).
+    - AmpereOne VM (AArch64): `-3.9%` (`2564 -> 2465 ns`) / `-3.5%` (`3072 -> 2966 ns`).
+    - Intel Xeon Gold 6330 (Ice Lake): `-1.2%` (`3556 -> 3513 ns`) / `-1.2%` (`4261 -> 4210 ns`).
+- **Bare-metal Arm Cortex-M33/M4 Thumb-2 and Cortex-M55/M85 Helium MVE footprint, batch, and compression overhaul (`#620` `f7dd5ee9`, `#622` `057a0b29`, `#629` `a4ed04b6`):**
+  - Cut Cortex-M `initialize()` peak stack usage by `-87%` (`51.7 KiB -> 6.7 KiB`),
+    shrunk `core::mem::size_of::<Hasher>()` by `-87%` on scalar Cortex-M33
+    (`27 KiB -> 3.5 KiB`) and `-76%` on Cortex-M55 Helium MVE (`27 KiB -> 6.5 KiB`),
+    cut `probe_hasher` stack by `-83%` on M33 (`38.3 -> 6.5 KiB`), and reduced
+    `.text` Flash size by `-21.9%` on Cortex-M33 (`36.3 -> 28.4 KiB`) and
+    `-24.6%` on Cortex-M55 MVE (`74.4 -> 56.1 KiB`).
+  - Added zero-word-pruned 4-lane Armv8.1-M Helium MVE kernels
+    (`compress4_w4/w8/w12_mve` and `chain32_trunc16_mve`) and wired 4-lane MVE
+    dispatch across `hash_many`, `hash_many_trunc16`, `hash_pairs_16_trunc16`,
+    `hash_counter_range`, `hash_counter_range_trunc16`, and fixed/varlen
+    32-byte hash chains (`chain32_trunc16_mve` at `348` insns/step/lane,
+    `1.97x` fewer insns/step than scalar Thumb-2, with zero-allocation
+    64-chain LPT-quad varlen stack waves).
+  - Deferred-rotation barrel-shifter fusion (`-220 ror.w`) and `r12`
+    column/diagonal handoff shrunk `compress16a_thumbv8m` from `1,216` to `874`
+    instructions (`-28.1%`) and added zero-word-pruned scalar Thumb-2 kernels
+    (`compress8_w16a`/`w36a`/`w48a`/`w64a`, `chain32_trunc16` at `684`
+    insns/step) with strict `CCR.UNALIGN_TRP = 1` safety and untouched
+    `CONTROL.FPCA`.
+- **AVX-512 32-lane double-pumped varlen chains and Round-0 hoisting (`#623` `a7caed75`, `#626` `3aaa069a`, `#628` `a19b5523`, `#630` `245d6d2c`):**
+  - Added Z3-proved 32-lane double-pumped AVX-512 variable-length chain kernels
+    with latency-aware dispatch on wide AVX-512 (Zen 5) and Round-0 constant-prefix
+    hoisting in `emit_avx512_x32`:
+    - AMD EPYC 9255 (Zen 5 AVX-512) vs `73f8ce2f`: `chain32_varlen` 180
+      `10,338 -> 7,251 ns` (`-29.9%`); `chain32_fixed` `4608x15` `231.2 -> 228.1 us` (`-1.3%`).
+  - Hoisted loop-invariant Round-0 state across AVX2 fixed chains (`-2.3%` cycles
+    on Zen 3), SME2 `za0h` fixed chains (`-20` SME2 vector instructions/step,
+    zero stack spills), AArch64 NEON 11-lane chains (`-1.1%..-1.5%` on AmpereOne),
+    AVX-512 16/32-lane chains (`-0.8%..-2.3%` on Xeon Gold 6330 Ice Lake;
+    `-0.5%..-0.8%` on Ryzen 7 9700X Zen 5), and 16-byte `hash_counter_range`
+    (`counter_w4` `-6.4%` on AMD EPYC 7443, `-5.6%` on AMD Ryzen 7 9700X,
+    `-0.8%` on Intel Xeon Gold 6330; `pairs16` `-1.0%..-2.3%` on EPYC 7443 /
+    Xeon 6330).
+  - Unified `packed_rem_serial` for AArch64 `rem <= 2` (`-5.3%` on AmpereOne
+    small packed batches) and `NEON_PAIRS_PAD_MIN = 7` (`-6.8%` at `n = 7` on
+    AmpereOne, removing `NEON_PAIRS_OVERLAP_MIN`).
+- **L1I-safe small-batch dispatch and overlapping wide tails (`#621` `f2b14ef7`):**
+  - Kept small cold batches inside L1I on x86-64 (AVX-512/AVX2) and AArch64
+    (NEON/SME2) while covering post-loop remainders with overlapping wide
+    `x32`/`x8`/NEON tails; left `TreeHasher::hash` and `Hasher` untouched.
+
+## Removed (Breaking Pre-1.0 Simplification)
+
+- **Removed unused 20-byte truncated/40-byte XOF APIs and `Packed<56>` (`#607`):**
+  - Removed `Packed<56>`, `Prepared` for `&[[u8; 56]]`, `hash_many_trunc20`,
+    `hash_many_xof40`, `hash_pairs_20_trunc20`, `hash_chains_36_trunc20`, and
+    `hash_chains_varlen_36_trunc20` (and their `TreeHasher` / `blake3-servil`
+    wrappers and generated assembly kernels — deleting ~98,000 lines of
+    generated assembly and 32 redundant kernels). The standard 32-byte BLAKE3
+    and 16-byte truncated/Merkle/chain/counter-range APIs remain in full.
+
+## Simpler, Hardened, and Verified
+
+- **Independent two-family Rule 2 and Simplicity & Consistency audits across every `0.16.0` wave (`73f8ce2f`, `3fb7f938`, `#629`):**
+  - Closed a `CCR.UNALIGN_TRP = 1` unaligned-read hazard in Cortex-M
+    `hash_chain_one` (using byte-only `read_volatile::<u8>` word assembly and
+    saving `128 B` of Cortex-M stack), tightened `aligned_block_words` to return
+    `&[u32; 16]` and `hash_chain_one` to require `NonZeroU32` steps, replaced
+    silent-skip MVE wave checks with fail-closed `expect()` calls, unified
+    Cortex-M kernel dispatch via explicit `const fn` tables, hardened
+    `tools/verify/thumb.py` with planted-fault unit tests in `test_thumb.py`,
+    and extended QEMU Cortex-M33/M55 cross-checks through `steps = 255` with
+    `u32::MAX` counter wraparound.
+  - All 12 Arm Cortex-M Thumb-2/MVE kernels (up from 2 in `0.15.0`) and all
+    x86-64 / AArch64 / RISC-V kernels are machine-checked in Z3 against the
+    BLAKE3 specification and cross-checked against live CPU / QEMU execution.
+- **RISC-V Tier 2 verifier & CI hardening (`#633`, `#634`, `021b6e52`):**
+  - Replaced assembler-dependent `li` pseudo-ops in `tools/gen_riscv_scalar.py`
+    with concrete RV64I `lui` + `addiw` instructions, added `addiw` and live
+    `sp` lower-bound stack checks to `tools/verify/riscv64.py`, added four
+    RISC-V planted-fault mutants and shared 4-ISA memory-contract tests, wired
+    `prove_riscv.py` and `cross_check_riscv.py` into CI on LLVM 18, and closed
+    `tools/causal_check.py` exemptions on verifier/gate code.
+- **API consistency & type-safety cleanup:**
+  - Made `ContextKey` an opaque newtype (`ContextKey([u8; 32])`, secret-safe
+    `Debug`, `as_bytes()`, `Clone`/`Copy`/`Eq`/`PartialEq`; breaking vs the
+    prior `[u8; 32]` alias, which also implemented `Default`/`Ord`/`Hash`/
+    `AsRef<[u8]>`) so `Mode::DeriveKeyWith` refuses raw `[u8; 32]` arrays at
+    compile time.
+  - Unified `Batch` and `Prepared` across `blake3-servil-core` and
+    `blake3-servil`: `blake3_servil::throughput::Batch` is now a direct
+    re-export of `blake3_servil_core::throughput::Batch` (borrowed, zero-alloc),
+    heap-backed owned batches live on `throughput::OwnedBatch` (`Vec<Block>`,
+    `'static`, no `Cow`), `Prepared` is a single `unsafe`-sealed trait shared
+    by both crates, `throughput::{hash_many, hash_many_trunc16}` are
+    re-exported directly from `core`, `Packed<N>` keeps its generic
+    `Prepared` implementation (enforcing `N ∈ {16, 32, 48, 64}` at construction),
+    and the duplicate `Prepared` impls on
+    `Vec<[u8; N]>` / `Box<[[u8; N]]>` were removed (pass `&vec[..]` /
+    `&boxed[..]` to `hash_many*`, or `OwnedBatch` / `Packed<N>` to
+    `Pipeline::new`).
+  - Collapsed `blake3_servil::throughput::TreeHasher` via `Deref<Target =
+    blake3_servil_core::throughput::TreeHasher>` (retaining `new`,
+    `on_this_core`, and `root_output` returning `blake3_servil::OutputReader`),
+    collapsed `Pipeline`'s four constructors (`new`, `with_batches`,
+    `with_owners`, `with_owners_and_batches`) into a single `Pipeline::new`
+    with defaults `B = (), P = OwnedBatch` (callers omitting `owned`/`batch`
+    calls annotate `let mut p: Pipeline<_> = Pipeline::new(..)` or
+    `Pipeline::<Tag>::new(..)`), and consolidated all hidden
+    cross-crate hooks (replacing `thread_support`, `throughput::blocks_per`,
+    `Batch::in_place`, `Part::from_checked_slots`,
+    `TreeHasher::{subtree_cv_under, try_hash_group}`, and root `__*` helpers)
+    into `#[doc(hidden)] pub mod __private`.
+
 # blake3-servil 0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b, against blake3-servil 0.14.0
 
 What changed since `0.14.0`, each item with its issue or commit. Every

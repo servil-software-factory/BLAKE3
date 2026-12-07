@@ -12,7 +12,7 @@
 
 use std::hint::black_box;
 
-use blake3_servil::throughput::{Batch, Block, Limits, Pipeline, block_on, hash_many_multithreaded, hash_multithreaded, update_multithreaded};
+use blake3_servil::throughput::{Block, Limits, OwnedBatch, Pipeline, block_on, hash_many_multithreaded, hash_multithreaded, update_multithreaded};
 use blake3_servil::{Mode, convenience};
 
 #[inline(never)]
@@ -21,8 +21,8 @@ fn probe_threads_initialize() {
 }
 
 #[inline(never)]
-fn probe_core_batch_prepare(buf: &[u8]) -> Batch<'static> {
-    let mut batch = Batch::new(buf.len(), 2);
+fn probe_core_batch_prepare(buf: &[u8]) -> OwnedBatch {
+    let mut batch = OwnedBatch::new(buf.len(), 2);
     batch.set(0, buf);
     batch.set(1, buf);
     batch
@@ -49,7 +49,7 @@ fn probe_threads_update_mt(h: &mut convenience::Hasher, buf: &[u8]) {
 }
 
 #[inline(never)]
-fn probe_threads_one_shot(blocks: &[Block], batch: &Batch<'_>) -> ([u8; 32], [[u8; 32]; 2]) {
+fn probe_threads_one_shot(blocks: &[Block], batch: &OwnedBatch) -> ([u8; 32], [[u8; 32]; 2]) {
     let first = *hash_multithreaded(Mode::Plain, blocks, blocks.len() * 64).as_bytes();
     let mut outs = [[0u8; 32]; 2];
     hash_many_multithreaded(Mode::Plain, batch, &mut outs);
@@ -72,7 +72,7 @@ fn probe_threads_pipeline_rooms(buf: &[u8]) {
 
 #[inline(never)]
 fn probe_threads_pipeline_owned(owner: Vec<u8>) {
-    let mut pipe = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 0 });
+    let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
     block_on(async {
         let len = owner.len() as u64;
         let msg = pipe.message(1usize, Some(len)).await;
@@ -83,8 +83,8 @@ fn probe_threads_pipeline_owned(owner: Vec<u8>) {
 }
 
 #[inline(never)]
-fn probe_threads_pipeline_batch(batch: Batch<'static>) {
-    let mut pipe = Pipeline::<usize, (), Batch<'static>>::with_batches(Mode::Plain, Limits { messages: 4, rooms: 0 });
+fn probe_threads_pipeline_batch(batch: OwnedBatch) {
+    let mut pipe = Pipeline::<usize, (), OwnedBatch>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
     block_on(async {
         let msg = pipe.message(2usize, None).await;
         let digests = vec![[0u8; 32]; batch.len()].into_boxed_slice();
@@ -114,7 +114,7 @@ fn probe_threads_pipeline_cancel(buf: &[u8], owner: Vec<u8>) {
     // plus dropping the Pipeline while an owned message, an ended room-committed
     // message, and a surviving Room are still held (exercising both Pipeline::drop
     // and Room::drop's closing path after Pipeline teardown).
-    let mut pipe = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 4 });
+    let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 4 });
     let surviving_room = block_on(async {
         let msg_uncommitted = pipe.message(10usize, Some(buf.len() as u64)).await;
         pipe.abort(msg_uncommitted);

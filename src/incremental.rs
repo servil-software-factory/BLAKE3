@@ -114,9 +114,15 @@ impl Clone for Hasher {
     }
 }
 
-/// The bytes a Hasher gathers before they hash side by side: 16 chunks,
-/// the widest kernels' lanes.
+/// The bytes a Hasher gathers before they hash side by side: 16 chunks on
+/// 64-bit targets (the widest kernels' lanes), 4 chunks on Arm Cortex-M55/M85
+/// Helium MVE (matching its 4-lane kernel), or 1 chunk on scalar Arm Cortex-M.
+#[cfg(not(target_arch = "arm"))]
 pub(crate) const STAGE_LEN: usize = 16 * CHUNK_LEN;
+#[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+pub(crate) const STAGE_LEN: usize = 4 * CHUNK_LEN;
+#[cfg(all(target_arch = "arm", not(blake3_cortex_m_mve)))]
+pub(crate) const STAGE_LEN: usize = CHUNK_LEN;
 
 /// The stage buffer and its initialized-prefix length, kept private so
 /// `len <= STAGE_LEN`, `buf[..len]` initialized, and (when `len > 0`)
@@ -331,17 +337,34 @@ impl hasher::Hooks for HasherHooks<'_> {
 
     /// A whole group or more is cut, on the caller's own kernels: not
     /// pooled, and by kernels 4 to ROW lanes wide (the SME2 unit's are
-    /// wider, and its subtrees are its own: `subtree_cv`).
+    /// wider, and its subtrees are its own: `subtree_cv`). Arm Cortex-M
+    /// skips row deferral to keep `Hasher` and stack frames minimal.
     #[inline(always)]
     fn cuts(&self, len: usize) -> bool {
-        self.pooled.is_none() && len >= STAGE_LEN && (4..=hasher::ROW).contains(&self.platform.simd_degree())
+        #[cfg(target_arch = "arm")]
+        {
+            let _ = len;
+            false
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            self.pooled.is_none() && len >= STAGE_LEN && (4..=hasher::ROW).contains(&self.platform.simd_degree())
+        }
     }
 
     #[inline(always)]
     fn cut(&self, input: &[u8], ahead: usize, counter: u64, out: &mut [CVBytes; hasher::ROW]) -> usize {
-        crate::counted(crate::Counted::Row);
-        let kernels = crate::tree::PlatformKernels { key: self.domain.key(), flags: self.domain.flags(), platform: self.platform };
-        crate::tree::wide(&kernels, input, ahead, counter, out)
+        #[cfg(target_arch = "arm")]
+        {
+            let _ = (input, ahead, counter, out);
+            0
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            crate::counted(crate::Counted::Row);
+            let kernels = crate::tree::PlatformKernels { key: self.domain.key(), flags: self.domain.flags(), platform: self.platform };
+            crate::tree::wide(&kernels, input, ahead, counter, out)
+        }
     }
 
     #[inline(always)]
@@ -349,6 +372,11 @@ impl hasher::Hooks for HasherHooks<'_> {
         compress_parents_parallel(children.as_flattened(), self.domain.key(), self.domain.flags(), self.platform, out.as_flattened_mut())
     }
 }
+
+#[cfg(all(target_arch = "arm", not(blake3_cortex_m_mve)))]
+const _: () = assert!(core::mem::size_of::<Hasher>() <= 4_096);
+#[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+const _: () = assert!(core::mem::size_of::<Hasher>() <= 7_168);
 
 /// The Hasher's kernels: chunks, nodes, and parents on the chunk state's
 /// platform, the rest from `hooks`.
@@ -405,16 +433,19 @@ impl Hasher {
     }
 
     /// The prepared mode (immutable key words and domain flags).
+    #[cfg(not(target_arch = "arm"))]
     #[inline(always)]
     pub(crate) fn domain(&self) -> &Domain {
         &self.core.domain
     }
 
+    #[cfg(not(target_arch = "arm"))]
     #[inline(always)]
     pub(crate) fn is_plain(&self) -> bool {
         self.core.domain.is_plain()
     }
 
+    #[cfg(not(target_arch = "arm"))]
     #[inline(always)]
     pub(crate) fn platform(&self) -> Platform {
         self.core.chunk_state.platform()
@@ -565,6 +596,13 @@ impl Hasher {
         });
     }
 
+    /// Flush a full held stage into the core serially (used on Arm Cortex-M
+    /// where `STAGE_LEN` is 1 or 4 chunks and `HeldWorkspace` is omitted).
+    #[cfg(target_arch = "arm")]
+    pub(crate) fn flush_stage_serial(&mut self) {
+        self.flush_stage_guarded(None);
+    }
+
     /// A whole group in the stage: its first chunk's counter and its bytes.
     pub(crate) fn held_group(&self) -> Option<(u64, &[u8; STAGE_LEN])> {
         (self.stage.len() == STAGE_LEN).then(|| (self.core.count() / CHUNK_LEN as u64, self.stage.as_bytes().try_into().unwrap()))
@@ -573,6 +611,7 @@ impl Hasher {
     /// The held group's subtree, as [`HasherCore::push_group`] takes it
     /// (its two halves' values at chunk zero, else its own), into the
     /// core; the stage empty again.
+    #[cfg(not(target_arch = "arm"))]
     pub(crate) fn take_held(&mut self, result: &[u8; BLOCK_LEN]) {
         assert_eq!(self.stage.len(), STAGE_LEN, "a held group fills the stage");
         self.stage.clear();
@@ -818,12 +857,14 @@ impl HasherCore {
     // doesn't assume that). The principle is the same: each CV that should
     // remain in the stack is represented by a 1-bit in the total number of
     // chunks (or bytes) so far.
+    #[cfg(not(target_arch = "arm"))]
     fn merge_cv_stack(&mut self, chunk_counter: u64) {
         let post_merge_stack_len = hasher::ones(chunk_counter);
         let kernels = kernels_on(&self.domain, &self.chunk_state, self.chunk_state.platform(), None);
         self.cv_stack.merge(&kernels, post_merge_stack_len);
     }
 
+    #[cfg(not(target_arch = "arm"))]
     fn push_cv(&mut self, new_cv: &CVBytes, chunk_counter: u64) {
         self.merge_cv_stack(chunk_counter);
         self.cv_stack.push(*new_cv);
@@ -835,6 +876,7 @@ impl HasherCore {
     /// the pool's task computes it: at chunk zero its two halves' values
     /// (the group may be the root's), elsewhere its own. The group is one
     /// whole subtree, so nothing of it reaches the chunk state.
+    #[cfg(not(target_arch = "arm"))]
     pub fn push_group(&mut self, result: &[u8; BLOCK_LEN]) {
         const CHUNKS: u64 = (STAGE_LEN / CHUNK_LEN) as u64;
         check_input_room(self.count(), STAGE_LEN);

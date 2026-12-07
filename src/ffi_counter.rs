@@ -770,8 +770,13 @@ mod tests {
                 _ => unreachable!(),
             };
 
+            #[cfg(target_arch = "aarch64")]
+            let counter_gl = if matches!(platform, Platform::SME2 { .. }) && len <= 16 { 16 } else { group_len };
+            #[cfg(not(target_arch = "aarch64"))]
+            let counter_gl = group_len;
+
             let tmpl = std::vec![0x3cu8; len];
-            let mut out32 = std::vec![[0u8; OUT_LEN]; group_len];
+            let mut out32 = std::vec![[0u8; OUT_LEN]; counter_gl];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_counter_range(Mode::Plain, &tmpl, cw, 100, &mut out32);
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
@@ -788,7 +793,7 @@ mod tests {
                 (Platform::AVX512 { .. }, 53 | 64) => arch::ffi_x86::blake3_servil_avx512_counter_w16_x32 as *const () as usize,
                 _ => entry_counter,
             };
-            let mut out16 = std::vec![[0u8; TRUNC16_LEN]; 2 * group_len];
+            let mut out16 = std::vec![[0u8; TRUNC16_LEN]; 2 * counter_gl];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             TreeHasher::new(Mode::Plain).hash_counter_range_trunc16(&tmpl, cw, 100, &mut out16);
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());

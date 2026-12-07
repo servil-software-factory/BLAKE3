@@ -104,7 +104,7 @@ def main():
     t0 = time.monotonic()
     so = assemble_so()
     specs = []
-    for child_len in (16, 20):
+    for child_len in (16,):
         specs.extend([
             (f"blake3_servil_avx512_pairs{child_len}_x32_trunc{child_len}", 32, child_len),
             (f"blake3_servil_avx512_pairs{child_len}_trunc{child_len}", 16, child_len),

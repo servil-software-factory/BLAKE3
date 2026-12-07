@@ -4,9 +4,9 @@ kernel is straight-line code, so the machine needs concrete stack
 offsets, symbolic 64-bit register terms, and byte-addressed regions
 with contract checking (bounds, writability, no unwritten reads).
 
-Instruction subset (everything c/blake3_scalar_riscv64.S uses):
-addi, addw, andi, lbu, ld, li, lw, or, sd, slli, slliw, srli, srliw,
-sw, xor, ret. Anything else raises Unproved.
+Instruction subset (everything c/blake3_scalar_riscv64.S uses, plus addiw):
+addi, addiw, addw, andi, lbu, ld, li, lui, lw, or, sd, slli, slliw, srli,
+srliw, sw, xor, zext.b, ret. Anything else raises Unproved.
 """
 
 import re
@@ -15,6 +15,7 @@ import tempfile
 import os
 
 from z3 import BitVec, BitVecVal, Concat, Extract, SignExt, ZeroExt
+import mem_contract
 
 
 class Unproved(Exception):
@@ -85,18 +86,16 @@ class Machine:
         self.x[name] = val
 
     def access(self, addr, n, write):
-        if not isinstance(addr, Ptr):
-            raise Unproved(f"access through a non-pointer {addr!r}")
-        if not isinstance(addr.offset, int):
-            raise Unproved(f"access with a symbolic offset at {addr!r} (offsets must stay concrete)")
-        r = self.regions.get(addr.region)
-        if r is None:
-            raise Unproved(f"access to {addr.region}, which is not memory")
-        if not (0 <= addr.offset and addr.offset + n <= r.size):
-            raise Unproved(f"{'write' if write else 'read'} of {n} bytes at {addr} outside {r.name} [0, {r.size})")
-        if write and not r.writable:
-            raise Unproved(f"write to read-only {r.name}")
-        return r
+        return mem_contract.check_memory_access(
+            self.regions,
+            self.x.get("sp"),
+            addr,
+            n,
+            write,
+            ptr_cls=Ptr,
+            err_cls=Unproved,
+            require_concrete_offset=True,
+        )
 
     def load(self, addr, n, signed):
         r = self.access(addr, n, False)
@@ -140,6 +139,8 @@ def step(m, pc, mnem, ops):
             m.set(dst, base + _imm(ops[2]))
         else:
             m.set(dst, r(ops[1]) + _imm(ops[2]))
+    elif mnem == "addiw":
+        m.set(dst, SignExt(32, Extract(31, 0, r(ops[1]) + _imm(ops[2]))))
     elif mnem == "addw":
         m.set(dst, SignExt(32, Extract(31, 0, r(ops[1]) + r(ops[2]))))
     elif mnem == "andi":

@@ -1,96 +1,50 @@
-//! Owning and borrowed batch types for `blake3-servil`: [`Batch`],
-//! [`Packed`], and [`Prepared`] (wrapping `blake3-servil-core`'s zero-alloc
-//! [`Block`] and [`Part`]).
-
-use std::borrow::Cow;
+//! Owning heap-backed batch types for `blake3-servil`: [`OwnedBatch`] and
+//! [`Packed`], both implementing `blake3-servil-core`'s single [`Prepared`]
+//! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Part`].
 
 use crate::BLOCK_LEN;
-use blake3_servil_core::throughput::blocks_per;
-pub use blake3_servil_core::throughput::{Block, Part};
+use blake3_servil_core::__private::{PreparedSealed, blocks_per};
+pub use blake3_servil_core::throughput::{Batch, Block, Part, Prepared};
 
-/// Messages of one length in [`Block`]s, the batch calls' input: each
-/// message starts a block, and every byte past each message's end is zero,
-/// since a `Batch` lets the program write only the messages' own bytes (so
-/// the bytes the batch kernels read in place, past a message, can never be
-/// wrong). It owns its blocks ([`Batch::new`]), or borrows blocks already in
-/// place whose messages fill them ([`Batch::from_blocks`]: a Merkle layer's
-/// 64-byte nodes, a mapped file's records).
+/// Heap-backed owning batch of messages of one length in [`Block`]s: each
+/// message starts a 64-byte block, and every byte past each message's end is
+/// zero. Has no lifetime parameter (`'static`), no copy-on-write branch, and
+/// implements [`Prepared`] directly for [`hash_many`](crate::throughput::hash_many),
+/// [`hash_many_multithreaded`](crate::throughput::hash_many_multithreaded),
+/// and [`Pipeline`](crate::throughput::Pipeline).
 ///
 /// ```
 /// # blake3_servil::initialize();
-/// use blake3_servil::{Mode, convenience, throughput::{self, Batch}};
-/// let mut batch = Batch::new(100, 3);
+/// use blake3_servil::{Mode, convenience, throughput::{self, OwnedBatch}};
+/// let mut batch = OwnedBatch::new(100, 3);
 /// for i in 0..3 {
 ///     batch.set(i, &[i as u8; 100]);
 /// }
 /// let mut out = [[0u8; 32]; 3];
 /// throughput::hash_many(Mode::Plain, &batch, &mut out);
 /// assert_eq!(out[2], *convenience::hash(&[2u8; 100]).as_bytes());
-///
-/// // Read straight into a message's own bytes.
-/// batch.message_mut(1).copy_from_slice(&[9u8; 100]);
-/// throughput::hash_many(Mode::Plain, &batch, &mut out);
-/// assert_eq!(out[1], *convenience::hash(&[9u8; 100]).as_bytes());
 /// ```
 ///
 /// # Trait implementations
 ///
-/// - `Clone` copies owned blocks or shares a read-only borrow, keeping the
-///   same messages and padding.
+/// - `Clone` copies the owned blocks, keeping the same messages and padding.
 /// - `Prepared` presents the messages in order in whole-block slots, with
 ///   at least one block per slot.
 #[derive(Clone)]
-pub struct Batch<'a> {
-    blocks: Cow<'a, [Block]>,
+pub struct OwnedBatch {
+    blocks: Vec<Block>,
     message_len: usize,
 }
 
-impl Batch<'static> {
+impl OwnedBatch {
     /// `count` messages of `message_len` bytes, every byte zero. The zeros
-    /// are written now, so all of a `Batch`'s memory is resident from its
-    /// making, not as its pages are first touched: make one and refill it.
+    /// are written now, so all of an `OwnedBatch`'s memory is resident from
+    /// its making, not as its pages are first touched: make one and refill it.
     #[inline]
     pub fn new(message_len: usize, count: usize) -> Self {
-        // A message's blocks have a length in bytes, even where there are
-        // none of them: every call that hashes a batch multiplies it out.
         let slot = message_len.checked_next_multiple_of(BLOCK_LEN);
         let blocks = slot.and_then(|_| blocks_per(message_len).checked_mul(count)).expect("batch capacity overflow");
-        Batch { blocks: std::vec![Block::ZERO; blocks].into(), message_len }
-    }
-}
-
-impl<'a> Batch<'a> {
-    /// The messages of `message_len` bytes that `blocks` holds, borrowed
-    /// with no copy, where they fill their blocks: `message_len` a
-    /// multiple of 64 (no byte past a message's end to keep zero; an empty
-    /// message's block, which hashing ignores, counts as one), and `blocks`
-    /// a whole number of messages (checked here in every build).
-    #[inline]
-    pub fn from_blocks(blocks: &'a [Block], message_len: usize) -> Self {
-        assert!(
-            message_len % BLOCK_LEN == 0,
-            "Batch::from_blocks takes messages that fill their blocks, not {message_len} B (Batch::new makes one for any length)"
-        );
-        let per = blocks_per(message_len);
-        assert!(blocks.len() % per == 0, "{} blocks hold no whole number of {message_len}-byte messages", blocks.len());
-        Batch { blocks: blocks.into(), message_len }
-    }
-
-    /// Initialize `blocks` in place as a borrowed batch of `message_len`-byte
-    /// messages with zero heap allocation, zeroing every trailing padding byte.
-    #[inline]
-    pub fn from_blocks_with(blocks: &'a mut [Block], message_len: usize, write_message: impl FnMut(usize, &mut [u8])) -> Self {
-        let core_batch = blake3_servil_core::throughput::Batch::from_blocks_with(blocks, message_len, write_message);
-        Batch { blocks: Cow::Borrowed(core_batch.blocks()), message_len }
-    }
-
-    /// For the crate's own tests: `blocks` as a batch of `message_len`-byte
-    /// messages in place, whatever their length, each at the start of its
-    /// blocks and every byte past it zero (checked).
-    #[doc(hidden)]
-    pub fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
-        let core_batch = blake3_servil_core::throughput::Batch::in_place(blocks, message_len);
-        Batch { blocks: Cow::Borrowed(core_batch.blocks()), message_len }
+        OwnedBatch { blocks: std::vec![Block::ZERO; blocks], message_len }
     }
 
     /// The messages' length.
@@ -112,23 +66,26 @@ impl<'a> Batch<'a> {
     }
 
     /// Its blocks, as the kernels read them: each message at the start of
-    /// its blocks, with every byte past a nonempty message's end zero (a
-    /// borrowed zero-length batch preserves its caller's original block
-    /// bytes, which empty-message hashing ignores).
+    /// its blocks, with every byte past a nonempty message's end zero.
     #[inline]
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
     }
 
-    /// Message `i`'s bytes, for writing: `message_len` of them, no more (a
-    /// borrowed batch copies its blocks first).
+    /// Consume the batch and return its underlying `Vec<Block>`.
+    #[inline]
+    pub fn into_blocks(self) -> Vec<Block> {
+        self.blocks
+    }
+
+    /// Message `i`'s bytes, for writing: `message_len` of them, no more.
     #[inline]
     pub fn message_mut(&mut self, i: usize) -> &mut [u8] {
         let per = blocks_per(self.message_len);
         let end = i.checked_add(1).and_then(|next| next.checked_mul(per));
         assert!(end.is_some_and(|end| end <= self.blocks.len()), "message {i} of a batch of {}", self.len());
         let len = self.message_len;
-        &mut Block::bytes_mut(&mut self.blocks.to_mut()[i * per..][..per])[..len]
+        &mut Block::bytes_mut(&mut self.blocks[i * per..][..per])[..len]
     }
 
     /// Message `i` becomes `message`, `message_len` bytes.
@@ -137,32 +94,47 @@ impl<'a> Batch<'a> {
         self.message_mut(i).copy_from_slice(message);
     }
 
-    /// Mutable slices of every message's own bytes (`message_len` bytes each),
-    /// with one copy-on-write check and one stride calculation for the whole
-    /// batch (BLAKE3 #503).
+    /// Mutable slices of every message's own bytes (`message_len` bytes each).
     #[inline]
     pub fn messages_mut(&mut self) -> impl ExactSizeIterator<Item = &mut [u8]> {
         let len = self.message_len;
         let slot = blocks_per(len) * BLOCK_LEN;
-        Block::bytes_mut(self.blocks.to_mut()).chunks_exact_mut(slot).map(move |s| &mut s[..len])
+        Block::bytes_mut(&mut self.blocks).chunks_exact_mut(slot).map(move |s| &mut s[..len])
     }
 
     /// Every byte for writing, where no message has bytes past its end to
     /// keep zero: `message_len` a multiple of 64 and not 0.
     pub fn blocks_mut(&mut self) -> &mut [Block] {
         assert!(self.message_len % BLOCK_LEN == 0 && self.message_len > 0, "a batch whose messages leave no bytes past their ends ({} B)", self.message_len);
-        self.blocks.to_mut()
+        &mut self.blocks
     }
 
     /// Its 64-byte messages as 32-byte digests, two a message: a Merkle
     /// layer's digests written straight into the next layer, whose
-    /// messages are pairs of children. A layer of an odd count leaves a
-    /// digest to spare: slice it, `&mut batch.digests_mut()[..count]`.
+    /// messages are pairs of children.
     pub fn digests_mut(&mut self) -> &mut [[u8; 32]] {
         assert!(self.message_len == 2 * 32, "digests_mut takes a batch of 64-byte messages, two digests each, not {} B", self.message_len);
-        let blocks = self.blocks.to_mut();
         // Sound: a [u8; 32] is 32 bytes with alignment 1; two fill a Block.
-        unsafe { core::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast(), blocks.len() * 2) }
+        unsafe { core::slice::from_raw_parts_mut(self.blocks.as_mut_ptr().cast(), self.blocks.len() * 2) }
+    }
+}
+
+// Sound: `OwnedBatch` allocates zeroed whole-block slots and only permits writes within `..message_len`
+// (or whole-block writes when `message_len` is a nonzero multiple of 64).
+#[doc(hidden)]
+unsafe impl PreparedSealed for OwnedBatch {}
+impl Prepared for OwnedBatch {
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        Block::bytes(&self.blocks)
+    }
+    #[inline]
+    fn message_len(&self) -> usize {
+        self.message_len
+    }
+    #[inline]
+    fn slot(&self) -> usize {
+        blocks_per(self.message_len) * BLOCK_LEN
     }
 }
 
@@ -176,8 +148,8 @@ struct Line([u8; 128]);
 /// `count` messages of `N` bytes each, packed end to end with nothing
 /// between them, on a 128-byte boundary: a compact layout for many
 /// short messages of one length (a Merkle layer's leaves or digests)
-/// without per-message block padding in caller memory (`N` is 16, 32, 48, or
-/// 56; backing storage is `N` bytes per message rounded up once to a
+/// without per-message block padding in caller memory (`N` is 16, 32, 48,
+/// or 64; backing storage is `N` bytes per message rounded up once to a
 /// 128-byte line). It reads and writes as a `[[u8; N]]`
 /// (`leaves[i] = digest`), and the batch calls take it as they take a
 /// [`Batch`]. For `Packed<32>` with an even count, the digests can also
@@ -190,7 +162,7 @@ struct Line([u8; 128]);
 ///   allocation's trailing padding.
 /// - `DerefMut` lets the caller replace message bytes without changing the
 ///   count or accessing trailing padding.
-/// - `Prepared` lends the contiguous 16-, 32-, 48-, or 56-byte messages
+/// - `Prepared` lends the contiguous 16-, 32-, 48-, or 64-byte messages
 ///   directly to batch calls.
 pub struct Packed<const N: usize> {
     lines: Vec<Line>,
@@ -198,9 +170,15 @@ pub struct Packed<const N: usize> {
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 56, "Packed holds messages of 16, 32, 48, or 56 bytes");
+    const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 64, "Packed holds messages of 16, 32, 48, or 64 bytes");
 
     /// `count` messages of zeros, resident from the making.
+    ///
+    /// Invalid widths fail at compile time:
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<17>::new(1);
+    /// ```
     pub fn new(count: usize) -> Self {
         let () = Self::FITS;
         let bytes = count.checked_mul(N).expect("Packed byte length overflow");
@@ -245,102 +223,12 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
     }
 }
 
-/// The batch calls' input: messages of one length, prepared so that a
-/// call reads them as they are. [`Batch`] holds them in blocks, any
-/// length; [`Packed`], owned `Vec<[u8; N]>` / `Box<[[u8; N]]>`
-/// and borrowed `&[[u8; N]]` slices (`N` = 16, 32, 48, or 56)
-/// hold fixed-width messages end to end. Sealed: the crate's types and
-/// fixed-width byte-array collections/slices alone.
-pub trait Prepared: sealed::Sealed {
-    /// The messages' bytes, one every `slot` bytes.
-    #[doc(hidden)]
-    fn bytes(&self) -> &[u8];
-    /// Each message's length.
-    #[doc(hidden)]
-    fn message_len(&self) -> usize;
-    /// The stride from one message to the next.
-    #[doc(hidden)]
-    fn slot(&self) -> usize;
-    /// The messages `messages` of this batch, as a batch: for a program
-    /// that hashes a batch in parts (each part on a thread of its own).
-    ///
-    /// Requires a range within the batch.
-    ///
-    /// ```
-    /// # blake3_servil::initialize();
-    /// use blake3_servil::{Mode, throughput::{self, Batch, Prepared}};
-    /// let mut batch = Batch::new(100, 8);
-    /// for i in 0..8 {
-    ///     batch.set(i, &[i as u8; 100]);
-    /// }
-    /// let (mut whole, mut parts) = ([[0u8; 32]; 8], [[0u8; 32]; 8]);
-    /// throughput::hash_many(Mode::Plain, &batch, &mut whole);
-    /// throughput::hash_many(Mode::Plain, &batch.part(0..3), &mut parts[..3]);
-    /// throughput::hash_many(Mode::Plain, &batch.part(3..8), &mut parts[3..]);
-    /// assert_eq!(whole, parts);
-    /// ```
-    #[inline]
-    fn part(&self, messages: core::ops::Range<usize>) -> Part<'_> {
-        let slot = self.slot();
-        assert!(messages.start <= messages.end && messages.end <= self.bytes().len() / slot, "the part {messages:?} lies within the batch");
-        // Sound: `self` is a sealed `Prepared` batch whose padding invariant is enforced by construction,
-        // and the range check above guarantees a slot-aligned subslice.
-        unsafe { Part::from_checked_slots(&self.bytes()[messages.start * slot..messages.end * slot], self.message_len(), slot) }
-    }
-}
-
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for super::Batch<'_> {}
-    impl Sealed for blake3_servil_core::throughput::Batch<'_> {}
-    impl Sealed for super::Part<'_> {}
-    impl<const N: usize> Sealed for super::Packed<N> {}
-}
-
-impl Prepared for Batch<'_> {
-    #[inline]
-    fn bytes(&self) -> &[u8] {
-        Block::bytes(self.blocks())
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        self.message_len
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        blocks_per(self.message_len) * BLOCK_LEN
-    }
-}
-
-/// Slice a [`Prepared`] batch as one whole [`Part`].
-#[inline(always)]
-pub(crate) fn whole<P: Prepared + ?Sized>(batch: &P) -> Part<'_> {
-    batch.part(0..batch.bytes().len() / batch.slot())
-}
-
-macro_rules! impl_core_prepared {
-    ($($ty:ty),+ $(,)?) => {
-        $(
-            impl Prepared for $ty {
-                #[inline]
-                fn bytes(&self) -> &[u8] {
-                    blake3_servil_core::throughput::Prepared::bytes(self)
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    blake3_servil_core::throughput::Prepared::message_len(self)
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    blake3_servil_core::throughput::Prepared::slot(self)
-                }
-            }
-        )+
-    };
-}
-
-impl_core_prepared!(blake3_servil_core::throughput::Batch<'_>, Part<'_>);
-
+// Sound: `Packed<N>` can only be constructed via `Packed::new`, which enforces
+// `const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 64)` at
+// compile time, and stores `count` contiguous `N`-byte messages with
+// `message_len == slot == N`.
+#[doc(hidden)]
+unsafe impl<const N: usize> PreparedSealed for Packed<N> {}
 impl<const N: usize> Prepared for Packed<N> {
     #[inline]
     fn bytes(&self) -> &[u8] {
@@ -356,36 +244,6 @@ impl<const N: usize> Prepared for Packed<N> {
     }
 }
 
-macro_rules! impl_prepared_flat {
-    ($n:literal: $($ty:ty),+ $(,)?) => {
-        $(
-            impl sealed::Sealed for $ty {}
-            impl Prepared for $ty {
-                #[inline]
-                fn bytes(&self) -> &[u8] {
-                    self.as_flattened()
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    $n
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    $n
-                }
-            }
-        )+
-    };
-}
-
-macro_rules! impl_prepared_slice {
-    ($($n:literal),+) => {
-        $(impl_prepared_flat!($n: [[u8; $n]], Vec<[u8; $n]>, Box<[[u8; $n]]>);)+
-    };
-}
-
-impl_prepared_slice!(16, 32, 48, 56);
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -395,7 +253,7 @@ mod test {
     #[test]
     fn message_mut_refuses_an_index_whose_blocks_wrap() {
         for (message_len, i) in [(100, 1usize << 63), (100, (1 << 63) + 1), (1000, 1 << 60), (64, usize::MAX)] {
-            let mut batch = Batch::new(message_len, 4);
+            let mut batch = OwnedBatch::new(message_len, 4);
             let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| batch.message_mut(i).len()));
             let said = *call.expect_err("an index out of range was accepted").downcast::<String>().unwrap();
             assert_eq!(said, format!("message {i} of a batch of 4"));
@@ -405,7 +263,7 @@ mod test {
     #[test]
     #[should_panic(expected = "batch capacity overflow")]
     fn a_batch_of_no_messages_needs_a_message_length_that_fits() {
-        let _ = Batch::new(usize::MAX, 0);
+        let _ = OwnedBatch::new(usize::MAX, 0);
     }
 
     #[test]
@@ -413,7 +271,7 @@ mod test {
         for message_len in [128, 256] {
             let count = usize::MAX / blocks_per(message_len) + 1;
             assert!(
-                std::panic::catch_unwind(|| Batch::new(message_len, count)).is_err(),
+                std::panic::catch_unwind(|| OwnedBatch::new(message_len, count)).is_err(),
                 "Batch rejects {count} messages of {message_len} bytes before constructing a value"
             );
         }
@@ -423,7 +281,7 @@ mod test {
     fn test_a_batch_keeps_the_bytes_past_its_messages_zero() {
         crate::initialize();
         for len in [0, 1, 63, 64, 65, 100, 1000, 1024, 1025] {
-            let mut batch = Batch::new(len, 5);
+            let mut batch = OwnedBatch::new(len, 5);
             for round in 1..=2u8 {
                 for i in 0..batch.len() {
                     batch.message_mut(i).fill(round * 16 + i as u8);
@@ -445,7 +303,7 @@ mod test {
     fn test_messages_mut_refills_all_sizes_and_preserves_padding() {
         crate::initialize();
         for len in [0usize, 1, 32, 63, 64, 100] {
-            let mut batch = Batch::new(len, 5);
+            let mut batch = OwnedBatch::new(len, 5);
             let iter = batch.messages_mut();
             assert_eq!(iter.len(), 5);
             for (i, msg) in iter.enumerate() {
@@ -462,35 +320,27 @@ mod test {
                 assert_eq!(*d, *blake3::hash(&vec![0x30 + i as u8; len]).as_bytes());
             }
         }
-        let blocks = [Block([0x77; 64]); 2];
-        let mut borrowed = Batch::from_blocks(&blocks, 64);
-        for (i, msg) in borrowed.messages_mut().enumerate() {
-            msg.fill(i as u8 + 1);
-        }
-        assert_eq!(blocks, [Block([0x77; 64]); 2]);
-        assert_eq!(borrowed.blocks()[0], Block([1; 64]));
-        assert_eq!(borrowed.blocks()[1], Block([2; 64]));
     }
 
     #[test]
     #[should_panic(expected = "digests_mut takes a batch of 64-byte messages")]
     fn test_digests_mut_takes_64_byte_messages() {
-        Batch::new(128, 2).digests_mut();
+        OwnedBatch::new(128, 2).digests_mut();
     }
 
     #[test]
     #[should_panic(expected = "leave no bytes past their ends")]
     fn test_blocks_mut_refuses_messages_with_padding() {
-        Batch::new(100, 2).blocks_mut();
+        OwnedBatch::new(100, 2).blocks_mut();
     }
 
     #[test]
     fn test_a_merkle_layer_lands_in_the_next_layers_blocks() {
         crate::initialize();
         let key = [5u8; 32];
-        let mut leaves = Batch::new(256, 4);
+        let mut leaves = OwnedBatch::new(256, 4);
         (0..4).for_each(|i| leaves.set(i, &[i as u8; 256]));
-        let mut parents = Batch::new(64, 2);
+        let mut parents = OwnedBatch::new(64, 2);
         hash_many(Mode::Keyed(&key), &leaves, parents.digests_mut());
         let mut root = [[0u8; 32]; 2];
         hash_many(Mode::Keyed(&key), &parents, &mut root);
@@ -510,6 +360,32 @@ mod test {
         check::<16>();
         check::<32>();
         check::<48>();
+        check::<64>();
+    }
+
+    #[test]
+    fn packed_64_matches_hash_many_and_trunc16() {
+        crate::initialize();
+        let key = [0x5au8; 32];
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil packed64 test")] {
+            for count in [0usize, 1, 2, 3, 8, 9, 11, 16, 17, 32, 43, 64, 104] {
+                let mut packed = Packed::<64>::new(count);
+                for (i, slot) in packed.iter_mut().enumerate() {
+                    for (j, b) in slot.iter_mut().enumerate() {
+                        *b = ((i.wrapping_mul(41).wrapping_add(j.wrapping_mul(17))) ^ 0x3c) as u8;
+                    }
+                }
+                let mut out32 = vec![[0u8; 32]; count];
+                let mut out16 = vec![[0u8; 16]; count];
+                hash_many(mode, &packed, &mut out32);
+                crate::throughput::hash_many_trunc16(mode, &packed, &mut out16);
+                for (i, slot) in packed.iter().enumerate() {
+                    let want = *crate::convenience::hash_with(mode, slot).as_bytes();
+                    assert_eq!(out32[i], want, "Packed<64> full32 count={count} i={i}");
+                    assert_eq!(out16[i], want[..16], "Packed<64> trunc16 count={count} i={i}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -534,5 +410,89 @@ mod test {
             pair[32..].copy_from_slice(crate::convenience::hash(&leaves[2 * i + 1]).as_bytes());
             assert_eq!(next[i], *crate::convenience::hash(&pair).as_bytes(), "parent {i}");
         }
+    }
+
+    #[test]
+    fn owned_batch_maintains_padding_and_implements_core_prepared() {
+        crate::initialize();
+        let mut batch = OwnedBatch::new(100, 6);
+        assert_eq!((batch.message_len(), batch.len(), batch.is_empty()), (100, 6, false));
+        for (i, msg) in batch.messages_mut().enumerate() {
+            assert_eq!(msg.len(), 100);
+            msg.fill(0x40 + i as u8);
+        }
+        batch.set(2, &[0x99u8; 100]);
+        let mut out_core = [[0u8; 32]; 6];
+        // Passing `&OwnedBatch` straight into `blake3_servil_core::throughput::hash_many`
+        // proves `blake3-servil` and `blake3-servil-core` share one unified `Prepared` trait.
+        blake3_servil_core::throughput::hash_many(Mode::Plain, &batch, &mut out_core);
+        let mut out_parts = [[0u8; 32]; 6];
+        hash_many(Mode::Plain, &batch.part(0..2), &mut out_parts[..2]);
+        hash_many(Mode::Plain, &batch.part(2..6), &mut out_parts[2..]);
+        assert_eq!(out_core, out_parts);
+        assert_eq!(out_core[2], *crate::convenience::hash(&[0x99u8; 100]).as_bytes());
+        assert_eq!(out_core[5], *crate::convenience::hash(&[0x45u8; 100]).as_bytes());
+
+        // Merkle parent layer via `digests_mut` + `blocks_mut` + `into_blocks`.
+        let mut parents = OwnedBatch::new(64, 3);
+        hash_many(Mode::Plain, &batch, parents.digests_mut());
+        assert_eq!(parents.blocks_mut().len(), 3);
+        let raw_blocks = parents.into_blocks();
+        assert_eq!(raw_blocks.len(), 3);
+
+        // Overflow, bounds, and wrong-length checks.
+        assert!(std::panic::catch_unwind(|| OwnedBatch::new(usize::MAX, 0)).is_err());
+        assert!(std::panic::catch_unwind(|| OwnedBatch::new(64, usize::MAX)).is_err());
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = OwnedBatch::new(100, 2).blocks_mut();
+            })
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = OwnedBatch::new(128, 2).digests_mut();
+            })
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = OwnedBatch::new(100, 2).message_mut(2);
+            })
+            .is_err()
+        );
+        assert!(std::panic::catch_unwind(|| OwnedBatch::new(100, 2).set(0, &[1u8; 99])).is_err());
+
+        // Edge cases: empty batch, zero-length messages, Clone independence, trunc16, TreeHasher.
+        let empty = OwnedBatch::new(64, 0);
+        assert_eq!((empty.len(), empty.is_empty()), (0, true));
+        let mut zero_len = OwnedBatch::new(0, 3);
+        assert_eq!((zero_len.message_len(), zero_len.len(), zero_len.is_empty()), (0, 3, false));
+        zero_len.set(1, &[]);
+        let mut zero_out = [[0u8; 32]; 3];
+        hash_many(Mode::Plain, &zero_len, &mut zero_out);
+        assert_eq!(zero_out, [*crate::convenience::hash(b"").as_bytes(); 3]);
+
+        let mut cloned = batch.clone();
+        cloned.set(0, &[0xABu8; 100]);
+        let (mut orig_t16, mut clone_t16) = ([[0u8; 16]; 6], [[0u8; 16]; 6]);
+        crate::throughput::hash_many_trunc16(Mode::Plain, &batch, &mut orig_t16);
+        crate::throughput::TreeHasher::new(Mode::Plain).hash_many_trunc16(&cloned, &mut clone_t16);
+        assert_ne!(orig_t16[0], clone_t16[0]);
+        assert_eq!(orig_t16[2], crate::convenience::hash(&[0x99u8; 100]).as_bytes()[..16]);
+        assert_eq!(clone_t16[0], crate::convenience::hash(&[0xABu8; 100]).as_bytes()[..16]);
+        let mut tree_out = [[0u8; 32]; 6];
+        crate::throughput::TreeHasher::new(Mode::Plain).hash_many(&batch, &mut tree_out);
+        assert_eq!(tree_out, out_core);
+
+        // Generic `Packed<N>` callers (e.g. `fn<const N: usize>(leaves: &Packed<N>)`) satisfy `Prepared`.
+        fn hash_generic_packed<const N: usize>(leaves: &Packed<N>, out: &mut [[u8; 32]]) {
+            hash_many(Mode::Plain, leaves, out);
+        }
+        let mut p16 = Packed::<16>::new(4);
+        p16[2].fill(0x55);
+        let mut p16_out = [[0u8; 32]; 4];
+        hash_generic_packed(&p16, &mut p16_out);
+        assert_eq!(p16_out[2], *crate::convenience::hash(&[0x55u8; 16]).as_bytes());
     }
 }

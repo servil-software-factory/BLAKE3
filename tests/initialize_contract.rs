@@ -11,7 +11,7 @@ fn a_call_before_initialize_panics() {
 
 #[test]
 fn every_platform_constructor_before_initialize_panics() {
-    use blake3_servil_core::thread_support::{Sme2Turn, has_sme2};
+    use blake3_servil_core::__private::{Sme2Turn, has_sme2};
     // Hidden thread_support platform/turn accessors must enforce initialize()
     // so safe callers cannot query CPU features or take turns before the
     // self-test runs (`Platform` itself is crate-private; #460).
@@ -104,5 +104,12 @@ fn every_platform_constructor_before_initialize_panics() {
     assert_panic_contains("empty TreeHasher::find_counter_range (valid)", "initialize()", || {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
         let _ = tree.find_counter_range(&[0u8; 4], 0, 0, 0, 0, 0, &mut []);
+    });
+    assert_panic_contains("empty hash_merkle_path_16 (valid)", "initialize()", || {
+        let _ = blake3_servil_core::throughput::hash_merkle_path_16(blake3_servil_core::Mode::Plain, &[0u8; 12], 0, 0, &[0u8; 16], &[]);
+    });
+    assert_panic_contains("empty TreeHasher::hash_merkle_path_16 (valid)", "initialize()", || {
+        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
+        let _ = tree.hash_merkle_path_16(&[0u8; 12], 0, 0, &[0u8; 16], &[]);
     });
 }

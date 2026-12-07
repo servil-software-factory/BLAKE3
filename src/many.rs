@@ -61,12 +61,12 @@ pub fn assert_slots(input: &[u8], len: usize, slot: usize, count: usize) {
 }
 
 /// Whether messages of `len` bytes at a stride of `slot` are packed: the
-/// stride is the message, one of the four supported packed widths (16, 32,
-/// 48, or 56 bytes), so the block's remaining bytes are not in memory (`Packed`
+/// stride is the message, one of the three supported packed widths (16, 32,
+/// or 48 bytes), so the block's remaining bytes are not in memory (`Packed`
 /// or `&[[u8; N]]`).
 #[inline]
 pub(crate) fn packed(len: usize, slot: usize) -> bool {
-    matches!(len, 16 | 32 | 48 | 56) && slot == len
+    matches!(len, 16 | 32 | 48) && slot == len
 }
 
 /// `outputs[i] = hash(input[i * slot..][..len])` for every message, with
@@ -82,6 +82,20 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
     if len == BLOCK_LEN && outputs.len() >= 2 {
         crate::ran(crate::Ran::BlockRun);
         assert_slots(input, len, slot, outputs.len());
+        #[cfg(target_arch = "x86_64")]
+        if matches!(platform, Platform::AVX512 { .. }) && outputs.len() >= 16 {
+            return hash_run_packed64(input, key, flags, outputs, platform);
+        }
+        // Non-Apple AArch64 NEON (`!apple_cores()`, e.g. AmpereOne/Neoverse)
+        // has no SME2 turn contention and wins cleanly from 11 messages upward
+        // (-9.6%..-13.2%). On Apple Silicon (`apple_cores()`), `hash_run`
+        // already uses Apple-tuned FEAT_SHA3 `eor3` plans alongside `Sme2Turn`
+        // / `Pipeline` (`neon_p11_packed64` caused +17% on `shared-os|LentBatches|64`
+        // and +23% on `solo|ContinuousBatches|16384` on Apple M6).
+        #[cfg(target_arch = "aarch64")]
+        if matches!(platform, Platform::NEON { .. }) && !crate::neon_hybrid::apple_cores() && outputs.len() >= 11 {
+            return hash_run_packed64(input, key, flags, outputs, platform);
+        }
         for (messages, digests) in input.chunks(BLOCK_LEN * TABLE).zip(outputs.chunks_mut(TABLE)) {
             let _ = hash_run(messages, key, flags, digests, platform);
         }
@@ -171,8 +185,18 @@ fn hash_packed_expand(input: &[u8], len: usize, key: &CVWords, flags: u8, output
 
 #[inline(never)]
 fn hash_packed_expand_trunc<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
-    let mut blocks = [crate::block::Block::ZERO; 16];
     let mut full = [[0u8; OUT_LEN]; 16];
+    if len == BLOCK_LEN {
+        for (messages, digests) in input.chunks(BLOCK_LEN * 16).zip(outputs.chunks_mut(16)) {
+            let n = digests.len();
+            hash_run(messages, key, flags, &mut full[..n], platform);
+            for (dst, src) in digests.iter_mut().zip(&full[..n]) {
+                dst.copy_from_slice(&src[..OUT]);
+            }
+        }
+        return;
+    }
+    let mut blocks = [crate::block::Block::ZERO; 16];
     for (messages, digests) in input.chunks(len * 16).zip(outputs.chunks_mut(16)) {
         let bytes = crate::block::Block::bytes_mut(&mut blocks);
         for (i, message) in messages.chunks_exact(len).enumerate() {
@@ -186,9 +210,52 @@ fn hash_packed_expand_trunc<const OUT: usize>(input: &[u8], len: usize, key: &CV
     }
 }
 
-/// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT` in `{16, 20}`)
+#[inline]
+fn packed_rem_serial_limit(platform: Platform) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) { 2 } else { 0 }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) { 2 } else { 0 }
+    }
+    #[cfg(target_arch = "arm")]
+    {
+        let _ = platform;
+        usize::MAX
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    {
+        let _ = platform;
+        0
+    }
+}
+
+/// Contiguous fixed-length single-block messages routed directly through
+/// `ffi_packed` truncated kernels (`16`, `32`, `48`, or `64` B).
+///
+/// On x86-64 below AVX-512 (`AVX2` / `SSE41`), `output8`/`sse41` + `TRUNC_TILE`
+/// beats `packed64` for 64-byte truncated digests (`13.02` vs `13.50 ns/comp`
+/// on Zen 3); on AVX-512 (`-36.9%`), NEON (`-14.1%`), SME2, and MVE
+/// (`hash_packed_mve` in `ffi_cortex_m`), `packed64` wins cleanly (#639).
+#[inline]
+fn use_packed_for_trunc(len: usize, slot: usize, platform: Platform) -> bool {
+    if !(matches!(len, 16 | 32 | 48 | 64) && slot == len) {
+        return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if len == BLOCK_LEN && !matches!(platform, Platform::AVX512 { .. }) {
+        return false;
+    }
+    let _ = platform;
+    true
+}
+
+/// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT == 16`)
 /// for every message, writing truncated digests directly from the packed SIMD
-/// kernels when `packed(len, slot)` holds.
+/// kernels when `use_packed_for_trunc(len, slot, platform)` holds (`16`, `32`,
+/// `48`, or `64` B).
 pub(crate) fn hash_many_trunc_on<const OUT: usize>(
     input: &[u8],
     len: usize,
@@ -198,7 +265,7 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
     outputs: &mut [[u8; OUT]],
     platform: Platform,
 ) {
-    const { assert!(OUT == 16 || OUT == 20, "truncated hash_many output is 16 or 20 bytes") };
+    const { assert!(OUT == 16, "truncated hash_many output is 16 bytes") };
     assert_slots(input, len, slot, outputs.len());
     if outputs.len() <= 1 {
         if let Some(first) = outputs.first_mut() {
@@ -208,12 +275,11 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
         }
         return;
     }
-    if packed(len, slot) {
+    if use_packed_for_trunc(len, slot, platform) {
         let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
         let rem = outputs.len() - done;
         if rem > 0 {
-            #[cfg(target_arch = "x86_64")]
-            if rem <= 2 && matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) {
+            if rem <= packed_rem_serial_limit(platform) {
                 for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
                     let h = crate::hash_serial_on(msg, key, flags, platform);
                     dst.copy_from_slice(&h.as_bytes()[..OUT]);
@@ -231,9 +297,10 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
         outputs.fill(trunc);
         return;
     }
-    let mut full = [[0u8; OUT_LEN]; TABLE];
+    const TRUNC_TILE: usize = if cfg!(target_arch = "arm") { 16 } else { TABLE };
+    let mut full = [[0u8; OUT_LEN]; TRUNC_TILE];
     let mut offset = 0usize;
-    for digests in outputs.chunks_mut(TABLE) {
+    for digests in outputs.chunks_mut(TRUNC_TILE) {
         let n = digests.len();
         let bytes = n * slot;
         hash_many_on(&input[offset..offset + bytes], len, slot, key, flags, &mut full[..n], platform);
@@ -249,56 +316,6 @@ pub fn hash_many_trunc16_on(input: &[u8], len: usize, slot: usize, key: &CVWords
     hash_many_trunc_on::<16>(input, len, slot, key, flags, outputs, platform);
 }
 
-/// `outputs[i] = hash(input[i * slot..][..len])[..20]` for every message.
-pub fn hash_many_trunc20_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 20]], platform: Platform) {
-    hash_many_trunc_on::<20>(input, len, slot, key, flags, outputs, platform);
-}
-
-#[inline]
-fn hash_serial_xof40_on(msg: &[u8], key: &CVWords, flags: u8, platform: Platform) -> [u8; 40] {
-    let mut out = [0u8; 40];
-    if msg.len() <= BLOCK_LEN {
-        let mut block = [0u8; BLOCK_LEN];
-        block[..msg.len()].copy_from_slice(msg);
-        let block_len = u8::try_from(msg.len()).expect("single-block message length fits in u8");
-        let full = platform.compress_xof(key, &block, block_len, 0, flags | CHUNK_START | CHUNK_END | ROOT);
-        out.copy_from_slice(&full[..40]);
-    } else {
-        let mut h = crate::incremental::Hasher::from_core(crate::incremental::HasherCore::new_from(crate::Domain::from_raw(*key, flags), platform));
-        h.update(msg);
-        h.finalize_xof().fill(&mut out);
-    }
-    out
-}
-
-/// `outputs[i] = xof(input[i * slot..][..len])[..40]` for every message,
-/// writing 40-byte single-block XOF digests directly from the packed SIMD
-/// kernels when `packed(len, slot)` holds (`16`, `32`, `48`, or `56` B).
-pub fn hash_many_xof40_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 40]], platform: Platform) {
-    assert_slots(input, len, slot, outputs.len());
-    if outputs.len() <= 1 {
-        if let Some(first) = outputs.first_mut() {
-            crate::ran(crate::Ran::MessageAlone);
-            *first = hash_serial_xof40_on(&input[..len], key, flags, platform);
-        }
-        return;
-    }
-    if packed(len, slot) {
-        let done = crate::ffi_packed::hash_packed_groups::<40>(input, len, key, flags, outputs, platform);
-        for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
-            *dst = hash_serial_xof40_on(msg, key, flags, platform);
-        }
-        return;
-    }
-    if len == 0 {
-        outputs.fill(hash_serial_xof40_on(&[], key, flags, platform));
-        return;
-    }
-    for (i, dst) in outputs.iter_mut().enumerate() {
-        *dst = hash_serial_xof40_on(&input[i * slot..][..len], key, flags, platform);
-    }
-}
-
 /// Packed messages (`len` bytes each, at a stride of `len`): full SIMD
 /// groups (and on AArch64 NEON, in-place overlapping or size-matched padded
 /// `8..=10`-message remainders; #583) run on the packed kernels in `ffi_packed`
@@ -306,16 +323,15 @@ pub fn hash_many_xof40_on(input: &[u8], len: usize, slot: usize, key: &CVWords, 
 /// (or SSE4.1 fallback) calls `hash_packed_expand` out of line.
 #[inline(never)]
 fn hash_packed(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
-    // Packed's four lengths, in every build: a block-length message sent
+    // Packed's three lengths, in every build: a block-length message sent
     // here would hash right and slow (a mutant of `packed` did).
-    assert!(matches!(len, 16 | 32 | 48 | 56), "packed messages are 16, 32, 48, or 56 bytes, not {len}");
+    assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
     let done = crate::ffi_packed::hash_packed_groups(input, len, key, flags, outputs, platform);
     let rem = outputs.len() - done;
     if rem == 0 {
         return;
     }
-    #[cfg(target_arch = "x86_64")]
-    if rem <= 2 && matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) {
+    if rem <= packed_rem_serial_limit(platform) {
         for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
             *dst = *crate::hash_serial_on(msg, key, flags, platform).as_bytes();
         }
@@ -686,6 +702,26 @@ pub(crate) fn sme2_sized(len: usize, slot: usize, count: usize) -> bool {
         || len >= crate::SME2_SIZED_LEN
 }
 
+/// Direct-load `packed64` path for `OUT == 32` batches (`>= 16` on AVX-512,
+/// `>= 11` on NEON), kept out of line so small `hash_run` batches (`64 B x 3`)
+/// pay zero prologue or spill overhead (#639).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(never)]
+fn hash_run_packed64(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+    let done = crate::ffi_packed::hash_packed_groups::<OUT_LEN>(messages, BLOCK_LEN, key, flags, outputs, platform);
+    let rem = outputs.len() - done;
+    if rem == 0 {
+        return;
+    }
+    let messages = &messages[done * BLOCK_LEN..];
+    let outputs = &mut outputs[done..];
+    if rem == 1 {
+        outputs[0] = *crate::hash_serial_on(messages, key, flags, platform).as_bytes();
+        return;
+    }
+    let _ = hash_run(messages, key, flags, outputs, platform);
+}
+
 /// Up to TABLE one-block messages (N = BLOCK_LEN, whole blocks) in
 /// `messages`: whole SME2 groups on the message kernel, the last padded,
 /// where the count calls for it; otherwise on SME2 as the run of blocks
@@ -810,7 +846,9 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
     // trailing 1..=3 messages, and every other platform, run as before.
     #[cfg(target_arch = "x86_64")]
     let done = crate::ffi_output::one_block_groups(messages, outputs, last_len, key, flags, platform);
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+    let done = crate::cortex_m::hash_one_block_mve(messages, outputs, last_len, key, flags);
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "arm", blake3_cortex_m_mve))))]
     let done = 0;
     let (messages, outputs) = (&messages[done * BLOCK_LEN..], &mut outputs[done..]);
     #[cfg(target_arch = "aarch64")]
@@ -975,7 +1013,7 @@ mod test {
         // `SME2_SIZED_BATCH` (16), never below and never for a rejected group
         // or across user callbacks (kills boundary mutants on ARM64).
         #[cfg(target_arch = "aarch64")]
-        if crate::thread_support::has_sme2() {
+        if crate::__private::has_sme2() {
             let blocks = [[0x33u8; BLOCK_LEN]; crate::SME2_SIZED_BATCH + 1];
             let mut digests = [[0u8; OUT_LEN]; crate::SME2_SIZED_BATCH + 1];
             let _held = crate::platform::Sme2Turn::acquire();
@@ -1485,7 +1523,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(context)];
         let mut golden = crate::test::Golden::new("whole_blocks_x86_full_width");
@@ -1536,7 +1574,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         let cases = [
             (
@@ -1595,7 +1633,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         // test_vectors/test_vectors.json: 2048 bytes, byte i = i % 251.
         let anchors = [
@@ -1626,7 +1664,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         // Published test_vectors/test_vectors.json, 4096 bytes, i % 251.
         let anchors = [
@@ -1689,7 +1727,7 @@ mod test {
         let context_key = crate::throughput::context_key(context);
         let modes: [(CVWords, u8, &dyn Fn(&[u8]) -> [u8; OUT_LEN]); 2] = [
             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH, &|m| *crate::convenience::hash_with(crate::Mode::Keyed(&key), m).as_bytes()),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL, &|m| {
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL, &|m| {
                 *crate::convenience::hash_with(crate::Mode::DeriveKey(context), m).as_bytes()
             }),
         ];
@@ -1790,7 +1828,7 @@ mod test {
         let keyed = crate::platform::words_from_le_bytes_32(&key_bytes);
         let ctx = "single batch";
         let derive_key = crate::throughput::context_key(ctx);
-        let derive = crate::platform::words_from_le_bytes_32(&derive_key);
+        let derive = crate::platform::words_from_le_bytes_32(derive_key.as_bytes());
         let modes = [
             (crate::Mode::Plain, crate::IV, 0u8),
             (crate::Mode::Keyed(&key_bytes), &keyed, crate::KEYED_HASH),

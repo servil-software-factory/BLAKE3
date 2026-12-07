@@ -209,10 +209,14 @@ _blake3_servil_compress16_riscv64:
         lw s6, 20(a0)
         lw s7, 24(a0)
         lw s8, 28(a0)
-        li s9, 0x6a09e667
-        li s10, 0xbb67ae85
-        li s11, 0x3c6ef372
-        li t0, 0xa54ff53a
+        lui s9, 0x6a09e
+        addiw s9, s9, 0x667
+        lui s10, 0xbb67b
+        addiw s10, s10, -0x17b
+        lui s11, 0x3c6ef
+        addiw s11, s11, 0x372
+        lui t0, 0xa54ff
+        addiw t0, t0, 0x53a
         slliw t1, a3, 0
         srli t2, a3, 32
         slliw t2, t2, 0

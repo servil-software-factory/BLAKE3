@@ -177,6 +177,20 @@ jobs:
         bad=$(printf '%s\n' "$syms" \
           | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.)|^(memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)$' || true)
         test -z "$bad" || { echo "unexpected undefined bare-metal symbols for riscv64imac-unknown-none-elf: $bad" >&2; exit 1; }
+    - name: RV64I generator byte-match, Z3 formal proof, and QEMU model cross-check (LLVM 18)
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y --no-install-recommends clang lld
+        clang --version | head -n 1
+        python3 tools/gen_riscv_scalar.py | cmp - c/blake3_scalar_riscv64.S
+        llvm_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin"
+        url="https://files.pythonhosted.org/packages/04/bd/0f7c575074092d7606751245a1e3577cf5ab922c2a59389f39c4f037c749/z3_solver-5.4.1.0-py3-none-manylinux_2_27_x86_64.whl"
+        curl -sSfL --retry 3 -o "$RUNNER_TEMP/z3.whl" "$url"
+        echo "e680ce083683abca5d07c3e55c2f620ff9a29cb91c548eeeea27ae29e8060522  $RUNNER_TEMP/z3.whl" | sha256sum -c
+        test "$(python3 tools/blake3_ref.py "$RUNNER_TEMP/z3.whl")" = "17da9aa2b71726d8805fe4dba2c98d74a7e8f61d3db7b7bf829dd7f6a8f6acde  $RUNNER_TEMP/z3.whl"
+        python3 -m zipfile -e "$RUNNER_TEMP/z3.whl" "$RUNNER_TEMP/z3"
+        PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" python3 tools/verify/prove_riscv.py
+        PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" python3 tools/verify/cross_check_riscv.py 20
 
   cortex_m_tier2:
     # Tier 2 (#616): Arm Cortex-M (Armv8-M Mainline & Armv8.1-M) correctness
@@ -232,6 +246,7 @@ jobs:
     - name: Thumb-2 & Helium MVE generator byte-match, Z3 formal proofs, and QEMU model cross-checks
       run: |
         python3 tools/gen_thumb_scalar.py | cmp - c/blake3_scalar_thumbv8m.S
+        python3 tools/gen_chain_thumb.py | cmp - c/blake3_chain_thumbv8m.S
         python3 tools/gen_mve.py | cmp - c/blake3_mve_thumbv8m.S
         llvm_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin"
         url="https://files.pythonhosted.org/packages/04/bd/0f7c575074092d7606751245a1e3577cf5ab922c2a59389f39c4f037c749/z3_solver-5.4.1.0-py3-none-manylinux_2_27_x86_64.whl"

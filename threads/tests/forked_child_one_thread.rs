@@ -36,7 +36,7 @@ fn run_test() {
     assert!(pid >= 0, "fork");
     if pid == 0 {
         let multi = std::panic::catch_unwind(|| throughput::hash_multithreaded(Mode::Plain, &blocks, bytes.len()));
-        let flagged = blake3_servil::__is_forked();
+        let flagged = blake3_servil::__private::is_forked();
         // Sound: `_exit` ends the child cleanly without duplicating parent stdio buffers.
         unsafe {
             libc::_exit(if flagged {

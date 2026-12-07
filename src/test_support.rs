@@ -88,7 +88,7 @@ pub(crate) mod official {
                 key = hazmat::hash_derive_key_context(context);
                 hazmat::Mode::DeriveKeyMaterial(&key)
             }
-            crate::Mode::DeriveKeyWith(key) => hazmat::Mode::DeriveKeyMaterial(key),
+            crate::Mode::DeriveKeyWith(key) => hazmat::Mode::DeriveKeyMaterial(key.as_bytes()),
         };
         if root { *hazmat::merge_subtrees_root(left, right, mode).as_bytes() } else { hazmat::merge_subtrees_non_root(left, right, mode) }
     }

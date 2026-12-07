@@ -39,9 +39,9 @@
 //! // Print a hash as hex.
 //! println!("{}", hash1);
 //!
-//! // Many short messages in one call: a Batch lays them out in Blocks.
-//! use blake3_servil::{throughput::{self, Batch}, Mode};
-//! let mut batch = Batch::new(64, 3);
+//! // Many short messages in one call: an OwnedBatch lays them out in Blocks.
+//! use blake3_servil::{throughput::{self, OwnedBatch}, Mode};
+//! let mut batch = OwnedBatch::new(64, 3);
 //! for i in 0..3 {
 //!     batch.set(i, &[i as u8; 64]);
 //! }
@@ -81,10 +81,10 @@
 //! | Your data | Call |
 //! |---|---|
 //! | One message in memory (now and then) | [`convenience::hash`], or for large inputs across cores [`throughput::hash_multithreaded`] |
-//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] (on aligned [`Block`](throughput::Block)s), or on one thread [`throughput::TreeHasher::hash`] directly on caller-owned `&[u8]` slices without copying into aligned blocks (use [`throughput::update_multithreaded`] for large unaligned slices across cores) |
+//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] (on aligned [`Block`](throughput::Block)s), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) directly on caller-owned `&[u8]` slices without copying into aligned blocks (use [`throughput::update_multithreaded`] for large unaligned slices across cores) |
 //! | One message arriving in pieces | [`convenience::Hasher`], or for speed [`throughput::update_multithreaded`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many_multithreaded`] over a [`throughput::Batch`] |
-//! | Many 16-, 32-, or 48-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX2, AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::Batch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
+//! | Many 16-, 32-, 48-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX-512, AVX2 [16/32/48 B], NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::OwnedBatch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
 //! | Many messages of different lengths, in memory | [`throughput::hash_each_multithreaded`] |
 //! | Many messages arriving at once (a server's uploads) | [`throughput::Pipeline`] (`owned` for zero-copy caller-owned buffers such as `Vec<u8>` or `bytes::Bytes`, `room`/`commit` for streaming); on one thread, or holding each message's running state, [`throughput::update_each`] |
 //! | Continuous stream of messages or batches (single or mixed [`Mode`]s) | [`throughput::Pipeline`] (`message` for the pipeline's default mode, `message_with` for a per-message [`Mode`]) |
@@ -290,7 +290,7 @@ pub mod convenience {
     }
 }
 
-pub(crate) use blake3_servil_core::thread_support::{Sme2Turn, assert_slots, has_sme2};
+pub(crate) use blake3_servil_core::__private::{Sme2Turn, assert_slots, has_sme2};
 #[cfg(test)]
 pub(crate) fn slot_len(len: usize) -> usize {
     len.checked_next_multiple_of(BLOCK_LEN).expect("batch slot length overflow").max(BLOCK_LEN)
@@ -566,61 +566,54 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
     }
 }
 
-/// Whether every worker of the multithreaded calls' pool is parked (false
-/// before [`initialize_multithreaded`]). Undocumented and unstable, for
-/// tests only: a test that needs the pool idle waits for this, not for a
-/// sleep that a loaded machine could outlast.
+/// Internal test hooks for `blake3-servil`'s own integration tests.
+/// Undocumented and unstable.
+///
+/// Retired scattered hidden items are no longer public on `blake3-servil`:
+/// ```compile_fail,E0425
+/// let _ = blake3_servil::__all_workers_parked();
+/// ```
+/// ```compile_fail,E0425
+/// let _ = blake3_servil::__is_forked();
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil::throughput::Batch;
+/// let _ = Batch::in_place;
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil::throughput::TreeHasher;
+/// let _ = TreeHasher::subtree_cv_under;
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil::throughput::TreeHasher;
+/// let _ = TreeHasher::try_hash_group;
+/// ```
 #[doc(hidden)]
-pub fn __all_workers_parked() -> bool {
-    lanes::all_workers_parked()
-}
+pub mod __private {
+    /// Whether every worker of the multithreaded calls' pool is parked (false
+    /// before [`crate::initialize_multithreaded`]).
+    pub fn all_workers_parked() -> bool {
+        crate::lanes::all_workers_parked()
+    }
 
-/// Whether the process-wide `pthread_atfork` child handler has marked this
-/// process as a child forked after the pool started worker threads.
-/// Undocumented and unstable, for the async-signal-safe fork test only: a
-/// forked child reads this atomic flag and calls `_exit` without touching the
-/// allocator or unwinding machinery.
-#[doc(hidden)]
-pub fn __is_forked() -> bool {
-    lanes::is_forked()
+    /// Whether the process-wide `pthread_atfork` child handler has marked this
+    /// process as a child forked after the pool started worker threads.
+    pub fn is_forked() -> bool {
+        crate::lanes::is_forked()
+    }
 }
 
 /// The throughput API: the core's, the owning batch helpers, and the calls that use other cores.
 pub mod throughput {
-    pub use crate::block::{Batch, Block, Packed, Part, Prepared};
+    pub use crate::block::{Batch, Block, OwnedBatch, Packed, Part, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
     pub use crate::wrappers::TreeHasher;
     pub use blake3_servil_core::throughput::{
-        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_36_trunc20, hash_chains_varlen_32_trunc16,
-        hash_chains_varlen_36_trunc20, hash_counter_range, hash_counter_range_trunc16, hash_each, hash_pairs_16_trunc16, hash_pairs_20_trunc20, left_len,
-        level_of,
+        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_varlen_32_trunc16, hash_counter_range,
+        hash_counter_range_trunc16, hash_each, hash_many, hash_many_trunc16, hash_merkle_path_16, hash_pairs_16_trunc16, left_len, level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
-
-    /// The hashes of a [`Prepared`] batch's messages, in `mode`, on the calling thread.
-    #[inline(always)]
-    pub fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        blake3_servil_core::throughput::hash_many(mode, &crate::block::whole(batch), out);
-    }
-
-    /// The first 16 bytes of each digest in a [`Prepared`] batch, in `mode`, on the calling thread.
-    #[inline(always)]
-    pub fn hash_many_trunc16<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 16]]) {
-        blake3_servil_core::throughput::hash_many_trunc16(mode, &crate::block::whole(batch), out);
-    }
-
-    /// The first 20 bytes of each digest in a [`Prepared`] batch, in `mode`, on the calling thread.
-    #[inline(always)]
-    pub fn hash_many_trunc20<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 20]]) {
-        blake3_servil_core::throughput::hash_many_trunc20(mode, &crate::block::whole(batch), out);
-    }
-
-    /// The first 40 bytes of each extended output (`XOF`) in a [`Prepared`] batch, in `mode`, on the calling thread.
-    #[inline(always)]
-    pub fn hash_many_xof40<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 40]]) {
-        blake3_servil_core::throughput::hash_many_xof40(mode, &crate::block::whole(batch), out);
-    }
 
     /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.
     #[inline]
@@ -670,7 +663,7 @@ pub mod throughput {
     /// ```
     /// # blake3_servil::initialize_multithreaded(None);
     /// use blake3_servil::Mode;
-    /// let mut leaves = blake3_servil::throughput::Batch::new(256, 4096);
+    /// let mut leaves = blake3_servil::throughput::OwnedBatch::new(256, 4096);
     /// (0..4096).for_each(|i| leaves.set(i, &[7u8; 256]));
     /// let mut hashes = vec![[0u8; 32]; 4096];
     /// blake3_servil::throughput::hash_many_multithreaded(Mode::Plain, &leaves, &mut hashes);
@@ -704,8 +697,8 @@ pub mod throughput {
         // `batch.part(0..out.len())`, which would otherwise silently hash a
         // prefix when `out` is too short.
         assert_eq!(Some(batch.bytes().len()), batch.slot().checked_mul(out.len()), "input holds one slot per output");
-        let (kind, key, context) = crate::lanes::parts(mode);
-        crate::lanes::hash_many_in(kind, key, context, batch.part(0..out.len()), out);
+        let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
+        crate::lanes::hash_many_in(kind, key, ctx_key, context, batch.part(0..out.len()), out);
     }
 
     /// [`hash`], eligible to use other CPU cores above the split threshold:
@@ -757,8 +750,8 @@ pub mod throughput {
         if len < crate::lanes::MIN_SPLIT_LEN {
             return hash(mode, input, len);
         }
-        let (kind, key, context) = crate::lanes::parts(mode);
-        crate::lanes::hash_in(kind, key, context, &Block::bytes(input)[..len])
+        let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
+        crate::lanes::hash_in(kind, key, ctx_key, context, &Block::bytes(input)[..len])
     }
 
     /// [`hash_each`], using other CPU cores for collections whose small items

@@ -65,9 +65,8 @@ impl core::fmt::Debug for Block {
 
 /// The blocks each message of `message_len` bytes takes: its bytes in
 /// whole blocks, one for an empty message.
-#[doc(hidden)]
 #[inline]
-pub fn blocks_per(message_len: usize) -> usize {
+pub(crate) fn blocks_per(message_len: usize) -> usize {
     message_len.div_ceil(BLOCK_LEN).max(1)
 }
 
@@ -147,12 +146,10 @@ impl<'a> Batch<'a> {
         Batch { blocks, message_len }
     }
 
-    /// For the crate's own tests: `blocks` as a batch of `message_len`-byte
-    /// messages in place, whatever their length, each at the start of its
-    /// blocks and every byte past it zero (checked): the tests' layouts,
-    /// batches beside guard pages among them.
-    #[doc(hidden)]
-    pub fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
+    /// For the crate's own tests and `blake3-servil`'s tests: `blocks` as a
+    /// batch of `message_len`-byte messages in place, checking trailing zero
+    /// padding. Exposed cross-crate only through `crate::__private::batch_in_place`.
+    pub(crate) fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
         let slot = batch_slot_bytes(blocks.len(), message_len);
         assert!(
             Block::bytes(blocks).chunks_exact(slot).all(|s| message_len == 0 || s[message_len..].iter().all(|&b| b == 0)),
@@ -191,10 +188,11 @@ impl<'a> Batch<'a> {
 
 /// The batch calls' input: messages of one length, prepared so that a
 /// call reads them as they are. [`Batch`] holds them in aligned blocks for any
-/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, 48, or 56) hold
-/// fixed-width messages end to end. Sealed: the crate's types and fixed-width
-/// byte-array slices alone.
-pub trait Prepared: sealed::Sealed {
+/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, 48, or 64) hold
+/// fixed-width messages end to end (and `blake3-servil` implements `Prepared`
+/// for its owning `OwnedBatch` and `Packed<N>` types). Guarded by an
+/// `unsafe` hidden supertrait so safe external code cannot implement it.
+pub trait Prepared: crate::__private::PreparedSealed {
     /// The messages' bytes, one every `slot` bytes.
     #[doc(hidden)]
     fn bytes(&self) -> &[u8];
@@ -245,20 +243,21 @@ pub struct Part<'a> {
 impl<'a> Part<'a> {
     /// Reconstruct a checked `Part` from raw bytes, message length, and slot
     /// width previously obtained from a validated [`Prepared`] batch (such as
-    /// `blake3-servil`'s `Batch`, `Packed<N>`, or `Pipeline` worker tasks;
-    /// BLAKE3 #458).
+    /// `blake3-servil`'s worker tasks; BLAKE3 #458). Exposed cross-crate only
+    /// through `crate::__private::part_from_checked_slots`.
     ///
     /// # Safety
     ///
     /// `bytes`, `message_len`, and `slot` must designate a slot-aligned
     /// subrange (starting on a message boundary, whole `slot` bytes per
-    /// message) of a single validated batch whose padding invariant holds (for
-    /// every nonempty block-padded message, every byte past `message_len`
-    /// within its `slot` is zero).
-    #[doc(hidden)]
+    /// message) of a single validated [`Prepared`] batch obeying
+    /// [`crate::__private::PreparedSealed`]'s layout contract (block-padded
+    /// whole `BLOCK_LEN` slots with zero trailing padding when `message_len > 0`,
+    /// or tightly packed 16/32/48-byte slots).
     #[inline]
-    pub unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
-        assert!(slot > 0 && bytes.len() % slot == 0, "checked part must hold whole slots");
+    pub(crate) unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
+        let valid_layout = (slot == blocks_per(message_len) * BLOCK_LEN) || (slot == message_len && matches!(message_len, 16 | 32 | 48));
+        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");
         Part { bytes, message_len, slot }
     }
 }
@@ -278,11 +277,12 @@ impl Prepared for Part<'_> {
     }
 }
 
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for super::Batch<'_> {}
-    impl Sealed for super::Part<'_> {}
-}
+// Sound: `Batch` enforces whole-block slots and zero padding past `message_len` at construction.
+#[doc(hidden)]
+unsafe impl crate::__private::PreparedSealed for Batch<'_> {}
+// Sound: `Part` is constructed only from slot-aligned subslices of validated `Prepared` batches.
+#[doc(hidden)]
+unsafe impl crate::__private::PreparedSealed for Part<'_> {}
 
 impl Prepared for Batch<'_> {
     #[inline]
@@ -302,7 +302,9 @@ impl Prepared for Batch<'_> {
 macro_rules! impl_prepared_slice {
     ($($n:literal),+) => {
         $(
-            impl sealed::Sealed for [[u8; $n]] {}
+            // Sound: `[[u8; $n]]` has contiguous `$n`-byte slots with `message_len == slot == $n` (no padding bytes).
+            #[doc(hidden)]
+            unsafe impl crate::__private::PreparedSealed for [[u8; $n]] {}
             impl Prepared for [[u8; $n]] {
                 #[inline]
                 fn bytes(&self) -> &[u8] {
@@ -321,7 +323,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48, 56);
+impl_prepared_slice!(16, 32, 48, 64);
 
 #[cfg(test)]
 mod test {
@@ -424,13 +426,35 @@ mod test {
                     assert_eq!(out48[i], *crate::convenience::hash_with(mode, m).as_bytes());
                 }
 
-                let s56: Vec<[u8; 56]> = (0..count).map(|i| [(i as u8).wrapping_mul(11); 56]).collect();
-                let mut out56 = vec![[0u8; 32]; count];
-                hash_many(mode, s56.as_slice(), &mut out56);
-                for (i, m) in s56.iter().enumerate() {
-                    assert_eq!(out56[i], *crate::convenience::hash_with(mode, m).as_bytes());
+                let s64: Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(11); 64]).collect();
+                let mut out64 = vec![[0u8; 32]; count];
+                let mut out64_t16 = vec![[0u8; 16]; count];
+                hash_many(mode, s64.as_slice(), &mut out64);
+                crate::throughput::hash_many_trunc16(mode, s64.as_slice(), &mut out64_t16);
+                for (i, m) in s64.iter().enumerate() {
+                    let want = *crate::convenience::hash_with(mode, m).as_bytes();
+                    assert_eq!(out64[i], want);
+                    assert_eq!(out64_t16[i], want[..16]);
                 }
             }
+        }
+        // Verify odd-byte-aligned `[u8; 64]` slices (alignment 1) work cleanly.
+        let count = 17;
+        let mut raw = vec![0u8; 1 + count * 64];
+        for i in 0..count {
+            raw[1 + i * 64..1 + (i + 1) * 64].fill((i as u8).wrapping_mul(29).wrapping_add(3));
+        }
+        let (chunks, rem) = raw[1..].as_chunks::<64>();
+        assert!(rem.is_empty());
+        assert_eq!((chunks.as_ptr() as usize) & 1, 1);
+        let mut out = vec![[0u8; 32]; count];
+        let mut out_t16 = vec![[0u8; 16]; count];
+        hash_many(Mode::Plain, chunks, &mut out);
+        crate::throughput::hash_many_trunc16(Mode::Plain, chunks, &mut out_t16);
+        for i in 0..count {
+            let want = *crate::convenience::hash(&chunks[i]).as_bytes();
+            assert_eq!(out[i], want);
+            assert_eq!(out_t16[i], want[..16]);
         }
     }
 }

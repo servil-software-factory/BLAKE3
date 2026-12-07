@@ -19,12 +19,17 @@ class Gates(unittest.TestCase):
         self.assertEqual(land.required(["src/lib.rs", "README.md"]), shipped_perf)
         for path in ("threads/src/pipeline.rs", "build.rs", "Cargo.toml", "threads/Cargo.toml", "version/src/lib.rs"):
             self.assertEqual(land.required([path]), shipped_perf, path)
-        for path in ("Cargo.lock", "threads/Cargo.lock"):
-            self.assertEqual(land.required([path]), base + ("cells",), f"perf lockfile only: {path}")
-        for path in ("tools/land.py", "tools/runner/runner.py", "tools/causal_check.py", ".github/workflows/ci.yml", "tests/lifecycle.rs"):
+        self.assertEqual(land.required(["Cargo.lock"]), base + ("cells",), "perf lockfile only: Cargo.lock")
+        for path in ("tools/land.py", "tools/runner/runner.py", ".github/workflows/ci.yml", "tests/lifecycle.rs"):
             self.assertEqual(land.required([path]), base, f"not shipped code: {path}")
         self.assertEqual(land.required(["c/blake3_neon_hybrid_aarch64.S"]), shipped_perf + ("long proofs",))
-        for path in ("tools/verify/canon.py", "tools/gen_neon_hybrid.py", "c2sp/BLAKE3/Blake3.lean"):
+        # Non-assembly files under c/ (e.g. headers) stay cells-gated even if their name contains a token.
+        self.assertEqual(land.required(["c/blake3_sse_header.h"]), shipped_perf + ("long proofs",))
+        # Non-macOS/arm64 `.S` assembly (x86-64, RISC-V, Cortex-M) cannot be observed by
+        # Apple M6 `cells`, so it requires review + long proofs without demanding cells.
+        for path in ("c/blake3_scalar_riscv64.S", "c/blake3_scalar_thumbv8m.S", "c/blake3_chain_x86-64_unix.S"):
+            self.assertEqual(land.required([path]), base + ("review", "long proofs"), path)
+        for path in ("tools/verify/canon.py", "tools/gen_neon_hybrid.py", "tools/gen_chain_x86.py", "tools/gen_riscv_scalar.py", "c2sp/BLAKE3/Blake3.lean"):
             self.assertEqual(land.required([path]), base + ("long proofs",), path)
 
     def test_the_newest_status_of_a_gate_stands(self):

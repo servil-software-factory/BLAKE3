@@ -54,31 +54,29 @@ rm -rf "$stage"
 mkdir -p "$stage"
 git clone --quiet --no-checkout . "$stage/checkout"
 git -C "$stage/checkout" checkout --quiet --detach "$commit"
-# The workspace's crates together, beside the clone.
-cp "$stage/checkout/tools/release/workspace.toml" "$stage/Cargo.toml"
+# The root Cargo.toml is the workspace manifest directly.
 if [ -n "$relock" ]; then
 	# Copy the working tree's manifests into the staged clone so editing a
 	# manifest and running `--relock` updates tools/release/Cargo.lock directly,
 	# seeded from the current lock so untouched dependencies stay pinned.
-	for m in Cargo.toml version/Cargo.toml threads/Cargo.toml test_vectors/Cargo.toml tools/release/workspace.toml; do
+	for m in Cargo.toml version/Cargo.toml threads/Cargo.toml test_vectors/Cargo.toml; do
 		cp "$root/$m" "$stage/checkout/$m"
 	done
-	cp "$stage/checkout/tools/release/workspace.toml" "$stage/Cargo.toml"
-	cp "$root/tools/release/Cargo.lock" "$stage/Cargo.lock"
-	cargo fetch --quiet --manifest-path "$stage/Cargo.toml"
-	cp "$stage/Cargo.lock" tools/release/Cargo.lock
+	cp "$root/tools/release/Cargo.lock" "$stage/checkout/Cargo.lock"
+	cargo fetch --quiet --manifest-path "$stage/checkout/Cargo.toml"
+	cp "$stage/checkout/Cargo.lock" tools/release/Cargo.lock
 	python3 tools/gen-ver.py --check
 	echo "crates-release: tools/release/Cargo.lock is written anew: read its change (git diff), then commit it"
 	exit 0
 fi
-cp "$stage/checkout/tools/release/Cargo.lock" "$stage/Cargo.lock"
+cp "$stage/checkout/tools/release/Cargo.lock" "$stage/checkout/Cargo.lock"
 packages="-p blake3-servil-version -p blake3-servil-core -p blake3-servil"
 # The dependencies' archives, exactly the lock's: the one step that asks
 # the network, and it may change nothing.
-cargo fetch --quiet --locked --manifest-path "$stage/Cargo.toml"
+cargo fetch --quiet --locked --manifest-path "$stage/checkout/Cargo.toml"
 # shellcheck disable=SC2086
-cargo package --frozen $verify --manifest-path "$stage/Cargo.toml" --target-dir "$stage/target" $packages
-cmp -s "$stage/checkout/tools/release/Cargo.lock" "$stage/Cargo.lock" || { echo "crates-release: packaging changed the lock" >&2; exit 1; }
+cargo package --frozen $verify --manifest-path "$stage/checkout/Cargo.toml" --target-dir "$stage/target" $packages
+cmp -s "$stage/checkout/tools/release/Cargo.lock" "$stage/checkout/Cargo.lock" || { echo "crates-release: packaging changed the lock" >&2; exit 1; }
 mkdir -p dist
 cp "$stage"/target/package/*.crate dist/
 (

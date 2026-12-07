@@ -731,12 +731,47 @@ def _show_optional(commit, rel):
         return None
 
 
+README_IMAGE_RE = re.compile(
+    r'!\[[^\]]*\]\((docs/images/[^)\s]+)\)|<img\b[^>]*\bsrc=["\'](docs/images/[^"\']+)["\']',
+    re.I,
+)
+
+
 def readme_charts_result(commit):
-    """Verify the README benchmark SVG at `commit` matches its Cargo.toml X.Y.Z."""
-    return sync_readme_charts.check_chart_texts(
-        _show_optional(commit, "Cargo.toml"),
+    """Verify every README benchmark chart at `commit` is SVG (never PNG),
+    exists in the tree, and carries the Cargo.toml [package].version X.Y.Z."""
+    cargo_text = _show_optional(commit, "Cargo.toml")
+    ok, msg = sync_readme_charts.check_chart_texts(
+        cargo_text,
         _show_optional(commit, sync_readme_charts.CHARTS[0][1]),
     )
+    if not ok:
+        return ok, msg
+    readme = _show_optional(commit, "README.md") or ""
+    ver = None
+    if cargo_text:
+        doc, err = _parse_toml_dict(cargo_text, "Cargo.toml")
+        if not err:
+            raw_ver = (doc.get("package") or {}).get("version")
+            if isinstance(raw_ver, str):
+                m = re.match(r"^(\d+\.\d+\.\d+)", raw_ver)
+                if m:
+                    ver = m.group(1)
+    ver_re = re.compile(rf"(?<![0-9.]){re.escape(ver)}(?![0-9.])") if ver else None
+    problems = []
+    images = sorted({a or b for a, b in README_IMAGE_RE.findall(readme)})
+    for rel in images:
+        if rel.lower().endswith(".png"):
+            problems.append(f"README links raster PNG {rel} (embed vector SVG instead)")
+            continue
+        svg = _show_optional(commit, rel)
+        if svg is None:
+            problems.append(f"README links missing chart {rel}")
+        elif ver_re and not ver_re.search(svg):
+            problems.append(f"{rel} does not mention release version {ver}")
+    if problems:
+        return False, "; ".join(problems)
+    return True, ""
 
 
 # ASCII-letter word boundaries catch Markdown emphasis such as `__trusted__`

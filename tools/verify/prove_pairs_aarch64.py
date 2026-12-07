@@ -172,7 +172,7 @@ def main():
     neon_obj = assemble("blake3_pairs_neon_aarch64.S")
 
     cases = 0
-    for child_len in (16, 20):
+    for child_len in (16,):
         name = f"blake3_servil_sme2_pairs{child_len}_trunc{child_len}"
         for groups, in_place in [(0, False), (1, False), (2, False), (2, True)]:
             tk = time.monotonic()
@@ -183,7 +183,7 @@ def main():
                 f"PROVED {name:40s} groups={groups} {mode:8s} ({16 * groups:2d} symbolic pairs, "
                 f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
             )
-    for child_len in (16, 20):
+    for child_len in (16,):
         name = f"blake3_servil_neon_p11_pairs{child_len}_trunc{child_len}"
         for groups, in_place in [(0, False), (1, False), (2, False), (2, True)]:
             tk = time.monotonic()

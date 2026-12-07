@@ -345,19 +345,20 @@ def main():
     neon_obj = assemble("blake3_counter_neon_aarch64.S")
     cases = 0
 
-    # 1. Prove all 4 zero-word-pruned 18-lane SME2+int hybrid counter kernels (32 B & 16 B outputs).
+    # 1. Prove all 4 zero-word-pruned SME2 counter kernels (pure 16-lane w4, 18-lane hybrid w9/w13/w16; 32 B & 16 B).
     for nw, cws in [(4, [0, 3]), (9, [0, 8]), (13, [0, 12]), (16, [0, 12, 15])]:
         kname = f"blake3_servil_sme2_counter_w{nw}"
+        lanes = 16 if nw == 4 else 18
         for cw in cws:
             for groups, trunc16 in [(0, False), (1, False), (1, True), (2, False), (2, True)]:
                 if cw != cws[-1] and (groups != 1 or trunc16):
                     continue
                 tk = time.monotonic()
-                steps = prove_counter_kernel(sme2_obj, kname, 18, nw, cw, groups, True, trunc16=trunc16)
+                steps = prove_counter_kernel(sme2_obj, kname, lanes, nw, cw, groups, True, trunc16=trunc16)
                 cases += 1
                 print(
                     f"PROVED {kname:<32} cw={cw:2d} g={groups} t16={int(trunc16)} "
-                    f"({18 * groups:2d} symbolic lanes, {steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                    f"({lanes * groups:2d} symbolic lanes, {steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                 )
 
     # 2. Prove all 4 zero-word-pruned 18-lane SME2+int hybrid early-exit find kernels.

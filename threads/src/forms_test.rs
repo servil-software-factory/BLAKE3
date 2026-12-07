@@ -4,7 +4,7 @@
 //! fixed values; these check the multithreaded form against that.
 
 use crate::test::guard::{Guarded, digests, filled};
-use crate::throughput::{self, Batch, Block, Packed};
+use crate::throughput::{self, Batch, Block, OwnedBatch, Packed};
 use crate::{CHUNK_LEN, Hasher, KEY_LEN, Mode, OUT_LEN};
 
 fn input(len: usize, seed: u8) -> Vec<u8> {
@@ -21,7 +21,7 @@ fn test_pool_from_two_callers() {
     let batch = input(batch_count * 64, 1);
     let tree = input(600 * 1024 + 3, 2);
     let mut expected = vec![[0u8; OUT_LEN]; batch_count];
-    throughput::hash_many(Mode::Plain, &Batch::in_place(&crate::test::blocks(&batch), 64), &mut expected);
+    throughput::hash_many(Mode::Plain, &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(&batch), 64), &mut expected);
     let expected_tree = crate::convenience::hash(&tree);
     let ready = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -30,7 +30,7 @@ fn test_pool_from_two_callers() {
             scope.spawn(move || {
                 let mut out = vec![[0u8; OUT_LEN]; batch_count];
                 ready.wait();
-                throughput::hash_many_multithreaded(Mode::Plain, &Batch::in_place(&crate::test::blocks(batch), 64), &mut out);
+                throughput::hash_many_multithreaded(Mode::Plain, &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(batch), 64), &mut out);
                 let tree_hash = throughput::hash_multithreaded(Mode::Plain, &crate::test::message(tree), tree.len());
                 assert_eq!(&out, expected, "batch, caller {caller}");
                 assert_eq!(tree_hash, expected_tree, "tree, caller {caller}");
@@ -90,7 +90,7 @@ fn test_hash_many_multithreaded_inside_guard_pages() {
                 let mt = out_page.digests();
                 throughput::hash_many_multithreaded(
                     Mode::Plain,
-                    &Batch::in_place(Block::from_bytes(input.as_bytes()).expect("a page-end batch starts aligned"), len),
+                    &blake3_servil_core::__private::batch_in_place(Block::from_bytes(input.as_bytes()).expect("a page-end batch starts aligned"), len),
                     mt,
                 );
                 for (i, digest) in mt.iter().enumerate() {
@@ -179,14 +179,14 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                 }
                 let batch_blocks = Block::from_bytes(batch.as_bytes()).expect("a page-end batch starts aligned");
                 let mut guarded_batch_out = digests(count, at_end);
-                throughput::hash_many_multithreaded(mode, &Batch::in_place(batch_blocks, len), guarded_batch_out.digests());
+                throughput::hash_many_multithreaded(mode, &blake3_servil_core::__private::batch_in_place(batch_blocks, len), guarded_batch_out.digests());
                 assert_eq!(guarded_batch_out.digests(), batch_wants.as_slice(), "hash_many_multithreaded guarded batch, {what}");
                 let input: &[u8] = flush.as_bytes();
-                let mut owned_batch = Batch::new(len, count);
+                let mut owned_batch = OwnedBatch::new(len, count);
                 for i in 0..count {
                     owned_batch.set(i, &batch.as_bytes()[i * slot..][..len]);
                 }
-                let mut pipe = throughput::Pipeline::new(mode, throughput::Limits { messages: 4, rooms: 2 });
+                let mut pipe: throughput::Pipeline<_> = throughput::Pipeline::new(mode, throughput::Limits { messages: 4, rooms: 2 });
                 throughput::block_on(async {
                     let m_lent = pipe.message(0u8, None).await;
                     let guard = unsafe { pipe.lent(m_lent, &Block::bytes(blocks)[..len]) };
@@ -391,8 +391,8 @@ fn test_hash_many_multithreaded_whole_blocks() {
             bytes.truncate(len * count);
             let batch_blocks = crate::test::blocks(&bytes);
             let (mut out, mut mt) = (vec![[0u8; OUT_LEN]; count], vec![[0u8; OUT_LEN]; count]);
-            throughput::hash_many(Mode::Plain, &Batch::in_place(&batch_blocks, len), &mut out);
-            throughput::hash_many_multithreaded(Mode::Plain, &Batch::in_place(&batch_blocks, len), &mut mt);
+            throughput::hash_many(Mode::Plain, &blake3_servil_core::__private::batch_in_place(&batch_blocks, len), &mut out);
+            throughput::hash_many_multithreaded(Mode::Plain, &blake3_servil_core::__private::batch_in_place(&batch_blocks, len), &mut mt);
             assert_eq!(mt, out, "multithreaded, {count} messages of {len} bytes");
         }
     }
@@ -432,63 +432,11 @@ fn packed_trunc16_and_pairs_16_trunc16_wrappers_match_core() {
     msg[32..48].copy_from_slice(&children[11]);
     assert_eq!(out_free[5], tree.hash(&msg).as_bytes()[..16]);
 
-    let mut packed56 = throughput::Packed::<56>::new(35);
-    for i in 0usize..35 {
-        packed56.as_mut()[i][0] = i as u8;
-        packed56.as_mut()[i][55] = (i.wrapping_mul(17) & 0xff) as u8;
-    }
-    let mut t20_free = [[0u8; 20]; 35];
-    let mut t20_tree = [[0u8; 20]; 35];
-    let mut x40_free = [[0u8; 40]; 35];
-    let mut x40_tree = [[0u8; 40]; 35];
-    throughput::hash_many_trunc20(Mode::Plain, &packed56, &mut t20_free);
-    tree.hash_many_trunc20(&packed56, &mut t20_tree);
-    throughput::hash_many_xof40(Mode::Plain, &packed56, &mut x40_free);
-    tree.hash_many_xof40(&packed56, &mut x40_tree);
-    for i in 0..35 {
-        let mut want40 = [0u8; 40];
-        crate::convenience::hash_xof(Mode::Plain, &packed56[i]).fill(&mut want40);
-        assert_eq!(t20_free[i], want40[..20]);
-        assert_eq!(t20_tree[i], want40[..20]);
-        assert_eq!(x40_free[i], want40);
-        assert_eq!(x40_tree[i], want40);
-    }
-
-    let children20: Vec<[u8; 20]> = (0..66).map(|i| [i as u8; 20]).collect();
-    let mut out20_free = [[0u8; 20]; 33];
-    let mut out20_tree = [[0u8; 20]; 33];
-    throughput::hash_pairs_20_trunc20(Mode::Plain, &prefix, 7, &children20, &mut out20_free);
-    tree.hash_pairs_20_trunc20(&prefix, 7, &children20, &mut out20_tree);
-    assert_eq!(out20_free, out20_tree);
-    let mut msg56 = [0u8; 56];
-    msg56[..12].copy_from_slice(&prefix);
-    msg56[12..16].copy_from_slice(&12u32.to_le_bytes());
-    msg56[16..36].copy_from_slice(&children20[10]);
-    msg56[36..56].copy_from_slice(&children20[11]);
-    assert_eq!(out20_free[5], tree.hash(&msg56).as_bytes()[..20]);
-
-    let chain36_in: Vec<[u8; 36]> = (0..25)
-        .map(|i| {
-            let mut b = [0u8; 36];
-            b[0] = i as u8;
-            b[12..16].copy_from_slice(&(i as u32 + 1).to_le_bytes());
-            for (j, byte) in b[16..].iter_mut().enumerate() {
-                *byte = ((i * 19 + j * 7 + 3) & 0xff) as u8;
-            }
-            b
-        })
-        .collect();
-    let chain36_steps: Vec<u32> = (0..25).map(|i| (i as u32) % 6).collect();
-    let mut c36_free = [[0u8; 20]; 25];
-    let mut c36_tree = [[0u8; 20]; 25];
-    let mut c36v_free = [[0u8; 20]; 25];
-    let mut c36v_tree = [[0u8; 20]; 25];
-    throughput::hash_chains_36_trunc20(Mode::Plain, &chain36_in, 3, &mut c36_free);
-    tree.hash_chains_36_trunc20(&chain36_in, 3, &mut c36_tree);
-    assert_eq!(c36_free, c36_tree);
-    throughput::hash_chains_varlen_36_trunc20(Mode::Plain, &chain36_in, &chain36_steps, &mut c36v_free);
-    tree.hash_chains_varlen_36_trunc20(&chain36_in, &chain36_steps, &mut c36v_tree);
-    assert_eq!(c36v_free, c36v_tree);
-    assert_eq!(c36v_free[0], chain36_in[0][16..36]);
-    assert_eq!(c36v_free[3], c36_free[3]);
+    let mp_sibs16 = [[0x21u8; 16], [0x32u8; 16], [0x43u8; 16]];
+    let mp_key = [0x6au8; 32];
+    let mp_keyed = throughput::TreeHasher::new(Mode::Keyed(&mp_key));
+    let mp16_free = throughput::hash_merkle_path_16(Mode::Keyed(&mp_key), &prefix, 0, 5, &[0x11u8; 16], &mp_sibs16);
+    let mp16_tree = mp_keyed.hash_merkle_path_16(&prefix, 0, 5, &[0x11u8; 16], &mp_sibs16);
+    assert_eq!(mp16_free, mp16_tree);
+    assert_eq!(mp_keyed.hash_merkle_path_16(&prefix, 0, 5, &[0x11u8; 16], &[]), [0x11u8; 16]);
 }

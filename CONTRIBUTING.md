@@ -65,11 +65,8 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
   crate of its own so that the kernels are not rebuilt for every edit.
 - The command-line tool `b3sum` lives in its own repository:
   [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum).
-- `capi/`: the C API, `b3.h`, a thin layer over the core
-  (`capi/src/lib.rs`), tested from Rust against the official test vectors
-  and from C and C++ on Unix (`capi/tests/`).
 - `tools/verify/`: the proofs (docs/quality-manual.md, "Proofs");
-  `tools/causal_check.py`: Causal Testing red→green split commit check
+  `cargo-causal`: Causal Testing red→green split commit check
   ([Servil Software Factory Manual, Chapter 2](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
 
 Each part's design, the measurements behind it, and the ideas tried and
@@ -83,8 +80,8 @@ x86-64, AArch64 (including NEON SHA-3 and SME2), RISC-V, and Arm Cortex-M
 (Thumb-2 scalar and Helium MVE) kernels directly via `rustc`'s
 `core::arch::global_asm!`, with zero third-party runtime or build dependencies
 and no external C compiler required to assemble the libraries (a platform
-linker is still needed for executables, and C/dev tooling such as `capi/`,
-official `blake3` test oracles, and `tools/verify/` use a C compiler). On
+linker is still needed for executables, and dev/verification tooling such as
+official `blake3` test oracles and `tools/verify/` use a C compiler). On
 AArch64 Linux and macOS every build includes both NEON and SME2 kernels and
 selects SME2 at runtime on CPUs with 512-bit SME2. On Tier 2 Arm Cortex-M
 (`thumbv8m.main-none-eabi{,hf}`), `build.rs` includes the 4-lane Helium MVE
@@ -93,26 +90,24 @@ kernel automatically when `RUSTFLAGS` selects `cortex-m55`, `cortex-m85`,
 
 The tests run under [cargo-nextest](https://nexte.st), each in its own
 process (`cargo test` stops at once and says so); the doc examples run
-under `cargo test --doc`. The C API tests also need cargo-c
-0.10.26+cargo-0.100.0 and `pkg-config` on `PATH`; see
-[`capi/README.md`](capi/README.md) for installation.
+under `cargo test --doc`.
 
 ```sh
 cargo nextest run --release --lib --tests          # the core
 cargo test --release --doc
-(cd threads && cargo nextest run --release)        # the crate with the pool
-(cd threads && cargo test --release --doc)
-(cd threads && cargo nextest run --release -P machine)   # the pool's shares timed with the machine to itself (pool_fairness)
-cargo nextest run --release --manifest-path test_vectors/Cargo.toml
-cargo nextest run --release --manifest-path capi/Cargo.toml   # the C API
+cargo nextest run --release -p blake3-servil       # the crate with the pool
+cargo test --release -p blake3-servil --doc
+cargo nextest run --release -p blake3-servil -P machine   # the pool's shares timed with the machine to itself (pool_fairness)
+cargo nextest run --release -p test_vectors
 sh tools/check-builds.sh            # the builds the suites leave out
-(cd threads && RUSTFLAGS="--cfg shuttle" cargo test --release --test shuttle_finish --test shuttle_park)   # the pool's handshakes, every schedule a model checker tries
-python3 tools/causal_check.py --base origin/next  # Causal Testing: verify changed tests flip RED on BASE -> GREEN on HEAD (~10-20 s)
+RUSTFLAGS="--cfg shuttle" cargo test --release -p blake3-servil --test shuttle_finish --test shuttle_park   # the pool's handshakes, every schedule a model checker tries
+cargo-causal --base origin/next                    # Causal Testing: verify changed tests flip RED on BASE -> GREEN on HEAD (~10-20 s)
 ```
 
-Each crate is built from its own folder: there is no workspace, so a
-command at the root is the core's, and the same command in `threads/`
-is the other crate's.
+The root `Cargo.toml` defines the single 4-crate workspace
+(`blake3-servil-core`, `blake3-servil`, `blake3-servil-version`, and
+`test_vectors`), pinned by `tools/release/Cargo.lock` for `--locked` CI
+and release builds.
 
 **While working, run the tests a change reaches:** `python3
 tools/tests/reach.py check` compares the working tree with the last tree
@@ -130,7 +125,7 @@ lines once (a minute); `check` keeps the map current from its own runs.
 It replaces no suite above: the suites run before a landing; `reach`
 makes the cycle between landings fast.
 
-**Causal Testing (`tools/causal_check.py`):** splits `origin/next..HEAD`
+**Causal Testing (`cargo-causal`):** splits `origin/next..HEAD`
 into test changes (`tests/`, `#[cfg(test)]` hunks, doctests, `tools/test_*.py`)
 and production code changes, applies only the test changes onto `origin/next`,
 and runs only the affected tests to verify they fail (**RED**) on `origin/next`
@@ -264,7 +259,7 @@ message or pull request body where relevant):
    could be eliminated instead? Is anything now vestigial so it should
    be deleted in this same commit?
 2. **Control proof (Causal Testing & planted-fault controls):** For bug
-   fixes and behavior changes, verify `tools/causal_check.py --base origin/next`
+   fixes and behavior changes, verify `cargo-causal --base origin/next`
    sees the changed tests fail on `origin/next` and flip green on `HEAD`.
    For new tools or safeguards, plant the fault your check guards against
    and record the observed failure.
@@ -290,7 +285,7 @@ found complete. A candidate lands once:
   multi-tenant vCPU scheduling while keeping clockless fairness tests
   (`lanes::sources::test`) on every CI job and `pool_fairness` on our
   dedicated fleet hosts;
-- **Causal Testing** passes (`python3 tools/causal_check.py --base origin/next`,
+- **Causal Testing** passes (`cargo-causal --base origin/next`,
   ~10–20 s): verifies red→green causality for fixes/behavior changes and
   clean execution for `api`/`perf`/`refactor` commits without checked-in
   survivor lists;
@@ -479,20 +474,19 @@ it. The dependency policy's checks, below, then run on the new lock.
 
 ### The dependency policy
 
-The locked release workspace — all five repository crates
-(`tools/release/workspace.toml` and `tools/release/Cargo.lock`, covering
-the three published crates plus `capi/` and `test_vectors/`) — passes
-three checks in CI (`dependency policy`), under every feature;
+The locked release workspace — all four repository workspace crates
+(root `Cargo.toml` and `tools/release/Cargo.lock`, covering the three
+published crates plus `test_vectors/`) — passes three checks in CI
+(`dependency policy`), under every feature;
 `python3 tools/dependency_policy.py` runs the same checks here. Every
 Rust build and test in CI runs `--locked` against `tools/release/Cargo.lock`
 (`tools/ci-locked.sh`). That covers what a build compiles in, what a build
 runs (build scripts, procedural macros), and the locked test dependencies.
 
 - **Ours or from crates.io.** A package that a manifest takes by path
-  must be one of the five repository crates, which
-  `tools/release/workspace.toml` names. The two tools below take any
-  such package for ours, so a library copied into the repository would
-  pass them unaudited.
+  must be one of the four repository crates, which root `Cargo.toml`'s
+  `[workspace].members` names. The two tools below take any such package
+  for ours, so a library copied into the repository would pass them unaudited.
 - **`cargo-deny`, against `deny.toml`.** No advisory in RustSec's
   database, wherever the package is in the graph. No yanked version,
   and a version whose yank status could not be read fails too.

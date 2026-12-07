@@ -86,7 +86,7 @@ class ThumbVerifierTests(unittest.TestCase):
     def test_access_below_active_sp_rejected(self):
         m = _machine()
         m.r["r4"] = BitVecVal(0x11223344, 32)
-        with self.assertRaisesRegex(Unproved, "below active stack pointer"):
+        with self.assertRaisesRegex(Unproved, "below live stack pointer"):
             thumb.step(m, 0, 4, "str.w", ["r4", "[sp, #-4]"])
 
     def test_disassembly_halfword_gap_rejected(self):
@@ -210,14 +210,175 @@ class ThumbVerifierTests(unittest.TestCase):
             "00000014 R_ARM_THM_MOVW_ABS_NC  some_sym\n"
         )
         with self.assertRaisesRegex(Unproved, "unlinked relocation"):
-            thumb.parse_relocations(reloc_txt, 0x0, 0x40)
+            thumb.parse_relocations(reloc_txt, 0x0, 0x40, ".text")
         # Patch straddling entry (at 0x14, touching [0x14, 0x18)) intersects [0x16, 0x40).
         with self.assertRaisesRegex(Unproved, "unlinked relocation"):
-            thumb.parse_relocations(reloc_txt, 0x16, 0x40)
+            thumb.parse_relocations(reloc_txt, 0x16, 0x40, ".text")
         # Relocations in `.debug_info` or strictly outside [entry, stop) in `.text` are ignored.
-        thumb.parse_relocations(reloc_txt, 0x40, 0x80)
+        thumb.parse_relocations(reloc_txt, 0x40, 0x80, ".text")
         debug_only = "RELOCATION RECORDS FOR [.debug_info]:\n00000014 R_ARM_ABS32  .text\n"
-        thumb.parse_relocations(debug_only, 0x0, 0x40)
+        thumb.parse_relocations(debug_only, 0x0, 0x40, ".text")
+
+    def test_shifted_ror_add_eor_and_invalid_shift_rejected(self):
+        a = BitVec("a", 32)
+        b = BitVec("b", 32)
+        m = _machine()
+        m.r["r0"] = a
+        m.r["r1"] = b
+        thumb.step(m, 0, 4, "add.w", ["r2", "r0", "r1", "ror #7"])
+        thumb.step(m, 4, 4, "eor.w", ["r3", "r0", "r1", "ror #8"])
+        s = Solver()
+        s.add(m.r["r2"] != a + RotateRight(b, 7))
+        self.assertEqual(s.check(), unsat)
+        s2 = Solver()
+        s2.add(m.r["r3"] != (a ^ RotateRight(b, 8)))
+        self.assertEqual(s2.check(), unsat)
+        with self.assertRaisesRegex(Unproved, "unmodelled add shift"):
+            thumb.step(m, 8, 4, "add.w", ["r2", "r0", "r1", "lsl #1"])
+
+    def test_subs_bne_flag_loop_and_stale_flag_invalidation(self):
+        m = _machine()
+        m.r["r3"] = BitVecVal(2, 32)
+        thumb.step(m, 0, 4, "subs.w", ["r3", "r3", "#1"])
+        self.assertEqual(thumb.step(m, 4, 4, "bne.w", ["0x20"]), 0x20)
+        thumb.step(m, 8, 4, "subs.w", ["r3", "r3", "#1"])
+        self.assertEqual(thumb.step(m, 12, 4, "bne.w", ["0x20"]), 16)
+        # Non-flag-preserving instruction clears Z so a subsequent bne fails closed.
+        thumb.step(m, 16, 4, "subs.w", ["r3", "r3", "#1"])
+        thumb.step(m, 20, 4, "add.w", ["r0", "r3", "#1"])
+        with self.assertRaisesRegex(Unproved, "unknown Z flag"):
+            thumb.step(m, 24, 4, "bne.w", ["0x20"])
+        # Symbolic subs result must be rejected.
+        m.r["r4"] = BitVec("sym_steps", 32)
+        with self.assertRaisesRegex(Unproved, "symbolic subs flag"):
+            thumb.step(m, 28, 4, "subs.w", ["r4", "r4", "#1"])
+
+    def test_adds_rejects_symbolic_flag(self):
+        m = _machine()
+        m.r["r4"] = BitVec("sym_steps", 32)
+        with self.assertRaisesRegex(Unproved, "symbolic adds flag"):
+            thumb.step(m, 0, 4, "adds.w", ["r4", "r4", "#1"])
+
+    def test_bne_rejects_out_of_range_target(self):
+        code = {
+            0x0: (4, "subs.w", ["r0", "r0", "#1"]),
+            0x4: (2, "bne", ["0x100"]),
+            0x6: (2, "bx", ["lr"]),
+        }
+        regions = {
+            "stack": Region("stack", 1024, True, None, align=8),
+            "return": Region("return", 0, False, None, align=4),
+        }
+        m = Machine(code, regions, allow_mve=False)
+        m.r["r0"] = BitVecVal(2, 32)
+        with self.assertRaisesRegex(Unproved, "outside disassembled kernel"):
+            thumb.run(m, 0x0)
+
+    def test_subs_bne_loop_preserves_flag_across_str_and_counts_exact(self):
+        code = {
+            0x0: (4, "add.w", ["r1", "r1", "#7"]),
+            0x4: (4, "subs.w", ["r3", "r3", "#1"]),
+            0x8: (4, "str.w", ["r1", "[r2, #0]"]),
+            0xC: (2, "bne", ["0x0"]),
+            0xE: (2, "bx", ["lr"]),
+        }
+        regions = {
+            "scratch": Region("scratch", 4, True, None, align=4),
+            "stack": Region("stack", 1024, True, None, align=8),
+            "return": Region("return", 0, False, None, align=4),
+        }
+        m = Machine(code, regions, allow_mve=False)
+        m.r["r1"] = BitVecVal(0, 32)
+        m.r["r2"] = Ptr("scratch", 0)
+        m.r["r3"] = BitVecVal(5, 32)
+        thumb.run(m, 0x0)
+        s = Solver()
+        s.add(m.r["r1"] != BitVecVal(35, 32))
+        self.assertEqual(s.check(), unsat)
+
+    def test_w36_bounds_and_unpack16_align1_reject_faults(self):
+        msg_bytes = [BitVec(f"m{i}", 8) for i in range(36)]
+        code_oob = {0x0: (4, "ldr.w", ["r0", "[r1, #36]"]), 0x4: (2, "bx", ["lr"])}
+        m_oob = Machine(
+            code_oob,
+            {
+                "msg9": Region("msg9", 36, False, lambda o: msg_bytes[o], align=4),
+                "stack": Region("stack", 1024, True, None, align=8),
+                "return": Region("return", 0, False, None, align=4),
+            },
+            allow_mve=False,
+        )
+        m_oob.r["r1"] = Ptr("msg9", 0)
+        with self.assertRaises(Unproved):
+            thumb.run(m_oob, 0x0)
+
+        src_bytes = [BitVec(f"s{i}", 8) for i in range(64)]
+        code_unalign = {0x0: (4, "ldr.w", ["r2", "[r0, #0]"]), 0x4: (2, "bx", ["lr"])}
+        m_unalign = Machine(
+            code_unalign,
+            {
+                "src": Region("src", 64, False, lambda o: src_bytes[o], align=1),
+                "stack": Region("stack", 1024, True, None, align=8),
+                "return": Region("return", 0, False, None, align=4),
+            },
+            allow_mve=False,
+        )
+        m_unalign.r["r0"] = Ptr("src", 0)
+        with self.assertRaises(Unproved):
+            thumb.run(m_unalign, 0x0)
+
+    def test_per_function_section_disassemble_and_relocation_check(self):
+        import inspect
+        from pathlib import Path
+
+        sig = inspect.signature(thumb.disassemble)
+        self.assertIn("section", sig.parameters)
+        self.assertIs(sig.parameters["section"].default, inspect.Parameter.empty)
+        reloc_txt = (
+            "RELOCATION RECORDS FOR [.text.other]:\n"
+            "00000004 R_ARM_THM_MOVW_ABS_NC  foo\n"
+            "RELOCATION RECORDS FOR [.text.blake3_servil_chain32_trunc16_thumbv8m]:\n"
+            "00000008 R_ARM_THM_MOVW_ABS_NC  bar\n"
+        )
+        thumb.parse_relocations(reloc_txt, 0x0, 0x20, section=".text.unrelated")
+        with self.assertRaisesRegex(Unproved, "unlinked relocation"):
+            thumb.parse_relocations(
+                reloc_txt,
+                0x0,
+                0x20,
+                section=".text.blake3_servil_chain32_trunc16_thumbv8m",
+            )
+        repo_root = Path(__file__).resolve().parents[2]
+        obj = thumb.assemble(str(repo_root / "c" / "blake3_scalar_thumbv8m.S"))
+        with self.assertRaisesRegex(Unproved, "not found"):
+            thumb.disassemble(obj, 0, 4, section=".text.does_not_exist")
+        for s_file, syms in [
+            (
+                "c/blake3_scalar_thumbv8m.S",
+                [
+                    "blake3_servil_compress16a_thumbv8m",
+                    "blake3_servil_compress8_w16a_thumbv8m",
+                    "blake3_servil_compress8_w36a_thumbv8m",
+                    "blake3_servil_compress8_w48a_thumbv8m",
+                    "blake3_servil_compress8_w64a_thumbv8m",
+                    "blake3_servil_unpack16_thumbv8m",
+                ],
+            ),
+            ("c/blake3_chain_thumbv8m.S", ["blake3_servil_chain32_trunc16_thumbv8m"]),
+            (
+                "c/blake3_mve_thumbv8m.S",
+                [
+                    "blake3_servil_compress4_mve",
+                    "blake3_servil_compress4_w4_mve",
+                    "blake3_servil_compress4_w8_mve",
+                    "blake3_servil_compress4_w12_mve",
+                    "blake3_servil_chain32_trunc16_mve",
+                ],
+            ),
+        ]:
+            text = (repo_root / s_file).read_text()
+            for sym in syms:
+                self.assertIn(f'.section .text.{sym},"ax",%progbits', text)
 
 
 if __name__ == "__main__":

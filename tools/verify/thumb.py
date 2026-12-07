@@ -24,8 +24,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import mem_contract
 
-from z3 import BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt, Z3_OP_BLSHR, is_app_of, is_bv_value
+from z3 import BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt, Z3_OP_BLSHR, is_app_of, is_bv_value, simplify
 
 
 class Unproved(Exception):
@@ -160,6 +161,7 @@ class Machine:
         self.q = {q: [BitVecVal(0, 32) for _ in range(4)] for q in QREGS}
         self.r["sp"] = Ptr("stack", regions["stack"].size)
         self.r["lr"] = Ptr("return", 0)
+        self.z = None
         self.steps = 0
 
     def reg(self, name):
@@ -183,29 +185,18 @@ class Machine:
         self.q[norm_qreg(name)] = list(lanes)
 
     def access(self, addr, n, write, elem_align=None):
-        if not isinstance(addr, Ptr):
-            raise Unproved(f"access through non-pointer {addr!r}")
-        if not isinstance(addr.offset, int):
-            raise Unproved(f"symbolic memory offset {addr!r}")
-        reg = self.regions.get(addr.region)
-        if reg is None:
-            raise Unproved(f"access to non-memory region {addr.region!r}")
-        if not (0 <= addr.offset and addr.offset + n <= reg.size):
-            raise Unproved(f"{'write' if write else 'read'} of {n}B at {addr} outside {reg.name} [0, {reg.size})")
-        if addr.region == "stack":
-            sp = self.r["sp"]
-            if not isinstance(sp, Ptr) or sp.region != "stack":
-                raise Unproved(f"stack access with non-stack sp {sp!r}")
-            if addr.offset < sp.offset:
-                raise Unproved(f"{'write' if write else 'read'} below active stack pointer {addr} < {sp}")
-        if write and not reg.writable:
-            raise Unproved(f"write to read-only region {reg.name}")
         req_align = n if elem_align is None else elem_align
-        if req_align > 1 and (reg.align % req_align != 0 or addr.offset % req_align != 0):
-            raise Unproved(
-                f"unaligned {n}-byte {'write' if write else 'read'} (need {req_align}B align) at {addr} (region align={reg.align})"
-            )
-        return reg
+        return mem_contract.check_memory_access(
+            self.regions,
+            self.r.get("sp"),
+            addr,
+            n,
+            write,
+            ptr_cls=Ptr,
+            err_cls=Unproved,
+            require_concrete_offset=True,
+            req_align=req_align,
+        )
 
     def set_sp(self, new_sp):
         if not isinstance(new_sp, Ptr) or new_sp.region != "stack":
@@ -311,10 +302,27 @@ def _check_gpr(name, allow_lr=True):
     return r
 
 
+def _operand2_rhs(m, ops, mnem):
+    rhs = m.reg(_check_gpr(ops[2], allow_lr=True))
+    if len(ops) == 4:
+        sm = re.fullmatch(r"ror\s+#(\d+)", ops[3].strip(), re.I)
+        if not sm:
+            raise Unproved(f"unmodelled {mnem} shift {ops[3]!r}")
+        sh = int(sm.group(1))
+        if not (1 <= sh <= 31):
+            raise Unproved(f"unexpected {mnem} ror shift {sh}")
+        rhs = RotateRight(rhs, sh)
+    return rhs
+
+
 def step(m, pc, sz, mnem, ops):
     base_mnem = mnem[:-2] if mnem.endswith(".w") else mnem
     if not m.allow_mve and base_mnem.startswith("v"):
         raise Unproved(f"FP/MVE instruction {mnem!r} disallowed in scalar-only proof at {pc:#x}")
+    # Only flag-preserving instructions keep `m.z` valid; any other opcode clears
+    # it unless explicitly set below (`adds`/`subs`), preventing stale-flag reads.
+    if base_mnem not in ("str", "ldr", "ldrb", "push", "pop", "bne", "bx", "movw", "movt", "vpush", "vpop", "vldrw", "vstrw", "vadd", "veor", "vshr", "vsli"):
+        m.z = None
     nxt = pc + sz
 
     if base_mnem == "push":
@@ -393,18 +401,49 @@ def step(m, pc, sz, mnem, ops):
         m.set(dst, Concat(hi, lo))
         return nxt
 
-    if base_mnem == "add" and len(ops) == 3:
+    if base_mnem in ("add", "adds") and len(ops) == 3 and ops[2].strip().startswith("#"):
         dst = _check_gpr(ops[0], allow_lr=False)
         lhs = _check_gpr(ops[1], allow_lr=True)
-        rhs = _check_gpr(ops[2], allow_lr=True)
-        m.set(dst, m.reg(lhs) + m.reg(rhs))
+        res = m.reg(lhs) + BitVecVal(_imm(ops[2]), 32)
+        m.set(dst, res)
+        if base_mnem == "adds":
+            val = simplify(res)
+            if not is_bv_value(val):
+                raise Unproved(f"symbolic adds flag at {pc:#x}: {val!r}")
+            m.z = val.as_long() == 0
         return nxt
 
-    if base_mnem == "eor" and len(ops) == 3:
+    if base_mnem == "subs" and len(ops) == 3 and ops[2].strip().startswith("#"):
         dst = _check_gpr(ops[0], allow_lr=False)
         lhs = _check_gpr(ops[1], allow_lr=True)
-        rhs = _check_gpr(ops[2], allow_lr=True)
-        m.set(dst, m.reg(lhs) ^ m.reg(rhs))
+        res = simplify(m.reg(lhs) - BitVecVal(_imm(ops[2]), 32))
+        m.set(dst, res)
+        if not is_bv_value(res):
+            raise Unproved(f"symbolic subs flag at {pc:#x}: {res!r}")
+        m.z = (res.as_long() == 0)
+        return nxt
+
+    if base_mnem == "bne" and len(ops) == 1:
+        if m.z is None:
+            raise Unproved(f"bne with unknown Z flag at {pc:#x}")
+        tm = re.match(r"(?:0x)?([0-9a-fA-F]+)(?:\s|<|$)", ops[0].strip())
+        if not tm:
+            raise Unproved(f"unparsed bne target {ops[0]!r}")
+        tgt = int(tm.group(1), 16)
+        if m.code and tgt not in m.code:
+            raise Unproved(f"bne target {tgt:#x} outside disassembled kernel at {pc:#x}")
+        return nxt if m.z else tgt
+
+    if base_mnem == "add" and len(ops) in (3, 4):
+        dst = _check_gpr(ops[0], allow_lr=False)
+        lhs = _check_gpr(ops[1], allow_lr=True)
+        m.set(dst, m.reg(lhs) + _operand2_rhs(m, ops, "add"))
+        return nxt
+
+    if base_mnem == "eor" and len(ops) in (3, 4):
+        dst = _check_gpr(ops[0], allow_lr=False)
+        lhs = _check_gpr(ops[1], allow_lr=True)
+        m.set(dst, m.reg(lhs) ^ _operand2_rhs(m, ops, "eor"))
         return nxt
 
     if base_mnem == "ror" and len(ops) == 3:
@@ -586,15 +625,20 @@ def assemble(src_path, mcpu="cortex-m33"):
     return obj
 
 
-def symbols(obj):
+def symbols_with_sections(obj):
     out = subprocess.check_output([_objdump(), "-t", obj], text=True)
     syms = {}
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 5 and re.fullmatch(r"[0-9a-fA-F]+", parts[0]):
             # Clear Thumb bit 0 when present so addresses match disassembly offsets.
-            syms[parts[-1]] = int(parts[0], 16) & ~1
+            # llvm-objdump -t prints: <addr> <flags...> <section> <size> <name>
+            syms[parts[-1]] = (int(parts[0], 16) & ~1, parts[-3])
     return syms
+
+
+def symbols(obj):
+    return {name: addr for name, (addr, _sec) in symbols_with_sections(obj).items()}
 
 
 def parse_disassembly(text, entry, stop):
@@ -631,9 +675,9 @@ def parse_disassembly(text, entry, stop):
     return code
 
 
-def parse_relocations(text, entry, stop, section=".text"):
-    """Reject any relocation record in `section` (e.g. `.text`) whose 4-byte
-    patch site `[addr, addr + 4)` intersects `[entry, stop)`."""
+def parse_relocations(text, entry, stop, section):
+    """Reject any relocation record in `section` whose 4-byte patch site
+    `[addr, addr + 4)` intersects `[entry, stop)`."""
     cur_sec = None
     for line in text.splitlines():
         sec_m = re.match(r"^\s*RELOCATION RECORDS FOR \[([^\]]+)\]:", line)
@@ -650,8 +694,19 @@ def parse_relocations(text, entry, stop, section=".text"):
             raise Unproved(f"unlinked relocation {m.group(2)} in {section} at {addr:#x} intersecting [{entry:#x}, {stop:#x})")
 
 
-def disassemble(obj, entry, stop, mcpu="cortex-m33"):
+def _has_section(obj, section):
+    headers = subprocess.check_output([_objdump(), "--section-headers", obj], text=True)
+    for line in headers.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == section:
+            return True
+    return False
+
+
+def disassemble(obj, entry, stop, *, section, mcpu="cortex-m33"):
+    if not _has_section(obj, section):
+        raise Unproved(f"section {section!r} not found in {obj}")
     reloc_out = subprocess.check_output([_objdump(), "-r", obj], text=True)
-    parse_relocations(reloc_out, entry, stop)
-    out = subprocess.check_output([_objdump(), "-d", f"--mcpu={mcpu}", obj], text=True)
+    parse_relocations(reloc_out, entry, stop, section=section)
+    out = subprocess.check_output([_objdump(), "-d", f"--section={section}", f"--mcpu={mcpu}", obj], text=True)
     return parse_disassembly(out, entry, stop)

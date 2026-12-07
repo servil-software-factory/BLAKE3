@@ -7,7 +7,7 @@
 use core::cmp;
 use core::fmt;
 
-use crate::throughput::{Block, Cv, LastCv, Prepared};
+use crate::throughput::{Cv, LastCv};
 use crate::{Hash, Mode, OUT_LEN};
 
 /// An incremental reader for extended output, returned by
@@ -193,18 +193,30 @@ impl std::io::Write for Hasher {
 
 /// Prepared mode state for repeated BLAKE3 tree and batch operations.
 ///
-/// Wraps `blake3-servil-core`'s `TreeHasher` so [`TreeHasher::hash_many`]
-/// accepts `blake3-servil`'s [`Prepared`] batches (`Batch`, `Packed<N>`,
-/// `Vec<[u8; N]>`, `Box<[[u8; N]]>`) and [`TreeHasher::root_output`] returns
-/// [`OutputReader`] with `Read` and `Seek`.
+/// Wraps `blake3-servil-core`'s `TreeHasher` and dereferences to it for all
+/// single-threaded tree, batch, pairs, Merkle-path, counter-range, and chain
+/// operations, overriding [`TreeHasher::root_output`] so extended output
+/// returns `blake3-servil`'s [`OutputReader`] (`std::io::Read` + `Seek`).
 ///
 /// # Trait implementations
 ///
 /// - `Clone` prepares an independent tree hasher with the same key, mode
 ///   and core selection.
+/// - `Deref` borrows the underlying `blake3-servil-core` `TreeHasher` for
+///   every single-threaded hashing and tree operation (`root_output` is
+///   overridden on `TreeHasher` to return `blake3-servil`'s `OutputReader`).
 #[derive(Clone)]
 #[repr(transparent)]
 pub struct TreeHasher(blake3_servil_core::throughput::TreeHasher);
+
+impl core::ops::Deref for TreeHasher {
+    type Target = blake3_servil_core::throughput::TreeHasher;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl TreeHasher {
     /// The tree of messages hashed in `mode`.
@@ -220,158 +232,15 @@ impl TreeHasher {
     }
 
     /// Hash `level`'s `index`-th subtree under an already-held [`Sme2Turn`](crate::Sme2Turn).
-    #[doc(hidden)]
     #[inline]
-    pub fn subtree_cv_under(&self, turn: &crate::Sme2Turn, level: u32, index: u64, input: &[u8]) -> Cv {
-        self.0.subtree_cv_under(turn, level, index, input)
-    }
-
-    /// The hash of `input`, on the calling thread.
-    #[inline]
-    pub fn hash(&self, input: &[u8]) -> Hash {
-        self.0.hash(input)
-    }
-
-    /// The hashes of `batch`'s messages, on the calling thread.
-    #[inline]
-    pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        self.0.hash_many(&crate::block::whole(batch), out);
-    }
-
-    /// The first 16 bytes of each digest in `batch`, on the calling thread.
-    #[inline]
-    pub fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]]) {
-        self.0.hash_many_trunc16(&crate::block::whole(batch), out);
-    }
-
-    /// The first 20 bytes of each digest in `batch`, on the calling thread.
-    #[inline]
-    pub fn hash_many_trunc20<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 20]]) {
-        self.0.hash_many_trunc20(&crate::block::whole(batch), out);
-    }
-
-    /// The first 40 bytes of each extended output (`XOF`) in `batch`, on the calling thread.
-    #[inline]
-    pub fn hash_many_xof40<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 40]]) {
-        self.0.hash_many_xof40(&crate::block::whole(batch), out);
-    }
-
-    /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests in this mode.
-    #[inline]
-    pub fn hash_pairs_16_trunc16(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]]) {
-        self.0.hash_pairs_16_trunc16(prefix, start_u, children, out);
-    }
-
-    /// Fold `out.len()` adjacent 20-byte child pairs into 20-byte parent digests in this mode.
-    #[inline]
-    pub fn hash_pairs_20_trunc20(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 20]], out: &mut [[u8; 20]]) {
-        self.0.hash_pairs_20_trunc20(prefix, start_u, children, out);
-    }
-
-    /// Hash `out.len()` single-block counter-range messages in this mode.
-    #[inline]
-    pub fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; OUT_LEN]]) {
-        self.0.hash_counter_range(template, counter_word, start, out);
-    }
-
-    /// Hash `out.len()` single-block counter-range messages, writing 16-byte truncated digests.
-    #[inline]
-    pub fn hash_counter_range_trunc16(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]]) {
-        self.0.hash_counter_range_trunc16(template, counter_word, start, out);
-    }
-
-    /// Search `count` consecutive single-block counter messages matching `(word0 & mask) == target`.
-    #[inline]
-    pub fn find_counter_range(
-        &self,
-        template: &[u8],
-        counter_word: usize,
-        start: u32,
-        count: u64,
-        mask: u32,
-        target: u32,
-        matches: &mut [(u32, [u8; OUT_LEN])],
-    ) -> usize {
-        self.0.find_counter_range(template, counter_word, start, count, mask, target, matches)
-    }
-
-    /// Evaluate `init.len()` fixed-step 32-byte iterated hash chains.
-    #[inline]
-    pub fn hash_chains_32_trunc16(&self, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]]) {
-        self.0.hash_chains_32_trunc16(init, steps, out);
-    }
-
-    /// Evaluate `init.len()` variable-step 32-byte iterated hash chains.
-    #[inline]
-    pub fn hash_chains_varlen_32_trunc16(&self, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]]) {
-        self.0.hash_chains_varlen_32_trunc16(init, steps, out);
-    }
-
-    /// Evaluate `init.len()` fixed-step 36-byte iterated hash chains.
-    #[inline]
-    pub fn hash_chains_36_trunc20(&self, init: &[[u8; 36]], steps: u32, out: &mut [[u8; 20]]) {
-        self.0.hash_chains_36_trunc20(init, steps, out);
-    }
-
-    /// Evaluate `init.len()` variable-step 36-byte iterated hash chains.
-    #[inline]
-    pub fn hash_chains_varlen_36_trunc20(&self, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]]) {
-        self.0.hash_chains_varlen_36_trunc20(init, steps, out);
+    pub(crate) fn subtree_cv_under(&self, turn: &crate::Sme2Turn, level: u32, index: u64, input: &[u8]) -> Cv {
+        blake3_servil_core::__private::tree_subtree_cv_under(&self.0, turn, level, index, input)
     }
 
     /// Hash a group of independent messages if they fit the fast group path.
-    #[doc(hidden)]
     #[inline]
-    pub fn try_hash_group<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
-        self.0.try_hash_group(count, input, output)
-    }
-
-    /// The hash of each message in `items`, on the calling thread.
-    #[inline]
-    pub fn hash_each(&self, items: &[(&[Block], usize)], out: &mut [[u8; OUT_LEN]]) {
-        self.0.hash_each(items, out);
-    }
-
-    /// The chaining value of `level`'s `index`-th subtree.
-    #[inline]
-    pub fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv {
-        self.0.subtree_cv(level, index, input)
-    }
-
-    /// The chaining values of `level`'s `index`-th subtree's two halves.
-    #[inline]
-    pub fn subtree_halves(&self, level: u32, index: u64, input: &[u8]) -> [Cv; 2] {
-        self.0.subtree_halves(level, index, input)
-    }
-
-    /// The chaining value of a message's trailing partial subtree starting at `first_chunk`.
-    #[inline]
-    pub fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv {
-        self.0.last_cv(first_chunk, input)
-    }
-
-    /// The parent chaining value of two adjacent sibling subtrees.
-    #[inline]
-    pub fn parent_cv(&self, left: &Cv, right: &Cv) -> Cv {
-        self.0.parent_cv(left, right)
-    }
-
-    /// The parent chaining value of a whole subtree and a trailing partial subtree.
-    #[inline]
-    pub fn last_parent_cv(&self, left: &Cv, right: &LastCv) -> LastCv {
-        self.0.last_parent_cv(left, right)
-    }
-
-    /// Hash pairs of adjacent sibling chaining values in parallel on the calling thread.
-    #[inline]
-    pub fn parent_cvs(&self, children: &[Cv], out: &mut [Cv]) {
-        self.0.parent_cvs(children, out);
-    }
-
-    /// The root hash from a message's left and right top-level chaining values.
-    #[inline]
-    pub fn root_hash(&self, left: &Cv, right: &LastCv, len: u64) -> Hash {
-        self.0.root_hash(left, right, len)
+    pub(crate) fn try_hash_group<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
+        blake3_servil_core::__private::tree_try_hash_group(&self.0, count, input, output)
     }
 
     /// Extended root output from a message's left and right top-level chaining values.

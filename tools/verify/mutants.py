@@ -15,7 +15,9 @@ import tempfile
 sys.path.insert(0, os.path.dirname(__file__))
 import aarch64
 import prove_hybrid
+import riscv64
 from aarch64 import Unproved
+UNPROVED = (Unproved, riscv64.Unproved)
 
 
 def mutants(code):
@@ -133,7 +135,7 @@ def run(job):
     try:
         prove()
         return f"{label}: PROVED (the proof is vacuous here)", True
-    except Unproved as e:
+    except UNPROVED as e:
         return f"{label}: rejected ({e})", False
 
 
@@ -425,6 +427,48 @@ def wide_mutant_jobs():
     return out
 
 
+def riscv_mutant_jobs():
+    """Assembled mutants of the RISC-V Tier 2 scalar kernel (#634), verifying
+    that prove_riscv.py rejects stack writes below live sp, wrong rotations,
+    callee-saved register clobbers, and dropped flags."""
+    import prove_riscv as p
+    source = Path(p.ROOT_DIR, "c/blake3_scalar_riscv64.S").read_text()
+    edits = [
+        ("store below live sp",
+         "        addi sp, sp, -160\n",
+         "        addi sp, sp, -160\n        sd s1, -8(sp)\n",
+         "below live stack pointer"),
+        ("a rotation one bit off",
+         "        srliw a6, t4, 16\n",
+         "        srliw a6, t4, 15\n",
+         "differs from the specification"),
+        ("callee-saved s0 clobbered",
+         "        addi sp, sp, 160\n        ret\n",
+         "        addi s0, s0, 1\n        addi sp, sp, 160\n        ret\n",
+         "callee-saved s0 changed"),
+        ("flags zeroed",
+         "        andi t4, a4, 0xff\n",
+         "        andi t4, a4, 0\n",
+         "differs from the specification"),
+    ]
+    root = Path(tempfile.mkdtemp(prefix="riscv-mutants-"))
+    out = []
+    for label, before, after, reason in edits:
+        assert source.count(before) >= 1, (label, source.count(before))
+        src = root / (label.replace(" ", "-") + ".S")
+        src.write_text(source.replace(before, after, 1))
+        obj = riscv64.assemble(str(src))
+        def prove(obj=obj, reason=reason):
+            try:
+                return p.prove_compress16(obj, timeout_ms=5_000)
+            except UNPROVED as error:
+                msg = str(error)
+                assert reason in msg or (reason == "differs from the specification" and "timeout/inconclusive" in msg), msg
+                raise
+        out.append((f"RISC-V mutant, {label}", None, prove))
+    return out
+
+
 def main():
     import multiprocessing
     import workers
@@ -458,6 +502,9 @@ def main():
         print(line, flush=True)
         failures += failed
     for line, failed in workers.each(run, wide_mutant_jobs(), 1, fork):
+        print(line, flush=True)
+        failures += failed
+    for line, failed in workers.each(run, riscv_mutant_jobs(), 2, fork):
         print(line, flush=True)
         failures += failed
     sys.exit(1 if failures else 0)

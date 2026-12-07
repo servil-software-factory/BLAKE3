@@ -200,6 +200,7 @@ pub(crate) fn hash_held_leaves_serial(hashers: &[Hasher], held: &[usize], platfo
 /// Commit the four-level held-group reduction back into each `Hasher`: when
 /// `counter == 0`, four swaps leave the final root parent's two child CVs in
 /// `next[2 * k..2 * k + 2]`; otherwise the subtree CV is in `level[k]`.
+#[cfg(not(target_arch = "arm"))]
 pub(crate) fn commit_held_groups(hashers: &mut [Hasher], held: &[usize], level: &[[u8; OUT_LEN]], next: &[[u8; OUT_LEN]]) {
     for (k, &i) in held.iter().enumerate() {
         let (counter, _) = hashers[i].held_group().unwrap();
@@ -309,6 +310,7 @@ fn drain<'a>(hashers: &mut [Hasher], held: &mut crate::stack_vec::StackVec<usize
 /// messages in 4 KiB pieces, November 10, 2026), and from eight up they
 /// gain 2-3% there and 7-11% on an EPYC 9255. The count is public; no
 /// key decides the route.
+#[cfg(not(target_arch = "arm"))]
 const INDEPENDENT_MIN: usize = 3;
 
 /// Hash every queued stage after detaching the table so an unwind inside
@@ -333,6 +335,7 @@ std::thread_local! {
 /// count and the platform, all public, choose; key values never determine
 /// grouping, allocation or dispatch. Every other target compiles `hash_held`
 /// as it was.
+#[cfg(not(target_arch = "arm"))]
 fn independent_lanes(hashers: &mut [Hasher], held: &[usize]) -> bool {
     let Some(&first) = held.first() else { return false };
     let platform = hashers[first].platform();
@@ -371,49 +374,62 @@ std::thread_local! {
 /// hashes alone, since its key is secret and must not decide the work
 /// (BLAKE3 #312): the mode alone, public, groups them.
 fn hash_held(hashers: &mut [Hasher], held: &[usize]) {
-    if independent_lanes(hashers, held) {
+    #[cfg(target_arch = "arm")]
+    {
+        for &i in held {
+            hashers[i].flush_stage_serial();
+        }
         return;
     }
-    // Plain's key is the IV, the same for every plain hasher. Tile larger
-    // cohorts in 16-stage L1D-hot blocks (`HeldWorkspace<16>`, ~15 KiB stack)
-    // under one shared `Sme2Turn` so even 17..=128 plain hashers fit inside a
-    // 64 KiB worker stack without reserving a 116 KiB `TABLE`-sized frame.
-    const PLAIN_TILE: usize = 16;
-    let mut plain = crate::stack_vec::StackVec::<usize, TABLE>::new();
-    plain.extend(held.iter().copied().filter(|&i| hashers[i].is_plain()));
-    if !plain.is_empty() {
-        #[cfg(test)]
-        let _ = HELD_GROUPS.try_with(|groups| groups.borrow_mut().push(plain.as_slice().to_vec()));
-        #[cfg(test)]
-        crate::counted(crate::Counted::HeldPass);
-        let turn = crate::platform::Sme2Turn::take(hashers[plain[0]].platform(), true);
-        let platform = turn.platform();
-        if plain.len() == 1 {
-            hash_cohort_on::<1>(hashers, &plain, platform);
-        } else {
-            for tile in plain.as_slice().chunks(PLAIN_TILE) {
-                hash_cohort_on::<PLAIN_TILE>(hashers, tile, platform);
+    #[cfg(not(target_arch = "arm"))]
+    {
+        if independent_lanes(hashers, held) {
+            return;
+        }
+        // Plain's key is the IV, the same for every plain hasher. Tile larger
+        // cohorts in 16-stage L1D-hot blocks (`HeldWorkspace<16>`, ~15 KiB stack)
+        // under one shared `Sme2Turn` so even 17..=128 plain hashers fit inside a
+        // 64 KiB worker stack without reserving a 116 KiB `TABLE`-sized frame.
+        const PLAIN_TILE: usize = 16;
+        let mut plain = crate::stack_vec::StackVec::<usize, TABLE>::new();
+        plain.extend(held.iter().copied().filter(|&i| hashers[i].is_plain()));
+        if !plain.is_empty() {
+            #[cfg(test)]
+            let _ = HELD_GROUPS.try_with(|groups| groups.borrow_mut().push(plain.as_slice().to_vec()));
+            #[cfg(test)]
+            crate::counted(crate::Counted::HeldPass);
+            let turn = crate::platform::Sme2Turn::take(hashers[plain[0]].platform(), true);
+            let platform = turn.platform();
+            if plain.len() == 1 {
+                hash_cohort_on::<1>(hashers, &plain, platform);
+            } else {
+                for tile in plain.as_slice().chunks(PLAIN_TILE) {
+                    hash_cohort_on::<PLAIN_TILE>(hashers, tile, platform);
+                }
             }
         }
-    }
-    for &i in held {
-        if !hashers[i].is_plain() {
-            hash_cohort::<1>(hashers, &[i]);
+        for &i in held {
+            if !hashers[i].is_plain() {
+                hash_cohort::<1>(hashers, &[i]);
+            }
         }
     }
 }
 
 /// Parent blocks supplied by a full staged message's pairs of CVs.
+#[cfg(not(target_arch = "arm"))]
 const STAGE_PARENTS: usize = ALONE_CHUNKS / 2;
 
 /// Contiguous parent inputs retain the kernels' direct path. Both CV
 /// levels live on the stack; ping-pong leaves the final two children in
 /// the other buffer. Block supplies the existing 64-byte alignment.
+#[cfg(not(target_arch = "arm"))]
 pub(crate) struct HeldWorkspace<const N: usize> {
     level: crate::stack_vec::StackVec<[Block; STAGE_PARENTS], N>,
     next: crate::stack_vec::StackVec<[Block; STAGE_PARENTS / 2], N>,
 }
 
+#[cfg(not(target_arch = "arm"))]
 impl<const N: usize> HeldWorkspace<N> {
     /// Empty buffers, ready to initialize in their final place.
     #[inline(always)]
@@ -439,6 +455,7 @@ impl<const N: usize> HeldWorkspace<N> {
 /// Hash 1..=N distinct held stages: plain hashers together, or one keyed
 /// or derive-key hasher. Acquires an SME2 turn for the cohort and records
 /// test pass counters, then delegates to [`hash_cohort_on`].
+#[cfg(not(target_arch = "arm"))]
 #[inline(never)]
 fn hash_cohort<const N: usize>(hashers: &mut [Hasher], alike: &[usize]) {
     let first = alike[0];
@@ -454,6 +471,7 @@ fn hash_cohort<const N: usize>(hashers: &mut [Hasher], alike: &[usize]) {
 /// turn held by the caller across tiles). Keeps chunks and each parent level
 /// in a bounded `HeldWorkspace<N>` on the stack.
 // Keep the workspace frame out of empty turns and the other mode's caller.
+#[cfg(not(target_arch = "arm"))]
 #[inline(never)]
 fn hash_cohort_on<const N: usize>(hashers: &mut [Hasher], alike: &[usize], platform: Platform) {
     use crate::{BLOCK_LEN, PARENT};

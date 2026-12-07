@@ -234,7 +234,10 @@ def show_type(it, path):
                 lines.append(fn(m))
                 methods.append(m["name"])
     for iid in inner.get("impls", []) if isinstance(inner, dict) else []:
-        i = ix[str(iid)]["inner"]["impl"]
+        impl_item = ix[str(iid)]
+        if hidden(impl_item):
+            continue
+        i = impl_item["inner"]["impl"]
         if i.get("is_synthetic") or i.get("blanket_impl"):
             continue
         # rustdoc also lists, under a type, the implementations that only

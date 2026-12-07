@@ -112,7 +112,7 @@ coverage; the tests also check calls into them and the other platforms.
   counts): a test that replaces another reaches every branch side the old
   one reached: a replacement test must reach every branch side the old
   one reached, at a fraction of the inputs.
-- *Causal Testing* (`tools/causal_check.py` + cross-family Rule 2 semantic
+- *Causal Testing* (`cargo-causal` + cross-family Rule 2 semantic
   fault planting): splits each commit's tests from its production code to
   verify that fixes and behavioral changes turn new/modified tests from
   red on `BASE` to green on `HEAD` (while new-API commits rely on Rule 2
@@ -1018,7 +1018,7 @@ BLAKE3-Servil's concrete checks and measured numbers:
   tooling, 238 list-churn commits, 81 Mac list-mismatch failures, and 7.1h
   of `arm-vm` runs while catching ~0 important bugs. On Nov 28, 2026 we
   retired `tools/mutants/` and replaced per-landing mutation lists with
-  **Causal Testing** (`tools/causal_check.py`: fast deterministic red→green
+  **Causal Testing** (`cargo-causal`: fast deterministic red→green
   split commit check + cross-family AI semantic fault planting in Rule 2;
   see [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)),
   kept our low-daily-cost 1-in-10,000 tail-risk shields (kernel-only Z3

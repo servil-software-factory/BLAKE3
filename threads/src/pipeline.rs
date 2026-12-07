@@ -17,7 +17,7 @@
 use crate::lanes::places::{Kind as PlaceKind, Plan};
 use crate::lanes::sources::{ACTION_SME2, Source};
 use crate::lanes::{MEMBERS, Member, OwnLine, TASK_LEN, Task};
-use crate::throughput::{Batch, Cv, LastCv, Prepared, TreeHasher, level_of};
+use crate::throughput::{Cv, LastCv, OwnedBatch, Prepared, TreeHasher, level_of};
 use crate::{CHUNK_LEN, Hash, Mode, OUT_LEN};
 use core::future::Future;
 use core::marker::PhantomData;
@@ -259,7 +259,7 @@ pub struct Limits {
 }
 
 /// Completion of a message submitted to a [`Pipeline`].
-pub enum Event<T, B = (), P = Batch<'static>> {
+pub enum Event<T, B = (), P = OwnedBatch> {
     Hashed { tag: T, hash: Hash, owner: Option<B> },
     Aborted { tag: T, owner: Option<B> },
     Batch { tag: T, batch: P, digests: Box<[[u8; 32]]> },
@@ -999,7 +999,7 @@ impl PipeStorage {
                 // Sound: `MultiKind::Batch` came from a validated `Prepared` batch
                 // (including zero-length messages padded to `BLOCK_LEN`) held alive
                 // in `Pipeline::batches[slot]` until `slot_done`.
-                let part = unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot_len) };
+                let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot_len) };
                 tree.hash_many(&part, digests);
                 (core::ptr::addr_of!(self.tasks_left[slot].0), true)
             }
@@ -1259,7 +1259,7 @@ process_static! {
 ///     Ok(5)
 /// }
 ///
-/// let mut pipeline = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
+/// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
 /// block_on(async {
 ///     for client in [0u32, 1, 2] {
 ///         let mut message = pipeline.message(client, None).await;
@@ -1298,7 +1298,7 @@ process_static! {
 ///   worker-facing slot for reuse.
 /// - `Send` lets a pipeline move between threads when its tags, owners, and
 ///   batches are `Send`, keeping the same messages and tokens.
-pub struct Pipeline<T, B = (), P = Batch<'static>> {
+pub struct Pipeline<T, B = (), P = OwnedBatch> {
     id: u64,
     limits: Limits,
     group_count: usize,
@@ -1363,37 +1363,6 @@ struct PipelineBufs {
     batch_plans: Box<[Option<Plan>]>,
 }
 
-impl<T> Pipeline<T, (), Batch<'static>> {
-    /// Create a pipeline in `mode` with fixed memory `limits`.
-    ///
-    /// # Panics
-    ///
-    /// If `limits.messages` is zero, or if `limits.messages` and
-    /// `limits.rooms` together reach 2^29 - 1 (the Pipeline numbers its
-    /// work in 29 bits). Before
-    /// [`initialize_multithreaded`](crate::initialize_multithreaded), and
-    /// in a child process forked after that call started the pool's
-    /// threads.
-    pub fn new(mode: Mode, limits: Limits) -> Self {
-        Self::create(mode, limits)
-    }
-}
-
-impl<T, P: Prepared + 'static> Pipeline<T, (), P> {
-    /// Create a pipeline whose [`Pipeline::batch`] accepts owned prepared
-    /// batches of type `P`, such as [`Packed<16>`](crate::throughput::Packed),
-    /// [`Packed<32>`](crate::throughput::Packed),
-    /// [`Packed<48>`](crate::throughput::Packed), `Vec<[u8; 32]>`,
-    /// `Box<[[u8; 32]]>`, or [`Batch<'static>`].
-    ///
-    /// # Panics
-    ///
-    /// As [`new`](Pipeline::new).
-    pub fn with_batches(mode: Mode, limits: Limits) -> Self {
-        Self::create(mode, limits)
-    }
-}
-
 // `B: 'static`: the workers read an owner's bytes until its message is
 // hashed, and a Pipeline can be forgotten (`core::mem::forget`) while they
 // do, which no borrow outlives soundly. An owner that borrows nothing
@@ -1401,15 +1370,22 @@ impl<T, P: Prepared + 'static> Pipeline<T, (), P> {
 // good (BLAKE3 #417: a `&[u8]` was an owner, and safe code could free the
 // bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
 // is unsafe for that reason.
-impl<T, B: AsRef<[u8]> + 'static> Pipeline<T, B, Batch<'static>> {
-    /// Create a pipeline that also accepts owned message buffers of type `B`
-    /// ([`Pipeline::owned`]): a type that owns its bytes, such as `Vec<u8>`
-    /// or `Box<[u8]>`.
+// `P: Prepared + 'static`: prepared batches passed to [`Pipeline::batch`]
+// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<48>`, `Packed<64>`)
+// must likewise outlive any forgotten pipeline.
+impl<T, B: 'static, P: Prepared + 'static> Pipeline<T, B, P> {
+    /// Create a pipeline in `mode` with fixed memory `limits`.
+    ///
+    /// Type parameters default to `B = ()` (rooms/loans only) and
+    /// `P = OwnedBatch`. Specify `B` (e.g. `Pipeline::<T, Vec<u8>>::new`) to
+    /// submit owned message buffers via [`Pipeline::owned`], and/or `P` (e.g.
+    /// `Pipeline::<T, (), Packed<32>>::new`) to submit a specific [`Prepared`]
+    /// batch type via [`Pipeline::batch`].
     ///
     /// ```
     /// use blake3_servil::{Mode, throughput::{Limits, Pipeline}};
     /// fn pipeline_of<B: AsRef<[u8]> + 'static>(_first: B) -> Pipeline<(), B> {
-    ///     Pipeline::with_owners(Mode::Plain, Limits { messages: 1, rooms: 0 })
+    ///     Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 })
     /// }
     /// # blake3_servil::initialize_multithreaded(None);
     /// let _ = pipeline_of(vec![0u8; 64]);
@@ -1421,27 +1397,19 @@ impl<T, B: AsRef<[u8]> + 'static> Pipeline<T, B, Batch<'static>> {
     /// ```compile_fail
     /// use blake3_servil::{Mode, throughput::{Limits, Pipeline}};
     /// fn pipeline_of<'a>(_first: &'a [u8]) -> Pipeline<(), &'a [u8]> {
-    ///     Pipeline::with_owners(Mode::Plain, Limits { messages: 1, rooms: 0 })
+    ///     Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 })
     /// }
     /// ```
     ///
     /// # Panics
     ///
-    /// As [`new`](Pipeline::new).
-    pub fn with_owners(mode: Mode, limits: Limits) -> Self {
-        Self::create(mode, limits)
-    }
-}
-
-impl<T, B: AsRef<[u8]> + 'static, P: Prepared + 'static> Pipeline<T, B, P> {
-    /// Create a pipeline that accepts both owned message buffers of type `B`
-    /// ([`Pipeline::owned`]) and owned prepared batches of type `P`
-    /// ([`Pipeline::batch`]).
-    ///
-    /// # Panics
-    ///
-    /// As [`new`](Pipeline::new).
-    pub fn with_owners_and_batches(mode: Mode, limits: Limits) -> Self {
+    /// If `limits.messages` is zero, or if `limits.messages` and
+    /// `limits.rooms` together reach 2^29 - 1 (the Pipeline numbers its
+    /// work in 29 bits). Before
+    /// [`initialize_multithreaded`](crate::initialize_multithreaded), and
+    /// in a child process forked after that call started the pool's
+    /// threads.
+    pub fn new(mode: Mode, limits: Limits) -> Self {
         Self::create(mode, limits)
     }
 }
@@ -1505,11 +1473,9 @@ impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
 impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
     /// Hash `batch` into `digests` and return both in [`Event::Batch`].
     ///
-    /// Accepts any owned [`Prepared`] batch type `P` chosen when the pipeline
-    /// was constructed ([`Batch<'static>`] by default, or
-    /// [`Packed<N>`](crate::throughput::Packed) / `Vec<[u8; N]>` /
-    /// `Box<[[u8; N]]>` via [`Pipeline::with_batches`] or
-    /// [`Pipeline::with_owners_and_batches`]).
+    /// Accepts any `'static` [`Prepared`] batch type `P` chosen when the
+    /// pipeline was constructed ([`OwnedBatch`] by default, or
+    /// [`Packed<N>`](crate::throughput::Packed) via [`Pipeline::new`]).
     ///
     /// # Panics
     ///
@@ -2883,7 +2849,7 @@ fn prepare_thread() {
 /// # blake3_servil::initialize_multithreaded(None);
 /// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
 ///
-/// let mut pipeline = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
+/// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
 /// block_on(async {
 ///     let mut a = pipeline.message("A", None).await;
 ///     let mut b = pipeline.message("B", None).await;
@@ -2925,7 +2891,7 @@ fn prepare_thread() {
 /// async fn read(into: &mut [u8]) -> usize { into[..5].copy_from_slice(b"hello"); 5 }
 ///
 /// let task = assert_send_static(async {
-///     let mut pipeline = Pipeline::<u64, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 2, rooms: 4 });
+///     let mut pipeline = Pipeline::<u64, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 4 });
 ///     let mut m = pipeline.message(7, None).await;
 ///     let mut room = pipeline.room().await;
 ///     let n = read(room.bytes_mut()).await;
@@ -2982,7 +2948,7 @@ fn prepare_thread() {
 /// ```
 /// # blake3_servil::initialize_multithreaded(None);
 /// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
-/// let mut pipeline = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+/// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
 /// block_on(async {
 ///     let buffer = vec![9u8; 1 << 20];
 ///     let m = pipeline.message(1u64, None).await;
@@ -3004,10 +2970,20 @@ fn prepare_thread() {
 /// }
 /// ```
 ///
-/// A batch over borrowed blocks is refused (`Batch<'static>` required):
-/// ```compile_fail,E0521
+/// A batch over borrowed blocks is refused on the default pipeline (`OwnedBatch` required):
+/// ```compile_fail,E0308
 /// use blake3_servil::throughput::{Batch, Block, Pipeline};
 /// async fn bad(pipeline: &mut Pipeline<u64>, blocks: &[Block]) {
+///     let batch = Batch::from_blocks(blocks, 64);
+///     let m = pipeline.message(1, None).await;
+///     pipeline.batch(m, batch, Box::new([]));
+/// }
+/// ```
+///
+/// Even a `Batch<'static>` pipeline refuses non-`'static` borrowed blocks:
+/// ```compile_fail,E0521
+/// use blake3_servil::throughput::{Batch, Block, Pipeline};
+/// async fn bad(pipeline: &mut Pipeline<u64, (), Batch<'static>>, blocks: &[Block]) {
 ///     let batch = Batch::from_blocks(blocks, 64);
 ///     let m = pipeline.message(1, None).await;
 ///     pipeline.batch(m, batch, Box::new([]));
@@ -3074,6 +3050,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 #[cfg(all(test, not(shuttle)))]
 mod test {
     use super::*;
+    use crate::throughput::Batch;
 
     #[test]
     #[should_panic(expected = "the children are not siblings")]
@@ -3162,7 +3139,7 @@ mod test {
             _ => panic!("unexpected event"),
         }
 
-        let mut p_short = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 4, rooms: 0 });
+        let mut p_short = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
         for round in 0..10usize {
             let ep = p_short.next_group_epoch;
             let Poll::Ready(ms) = poll_once(p_short.message(round, None)) else { panic!("short msg ready") };
@@ -3180,7 +3157,7 @@ mod test {
             assert_eq!(hash, convenience::hash(&vec![round as u8; 128]));
         }
 
-        let mut p_multi = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let mut p_multi = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         let Poll::Ready(mm) = poll_once(p_multi.message(99, None)) else { panic!("multi msg ready") };
         p_multi.owned(mm, vec![0x44; MAX_SLOT_PIECES * TASK_LEN]);
         assert!(
@@ -3201,7 +3178,7 @@ mod test {
 
         let Poll::Ready(mb) = poll_once(p_meta.message(2, None)) else { panic!() };
         assert_eq!(p_meta.open_messages, 1);
-        p_meta.batch(mb, Batch::new(1024, 128), vec![[0u8; 32]; 128].into_boxed_slice());
+        p_meta.batch(mb, OwnedBatch::new(1024, 128), vec![[0u8; 32]; 128].into_boxed_slice());
         assert_eq!(p_meta.open_messages, 0);
         assert!(matches!(p_meta.slots[1].kind, SlotKind::WaitBatch { group: NONE, .. }));
         assert!(matches!(unsafe { (*p_meta.storage().multi[1].get()).kind }, MultiKind::Batch { per_part: 64, .. }));
@@ -3211,7 +3188,7 @@ mod test {
         let _ = p_meta.try_reap_one();
 
         let Poll::Ready(mb64) = poll_once(p_meta.message(3, None)) else { panic!() };
-        p_meta.batch(mb64, Batch::new(1024, 64), vec![[0u8; 32]; 64].into_boxed_slice());
+        p_meta.batch(mb64, OwnedBatch::new(1024, 64), vec![[0u8; 32]; 64].into_boxed_slice());
         assert!(matches!(p_meta.slots[2].kind, SlotKind::WaitBatch { group: NONE, .. }));
         let src = &p_meta.storage().slot.get().source;
         let sd = &p_meta.storage().slot_done;
@@ -3226,7 +3203,7 @@ mod test {
             p_wb.reap();
             let ep = p_wb.next_group_epoch;
             let Poll::Ready(m1) = poll_once(p_wb.message(1, None)) else { panic!() };
-            p_wb.batch(m1, Batch::new(64, 1), vec![[0u8; 32]; 1].into_boxed_slice());
+            p_wb.batch(m1, OwnedBatch::new(64, 1), vec![[0u8; 32]; 1].into_boxed_slice());
             p_wb.publish_open();
             let src = &p_wb.storage().slot.get().source;
             let completed = &p_wb.storage().slot.get().group_completed;
@@ -3296,7 +3273,7 @@ mod test {
                     Mode::DeriveKeyWith(_) => blake3::derive_key("pipeline modes", bytes),
                 }
             });
-            let mut pipe = Pipeline::new(mode, Limits { messages: 4, rooms: 3 });
+            let mut pipe: Pipeline<_> = Pipeline::new(mode, Limits { messages: 4, rooms: 3 });
             for (idx, &len) in lens.iter().enumerate() {
                 block_on(async {
                     let mut m = pipe.message(idx, Some(len as u64)).await;
@@ -3335,7 +3312,7 @@ mod test {
             }
             drop(pipe);
 
-            let mut owned_pipe = Pipeline::<usize, Vec<u8>>::with_owners(mode, Limits { messages: 6, rooms: 0 });
+            let mut owned_pipe = Pipeline::<usize, Vec<u8>>::new(mode, Limits { messages: 6, rooms: 0 });
             for (idx, &len) in lens.iter().enumerate() {
                 while owned_pipe.events.len() == 6 || owned_pipe.free_slots.is_empty() {
                     if let Some(Event::Hashed { tag, hash, owner: Some(buf) }) = owned_pipe.next_event() {
@@ -3358,7 +3335,7 @@ mod test {
             }
             drop(owned_pipe);
 
-            let mut lent_pipe = Pipeline::new(mode, Limits { messages: 2, rooms: 0 });
+            let mut lent_pipe: Pipeline<_> = Pipeline::new(mode, Limits { messages: 2, rooms: 0 });
             for (idx, &len) in lens.iter().enumerate() {
                 let slice = &input[..len];
                 let m = block_on(lent_pipe.message(idx, None));
@@ -3378,7 +3355,7 @@ mod test {
 
     #[test]
     fn inline_array_owner_never_aliases_or_corrupts() {
-        let mut pipe = Pipeline::<usize, [u8; 100]>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 0 });
+        let mut pipe = Pipeline::<usize, [u8; 100]>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
         for i in 0..32usize {
             while pipe.free_slots.is_empty() {
                 if let Some(Event::Hashed { tag, hash, owner: Some(arr) }) = pipe.next_event() {
@@ -3403,7 +3380,7 @@ mod test {
 
     #[test]
     fn shared_room_many_short_messages_and_fifo_room_cycling() {
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 3 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 3 });
         let mut room = block_on(pipe.room());
         assert_eq!(room.len(), ROOM_LEN);
         assert_eq!(room.as_mut_ptr() as usize % 64, 0);
@@ -3463,7 +3440,7 @@ mod test {
 
     #[test]
     fn interleaved_messages_deliver_in_end_order_and_handle_aborts() {
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
         let data_a = vec![0xAAu8; 3 * ROOM_LEN + 500];
         let data_b = vec![0xBBu8; 900];
         let data_c = vec![0xCCu8; 2 * ROOM_LEN + 100];
@@ -3516,9 +3493,9 @@ mod test {
 
     #[test]
     fn batches_empty_small_and_large_match_hash_many() {
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
         for (tag, (msg_len, count)) in [(64, 0), (0, 5), (64, 16), (100, 33), (64, 2048), (300, 600)].into_iter().enumerate() {
-            let mut batch = Batch::new(msg_len, count);
+            let mut batch = OwnedBatch::new(msg_len, count);
             for i in 0..count {
                 let msg = vec![(i as u8).wrapping_add(tag as u8); msg_len];
                 batch.set(i, &msg);
@@ -3553,13 +3530,13 @@ mod test {
         crate::initialize_multithreaded(None);
         let live_before = LIVE_STORAGES.load(Ordering::Relaxed);
         let limits = Limits { messages: 3, rooms: 2 };
-        let first = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, limits);
+        let first = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, limits);
         let slot: *const PipeSlot = first.storage().slot.get();
         assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before + 1);
         drop(first);
         assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before, "first PipeStorage freed on drop");
         let key = [9u8; 32];
-        let mut second = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Keyed(&key), limits);
+        let mut second = Pipeline::<usize, Vec<u8>>::new(Mode::Keyed(&key), limits);
         assert_eq!(second.storage().slot.get() as *const PipeSlot, slot, "the next Pipeline reuses the PipeSlot");
         let m = block_on(second.message(0, None));
         second.owned(m, vec![5u8; 1 << 20]);
@@ -3571,7 +3548,7 @@ mod test {
         assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before, "second PipeStorage freed on drop");
         // A Pipeline with different rooms and messages in the same action tier
         // still reuses the same PipeSlot while allocating and freeing its own PipeStorage.
-        let mut larger = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 10, rooms: 5 });
+        let mut larger = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 10, rooms: 5 });
         assert_eq!(larger.storage().slot.get() as *const PipeSlot, slot, "the PipeSlot serves different Limits in the same action tier");
         for tag in 0..10 {
             let m = block_on(larger.message(tag, None));
@@ -3589,7 +3566,7 @@ mod test {
 
     #[test]
     fn event_backpressure_holds_excess_completions_in_slots_without_loss() {
-        let mut pipe = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         for i in 0..2 {
             let m = block_on(pipe.message(i, None));
             pipe.owned(m, vec![i as u8; 128]);
@@ -3649,7 +3626,7 @@ mod test {
             }
         }
 
-        let mut pipe = Pipeline::<usize, GuardedBytes>::with_owners(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let mut pipe = Pipeline::<usize, GuardedBytes, Batch<'static>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         for at_end in [false, true] {
             for len in [0, 1, 63, 64, 65, 1024, 16 * 1024, ROOM_LEN, ROOM_LEN + 65] {
                 let gb = GuardedBytes::new(len, at_end);
@@ -3681,14 +3658,14 @@ mod test {
             let blocks: &'static [crate::throughput::Block] =
                 unsafe { core::mem::transmute(crate::throughput::Block::from_bytes(gb_batch.as_ref()).expect("guard-page batch starts aligned")) };
             let m = block_on(pipe.message(count, None));
-            pipe.batch(m, Batch::in_place(blocks, CHUNK_LEN), vec![[0u8; 32]; count].into_boxed_slice());
+            pipe.batch(m, Batch::from_blocks(blocks, CHUNK_LEN), vec![[0u8; 32]; count].into_boxed_slice());
             block_on(pipe.ready());
             match pipe.next_event() {
                 Some(Event::Batch { batch, digests, .. }) => {
                     for i in 0..count {
                         assert_eq!(digests[i], *convenience::hash(&gb_batch.as_ref()[i * CHUNK_LEN..][..CHUNK_LEN]).as_bytes());
                     }
-                    drop(batch);
+                    let _ = batch;
                 }
                 _ => panic!("expected Batch"),
             }
@@ -3775,7 +3752,7 @@ mod test {
         }
         assert_eq!(EventRing::<u32>::new(257).0.capacity(), std::collections::VecDeque::<u32>::with_capacity(257).capacity());
         assert_eq!(core::mem::size_of::<IndexRing>(), 2 * core::mem::size_of::<usize>() + 8);
-        assert_eq!(core::mem::size_of::<EventRing<Event<usize, (), Batch<'static>>>>(), 4 * core::mem::size_of::<usize>());
+        assert_eq!(core::mem::size_of::<EventRing<Event<usize, (), OwnedBatch>>>(), 4 * core::mem::size_of::<usize>());
     }
 
     #[test]
@@ -3820,7 +3797,7 @@ mod test {
     #[test]
     #[should_panic(expected = "all 1 message slots are held open")]
     fn contract_message_deadlock_all_open_panics() {
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let _a = block_on(pipe.message(1, None));
         let _ = poll_once(pipe.message(2, None));
     }
@@ -3828,7 +3805,7 @@ mod test {
     #[test]
     #[should_panic(expected = "finished events wait to be pulled")]
     fn contract_message_deadlock_events_full_panics() {
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let a = block_on(pipe.message(1, None));
         pipe.end(a);
         block_on(pipe.ready());
@@ -4077,7 +4054,7 @@ mod test {
             buf[8..].fill((i & 0xFF) as u8);
             buf
         };
-        let mut pipe = Pipeline::<usize, [u8; 32]>::with_owners(Mode::Plain, Limits { messages: 257, rooms: 0 });
+        let mut pipe = Pipeline::<usize, [u8; 32]>::new(Mode::Plain, Limits { messages: 257, rooms: 0 });
         for i in 0..257usize {
             let m = block_on(pipe.message_with(Mode::Keyed(&key), i, None));
             pipe.owned(m, input_for(i));
@@ -4400,7 +4377,7 @@ mod test {
         }
         let drops = Arc::new(AtomicUsize::new(0));
         let live_before = LIVE_STORAGES.load(Ordering::Relaxed);
-        let mut p = Pipeline::<u32, DropOwner>::with_owners(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let mut p = Pipeline::<u32, DropOwner>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         let slot: *const PipeSlot = p.storage().slot.get();
         let m1 = block_on(p.message(1, None));
         let m2 = block_on(p.message(2, None));
@@ -4443,7 +4420,7 @@ mod test {
     /// and owners via the move-insensitive `RawSlots` backing.
     #[test]
     fn moving_pipeline_with_pending_inline_owners_across_threads() {
-        let mut p = Pipeline::<u32, [u8; 64]>::with_owners(Mode::Plain, Limits { messages: 4, rooms: 0 });
+        let mut p = Pipeline::<u32, [u8; 64]>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
         for i in 0..4u32 {
             let m = block_on(p.message(i, None));
             p.owned(m, [i as u8 + 1; 64]);
@@ -4578,7 +4555,7 @@ mod test {
             }
         }
         let held = Arc::new(());
-        let mut p = Pipeline::<u32, Owner>::with_owners(Mode::Plain, Limits { messages: 1, rooms: 0 });
+        let mut p = Pipeline::<u32, Owner>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let message = block_on(p.message(7, None));
         let owner = Owner { _held: Arc::clone(&held) };
         let refused = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| p.owned(message, owner)));
@@ -4632,7 +4609,7 @@ mod test {
     #[test]
     #[should_panic(expected = "every commit to a message but its last is a whole room")]
     fn contract_commit_after_partial_room_panics() {
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 2 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 2 });
         block_on(async {
             let mut m = pipe.message(1, None).await;
             let mut r = pipe.room().await;
@@ -4644,7 +4621,7 @@ mod test {
     #[test]
     #[should_panic(expected = "commit wrote 65537 bytes into a Room with 65536 left")]
     fn contract_commit_past_room_len_panics() {
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
         block_on(async {
             let mut m = pipe.message(1, None).await;
             let mut r = pipe.room().await;
@@ -4655,7 +4632,7 @@ mod test {
     #[test]
     #[should_panic(expected = "bytes given two ways")]
     fn contract_bytes_given_two_ways_panics() {
-        let mut pipe = Pipeline::<u32, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 1, rooms: 1 });
+        let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
         block_on(async {
             let mut m = pipe.message(1, None).await;
             let mut r = pipe.room().await;
@@ -5157,7 +5134,7 @@ mod test {
         drop(held_room);
         assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before);
 
-        let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
+        let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
         block_on(async {
             let mut m1 = pipe.message(1usize, None).await;
             let mut r0 = pipe.room().await;
@@ -5192,19 +5169,19 @@ mod test {
             _ => panic!("expected Hashed"),
         }
 
-        let mut p1 = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+        let mut p1: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let m_empty = block_on(p1.message(10usize, None));
         p1.abort(m_empty);
         assert!(matches!(p1.next_event(), Some(Event::Aborted { tag: 10, owner: None })));
         let m_batch = block_on(p1.message(11usize, None));
-        p1.batch(m_batch, Batch::new(64, 2), vec![[0u8; 32]; 2].into_boxed_slice());
+        p1.batch(m_batch, OwnedBatch::new(64, 2), vec![[0u8; 32]; 2].into_boxed_slice());
         block_on(p1.ready());
         assert!(matches!(p1.next_event(), Some(Event::Batch { tag: 11, .. })));
         let m_after_batch = block_on(p1.message(12usize, None));
         p1.end(m_after_batch);
         assert!(matches!(p1.next_event(), Some(Event::Hashed { tag: 12, .. })));
 
-        let mut p_flush = Pipeline::new(Mode::Plain, Limits { messages: 3, rooms: 1 });
+        let mut p_flush: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 3, rooms: 1 });
         block_on(async {
             let mut ma = p_flush.message(1usize, None).await;
             let mut mb = p_flush.message(2usize, None).await;
@@ -5226,7 +5203,7 @@ mod test {
         }
         assert!(matches!(fevs[1], Event::Aborted { tag: 2, owner: None }));
 
-        let mut p_thresh = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 128, rooms: 0 });
+        let mut p_thresh = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 128, rooms: 0 });
         let m_sub = block_on(p_thresh.message(0, None));
         p_thresh.owned(m_sub, vec![1u8; TASK_LEN / 4 - 1]);
         assert!(p_thresh.open_group.is_some());
@@ -5240,20 +5217,20 @@ mod test {
         assert!(!p_thresh.front_uses_open_group());
         let _ = drain_all(&mut p_thresh, 3);
 
-        let mut p_bound = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 0 });
+        let mut p_bound = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
         let mb1 = block_on(p_bound.message(0, None));
-        p_bound.batch(mb1, Batch::new(1024, 63), vec![[0u8; 32]; 63].into_boxed_slice());
+        p_bound.batch(mb1, OwnedBatch::new(1024, 63), vec![[0u8; 32]; 63].into_boxed_slice());
         assert!(p_bound.open_group.is_some());
         let mb2 = block_on(p_bound.message(1, None));
-        p_bound.batch(mb2, Batch::new(1024, 1), vec![[0u8; 32]; 1].into_boxed_slice());
+        p_bound.batch(mb2, OwnedBatch::new(1024, 1), vec![[0u8; 32]; 1].into_boxed_slice());
         assert!(p_bound.open_group.is_none());
         let mb3 = block_on(p_bound.message(2, None));
-        p_bound.batch(mb3, Batch::new(1024, 64), vec![[0u8; 32]; 64].into_boxed_slice());
+        p_bound.batch(mb3, OwnedBatch::new(1024, 64), vec![[0u8; 32]; 64].into_boxed_slice());
         let _ = drain_all(&mut p_bound, 3);
 
         let owner_arc: Arc<[u8]> = Arc::from([9u8; 8]);
         {
-            let mut p_drop = Pipeline::<usize, Arc<[u8]>>::with_owners(Mode::Plain, Limits { messages: 1, rooms: 0 });
+            let mut p_drop = Pipeline::<usize, Arc<[u8]>>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
             let m0 = block_on(p_drop.message(0, None));
             p_drop.end(m0);
             block_on(p_drop.ready());
@@ -5292,12 +5269,13 @@ mod test {
 
     #[test]
     fn per_message_modes_match_reference_across_all_paths() {
+        crate::initialize_multithreaded(None);
         let key_a = [0x11u8; 32];
         let key_b = [0x22u8; 32];
         let ctx_a = "pipeline per-message mode test A";
         let ctx_b = "pipeline per-message mode test B";
-        let dk_a = [0x33u8; 32];
-        let dk_b = [0x44u8; 32];
+        let dk_a = crate::throughput::context_key(ctx_a);
+        let dk_b = crate::throughput::context_key(ctx_b);
 
         let ref_hash = |mode: Mode, data: &[u8]| -> [u8; 32] {
             let mut h = blake3_servil_core::convenience::Hasher::new(mode, None);
@@ -5315,7 +5293,7 @@ mod test {
                 .collect()
         };
 
-        let mut pipe = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 16, rooms: 4 });
+        let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 16, rooms: 4 });
         let mut expected: Vec<(usize, [u8; 32])> = Vec::new();
         let mut tag = 0usize;
 
@@ -5435,7 +5413,7 @@ mod test {
 
         // 4. Short and multi-piece batches with per-message modes.
         for &(mode, count, msg_len) in &[(Mode::Keyed(&key_a), 8usize, 64usize), (Mode::DeriveKeyWith(&dk_b), 2048usize, 64usize)] {
-            let mut b = Batch::new(msg_len, count);
+            let mut b = OwnedBatch::new(msg_len, count);
             for i in 0..count {
                 b.message_mut(i).fill(((i * 5 + 1) & 0xff) as u8);
             }
@@ -5459,7 +5437,7 @@ mod test {
 
         // 5. Key-independent group dispatch: identical vs distinct secret keys
         //    must publish the exact same number of MemberGroups.
-        let mut p_same = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 0 });
+        let mut p_same = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
         let e0 = p_same.next_group_epoch;
         for i in 0..2 {
             let m = block_on(p_same.message_with(Mode::Keyed(&key_a), i, None));
@@ -5469,7 +5447,7 @@ mod test {
         let same_groups = p_same.next_group_epoch - e0;
         let _ = drain_all(&mut p_same, 2);
 
-        let mut p_diff = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 0 });
+        let mut p_diff = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
         let e1 = p_diff.next_group_epoch;
         let m0 = block_on(p_diff.message_with(Mode::Keyed(&key_a), 0, None));
         p_diff.owned(m0, vec![0u8; 64]);
@@ -5496,7 +5474,7 @@ mod test {
         // 7. Keyed-default Pipeline: adjacent same-length Default -> Plain and
         //    Default -> Custom transitions must flush open groups (killing both
         //    `|| -> &&` mutants in `push_member`), plus room-pressure flush.
-        let mut p_keyed = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Keyed(&key_a), Limits { messages: 8, rooms: 1 });
+        let mut p_keyed = Pipeline::<usize, Vec<u8>>::new(Mode::Keyed(&key_a), Limits { messages: 8, rooms: 1 });
         let md0 = block_on(p_keyed.message(0, None));
         p_keyed.owned(md0, vec![0x11; 64]);
         let mp1 = block_on(p_keyed.message_with(Mode::Plain, 1, None));
@@ -5532,7 +5510,7 @@ mod test {
         impl std::task::Wake for NoopWake {
             fn wake(self: Arc<Self>) {}
         }
-        let mut p1 = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 1, rooms: 0 });
+        let mut p1 = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let cur_epoch = p1.storage().slot.get().group_completed[0].load(Ordering::SeqCst);
         let pending_epoch = cur_epoch + 1;
         p1.slots[0] = SlotMeta { tag: Some(0), kind: SlotKind::WaitAborted { group: 0, epoch: pending_epoch }, mode: SlotMode::Default };
@@ -5575,7 +5553,7 @@ mod test {
         //    multi-piece BLINCS batch (6,144 msgs -> 6 pieces), and 1,025-msg tail
         //    checking per-piece sme2 flag (piece 0: 1,024 msgs >= SME2_MIN_LEN,
         //    piece 1: 1 msg < SME2_MIN_LEN).
-        let mut p32_pipe = Pipeline::with_batches(Mode::Plain, Limits { messages: 4, rooms: 0 });
+        let mut p32_pipe: Pipeline<_, (), Packed<32>> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
         for &(tag, count, mode) in &[(0usize, 0usize, Mode::Plain), (1, 37, Mode::Plain), (2, 6144, Mode::Keyed(&key)), (3, 1025, Mode::Plain)] {
             let mut batch = Packed::<32>::new(count);
             for i in 0..count {
@@ -5618,7 +5596,7 @@ mod test {
         //    work bytes to 65,536 == TASK_LEN and flushes open_group immediately
         //    (raw bytes would only be 32,768 < TASK_LEN).
         {
-            let mut flush_pipe = Pipeline::with_batches(Mode::Plain, Limits { messages: 4, rooms: 0 });
+            let mut flush_pipe: Pipeline<_, (), Packed<32>> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
             let mut b1 = Packed::<32>::new(1023);
             for i in 0..1023 {
                 fill_msg(&mut b1[i], 10, i);
@@ -5641,7 +5619,7 @@ mod test {
         }
 
         // 3. Packed<16> and Packed<48> (small + multi-piece) and owned Vec<[u8; 32]>.
-        let mut p16_pipe = Pipeline::<usize, (), Packed<16>>::with_batches(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let mut p16_pipe = Pipeline::<usize, (), Packed<16>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         for &count in &[17usize, 2051] {
             let mut batch = Packed::<16>::new(count);
             for i in 0..count {
@@ -5657,7 +5635,7 @@ mod test {
             }
         }
 
-        let mut p48_pipe = Pipeline::<usize, (), Packed<48>>::with_batches(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
+        let mut p48_pipe = Pipeline::<usize, (), Packed<48>>::new(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
         for &count in &[19usize, 1500] {
             let mut batch = Packed::<48>::new(count);
             for i in 0..count {
@@ -5673,26 +5651,26 @@ mod test {
             }
         }
 
-        let mut vec_pipe = Pipeline::<usize, Vec<u8>, Vec<[u8; 32]>>::with_owners_and_batches(Mode::Plain, Limits { messages: 2, rooms: 0 });
-        let vec_batch: Vec<[u8; 32]> = (0..1200)
-            .map(|i| {
-                let mut msg = [0u8; 32];
-                fill_msg(&mut msg, 6, i);
-                msg
-            })
-            .collect();
-        let m = block_on(vec_pipe.message(1, None));
-        vec_pipe.batch(m, vec_batch, vec![[0u8; 32]; 1200].into_boxed_slice());
-        let Event::Batch { batch, digests, .. } = drain_all(&mut vec_pipe, 1).pop().unwrap() else {
+        let mut owned_pipe = Pipeline::<usize, Vec<u8>, crate::throughput::OwnedBatch>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let mut owned_batch = crate::throughput::OwnedBatch::new(32, 1200);
+        for (i, msg) in owned_batch.messages_mut().enumerate() {
+            fill_msg(msg, 6, i);
+        }
+        let m = block_on(owned_pipe.message(1, None));
+        owned_pipe.batch(m, owned_batch, vec![[0u8; 32]; 1200].into_boxed_slice());
+        let Event::Batch { batch, digests, .. } = drain_all(&mut owned_pipe, 1).pop().unwrap() else {
             panic!("expected Event::Batch");
         };
         for i in 0..1200 {
-            assert_eq!(digests[i], *blake3_servil_core::convenience::hash(&batch[i]).as_bytes());
+            let mut want_msg = [0u8; 32];
+            fill_msg(&mut want_msg, 6, i);
+            assert_eq!(digests[i], *blake3_servil_core::convenience::hash(&want_msg).as_bytes());
         }
+        assert_eq!(batch.len(), 1200);
 
-        // Verify Pipeline::with_owners still infers P = Batch<'static> with no batch() call,
-        // and Box<[[u8; 32]]> works through with_batches.
-        let mut inferred_owners = Pipeline::with_owners(Mode::Plain, Limits { messages: 1, rooms: 0 });
+        // Verify Pipeline::with_owners still infers P = OwnedBatch with no batch() call,
+        // and OwnedBatch works directly through with_batches.
+        let mut inferred_owners: Pipeline<_, Vec<u8>> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let mo = block_on(inferred_owners.message(9usize, None));
         inferred_owners.owned(mo, vec![0x42u8; 64]);
         let Event::Hashed { tag: 9, hash, .. } = drain_all(&mut inferred_owners, 1).pop().unwrap() else {
@@ -5700,23 +5678,22 @@ mod test {
         };
         assert_eq!(hash, blake3_servil_core::convenience::hash(&[0x42u8; 64]));
 
-        let mut box_pipe = Pipeline::with_batches(Mode::Plain, Limits { messages: 2, rooms: 0 });
-        let boxed: Box<[[u8; 32]]> = (0..600)
-            .map(|i| {
-                let mut msg = [0u8; 32];
-                fill_msg(&mut msg, 7, i);
-                msg
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let mb = block_on(box_pipe.message(7usize, None));
-        box_pipe.batch(mb, boxed, vec![[0u8; 32]; 600].into_boxed_slice());
-        let Event::Batch { tag: 7, batch, digests } = drain_all(&mut box_pipe, 1).pop().unwrap() else {
+        let mut ob_pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let mut ob = crate::throughput::OwnedBatch::new(100, 600);
+        for (i, msg) in ob.messages_mut().enumerate() {
+            fill_msg(msg, 7, i);
+        }
+        let mb = block_on(ob_pipe.message(7usize, None));
+        ob_pipe.batch(mb, ob, vec![[0u8; 32]; 600].into_boxed_slice());
+        let Event::Batch { tag: 7, batch, digests } = drain_all(&mut ob_pipe, 1).pop().unwrap() else {
             panic!("expected Event::Batch");
         };
         for i in 0..600 {
-            assert_eq!(digests[i], *blake3_servil_core::convenience::hash(&batch[i]).as_bytes());
+            let mut want_msg = [0u8; 100];
+            fill_msg(&mut want_msg, 7, i);
+            assert_eq!(digests[i], *blake3_servil_core::convenience::hash(&want_msg).as_bytes());
         }
+        assert_eq!(batch.len(), 600);
     }
 
     /// Panicking inside an owner's `AsRef::as_ref` drops the owner in place,
@@ -5743,7 +5720,7 @@ mod test {
             }
         }
         let drops = Arc::new(AtomicUsize::new(0));
-        let mut p = Pipeline::<u32, MaybePanicOwner>::with_owners(Mode::Plain, Limits { messages: 1, rooms: 0 });
+        let mut p = Pipeline::<u32, MaybePanicOwner>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let m1 = block_on(p.message(1, None));
         let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             p.owned(m1, MaybePanicOwner { bytes: [0xaa; 16], drops: Arc::clone(&drops), panic: true });
@@ -5770,7 +5747,7 @@ mod test {
     /// credit so a 1-message / 1-room Pipeline stays usable after `catch_unwind` (#465).
     #[test]
     fn rejected_owned_lent_and_batch_abort_slot_and_release_room() {
-        let mut p = Pipeline::<u32, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 1, rooms: 1 });
+        let mut p = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
 
         // 1. owned after Room commit releases room and aborts slot.
         let mut m1 = block_on(p.message(1, None));
@@ -5833,7 +5810,7 @@ mod test {
         r5.bytes_mut()[..4].copy_from_slice(b"room");
         p.commit(&mut m5, &mut r5, 4);
         drop(r5);
-        let batch_two_ways = Batch::new(1, 64);
+        let batch_two_ways = OwnedBatch::new(1, 64);
         let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             p.batch(m5, batch_two_ways, vec![[0u8; 32]; 1].into_boxed_slice());
         }));
@@ -5843,7 +5820,7 @@ mod test {
 
         // 6. batch with mismatched digest count aborts slot cleanly.
         let m6 = block_on(p.message(6, None));
-        let bad_batch = Batch::new(2, 64);
+        let bad_batch = OwnedBatch::new(2, 64);
         let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             p.batch(m6, bad_batch, vec![[0u8; 32]; 1].into_boxed_slice());
         }));
@@ -6070,7 +6047,7 @@ mod test {
     #[test]
     fn batch_plans_and_non_batch_dispatch_locality_contract() {
         let pinned_two_places = crate::lanes::places::test::init_two_places_and_pin();
-        let mut pipe = Pipeline::<u32, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 4, rooms: 2 });
+        let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
         let drain_one = |pipe: &mut Pipeline<u32, Vec<u8>>| loop {
             if let Some(ev) = pipe.next_event() {
                 return ev;
@@ -6090,7 +6067,7 @@ mod test {
         let one_ticket_count = TASK_LEN / 64; // 1,024 x 64 B = 64 KiB (1 ticket)
         let multi_ticket_count = (2 * TASK_LEN) / 64; // 2,048 x 64 B = 128 KiB (2+ tickets)
         let make_batch = |count: usize, seed: u8| {
-            let mut b = Batch::new(64, count);
+            let mut b = OwnedBatch::new(64, count);
             for i in 0..count {
                 let m = b.message_mut(i);
                 let byte = seed.wrapping_add(i as u8);
@@ -6111,7 +6088,7 @@ mod test {
         pipe.batch(m_short_b, make_batch(4, 3), vec![[0u8; OUT_LEN]; 4].into_boxed_slice());
         let m_empty_b = block_on(pipe.message(12, None));
         let s_empty = m_empty_b.slot as usize;
-        pipe.batch(m_empty_b, Batch::new(64, 0), Box::new([]));
+        pipe.batch(m_empty_b, OwnedBatch::new(64, 0), Box::new([]));
         let pub_before_m2 = pipe.storage().slot.get().source.published_count();
         let m2 = block_on(pipe.message(13, None));
         let s2 = m2.slot as usize;
@@ -6269,7 +6246,7 @@ mod test {
         let want_plain_long = blake3::hash(&long_data);
         let want_keyed_long = blake3::keyed_hash(&key, &long_data);
 
-        let mut p1 = Pipeline::<u32, Vec<u8>>::with_owners(Mode::Plain, limits);
+        let mut p1 = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, limits);
         let m_ab = block_on(p1.message_with(Mode::Plain, 0, Some(64)));
         p1.abort(m_ab);
         let Event::Aborted { .. } = drain_all(&mut p1, 1).pop().unwrap() else { panic!("expected Aborted") };
@@ -6296,7 +6273,7 @@ mod test {
         // submit default slot 0 + explicit Plain slot 1 before draining (catches
         // stale owner slot provenance); also verify two explicit Plain shorts share one group.
         {
-            let mut pk = Pipeline::<u32, Vec<u8>>::with_owners(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
+            let mut pk = Pipeline::<u32, Vec<u8>>::new(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
             let m0 = block_on(pk.message_with(Mode::Plain, 1, Some(64)));
             pk.owned(m0, short_data.to_vec());
             let Event::Hashed { hash, .. } = drain_all(&mut pk, 1).pop().unwrap() else { panic!("expected Hashed") };
@@ -6333,7 +6310,7 @@ mod test {
             // `push_member` flushes the incompatible Plain group and coalesces
             // the two Default shorts into one group (distinct from physical
             // slot reuse checked in the 2-slot case above).
-            let mut pk4 = Pipeline::<u32, Vec<u8>>::with_owners(Mode::Keyed(&key), Limits { messages: 4, rooms: 2 });
+            let mut pk4 = Pipeline::<u32, Vec<u8>>::new(Mode::Keyed(&key), Limits { messages: 4, rooms: 2 });
             let e4 = pk4.next_group_epoch;
             let pa4 = block_on(pk4.message_with(Mode::Plain, 15, Some(64)));
             let pb4 = block_on(pk4.message_with(Mode::Plain, 16, Some(64)));
@@ -6380,7 +6357,7 @@ mod test {
         let slot_ptr: *const PipeSlot = p1.pipe_slot;
         drop(p1);
 
-        let mut p2 = Pipeline::<u32, Vec<u8>>::with_owners(Mode::Plain, limits);
+        let mut p2 = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, limits);
         assert!(core::ptr::eq(p2.pipe_slot, slot_ptr), "expected reused PipeSlot");
         for i in 0..limits.messages * 2 {
             let m = block_on(p2.message(i as u32, Some(short_data.len() as u64)));
