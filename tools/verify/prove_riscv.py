@@ -374,6 +374,103 @@ def prove_chain32_rvv(obj, name, vlen, vl, steps, timeout_ms=120_000):
     return len(code)
 
 
+def prove_xof_rvv(obj, name, vlen, vl, timeout_ms=120_000):
+    entry, code = _load_rvv_symbol(obj, name)
+    vlmax = vlen // 32
+    fail_expected = (vl == 0) or (vl > vlmax)
+
+    if fail_expected:
+        regions = {
+            "cv": Region("cv", 32, False, None),
+            "msg": Region("msg", 64, False, None),
+            "meta": Region("meta", 4 * ROW_STRIDE, False, None),
+            "out": Region("out", 16 * ROW_STRIDE, False, None),
+            "stack": Region("stack", STACK, True, None),
+            "return": Region("return", 0, False, None),
+        }
+        m = Machine(code, regions, vlen=vlen)
+        saved, sp0 = _init_abi_state(m)
+        m.x["a0"] = Ptr("cv", 0)
+        m.x["a1"] = Ptr("msg", 0)
+        m.x["a2"] = Ptr("meta", 0)
+        m.x["a3"] = Ptr("out", 0)
+        m.x["a4"] = BitVecVal(vl, 64)
+        riscv64.run(m, entry)
+        _check_abi_preserved(m, saved, sp0, timeout_ms=timeout_ms)
+        if not same(m.x["a0"], BitVecVal(0, 64), timeout_ms=timeout_ms):
+            raise Unproved(f"{name}: expected fail-closed return 0 for vl={vl}, got {m.x['a0']}")
+        for rname in ("cv", "msg", "meta", "out"):
+            if regions[rname].bytes:
+                raise Unproved(f"{name}: wrote {rname} on fail-closed path (vl={vl})")
+        return len(code)
+
+    cv_bytes = [BitVec(f"xcv_{b}", 8) for b in range(32)]
+    msg_bytes = [BitVec(f"xmsg_{b}", 8) for b in range(64)]
+    ctrs = [BitVec(f"xctr_{l}", 64) for l in range(vl)]
+    blens = [BitVec(f"xblen_{l}", 8) for l in range(vl)]
+    flags = [BitVec(f"xflags_{l}", 8) for l in range(vl)]
+
+    def meta_init(o):
+        row, col = divmod(o, ROW_STRIDE)
+        lane, b = divmod(col, 4)
+        if lane >= vl:
+            raise Unproved(f"read of inactive xof meta lane {lane} (vl={vl})")
+        if row == 0:
+            w = Extract(31, 0, ctrs[lane])
+        elif row == 1:
+            w = Extract(63, 32, ctrs[lane])
+        elif row == 2:
+            w = ZeroExt(24, blens[lane])
+        else:
+            w = ZeroExt(24, flags[lane])
+        return Extract(8 * b + 7, 8 * b, w)
+
+    regions = {
+        "cv": Region("cv", 32, False, lambda o: cv_bytes[o]),
+        "msg": Region("msg", 64, False, lambda o: msg_bytes[o]),
+        "meta": Region("meta", 4 * ROW_STRIDE, False, meta_init),
+        "out": Region("out", 16 * ROW_STRIDE, True, None),
+        "stack": Region("stack", STACK, True, None),
+        "return": Region("return", 0, False, None),
+    }
+    m = Machine(code, regions, vlen=vlen)
+    saved, sp0 = _init_abi_state(m)
+    m.x["a0"] = Ptr("cv", 0)
+    m.x["a1"] = Ptr("msg", 0)
+    m.x["a2"] = Ptr("meta", 0)
+    m.x["a3"] = Ptr("out", 0)
+    m.x["a4"] = BitVecVal(vl, 64)
+    riscv64.run(m, entry)
+    _check_abi_preserved(m, saved, sp0, timeout_ms=timeout_ms)
+    if not same(m.x["a0"], BitVecVal(vl, 64), timeout_ms=timeout_ms):
+        raise Unproved(f"{name}: expected return {vl}, got {m.x['a0']}")
+
+    # Explicit write-set postconditions: read-only inputs untouched, and `out` writes
+    # cover strictly rows 0..16, active lanes 0..vl (inactive lanes [vl..16) untouched).
+    for rname in ("cv", "msg", "meta"):
+        if regions[rname].bytes:
+            raise Unproved(f"{name}: read-only region {rname} was modified")
+    want_out_offsets = {row * ROW_STRIDE + b for row in range(16) for b in range(4 * vl)}
+    if set(regions["out"].bytes.keys()) != want_out_offsets:
+        raise Unproved(f"{name}: out written byte set differs from exact active lanes 0..{vl}")
+
+    cv_words = spec.words(cv_bytes)
+    msg_words = spec.words(msg_bytes)
+    for l in range(vl):
+        want = spec.compress(
+            cv_words,
+            msg_words,
+            ctrs[l],
+            ZeroExt(24, blens[l]),
+            ZeroExt(24, flags[l]),
+        )
+        for w_idx in range(16):
+            got = _read_u32_le(regions["out"], w_idx * ROW_STRIDE + 4 * l)
+            if not same(got, want[w_idx], timeout_ms=timeout_ms):
+                raise Unproved(f"{name}: vlen={vlen} vl={vl} lane={l} word={w_idx} differs from spec")
+    return len(code)
+
+
 def main():
     t0 = time.time()
     obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
@@ -412,6 +509,13 @@ def main():
         for vlen, vl, steps in cases:
             n_k = prove_chain32_rvv(rvv_obj, name, vlen, vl, steps)
         print(f"prove_riscv: {name} proved ({n_k} instructions, {len(cases)} vlen/vl/steps cases, {time.time() - ts:.1f}s)")
+
+    for name in ("blake3_servil_xof_rvv_zve32x", "blake3_servil_xof_rvv_zvkb"):
+        ts = time.time()
+        cases = [(128, 0), (128, 5), (128, 3), (128, 4), (256, 0), (256, 9), (256, 5), (256, 8)]
+        for vlen, vl in cases:
+            n_k = prove_xof_rvv(rvv_obj, name, vlen, vl)
+        print(f"prove_riscv: {name} proved ({n_k} instructions, {len(cases)} vlen/vl cases, {time.time() - ts:.1f}s)")
 
 
 if __name__ == "__main__":

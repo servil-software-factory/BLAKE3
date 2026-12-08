@@ -456,6 +456,34 @@ class RiscvRvvModelTests(unittest.TestCase):
         finally:
             Path(bad_guard_path).unlink(missing_ok=True)
 
+        # Fault (d): mutate XOF upper-half fold `vxor.vv v8, v8, v0` -> `vxor.vv v8, v8, v1`.
+        xof_fold = "        lw t2, 0(a0)\n        vmv.v.x v0, t2\n        vxor.vv v8, v8, v0"
+        self.assertIn(xof_fold, src)
+        bad_xof = src.replace(xof_fold, "        lw t2, 0(a0)\n        vmv.v.x v0, t2\n        vxor.vv v8, v8, v1", 1)
+        with tempfile.NamedTemporaryFile("w", suffix=".S", delete=False) as tf:
+            tf.write(bad_xof)
+            bad_xof_path = tf.name
+        try:
+            obj = riscv64.assemble(bad_xof_path)
+            with self.assertRaises(riscv64.Unproved):
+                prove_riscv.prove_xof_rvv(obj, "blake3_servil_xof_rvv_zve32x", vlen=128, vl=1, timeout_ms=500)
+        finally:
+            Path(bad_xof_path).unlink(missing_ok=True)
+
+        # Fault (e): bypass `beq t0, a4, .L_blake3_servil_xof_rvv_zvkb_ok` fail-closed guard.
+        xof_guard = "beq t0, a4, .L_blake3_servil_xof_rvv_zvkb_ok"
+        self.assertIn(xof_guard, src)
+        bad_xof_guard = src.replace(xof_guard, "jal zero, .L_blake3_servil_xof_rvv_zvkb_ok", 1)
+        with tempfile.NamedTemporaryFile("w", suffix=".S", delete=False) as tf:
+            tf.write(bad_xof_guard)
+            bad_xof_guard_path = tf.name
+        try:
+            obj = riscv64.assemble(bad_xof_guard_path)
+            with self.assertRaises(riscv64.Unproved):
+                prove_riscv.prove_xof_rvv(obj, "blake3_servil_xof_rvv_zvkb", vlen=128, vl=5)
+        finally:
+            Path(bad_xof_guard_path).unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

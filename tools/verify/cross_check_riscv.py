@@ -343,6 +343,98 @@ def _fmt_quad(name, val):
     return f".section .data\n.balign 8\n.global {name}\n{name}: .quad {val}\n"
 
 
+RVV_XOF_HARNESS = r"""
+    .global _start
+_start:
+    la t0, saved_sp
+    sd sp, 0(t0)
+    li s0, 0x1111111111111111
+    li s1, 0x2222222222222222
+    li s2, 0x3333333333333333
+    li s3, 0x4444444444444444
+    li s4, 0x5555555555555555
+    li s5, 0x6666666666666666
+    li s6, 0x7777777777777777
+    li s7, 0x1818181818181818
+    li s8, 0x2929292929292929
+    li s9, 0x3a3a3a3a3a3a3a3a
+    li s10, 0x4b4b4b4b4b4b4b4b
+    li s11, 0x5c5c5c5c5c5c5c5c
+    la a0, cv_buf
+    la a1, msg_buf
+    la a2, meta_soa
+    la a3, out_soa
+    ld a4, req_vl
+    call TARGET_FN
+    la t0, ret_val
+    sd a0, 0(t0)
+    li t6, 0
+    li t0, 0x1111111111111111
+    beq s0, t0, 1f
+    ori t6, t6, 1
+1:  li t0, 0x2222222222222222
+    beq s1, t0, 1f
+    ori t6, t6, 2
+1:  li t0, 0x3333333333333333
+    beq s2, t0, 1f
+    ori t6, t6, 4
+1:  li t0, 0x4444444444444444
+    beq s3, t0, 1f
+    ori t6, t6, 8
+1:  li t0, 0x5555555555555555
+    beq s4, t0, 1f
+    ori t6, t6, 16
+1:  li t0, 0x6666666666666666
+    beq s5, t0, 1f
+    ori t6, t6, 32
+1:  li t0, 0x7777777777777777
+    beq s6, t0, 1f
+    ori t6, t6, 64
+1:  li t0, 0x1818181818181818
+    beq s7, t0, 1f
+    ori t6, t6, 128
+1:  li t0, 0x2929292929292929
+    beq s8, t0, 1f
+    ori t6, t6, 256
+1:  li t0, 0x3a3a3a3a3a3a3a3a
+    beq s9, t0, 1f
+    ori t6, t6, 512
+1:  li t0, 0x4b4b4b4b4b4b4b4b
+    beq s10, t0, 1f
+    ori t6, t6, 1024
+1:  li t0, 0x5c5c5c5c5c5c5c5c
+    beq s11, t0, 1f
+    li t0, 2048
+    or t6, t6, t0
+1:  la t0, saved_sp
+    ld t0, 0(t0)
+    beq sp, t0, 1f
+    li t0, 4096
+    or t6, t6, t0
+1:  la t0, status
+    sd t6, 0(t0)
+    li a0, 1
+    la a1, out_hdr
+    li a2, 16
+    li a7, 64
+    ecall
+    li a0, 1
+    la a1, out_soa
+    li a2, 1024
+    li a7, 64
+    ecall
+    li a0, 0
+    li a7, 93
+    ecall
+    .section .data
+.balign 8
+out_hdr:
+ret_val:   .space 8
+status:    .space 8
+saved_sp:  .space 8
+"""
+
+
 def concrete_run_rvv_compress(code, entry, vlen, cv_soa, msg_soa, meta_soa, vl):
     regions = {
         "cv": Region("cv", len(cv_soa), True, lambda o: BitVecVal(cv_soa[o], 8)),
@@ -391,19 +483,45 @@ def concrete_run_rvv_chain(code, entry, vlen, key_buf, msg_soa, root_flags, vl, 
     return ret, bytes(out)
 
 
+def concrete_run_rvv_xof(code, entry, vlen, cv_buf, msg_buf, meta_soa, out_soa, vl):
+    regions = {
+        "cv": Region("cv", len(cv_buf), False, lambda o: BitVecVal(cv_buf[o], 8)),
+        "msg": Region("msg", len(msg_buf), False, lambda o: BitVecVal(msg_buf[o], 8)),
+        "meta": Region("meta", len(meta_soa), False, lambda o: BitVecVal(meta_soa[o], 8)),
+        "out": Region("out", len(out_soa), True, lambda o: BitVecVal(out_soa[o], 8)),
+        "stack": Region("stack", STACK, True, None),
+        "return": Region("return", 0, False, None),
+    }
+    m = Machine(code, regions, vlen=vlen)
+    m.x["a0"] = Ptr("cv", 0)
+    m.x["a1"] = Ptr("msg", 0)
+    m.x["a2"] = Ptr("meta", 0)
+    m.x["a3"] = Ptr("out", 0)
+    m.x["a4"] = BitVecVal(vl, 64)
+    riscv64.run(m, entry)
+    ret = simplify(m.x["a0"]).as_long()
+    out = bytearray(len(out_soa))
+    for i in range(len(out_soa)):
+        b = simplify(regions["out"].read_byte(i))
+        if not is_bv_value(b):
+            raise ValueError(f"out_soa byte {i} not concrete: {b}")
+        out[i] = b.as_long()
+    return ret, bytes(out)
+
+
 def cross_check_rvv(tmp, rng):
     qemu = os.environ.get("RISCV_QEMU", "qemu-riscv64")
     rvv_obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_rvv_riscv64.S"))
     syms = riscv64.symbols(rvv_obj)
 
     configs = [
-        ("blake3_servil_compress_rvv_zve32x", "blake3_servil_chain32_rvv_zve32x", "rv64,zve32x=true,vlen=128", 128, [0, 1, 3, 4, 5]),
-        ("blake3_servil_compress_rvv_zve32x", "blake3_servil_chain32_rvv_zve32x", "rv64,v=true,vlen=256", 256, [0, 1, 5, 8, 9]),
-        ("blake3_servil_compress_rvv_zvkb", "blake3_servil_chain32_rvv_zvkb", "rv64,zve32x=true,zvkb=true,vlen=128", 128, [0, 1, 3, 4, 5]),
-        ("blake3_servil_compress_rvv_zvkb", "blake3_servil_chain32_rvv_zvkb", "rva23u64,vlen=256", 256, [0, 1, 5, 8, 9]),
+        ("blake3_servil_compress_rvv_zve32x", "blake3_servil_chain32_rvv_zve32x", "blake3_servil_xof_rvv_zve32x", "rv64,zve32x=true,vlen=128", 128, [0, 1, 3, 4, 5]),
+        ("blake3_servil_compress_rvv_zve32x", "blake3_servil_chain32_rvv_zve32x", "blake3_servil_xof_rvv_zve32x", "rv64,v=true,vlen=256", 256, [0, 1, 5, 8, 9]),
+        ("blake3_servil_compress_rvv_zvkb", "blake3_servil_chain32_rvv_zvkb", "blake3_servil_xof_rvv_zvkb", "rv64,zve32x=true,zvkb=true,vlen=128", 128, [0, 1, 3, 4, 5]),
+        ("blake3_servil_compress_rvv_zvkb", "blake3_servil_chain32_rvv_zvkb", "blake3_servil_xof_rvv_zvkb", "rva23u64,vlen=256", 256, [0, 1, 5, 8, 9]),
     ]
     total = 0
-    for comp_fn, chain_fn, cpu, vlen, vls in configs:
+    for comp_fn, chain_fn, xof_fn, cpu, vlen, vls in configs:
         c_entry = syms[comp_fn]
         c_code = riscv64.disassemble(rvv_obj, c_entry, syms[f"{comp_fn}_end"], mattr=RVV_MATTR)
         h_s = os.path.join(tmp, f"h_{comp_fn}.S")
@@ -483,6 +601,53 @@ def cross_check_rvv(tmp, rng):
             m_ret, m_msg = concrete_run_rvv_chain(ch_code, ch_entry, vlen, key_buf, msg_soa_b, rflags, vl, steps_arg)
             if (q_ret, q_msg) != (m_ret, m_msg):
                 print(f"{chain_fn} ({cpu}, vl={vl}, steps={steps}): MISMATCH ret=({q_ret},{m_ret})")
+                return -1
+            total += 1
+
+        x_entry = syms[xof_fn]
+        x_code = riscv64.disassemble(rvv_obj, x_entry, syms[f"{xof_fn}_end"], mattr=RVV_MATTR)
+        hx_s = os.path.join(tmp, f"hx_{xof_fn}.S")
+        hx_o = os.path.join(tmp, f"hx_{xof_fn}.o")
+        exec_x = os.path.join(tmp, f"exec_{xof_fn}")
+        with open(hx_s, "w") as f:
+            f.write(RVV_XOF_HARNESS.replace("TARGET_FN", xof_fn))
+        subprocess.run([riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-nostdlib", "-c", hx_s, "-o", hx_o], check=True)
+
+        for vl in vls:
+            cv_buf = bytes(rng.randrange(256) for _ in range(32))
+            msg_buf = bytes(rng.randrange(256) for _ in range(64))
+            meta_soa = bytearray(rng.randrange(256) for _ in range(4 * ROW_STRIDE))
+            # Exercise low-32 counter wrap across consecutive lanes.
+            for l in range(min(vl, 16)):
+                ctr = (0xFFFFFFFE + l) & ((1 << 64) - 1)
+                struct.pack_into("<I", meta_soa, 0 * ROW_STRIDE + 4 * l, ctr & 0xFFFFFFFF)
+                struct.pack_into("<I", meta_soa, 1 * ROW_STRIDE + 4 * l, ctr >> 32)
+            meta_soa_b = bytes(meta_soa)
+            out_soa = bytes(rng.randrange(256) for _ in range(16 * ROW_STRIDE))
+            case_s = os.path.join(tmp, "rvv_xof_case.S")
+            case_o = os.path.join(tmp, "rvv_xof_case.o")
+            with open(case_s, "w") as f:
+                f.write(
+                    _fmt_bytes("cv_buf", cv_buf)
+                    + _fmt_bytes("msg_buf", msg_buf)
+                    + _fmt_bytes("meta_soa", meta_soa_b)
+                    + _fmt_bytes("out_soa", out_soa)
+                    + _fmt_quad("req_vl", vl)
+                )
+            subprocess.run([riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-nostdlib", "-c", case_s, "-o", case_o], check=True)
+            subprocess.run([riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-nostdlib", "-static", "-fuse-ld=lld", hx_o, case_o, rvv_obj, "-o", exec_x], check=True)
+            raw = subprocess.run([qemu, "-cpu", cpu, exec_x], capture_output=True, check=True).stdout
+            if len(raw) != 16 + 1024:
+                print(f"{xof_fn} ({cpu}, vl={vl}): unexpected output len {len(raw)}")
+                return -1
+            q_ret, status = struct.unpack("<2Q", raw[:16])
+            q_out = raw[16:]
+            if status != 0:
+                print(f"{xof_fn} ({cpu}, vl={vl}): callee-saved/sp changed (mask {status:#x})")
+                return -1
+            m_ret, m_out = concrete_run_rvv_xof(x_code, x_entry, vlen, cv_buf, msg_buf, meta_soa_b, out_soa, vl)
+            if (q_ret, q_out) != (m_ret, m_out):
+                print(f"{xof_fn} ({cpu}, vl={vl}): MISMATCH ret=({q_ret},{m_ret})")
                 return -1
             total += 1
     return total

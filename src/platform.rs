@@ -554,6 +554,12 @@ impl Platform {
             // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
             #[cfg(target_arch = "x86_64")]
             Platform::AVX512 => unsafe { crate::avx512::xof_many(cv, block, block_len, counter, flags, out) },
+            // Sound: `Platform::RiscvZve32x` is constructed only after verifying Zve32x/V and VLEN >= 128.
+            #[cfg(target_arch = "riscv64")]
+            Platform::RiscvZve32x => unsafe { crate::riscv::xof_many_rvv(cv, block, block_len, counter, flags, out, false) },
+            // Sound: `Platform::RiscvZvkb` is constructed only after verifying Zve32x/V, Zvkb, and VLEN >= 128.
+            #[cfg(target_arch = "riscv64")]
+            Platform::RiscvZvkb => unsafe { crate::riscv::xof_many_rvv(cv, block, block_len, counter, flags, out, true) },
             _ => {
                 // On SME2, whole groups of sixteen blocks on the extended-
                 // output kernel, under the process's turn; the rest below.

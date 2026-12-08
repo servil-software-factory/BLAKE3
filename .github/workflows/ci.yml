@@ -184,7 +184,7 @@ jobs:
           echo "=== QEMU -cpu $cpu ==="
           CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER="qemu-riscv64 -cpu $cpu" \
             sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --target riscv64gc-unknown-linux-musl \
-              -E 'test(rvv_dispatch_and_fail_closed_match_scalar) or test(fixed_chains_match_official) or test(varlen_chains_match_official) or test(test_hash_many)'
+              -E 'test(rvv_dispatch_and_fail_closed_match_scalar) or test(fixed_chains_match_official) or test(varlen_chains_match_official) or test(test_hash_many) or test(test_xof_many_every_cpu_platform) or test(test_xof_groups_sweep_rvv)'
         done
       env:
         RUSTFLAGS: "-C target-feature=+crt-static"
