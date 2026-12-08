@@ -400,6 +400,18 @@ mod tests {
                 platforms.push(p);
             }
         }
+        #[cfg(target_arch = "riscv64")]
+        {
+            if let Some(p) = Platform::riscv_zvkb() {
+                platforms.push(p);
+            }
+            if let Some(p) = Platform::riscv_zve32x() {
+                platforms.push(p);
+            }
+            if let Some(p) = Platform::riscv() {
+                platforms.push(p);
+            }
+        }
         platforms
     }
 
@@ -699,7 +711,7 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             Platform::SSE41 { .. } => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
             #[cfg(target_arch = "riscv64")]
-            Platform::RISCV { .. } => return, // Tier 2 scalar: no counter kernel dispatch
+            Platform::RISCV | Platform::RiscvZve32x | Platform::RiscvZvkb => return, // Tier 2: no counter kernel dispatch
             #[cfg(target_arch = "arm")]
             Platform::CortexM { .. } => return, // Tier 2 scalar: no counter kernel dispatch
         };

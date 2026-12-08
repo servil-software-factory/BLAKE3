@@ -1,12 +1,14 @@
-"""A symbolic RV64I machine for proving the RISC-V Tier 2 kernels
-(#598), in the style of aarch64.py but deliberately small: the scalar
-kernel is straight-line code, so the machine needs concrete stack
-offsets, symbolic 64-bit register terms, and byte-addressed regions
-with contract checking (bounds, writability, no unwritten reads).
+"""A symbolic RV64I + RVV 1.0 (Zve32x + Zvkb) machine for proving the RISC-V
+Tier 2 scalar (#598) and vector (#631) kernels.
 
-Instruction subset (everything c/blake3_scalar_riscv64.S uses, plus addiw):
-addi, addiw, addw, andi, lbu, ld, li, lui, lw, or, sd, slli, slliw, srli,
-srliw, sw, xor, zext.b, ret. Anything else raises Unproved.
+Instruction subset:
+- Scalar RV64I: addi, addiw, addw, andi, beq, beqz, bne, bnez, j, lbu, ld, li,
+  lui, lw, mv, or, ret, sd, slli, slliw, srli, srliw, sw, xor, zext.b.
+- Vector RVV 1.0 (Zve32x, SEW=32, LMUL=1, ta, ma): csrr (vlenb), vsetvli,
+  vle32.v, vse32.v, vmv.v.x, vmv.v.v, vadd.vv, vadd.vi, vxor.vv, vor.vv,
+  vsrl.vi, vsll.vi.
+- Vector Bit-manipulation (Zvkb): vror.vi.
+Anything else raises Unproved.
 """
 
 import re
@@ -14,7 +16,7 @@ import subprocess
 import tempfile
 import os
 
-from z3 import BitVec, BitVecVal, Concat, Extract, SignExt, ZeroExt
+from z3 import BitVec, BitVecVal, Concat, Extract, LShR, SignExt, ZeroExt, is_bv_value, simplify
 import mem_contract
 
 
@@ -61,14 +63,49 @@ REGS = (["zero", "ra", "sp", "gp", "tp"] + [f"a{i}" for i in range(8)]
         + [f"t{i}" for i in range(7)] + [f"s{i}" for i in range(12)])
 
 
+VREGS = [f"v{i}" for i in range(32)]
+
+
 class Machine:
-    def __init__(self, code, regions):
-        """`code`: {address: (mnemonic, [operands])}; `regions`: {name: Region}."""
+    def __init__(self, code, regions, vlen=128):
+        """`code`: {address: (mnemonic, [operands])}; `regions`: {name: Region}.
+        `vlen`: hardware vector register width in bits (multiple of 32, >= 32)."""
+        if vlen < 32 or vlen % 32 != 0:
+            raise ValueError(f"vlen must be a positive multiple of 32, got {vlen}")
         self.code, self.regions = code, regions
         self.x = {r: BitVecVal(0, 64) for r in REGS}
         self.x["sp"] = Ptr("stack", regions["stack"].size)
         self.x["ra"] = Ptr("return", 0)
+        self.vlen = vlen
+        self.vlmax = vlen // 32
+        self.vl = None
+        self.vtype = None
+        self.v = {vr: [BitVec(f"{vr}_in_{l}", 32) for l in range(self.vlmax)] for vr in VREGS}
+        self._ta_counter = 0
         self.steps = 0
+
+    def tail_poison(self):
+        """Fresh symbolic 32-bit word representing a tail-agnostic (ta) lane."""
+        self._ta_counter += 1
+        return BitVec(f"rvv_ta_{self._ta_counter}", 32)
+
+    def require_v_e32_m1(self):
+        if self.vl is None or self.vtype != ("e32", "m1", "ta", "ma"):
+            raise Unproved("vector instruction executed before vsetvli e32, m1, ta, ma")
+        return self.vl
+
+    def set_v(self, name, active_lanes):
+        if name not in self.v:
+            raise Unproved(f"unknown vector register {name!r}")
+        vl = self.require_v_e32_m1()
+        assert len(active_lanes) == vl
+        self.v[name] = list(active_lanes) + [self.tail_poison() for _ in range(self.vlmax - vl)]
+
+    def get_v(self, name):
+        if name not in self.v:
+            raise Unproved(f"unknown vector register {name!r}")
+        vl = self.require_v_e32_m1()
+        return self.v[name][:vl]
 
     def reg(self, name):
         if name == "zero":
@@ -115,6 +152,22 @@ def _imm(s):
     return int(s, 0)
 
 
+def _concrete_u64(val, what):
+    if isinstance(val, Ptr):
+        raise Unproved(f"{what} on pointer {val!r}")
+    s = simplify(val)
+    if not is_bv_value(s):
+        raise Unproved(f"{what} depends on symbolic value {s}")
+    return s.as_long() & ((1 << 64) - 1)
+
+
+def _rot32(x, n):
+    n &= 31
+    if n == 0:
+        return x
+    return LShR(x, n) | (x << (32 - n))
+
+
 def step(m, pc, mnem, ops):
     """Execute one instruction; return next pc, or "ret"."""
     def r(name):
@@ -130,10 +183,33 @@ def step(m, pc, mnem, ops):
             raise Unproved(f"memory access through non-pointer {mm.group(2)}")
         return base + int(mm.group(1), 0)
 
+    def vmem(op):
+        # (base) unit-stride vector memory operand
+        mm = re.fullmatch(r"\((\w+)\)", op)
+        if not mm:
+            raise Unproved(f"bad vector memory operand {op!r}")
+        base = m.x[mm.group(1)]
+        if not isinstance(base, Ptr):
+            raise Unproved(f"vector memory access through non-pointer {mm.group(1)}")
+        return base
+
     if mnem == "ret":
         return "ret"
+    if mnem == "j":
+        return _imm(ops[0])
+    if mnem == "beqz":
+        return _imm(ops[1]) if _concrete_u64(r(ops[0]), "beqz") == 0 else pc + 4
+    if mnem == "bnez":
+        return _imm(ops[1]) if _concrete_u64(r(ops[0]), "bnez") != 0 else pc + 4
+    if mnem == "beq":
+        return _imm(ops[2]) if _concrete_u64(r(ops[0]), "beq") == _concrete_u64(r(ops[1]), "beq") else pc + 4
+    if mnem == "bne":
+        return _imm(ops[2]) if _concrete_u64(r(ops[0]), "bne") != _concrete_u64(r(ops[1]), "bne") else pc + 4
+
     dst = ops[0] if ops else None
-    if mnem == "addi":
+    if mnem == "mv":
+        m.set(dst, m.x[ops[1]])
+    elif mnem == "addi":
         base = m.x[ops[1]]
         if isinstance(base, Ptr):
             m.set(dst, base + _imm(ops[2]))
@@ -158,10 +234,8 @@ def step(m, pc, mnem, ops):
     elif mnem == "slliw":
         m.set(dst, SignExt(32, Extract(31, 0, r(ops[1])) << _imm(ops[2])))
     elif mnem == "srli":
-        from z3 import LShR
         m.set(dst, LShR(r(ops[1]), _imm(ops[2])))
     elif mnem == "srliw":
-        from z3 import LShR
         m.set(dst, SignExt(32, LShR(Extract(31, 0, r(ops[1])), _imm(ops[2]))))
     elif mnem == "or":
         m.set(dst, r(ops[1]) | r(ops[2]))
@@ -180,6 +254,65 @@ def step(m, pc, mnem, ops):
         if isinstance(v, Ptr):
             raise Unproved("storing a pointer with sd (kernel stores only data)")
         m.store(mem(ops[1]), v, 8)
+    elif mnem == "csrr":
+        if ops[1] != "vlenb":
+            raise Unproved(f"unhandled csrr {ops}")
+        m.set(dst, m.vlen // 8)
+    elif mnem == "vsetvli":
+        if len(ops) != 6 or tuple(ops[2:6]) != ("e32", "m1", "ta", "ma"):
+            raise Unproved(f"unsupported vsetvli config {ops}")
+        avl = _concrete_u64(r(ops[1]), "vsetvli avl")
+        vl = min(avl, m.vlmax)
+        m.vl = vl
+        m.vtype = ("e32", "m1", "ta", "ma")
+        m.set(dst, vl)
+    elif mnem == "vle32.v":
+        vl = m.require_v_e32_m1()
+        base = vmem(ops[1])
+        lanes = [Extract(31, 0, m.load(base + 4 * l, 4, False)) for l in range(vl)]
+        m.set_v(dst, lanes)
+    elif mnem == "vse32.v":
+        vl = m.require_v_e32_m1()
+        base = vmem(ops[1])
+        vals = m.get_v(ops[0])
+        for l in range(vl):
+            m.store(base + 4 * l, vals[l], 4)
+    elif mnem == "vmv.v.x":
+        vl = m.require_v_e32_m1()
+        w = Extract(31, 0, r(ops[1]))
+        m.set_v(dst, [w for _ in range(vl)])
+    elif mnem == "vmv.v.v":
+        m.set_v(dst, m.get_v(ops[1]))
+    elif mnem == "vadd.vv":
+        a, b = m.get_v(ops[1]), m.get_v(ops[2])
+        m.set_v(dst, [x + y for x, y in zip(a, b)])
+    elif mnem == "vadd.vi":
+        imm = _imm(ops[2])
+        if not (-16 <= imm <= 15):
+            raise Unproved(f"vadd.vi immediate out of range: {imm}")
+        iv = BitVecVal(imm & 0xFFFFFFFF, 32)
+        m.set_v(dst, [x + iv for x in m.get_v(ops[1])])
+    elif mnem == "vxor.vv":
+        a, b = m.get_v(ops[1]), m.get_v(ops[2])
+        m.set_v(dst, [x ^ y for x, y in zip(a, b)])
+    elif mnem == "vor.vv":
+        a, b = m.get_v(ops[1]), m.get_v(ops[2])
+        m.set_v(dst, [x | y for x, y in zip(a, b)])
+    elif mnem == "vsrl.vi":
+        n = _imm(ops[2])
+        if not (0 <= n < 32):
+            raise Unproved(f"vsrl.vi shift out of range: {n}")
+        m.set_v(dst, [LShR(x, n) for x in m.get_v(ops[1])])
+    elif mnem == "vsll.vi":
+        n = _imm(ops[2])
+        if not (0 <= n < 32):
+            raise Unproved(f"vsll.vi shift out of range: {n}")
+        m.set_v(dst, [x << n for x in m.get_v(ops[1])])
+    elif mnem == "vror.vi":
+        n = _imm(ops[2])
+        if not (0 <= n < 32):
+            raise Unproved(f"vror.vi rotate out of range: {n}")
+        m.set_v(dst, [_rot32(x, n) for x in m.get_v(ops[1])])
     else:
         raise Unproved(f"unhandled instruction {mnem} {ops}")
     return pc + 4
@@ -208,7 +341,7 @@ CC = os.environ.get("RISCV_CC", "clang")
 
 def assemble(path):
     obj = os.path.join(tempfile.mkdtemp(), "kernel.o")
-    subprocess.run([CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-c", path, "-o", obj], check=True)
+    subprocess.run([CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-mno-relax", "-c", path, "-o", obj], check=True)
     return obj
 
 
@@ -233,9 +366,26 @@ def symbols(obj):
     return syms
 
 
-def disassemble(obj, start, stop):
-    out = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", obj],
-                         capture_output=True, text=True, check=True).stdout
+def disassemble(obj, start, stop, mattr=None):
+    # Refuse unresolved relocations inside [start, stop): an unlinked object's
+    # branch/jump target would read as PC+0 if a relocation remained pending.
+    rel = subprocess.run(["llvm-objdump", "-r", obj], capture_output=True, text=True, check=True).stdout
+    in_text_rel = False
+    for line in rel.splitlines():
+        if line.startswith("RELOCATION RECORDS FOR "):
+            in_text_rel = "[.text]" in line
+            continue
+        if in_text_rel:
+            rm = re.match(r"\s*([0-9a-fA-F]+)\s+(\S+)", line)
+            if rm:
+                raddr = int(rm.group(1), 16)
+                if start <= raddr < stop:
+                    raise Unproved(f"unresolved relocation {rm.group(2)} at {raddr:#x} inside proved range [{start:#x}, {stop:#x})")
+    cmd = ["llvm-objdump", "-d", "--no-show-raw-insn"]
+    if mattr:
+        cmd.append(f"--mattr={mattr}")
+    cmd.append(obj)
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
     code = {}
     for line in out.splitlines():
         mm = re.match(r"\s*([0-9a-f]+):\s+(\S+)\s*(.*)", line)

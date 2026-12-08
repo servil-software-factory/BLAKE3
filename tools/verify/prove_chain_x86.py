@@ -163,6 +163,7 @@ def main():
         ("blake3_servil_avx512_chain32_x32_trunc16", 32, 32, 16),
         ("blake3_servil_avx512_chain32_trunc16", 16, 32, 16),
         ("blake3_servil_avx2_chain32_trunc16", 8, 32, 16),
+        ("blake3_servil_avx2_p9_chain32_trunc16", 9, 32, 16),
     ]:
         for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
             tk = time.monotonic()
@@ -205,6 +206,10 @@ def main():
         ([4, 2, 2, 1], False),
         ([65, 2, 1], False),
         ([2] * 9, True),
+        ([2] * 10, True),
+        ([1] * 8 + [4], False, True),  # preserve_order: scalar lane 8 outlasts all 8 AVX2 lanes (sc_only_drain!)
+        ([2] * 8 + [1, 3], False, True),  # preserve_order: scalar lane 8 refills while AVX2 active, then outlasts!
+        ([1] * 8 + [2] + [1] * 3, False, True),  # preserve_order: AVX2 lanes refill while scalar lane stays active!
         ([0, 4, 1, 2, 1, 1, 1, 1, 1, 1, 2], True),
         ([4, 2, 1, 1, 1, 1, 1, 1, 1, 2], False),
         ([64] + [1] * 126 + [0], True),

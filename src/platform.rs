@@ -42,7 +42,7 @@ pub(crate) enum Platform {
     #[cfg(target_arch = "aarch64")]
     #[non_exhaustive]
     SME2 = 7,
-    /// Tier 2 scalar RISC-V (#598): one chunk at a time.
+    /// Tier 2 scalar RISC-V (#598): one chunk at a time (pure RV64I).
     #[cfg(target_arch = "riscv64")]
     #[non_exhaustive]
     RISCV = 8,
@@ -50,6 +50,14 @@ pub(crate) enum Platform {
     #[cfg(target_arch = "arm")]
     #[non_exhaustive]
     CortexM = 9,
+    /// Tier 2 RISC-V RVV 1.0 integer vectors (`Zve32x`, `VLEN >= 128`, #631).
+    #[cfg(target_arch = "riscv64")]
+    #[non_exhaustive]
+    RiscvZve32x = 10,
+    /// Tier 2 RISC-V RVV 1.0 + Vector Bit-manipulation (`Zve32x + Zvkb`, `VLEN >= 128`, #631).
+    #[cfg(target_arch = "riscv64")]
+    #[non_exhaustive]
+    RiscvZvkb = 11,
 }
 
 /// One SME2 call at a time per process (all but always: two calls taking
@@ -335,9 +343,14 @@ impl Platform {
         }
         #[cfg(target_arch = "riscv64")]
         {
-            // Tier 2 (#598): the scalar backend runs on every RV64GC core;
-            // Zbb/RVV dispatch arrives with their kernels in later phases.
-            Platform::RISCV
+            // Tier 2 (#598, #631): probe Zve32x (or V) + optional Zvkb and
+            // require VLEN >= 128 (power-of-two vlenb >= 16); otherwise fall
+            // back cleanly to the pure RV64I scalar backend.
+            match riscv_rvv_detected() {
+                (true, true) => Platform::RiscvZvkb,
+                (true, false) => Platform::RiscvZve32x,
+                (false, _) => Platform::RISCV,
+            }
         }
         #[cfg(target_arch = "arm")]
         {
@@ -362,6 +375,10 @@ impl Platform {
             Platform::SME2 => "SME2",
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => "RISC-V scalar",
+            #[cfg(target_arch = "riscv64")]
+            Platform::RiscvZve32x => "RISC-V RVV (Zve32x)",
+            #[cfg(target_arch = "riscv64")]
+            Platform::RiscvZvkb => "RISC-V RVV (Zve32x+Zvkb)",
             #[cfg(all(target_arch = "arm", not(blake3_cortex_m_mve)))]
             Platform::CortexM => "Cortex-M Thumb-2 scalar",
             #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
@@ -383,10 +400,11 @@ impl Platform {
             Platform::NEON => const { checked_degree(16) },
             #[cfg(target_arch = "aarch64")]
             Platform::SME2 => const { checked_degree(crate::sme2::DEGREE) },
-            // Batch width per call (the serial scalar kernel loops over
-            // them); the tree walk requires a degree of at least 2.
+            // Batch width per call: 4 for scalar, hardware VLEN/32 (4/8/16) for RVV.
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => const { checked_degree(4) },
+            #[cfg(target_arch = "riscv64")]
+            Platform::RiscvZve32x | Platform::RiscvZvkb => crate::riscv::rvv_lanes(),
             #[cfg(target_arch = "arm")]
             Platform::CortexM => const { checked_degree(4) },
         }
@@ -406,7 +424,7 @@ impl Platform {
             #[cfg(target_arch = "aarch64")]
             Platform::NEON | Platform::SME2 => crate::neon_hybrid::compress_in_place(cv, block, block_len, counter, flags),
             #[cfg(target_arch = "riscv64")]
-            Platform::RISCV => crate::riscv::compress_in_place(cv, block, block_len, counter, flags),
+            Platform::RISCV | Platform::RiscvZve32x | Platform::RiscvZvkb => crate::riscv::compress_in_place(cv, block, block_len, counter, flags),
             #[cfg(target_arch = "arm")]
             Platform::CortexM => crate::cortex_m::compress_in_place(cv, block, block_len, counter, flags),
         }
@@ -456,7 +474,7 @@ impl Platform {
             #[cfg(target_arch = "aarch64")]
             Platform::NEON | Platform::SME2 => crate::neon_hybrid::xof_block(cv, block, block_len, counter, flags),
             #[cfg(target_arch = "riscv64")]
-            Platform::RISCV => crate::riscv::compress_xof(cv, block, block_len, counter, flags),
+            Platform::RISCV | Platform::RiscvZve32x | Platform::RiscvZvkb => crate::riscv::compress_xof(cv, block, block_len, counter, flags),
             #[cfg(target_arch = "arm")]
             Platform::CortexM => crate::cortex_m::compress_xof(cv, block, block_len, counter, flags),
         }
@@ -515,6 +533,12 @@ impl Platform {
             Platform::SME2 => unsafe { crate::sme2::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out) },
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => crate::riscv::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out),
+            // Sound: `Platform::RiscvZve32x` is constructed only after verifying Zve32x/V and VLEN >= 128.
+            #[cfg(target_arch = "riscv64")]
+            Platform::RiscvZve32x => unsafe { crate::riscv::hash_many_rvv(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out, false) },
+            // Sound: `Platform::RiscvZvkb` is constructed only after verifying Zve32x/V, Zvkb, and VLEN >= 128.
+            #[cfg(target_arch = "riscv64")]
+            Platform::RiscvZvkb => unsafe { crate::riscv::hash_many_rvv(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out, true) },
             #[cfg(target_arch = "arm")]
             Platform::CortexM => crate::cortex_m::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out),
         }
@@ -617,6 +641,19 @@ impl Platform {
         // Tier 2 (#598)
         Self::require_initialized();
         Some(Self::RISCV)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn riscv_zve32x() -> Option<Self> {
+        Self::require_initialized();
+        if riscv_rvv_detected().0 { Some(Self::RiscvZve32x) } else { None }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn riscv_zvkb() -> Option<Self> {
+        Self::require_initialized();
+        let (zve32x, zvkb) = riscv_rvv_detected();
+        if zve32x && zvkb { Some(Self::RiscvZvkb) } else { None }
     }
 
     #[cfg(target_arch = "arm")]
@@ -984,6 +1021,113 @@ fn sme2_reported() -> bool {
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 fn sme2_reported() -> bool {
     false
+}
+
+/// Probe RISC-V RVV 1.0 integer vector (`Zve32x` / `V`) and `Zvkb` support,
+/// returning `(has_zve32x_vlen128, has_zvkb)`. On Linux uses raw `SYS_riscv_hwprobe`
+/// (258) with an `AT_HWCAP` fallback for pre-6.4 kernels; on bare-metal uses
+/// compile-time `target_feature` flags. Verifies `vlenb >= 16` and power-of-two
+/// before advertising vector capability and caching `lanes = (vlenb / 4).min(16)`.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn riscv_rvv_detected() -> (bool, bool) {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    // 0 = unknown, 1 = scalar, 2 = Zve32x, 3 = Zve32x + Zvkb.
+    static CACHE: AtomicU8 = AtomicU8::new(0);
+    match CACHE.load(Ordering::Acquire) {
+        3 => (true, true),
+        2 => (true, false),
+        1 => (false, false),
+        _ => {
+            let (zve32x, zvkb) = riscv_rvv_probe_uncached();
+            let code = if zve32x && zvkb {
+                3
+            } else if zve32x {
+                2
+            } else {
+                1
+            };
+            CACHE.store(code, Ordering::Release);
+            (zve32x, zve32x && zvkb)
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn riscv_rvv_probe_uncached() -> (bool, bool) {
+    let (reported_zve32x, reported_zvkb) = riscv_rvv_reported();
+    if !reported_zve32x {
+        return (false, false);
+    }
+    // Sound: `riscv_rvv_reported()` confirmed `Zve32x` (or `V`), so `csrr vlenb` is legal.
+    let vlenb = unsafe { crate::riscv::rvv_vlenb() };
+    if vlenb < 16 || !vlenb.is_power_of_two() {
+        return (false, false);
+    }
+    let lanes = (vlenb / 4).min(crate::riscv::MAX_RVV_LANES);
+    crate::riscv::set_rvv_lanes(lanes);
+    (true, reported_zvkb)
+}
+
+#[cfg(all(target_arch = "riscv64", target_os = "linux"))]
+fn riscv_rvv_reported() -> (bool, bool) {
+    #[repr(C)]
+    struct RiscvHwprobe {
+        key: i64,
+        value: u64,
+    }
+    const SYS_RISCV_HWPROBE: usize = 258;
+    const RISCV_HWPROBE_KEY_IMA_EXT_0: i64 = 4;
+    const RISCV_HWPROBE_IMA_V: u64 = 1 << 2;
+    const RISCV_HWPROBE_EXT_ZVKB: u64 = 1 << 19;
+    const RISCV_HWPROBE_EXT_ZVE32X: u64 = 1 << 37;
+
+    let mut pair = RiscvHwprobe { key: RISCV_HWPROBE_KEY_IMA_EXT_0, value: 0 };
+    let ret: isize;
+    // Sound: Linux `SYS_riscv_hwprobe` (258) with `pair_count = 1`, `cpusetsize = 0`,
+    // `cpus = null`, `flags = 0` writes at most `pair` and returns 0 on success or
+    // negative errno (`-ENOSYS` on pre-6.4 kernels).
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            in("a7") SYS_RISCV_HWPROBE,
+            inout("a0") (&raw mut pair).cast::<u8>() => ret,
+            in("a1") 1usize,
+            in("a2") 0usize,
+            in("a3") 0usize,
+            in("a4") 0usize,
+            options(nostack),
+        );
+    }
+    if ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0 {
+        // Per RISC-V Vector 1.0 spec §31.18, full `V` (`IMA_V`, bit 2) is strictly a
+        // superset of `Zve32x` (bit 37). Linux 6.4–6.12 report only `IMA_V` before 6.13
+        // added `EXT_ZVE32X`, so accepting `IMA_V | EXT_ZVE32X` covers both integer-only
+        // `Zve32x` cores and full-`V` cores across Linux 6.4+. `vlenb >= 16` is checked
+        // immediately afterward before advertising RVV capability.
+        let has_zve32x = (pair.value & (RISCV_HWPROBE_IMA_V | RISCV_HWPROBE_EXT_ZVE32X)) != 0;
+        let has_zvkb = has_zve32x && (pair.value & RISCV_HWPROBE_EXT_ZVKB) != 0;
+        return (has_zve32x, has_zvkb);
+    }
+
+    // Fallback for pre-6.4 Linux kernels lacking `riscv_hwprobe`: check AT_HWCAP 'V' bit.
+    use core::ffi::c_ulong;
+    #[cfg_attr(all(target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+    unsafe extern "C" {
+        fn getauxval(kind: c_ulong) -> c_ulong;
+    }
+    const AT_HWCAP: c_ulong = 16;
+    const HWCAP_V: c_ulong = 1 << 21;
+    // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
+    let hwcap = unsafe { getauxval(AT_HWCAP) };
+    (hwcap & HWCAP_V != 0, false)
+}
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+fn riscv_rvv_reported() -> (bool, bool) {
+    let has_zve32x = cfg!(any(target_feature = "zve32x", target_feature = "v"));
+    let has_zvkb = has_zve32x && cfg!(target_feature = "zvkb");
+    (has_zve32x, has_zvkb)
 }
 
 #[cfg(test)]

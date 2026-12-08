@@ -241,5 +241,221 @@ class UniversalMemoryContractTests(unittest.TestCase):
             m_th.access(thumb.Ptr("ro", 30), 4, False)
 
 
+class RiscvRvvModelTests(unittest.TestCase):
+    def test_shipped_rvv_kernel_avoids_li_pseudo_instruction(self):
+        asm = (Path(__file__).resolve().parents[2] / "c" / "blake3_rvv_riscv64.S").read_text()
+        for lineno, line in enumerate(asm.splitlines(), 1):
+            stripped = line.split("//", 1)[0].strip()
+            if not stripped:
+                continue
+            self.assertFalse(
+                stripped.startswith("li ") or stripped.startswith("li\t"),
+                f"c/blake3_rvv_riscv64.S:{lineno} uses assembler-dependent pseudo-op `li`: {line}",
+            )
+
+    def test_rvv_rejects_vector_op_before_vsetvli(self):
+        code = {
+            0: ("vadd.vv", ["v0", "v0", "v1"]),
+            4: ("ret", []),
+        }
+        m = _rv_machine(code)
+        with self.assertRaisesRegex(riscv64.Unproved, "before vsetvli"):
+            riscv64.run(m, 0)
+
+    def test_rvv_rejects_oob_vector_load_store_and_readonly_store(self):
+        # vl=4 loads 16 bytes; base at offset 20 in 32-byte cv overflows [20, 36).
+        oob_load = {
+            0: ("vsetvli", ["t0", "a3", "e32", "m1", "ta", "ma"]),
+            4: ("vle32.v", ["v0", "(a0)"]),
+            8: ("ret", []),
+        }
+        m = _rv_machine(oob_load)
+        m.x["a0"] = riscv64.Ptr("cv", 20)
+        m.x["a3"] = BitVecVal(4, 64)
+        with self.assertRaises(riscv64.Unproved):
+            riscv64.run(m, 0)
+
+        # Storing to read-only cv must raise Unproved.
+        ro_store = {
+            0: ("vsetvli", ["t0", "a3", "e32", "m1", "ta", "ma"]),
+            4: ("vse32.v", ["v0", "(a0)"]),
+            8: ("ret", []),
+        }
+        m2 = _rv_machine(ro_store)
+        m2.x["a0"] = riscv64.Ptr("cv", 0)
+        m2.x["a3"] = BitVecVal(4, 64)
+        with self.assertRaisesRegex(riscv64.Unproved, "read-only"):
+            riscv64.run(m2, 0)
+
+    def test_rvv_tail_agnostic_lanes_are_poisoned(self):
+        # Load 4 lanes, shrink vl to 2 and overwrite v0 (tail lanes 2..3 become
+        # fresh symbolic tail-agnostic poison), then widen vl back to 4 and store.
+        # Lane 2 must NOT equal the original loaded value!
+        import prove_riscv
+
+        code = {
+            0: ("vsetvli", ["t0", "a3", "e32", "m1", "ta", "ma"]),
+            4: ("vle32.v", ["v0", "(a0)"]),
+            8: ("vsetvli", ["t0", "a4", "e32", "m1", "ta", "ma"]),
+            12: ("vadd.vi", ["v0", "v0", "1"]),
+            16: ("vsetvli", ["t0", "a3", "e32", "m1", "ta", "ma"]),
+            20: ("vse32.v", ["v0", "(a1)"]),
+            24: ("ret", []),
+        }
+        m = _rv_machine(code)
+        m.x["a0"] = riscv64.Ptr("cv", 0)
+        m.x["a1"] = riscv64.Ptr("out", 0)
+        m.x["a3"] = BitVecVal(4, 64)
+        m.x["a4"] = BitVecVal(2, 64)
+        riscv64.run(m, 0)
+        lane0 = prove_riscv._read_u32_le(m.regions["out"], 0)
+        lane2 = prove_riscv._read_u32_le(m.regions["out"], 8)
+        orig0 = BitVecVal(0x03020100, 32)
+        orig2 = BitVecVal(0x0B0A0908, 32)
+        self.assertTrue(prove_riscv.same(lane0, orig0 + BitVecVal(1, 32)))
+        self.assertFalse(prove_riscv.same(lane2, orig2))
+
+    def test_rvv_symbolic_planted_faults_rejected(self):
+        # Pure Python + Z3 planted-fault tests (no clang/llvm-objdump required,
+        # so every python_tools CI job on Linux/macOS CPython/PyPy3 executes them):
+        # (a) vror.vi rotation mismatch (16 vs 15) rejected by Z3,
+        # (b) vror.vi agrees identically with vsrl.vi + vsll.vi + vor.vv for {16,12,8,7},
+        # (c) vl > VLMAX clamping (vsetvli returns 4 < a3=5) caught by beq guard.
+        import prove_riscv
+
+        for rot in (16, 12, 8, 7):
+            x = BitVec(f"x_{rot}", 32)
+            # Compare vror.vi vs (vsrl.vi + vsll.vi + vor.vv) on symbolic input.
+            prog_zvkb = {
+                0: ("vsetvli", ["t0", "a3", "e32", "m1", "ta", "ma"]),
+                4: ("vle32.v", ["v0", "(a0)"]),
+                8: ("vror.vi", ["v0", "v0", str(rot)]),
+                12: ("vse32.v", ["v0", "(a1)"]),
+                16: ("ret", []),
+            }
+            prog_zve = {
+                0: ("vsetvli", ["t0", "a3", "e32", "m1", "ta", "ma"]),
+                4: ("vle32.v", ["v0", "(a0)"]),
+                8: ("vsrl.vi", ["v31", "v0", str(rot)]),
+                12: ("vsll.vi", ["v0", "v0", str(32 - rot)]),
+                16: ("vor.vv", ["v0", "v0", "v31"]),
+                20: ("vse32.v", ["v0", "(a1)"]),
+                24: ("ret", []),
+            }
+            prog_bad = dict(prog_zvkb)
+            prog_bad[8] = ("vror.vi", ["v0", "v0", str(rot - 1)])
+
+            def run_prog(code):
+                in_bytes = [BitVec(f"in_{i}", 8) for i in range(16)]
+                regs = {
+                    "cv": riscv64.Region("cv", 32, False, lambda o: in_bytes[o]),
+                    "out": riscv64.Region("out", 64, True, None),
+                    "stack": riscv64.Region("stack", 4096, True, None),
+                    "return": riscv64.Region("return", 0, False, None),
+                }
+                m = riscv64.Machine(code, regs, vlen=128)
+                m.x["a0"] = riscv64.Ptr("cv", 0)
+                m.x["a1"] = riscv64.Ptr("out", 0)
+                m.x["a3"] = BitVecVal(4, 64)
+                riscv64.run(m, 0)
+                return [prove_riscv._read_u32_le(regs["out"], 4 * l) for l in range(4)]
+
+            w_zvkb = run_prog(prog_zvkb)
+            w_zve = run_prog(prog_zve)
+            w_bad = run_prog(prog_bad)
+            for l in range(4):
+                self.assertTrue(prove_riscv.same(w_zvkb[l], w_zve[l]))
+                self.assertFalse(prove_riscv.same(w_bad[l], w_zve[l]))
+
+        # Check vsetvli clamps a3=5 to VLMAX=4 at VLEN=128 so fail-closed guard triggers.
+        guard_prog = {
+            0: ("vsetvli", ["t0", "a3", "e32", "m1", "ta", "ma"]),
+            4: ("beqz", ["t0", "0xc"]),
+            8: ("beq", ["t0", "a3", "0x14"]),
+            12: ("addi", ["a0", "zero", "0"]),
+            16: ("ret", []),
+            20: ("mv", ["a0", "t0"]),
+            24: ("ret", []),
+        }
+        m_ok = _rv_machine(guard_prog)
+        m_ok.x["a3"] = BitVecVal(4, 64)
+        riscv64.run(m_ok, 0)
+        self.assertEqual(simplify(m_ok.x["a0"]).as_long(), 4)
+        for bad_vl in (0, 5):
+            m_bad = _rv_machine(guard_prog)
+            m_bad.x["a3"] = BitVecVal(bad_vl, 64)
+            riscv64.run(m_bad, 0)
+            self.assertEqual(simplify(m_bad.x["a0"]).as_long(), 0)
+
+    def test_rvv_assembled_kernel_planted_faults_rejected(self):
+        # Full-file assembled c/blake3_rvv_riscv64.S planted-fault tests (always
+        # required when RISCV_REQUIRE_ASM_TESTS=1, as in riscv64_tier2 CI and
+        # long-proofs.sh; skipped on python_tools runners without riscv64 clang/objdump).
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        import prove_riscv
+
+        require = os.environ.get("RISCV_REQUIRE_ASM_TESTS") == "1"
+        has_tools = shutil.which(riscv64.CC) is not None and shutil.which("llvm-objdump") is not None
+        if has_tools:
+            probe = subprocess.run(
+                [riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-x", "assembler", "-c", "-", "-o", os.devnull],
+                input=".text\nret\n",
+                text=True,
+                capture_output=True,
+            )
+            has_tools = probe.returncode == 0
+        if not has_tools:
+            if require:
+                self.fail("RISCV_REQUIRE_ASM_TESTS=1 but riscv64 clang/llvm-objdump unavailable")
+            self.skipTest("riscv64 clang/llvm-objdump not installed on this runner")
+
+        asm_path = Path(__file__).resolve().parents[2] / "c" / "blake3_rvv_riscv64.S"
+        src = asm_path.read_text()
+
+        # Fault (a): mutate one vror.vi 16 -> 15 inside blake3_servil_compress_rvv_zvkb.
+        self.assertIn("vror.vi v12, v12, 16", src)
+        bad_rot = src.replace("vror.vi v12, v12, 16", "vror.vi v12, v12, 15", 1)
+        with tempfile.NamedTemporaryFile("w", suffix=".S", delete=False) as tf:
+            tf.write(bad_rot)
+            bad_rot_path = tf.name
+        try:
+            obj = riscv64.assemble(bad_rot_path)
+            with self.assertRaises(riscv64.Unproved):
+                prove_riscv.prove_compress_rvv(obj, "blake3_servil_compress_rvv_zvkb", vlen=128, vl=1, timeout_ms=500)
+        finally:
+            Path(bad_rot_path).unlink(missing_ok=True)
+
+        # Fault (b): mutate final output fold `vxor.vv v0, v0, v8` -> `vxor.vv v0, v0, v9`.
+        fold_line = "        vxor.vv v0, v0, v8\n        vse32.v v0, (t1)"
+        self.assertIn(fold_line, src)
+        bad_fold = src.replace(fold_line, "        vxor.vv v0, v0, v9\n        vse32.v v0, (t1)", 1)
+        with tempfile.NamedTemporaryFile("w", suffix=".S", delete=False) as tf:
+            tf.write(bad_fold)
+            bad_fold_path = tf.name
+        try:
+            obj = riscv64.assemble(bad_fold_path)
+            with self.assertRaises(riscv64.Unproved):
+                prove_riscv.prove_compress_rvv(obj, "blake3_servil_compress_rvv_zve32x", vlen=128, vl=1, timeout_ms=500)
+        finally:
+            Path(bad_fold_path).unlink(missing_ok=True)
+
+        # Fault (c): bypass `beq t0, a3, .L_..._ok` fail-closed guard by branching unconditionally.
+        guard = "beq t0, a3, .L_blake3_servil_compress_rvv_zve32x_ok"
+        self.assertIn(guard, src)
+        bad_guard = src.replace(guard, "jal zero, .L_blake3_servil_compress_rvv_zve32x_ok", 1)
+        with tempfile.NamedTemporaryFile("w", suffix=".S", delete=False) as tf:
+            tf.write(bad_guard)
+            bad_guard_path = tf.name
+        try:
+            obj = riscv64.assemble(bad_guard_path)
+            with self.assertRaises(riscv64.Unproved):
+                prove_riscv.prove_compress_rvv(obj, "blake3_servil_compress_rvv_zve32x", vlen=128, vl=5)
+        finally:
+            Path(bad_guard_path).unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     unittest.main()

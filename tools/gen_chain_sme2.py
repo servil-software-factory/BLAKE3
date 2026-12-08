@@ -11,6 +11,8 @@ x18 untouched; d8-d15 and x19-x30 preserved.
     python3 tools/gen_chain_sme2.py > c/blake3_chain_sme2_aarch64.S
 """
 
+import re
+
 IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A]
 SCHEDULE = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
@@ -269,6 +271,26 @@ def int_lane_step_insns(buf_off, nwords=8):
     return L
 
 
+def check_step_invariants(sme_insns, int_insns):
+    """Invariant: ZA slice selectors w12..w15 and hoisted za0h state must never be clobbered inside a step loop."""
+    pinned_sels = {"w12", "w13", "w14", "w15", "x12", "x13", "x14", "x15"}
+    writeback_re = re.compile(r"\[(x1[2-5]|w1[2-5])(?:\s*,[^\]]*)?\]!|\[(x1[2-5]|w1[2-5])\],\s*#")
+    for ins in int_insns:
+        op, rest = ins.split(None, 1)
+        assert not writeback_re.search(rest), f"int_lane_step_insns writeback clobbered pinned ZA selector: {ins}"
+        if op not in ("str", "stp"):
+            ops = [o.strip().rstrip("!") for o in rest.split(",")]
+            dests = ops[:2] if op == "ldp" else ops[:1]
+            for dst in dests:
+                assert dst not in pinned_sels, f"int_lane_step_insns clobbered pinned ZA selector {dst}: {ins}"
+    for ins in sme_insns:
+        op, rest = ins.split(None, 1)
+        dst = rest.split(",")[0].strip()
+        assert not (dst.startswith("za0") or (op in ("ld1w", "zero") and "za0" in rest)), (
+            f"sme2_step_insns overwrote hoisted za0h: {ins}"
+        )
+
+
 def emit_kernel(name, nwords=8):
     in_bytes = 4 * nwords
     out_words = nwords - 4
@@ -431,24 +453,7 @@ def emit_kernel(name, nwords=8):
         + int_lane_step_insns(F_INT1, nwords=nwords)
         + int_lane_step_insns(F_INT2, nwords=nwords)
     )
-    # Invariant: ZA slice selectors w12..w15 and hoisted za0h state must never be clobbered inside L_step.
-    pinned_sels = {"w12", "w13", "w14", "w15", "x12", "x13", "x14", "x15"}
-    for ins in int_insns:
-        op, rest = ins.split(None, 1)
-        if op not in ("str", "stp"):
-            ops = [o.strip().rstrip("!") for o in rest.split(",")]
-            dests = ops[:2] if op == "ldp" else ops[:1]
-            for dst in dests:
-                assert dst not in pinned_sels, f"int_lane_step_insns clobbered pinned ZA selector {dst}: {ins}"
-            assert not any(tok.endswith("!") and tok.strip("[]!") in pinned_sels for tok in rest.split(",")), (
-                f"int_lane_step_insns writeback clobbered pinned ZA selector: {ins}"
-            )
-    for ins in sme_insns:
-        op, rest = ins.split(None, 1)
-        dst = rest.split(",")[0].strip()
-        assert not (dst.startswith("za0") or (op in ("ld1w", "zero") and "za0" in rest)), (
-            f"sme2_step_insns overwrote hoisted za0h: {ins}"
-        )
+    check_step_invariants(sme_insns, int_insns)
     for ins in interleave(sme_insns, int_insns):
         e(ins)
     e(f"subs {STEP_REG}, {STEP_REG}, #1")
@@ -759,6 +764,8 @@ def emit_varlen_kernel(name, nwords=8):
     e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
     if nwords >= 9:
         e("mov { z28.s - z31.s }, za0v.s[w14, 0:3]")
+    for ins in sme2_hoist_r0_insns(nwords=nwords):
+        e(ins)
 
     for lane_idx, buf_off in ((16, V_INT0), (17, V_INT1)):
         e("cmp x0, x28")
@@ -804,8 +811,9 @@ def emit_varlen_kernel(name, nwords=8):
     e(f"str w3, [sp, #{V_D}]")
     e(f"mov {STEP_REG}, w3")
     L.append(f"L_{name}_p1_step:")
-    sme_p1 = sme2_step_insns(pred_sel=None, nwords=nwords)
+    sme_p1 = sme2_step_insns(pred_sel=None, nwords=nwords, hoisted_r0=True)
     int_insns = int_lane_step_insns(V_INT0, nwords=nwords) + int_lane_step_insns(V_INT1, nwords=nwords)
+    check_step_invariants(sme_p1, int_insns)
     for ins in interleave(sme_p1, int_insns):
         e(ins)
     e(f"subs {STEP_REG}, {STEP_REG}, #1")
@@ -885,6 +893,8 @@ def emit_varlen_kernel(name, nwords=8):
     e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
     if nwords >= 9:
         e("mov { z28.s - z31.s }, za0v.s[w14, 0:3]")
+    for ins in sme2_hoist_r0_insns(nwords=nwords):
+        e(ins)
 
     L.append(f"L_{name}_p1_int:")
     e(f"ldr x7, [sp, #{V_ORDER}]")
@@ -989,7 +999,8 @@ def emit_varlen_kernel(name, nwords=8):
     e(f"str w5, [sp, #{V_D}]")
     e(f"mov {STEP_REG}, w5")
     L.append(f"L_{name}_p2_step:")
-    sme_p2 = sme2_step_insns(pred_sel="p2", nwords=nwords)
+    sme_p2 = sme2_step_insns(pred_sel="p2", nwords=nwords, hoisted_r0=True)
+    check_step_invariants(sme_p2, int_insns)
     for ins in interleave(sme_p2, int_insns):
         e(ins)
     e(f"subs {STEP_REG}, {STEP_REG}, #1")

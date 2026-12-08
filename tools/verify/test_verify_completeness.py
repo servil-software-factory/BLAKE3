@@ -101,6 +101,7 @@ class VerifyCompletenessTests(unittest.TestCase):
             "tools/verify/prove_riscv.py",
             "tools/verify/cross_check_riscv.py",
             "tools/gen_riscv_scalar.py | cmp - c/blake3_scalar_riscv64.S",
+            "tools/gen_riscv_rvv.py | cmp - c/blake3_rvv_riscv64.S",
             "tools/verify/prove_thumb.py",
             "tools/verify/cross_check_thumb.py",
             "tools/gen_thumb_scalar.py | cmp - c/blake3_scalar_thumbv8m.S",

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2018"
 
 [dependencies]
-blake3-servil-core = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "f3c1bd7673faca62b8d7d5523fc3e588c5b9ec5d" }
+blake3-servil-core = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "54849b46a5357dfb1f61c41038f8ac93fd2ee4a0" }
 
 [profile.release]
 opt-level = 3

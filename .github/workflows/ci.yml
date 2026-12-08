@@ -157,12 +157,38 @@ jobs:
     # (Command::new(current_exe)), which an x86-64 host cannot do for a riscv64
     # ELF without binfmt; that stop behavior is architecture-independent and is
     # exercised natively by the x86-64 and AArch64 jobs, so it is filtered here.
-    - name: core lib tests, as rv64 (QEMU)
+    - name: core lib tests, as rv64 scalar (QEMU)
       run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
       env:
         RUSTFLAGS: "-C target-feature=+crt-static"
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64"
+        BLAKE3_EMULATED: 1
+    - name: core lib tests, as rv64 Zve32x VLEN=128 (QEMU, integer-only RVV 1.0)
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
+      env:
+        RUSTFLAGS: "-C target-feature=+crt-static"
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64,zve32x=true,vlen=128"
+        BLAKE3_EMULATED: 1
+    - name: core lib tests, as RVA23 Zve32x+Zvkb VLEN=256 (QEMU)
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
+      env:
+        RUSTFLAGS: "-C target-feature=+crt-static"
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rva23u64,vlen=256"
+        BLAKE3_EMULATED: 1
+    - name: RVV VLEN boundary checks (VLEN=64 scalar fallback, VLEN=512 16-lane, VLEN=1024 16-lane cap)
+      run: |
+        for cpu in "rv64,zve32x=true,vlen=64" "rva23u64,vlen=512" "rva23u64,vlen=1024"; do
+          echo "=== QEMU -cpu $cpu ==="
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER="qemu-riscv64 -cpu $cpu" \
+            sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --target riscv64gc-unknown-linux-musl \
+              -E 'test(rvv_dispatch_and_fail_closed_match_scalar) or test(fixed_chains_match_official) or test(varlen_chains_match_official) or test(test_hash_many)'
+        done
+      env:
+        RUSTFLAGS: "-C target-feature=+crt-static"
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
         BLAKE3_EMULATED: 1
     - name: bare-metal no_std target (riscv64imac-unknown-none-elf)
       run: |
@@ -177,18 +203,20 @@ jobs:
         bad=$(printf '%s\n' "$syms" \
           | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.)|^(memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)$' || true)
         test -z "$bad" || { echo "unexpected undefined bare-metal symbols for riscv64imac-unknown-none-elf: $bad" >&2; exit 1; }
-    - name: RV64I generator byte-match, Z3 formal proof, and QEMU model cross-check (LLVM 18)
+    - name: RV64I + RVV (Zve32x/Zvkb) generator byte-match, Z3 formal proof, and QEMU model cross-check (LLVM 18)
       run: |
         sudo apt-get update -q
         sudo apt-get install -y --no-install-recommends clang lld
         clang --version | head -n 1
         python3 tools/gen_riscv_scalar.py | cmp - c/blake3_scalar_riscv64.S
+        python3 tools/gen_riscv_rvv.py | cmp - c/blake3_rvv_riscv64.S
         llvm_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin"
         url="https://files.pythonhosted.org/packages/04/bd/0f7c575074092d7606751245a1e3577cf5ab922c2a59389f39c4f037c749/z3_solver-5.4.1.0-py3-none-manylinux_2_27_x86_64.whl"
         curl -sSfL --retry 3 -o "$RUNNER_TEMP/z3.whl" "$url"
         echo "e680ce083683abca5d07c3e55c2f620ff9a29cb91c548eeeea27ae29e8060522  $RUNNER_TEMP/z3.whl" | sha256sum -c
         test "$(python3 tools/blake3_ref.py "$RUNNER_TEMP/z3.whl")" = "17da9aa2b71726d8805fe4dba2c98d74a7e8f61d3db7b7bf829dd7f6a8f6acde  $RUNNER_TEMP/z3.whl"
         python3 -m zipfile -e "$RUNNER_TEMP/z3.whl" "$RUNNER_TEMP/z3"
+        RISCV_REQUIRE_ASM_TESTS=1 PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" python3 -m unittest discover -s tools/verify -t tools/verify -p test_riscv.py
         PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" python3 tools/verify/prove_riscv.py
         PATH="$llvm_bin:$PATH" PYTHONPATH="$RUNNER_TEMP/z3" python3 tools/verify/cross_check_riscv.py 20
 

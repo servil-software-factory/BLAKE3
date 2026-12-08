@@ -260,6 +260,16 @@ fn hash_merkle_path_16(&self, prefix: &[u8; 12], start_h: u8, leaf_index: u64, l
 fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 32]])
 fn hash_counter_range_trunc16(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]])
 fn find_counter_range(&self, template: &[u8], counter_word: usize, start: u32, count: u64, mask: u32, target: u32, matches: &mut [(u32, [u8; 32])]) -> usize
+fn compress_at(&self, input: &[u8], counter: u64) -> Hash
+fn compress_many_at<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 32]])
+fn compress_many_at_trunc16<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 16]])
+fn compress_many_32_sequential(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 32]])
+fn compress_many_32_sequential_trunc16(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 16]])
+fn compress_counter_range(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 32]])
+fn compress_counter_range_trunc16(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 16]])
+fn compress_chains_16_trunc16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
+fn compress_chains_16_strided_trunc16(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
+fn find_counter_range_at(&self, input: &[u8], start_counter: u64, count: u32, word0_mask: u32, word1_mask: u32) -> Option<u32>
 fn hash_chains_32_trunc16(&self, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]])
 fn hash_chains_varlen_32_trunc16(&self, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]])
 fn hash_each(&self, items: &[(&[Block], usize)], out: &mut [[u8; 32]])

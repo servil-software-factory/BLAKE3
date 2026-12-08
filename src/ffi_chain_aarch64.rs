@@ -2,7 +2,7 @@
 //! (11-lane) fused multi-step hash-chain FFI wrappers for 32-byte (`chain32_trunc16`,
 //! #584/#607) slots.
 
-use super::{STACK_QUEUE_CAP, hash_chain_padded};
+use super::{STACK_QUEUE_CAP, hash_chain_padded, scan_varlen_slice};
 use crate::{CVWords, platform::Platform};
 
 /// Minimum chain count to enter the SME2 hybrid kernels instead of 11-lane NEON.
@@ -17,27 +17,6 @@ pub(super) const SME2_VARLEN_MIN_WORK: u64 = 960;
 
 /// Minimum chain remainder padded into one SIMD group instead of scalar loops.
 pub(super) const PAD_SIMD_MIN: usize = 3;
-
-type Sme2FixedKernel = unsafe extern "C" fn(*const u8, *const u32, u32, u32, *mut u8, u64) -> u64;
-type Sme2VarlenKernel = unsafe extern "C" fn(*const u8, *const u32, *const usize, u64, *const u32, u32, *mut u8) -> u64;
-type NeonFixedKernel = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, u32);
-type NeonVarlenKernel = unsafe extern "C" fn(*const u8, *const u32, *const usize, u64, *const u32, u32, *mut u8);
-
-#[inline]
-const fn fixed_kernels<const IN: usize, const OUT: usize>() -> (Sme2FixedKernel, NeonFixedKernel) {
-    match (IN, OUT) {
-        (32, 16) => (ffi_sme2::blake3_servil_sme2_chain32_trunc16, ffi_neon::blake3_servil_neon_p11_chain32_trunc16),
-        _ => panic!("unsupported chain shape"),
-    }
-}
-
-#[inline]
-const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (Sme2VarlenKernel, NeonVarlenKernel) {
-    match (IN, OUT) {
-        (32, 16) => (ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16, ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16),
-        _ => panic!("unsupported chain shape"),
-    }
-}
 
 /// Whether a fixed-step call of `(count, steps)` should run on SME2 rather than
 /// staying on pure NEON.
@@ -56,8 +35,8 @@ pub(super) fn fixed_use_sme2(platform: Platform, count: usize, steps: u32) -> bo
 /// and either `order` is null with `1 <= n == init.len() <= 128` and every `steps[i] <= 64`,
 /// or `order` points to `n` distinct indices `< init.len() < usize::MAX` with `steps[idx] > 0`.
 #[inline]
-unsafe fn call_varlen_aarch64<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
+unsafe fn call_varlen_aarch64(
+    init: &[[u8; 32]],
     steps: &[u32],
     order: *const usize,
     n: usize,
@@ -65,12 +44,11 @@ unsafe fn call_varlen_aarch64<const IN: usize, const OUT: usize>(
     total_work: u64,
     key: &CVWords,
     rflags: u32,
-    out: &mut [[u8; OUT]],
+    out: &mut [[u8; 16]],
     platform: Platform,
 ) {
     const _: () = assert!(STACK_QUEUE_CAP <= 128);
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
-    let (k_sme2, k_neon) = varlen_kernels::<IN, OUT>();
     if matches!(platform, Platform::SME2 { .. }) && active_nz >= SME2_CHAIN_MIN && total_work >= SME2_VARLEN_MIN_WORK {
         let turn = crate::platform::Sme2Turn::take(platform, true);
         if matches!(turn.platform(), Platform::SME2 { .. }) {
@@ -78,19 +56,37 @@ unsafe fn call_varlen_aarch64<const IN: usize, const OUT: usize>(
             // and caller satisfied the null-slice or distinct-wave-indices contract. The
             // kernel checks SVL == 16 and `TPIDR2_EL0` reserved bytes before touching ZA
             // state or writing `out`, returning 16 iff all outputs were written.
-            let svl = unsafe { k_sme2(init.as_ptr().cast(), steps.as_ptr(), order, n as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast()) };
+            let svl = unsafe {
+                ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16(
+                    init.as_ptr().cast(),
+                    steps.as_ptr(),
+                    order,
+                    n as u64,
+                    key.as_ptr(),
+                    rflags,
+                    out.as_mut_ptr().cast(),
+                )
+            };
             drop(turn);
             if svl == 16 {
-                crate::ran_kernel(k_sme2 as *const ());
+                crate::ran_kernel(ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16 as *const ());
                 return;
             }
         }
     }
-    crate::ran_kernel(k_neon as *const ());
+    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16 as *const ());
     // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`, `usize` is 64-bit,
     // `key` holds 8 `u32` words, and caller satisfied the null-slice or distinct-wave contract.
     unsafe {
-        k_neon(init.as_ptr().cast(), steps.as_ptr(), order, n as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast());
+        ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16(
+            init.as_ptr().cast(),
+            steps.as_ptr(),
+            order,
+            n as u64,
+            key.as_ptr(),
+            rflags,
+            out.as_mut_ptr().cast(),
+        );
     }
 }
 
@@ -100,31 +96,20 @@ unsafe fn call_varlen_aarch64<const IN: usize, const OUT: usize>(
 /// # Safety
 /// Caller must ensure `init.len() == steps.len() == out.len()`.
 #[inline(never)]
-pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
+pub(super) unsafe fn try_hash_chains_varlen_slice(
+    init: &[[u8; 32]],
     steps: &[u32],
     key: &CVWords,
     rflags: u32,
-    out: &mut [[u8; OUT]],
+    out: &mut [[u8; 16]],
     platform: Platform,
 ) -> bool {
-    if !matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) || init.len() < PAD_SIMD_MIN || init.len() > STACK_QUEUE_CAP {
+    if !matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
         return false;
     }
-    let mut nz = 0usize;
-    let mut total_work = 0u64;
-    for &st in steps {
-        if st > 64 {
-            return false;
-        }
-        if st != 0 {
-            nz += 1;
-            total_work += u64::from(st);
-        }
-    }
-    if nz < PAD_SIMD_MIN {
+    let Some((nz, total_work, _)) = scan_varlen_slice(steps, PAD_SIMD_MIN) else {
         return false;
-    }
+    };
     // Sound: platform, `PAD_SIMD_MIN <= init.len() <= STACK_QUEUE_CAP <= 128`,
     // and `steps[i] <= 64` are verified above; caller guarantees equal slice lengths.
     unsafe { call_varlen_aarch64(init, steps, core::ptr::null(), init.len(), nz, total_work, key, rflags, out, platform) };
@@ -138,15 +123,15 @@ pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: us
 /// Caller must ensure `init.len() == steps.len() == out.len()` and that every
 /// entry in `order` is distinct, strictly `< init.len()`, and has `steps[idx] > 0`.
 #[inline]
-pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
+pub(super) unsafe fn try_hash_chains_varlen_wave(
+    init: &[[u8; 32]],
     steps: &[u32],
     order: &[usize],
     total_work: u64,
     _max_step: u32,
     key: &CVWords,
     rflags: u32,
-    out: &mut [[u8; OUT]],
+    out: &mut [[u8; 16]],
     platform: Platform,
 ) -> bool {
     if !matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) || order.len() < PAD_SIMD_MIN {
@@ -159,15 +144,7 @@ pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usi
 }
 
 /// Evaluate `steps > 0` chain groups.
-pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
-    steps: u32,
-    key: &CVWords,
-    rflags: u32,
-    out: &mut [[u8; OUT]],
-    platform: Platform,
-) -> usize {
-    let (k_sme2, k_neon) = fixed_kernels::<IN, OUT>();
+pub(super) fn hash_chain_groups(init: &[[u8; 32]], steps: u32, key: &CVWords, rflags: u32, out: &mut [[u8; 16]], platform: Platform) -> usize {
     let mut done = 0usize;
 
     if fixed_use_sme2(platform, init.len(), steps) {
@@ -178,11 +155,13 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
             if groups != 0 {
                 // Sound: `Platform::SME2` verified SME2 support and caller
                 // guarantees `steps > 0`; `init` holds at least `19 * groups`
-                // readable `IN`-byte slots, `key` holds 8 `u32` words, and `out`
-                // holds at least `19 * groups` writable `OUT`-byte slots.
-                let svl = unsafe { k_sme2(init.as_ptr().cast(), key.as_ptr(), rflags, steps, out.as_mut_ptr().cast(), groups as u64) };
+                // readable 32-byte slots, `key` holds 8 `u32` words, and `out`
+                // holds at least `19 * groups` writable 16-byte slots.
+                let svl = unsafe {
+                    ffi_sme2::blake3_servil_sme2_chain32_trunc16(init.as_ptr().cast(), key.as_ptr(), rflags, steps, out.as_mut_ptr().cast(), groups as u64)
+                };
                 if svl == 16 {
-                    crate::ran_kernel(k_sme2 as *const ());
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_chain32_trunc16 as *const ());
                     done += groups * 19;
                 } else {
                     svl_ok = false;
@@ -192,15 +171,15 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
                 let rem = init.len() - done;
                 if rem >= PAD_SIMD_MIN {
                     let mut pad_svl = 0u64;
-                    hash_chain_padded::<19, IN, OUT>(&init[done..], &mut out[done..], |pin, pout| {
+                    hash_chain_padded::<19>(&init[done..], &mut out[done..], |pin, pout| {
                         // Sound: `Platform::SME2` verified SME2 support and
-                        // `steps > 0`; `pin` holds 19 initialized `IN`-byte
+                        // `steps > 0`; `pin` holds 19 initialized 32-byte
                         // chain slots, `key` holds 8 `u32` words, and `pout`
-                        // holds 19 writable `OUT`-byte output slots.
-                        pad_svl = unsafe { k_sme2(pin, key.as_ptr(), rflags, steps, pout, 1) };
+                        // holds 19 writable 16-byte output slots.
+                        pad_svl = unsafe { ffi_sme2::blake3_servil_sme2_chain32_trunc16(pin, key.as_ptr(), rflags, steps, pout, 1) };
                     });
                     if pad_svl == 16 {
-                        crate::ran_kernel(k_sme2 as *const ());
+                        crate::ran_kernel(ffi_sme2::blake3_servil_sme2_chain32_trunc16 as *const ());
                         done += rem;
                     }
                 }
@@ -216,25 +195,32 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
         let rem = init.len() - done;
         let groups = rem / 11;
         if groups != 0 {
-            crate::ran_kernel(k_neon as *const ());
+            crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_chain32_trunc16 as *const ());
             // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-            // `init[done..]` holds at least `11 * groups` readable `IN`-byte
+            // `init[done..]` holds at least `11 * groups` readable 32-byte
             // slots, `key` holds 8 `u32` words, and `out[done..]` holds at
-            // least `11 * groups` writable `OUT`-byte slots.
+            // least `11 * groups` writable 16-byte slots.
             unsafe {
-                k_neon(init[done..].as_ptr().cast(), groups as u64, key.as_ptr(), rflags, out[done..].as_mut_ptr().cast(), steps);
+                ffi_neon::blake3_servil_neon_p11_chain32_trunc16(
+                    init[done..].as_ptr().cast(),
+                    groups as u64,
+                    key.as_ptr(),
+                    rflags,
+                    out[done..].as_mut_ptr().cast(),
+                    steps,
+                );
             }
             done += groups * 11;
         }
         let rem = init.len() - done;
         if rem >= PAD_SIMD_MIN {
-            hash_chain_padded::<11, IN, OUT>(&init[done..], &mut out[done..], |pin, pout| {
-                crate::ran_kernel(k_neon as *const ());
+            hash_chain_padded::<11>(&init[done..], &mut out[done..], |pin, pout| {
+                crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_chain32_trunc16 as *const ());
                 // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-                // `pin` holds 11 initialized `IN`-byte chain slots, `key` holds 8
-                // `u32` words, and `pout` holds 11 writable `OUT`-byte output slots.
+                // `pin` holds 11 initialized 32-byte chain slots, `key` holds 8
+                // `u32` words, and `pout` holds 11 writable 16-byte output slots.
                 unsafe {
-                    k_neon(pin, 1, key.as_ptr(), rflags, pout, steps);
+                    ffi_neon::blake3_servil_neon_p11_chain32_trunc16(pin, 1, key.as_ptr(), rflags, pout, steps);
                 }
             });
             done += rem;

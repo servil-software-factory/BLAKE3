@@ -1,4 +1,4 @@
-//! Zero-copy, zero-`unsafe`, zero-word-pruned Merkle authentication-path climb
+//! Zero-copy, zero-word-pruned Merkle authentication-path climb
 //! for [`crate::throughput::hash_merkle_path_16`] and its
 //! [`crate::throughput::TreeHasher`] counterpart.
 //!
@@ -17,7 +17,9 @@
 
 use core::hint::select_unpredictable;
 
-use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, CVWords, IV, Platform, ROOT};
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+use crate::BLOCK_LEN;
+use crate::{CHUNK_END, CHUNK_START, CVWords, IV, Platform, ROOT};
 
 const ROOT_BLOCK_FLAGS: u8 = CHUNK_START + CHUNK_END + ROOT;
 
@@ -136,19 +138,40 @@ fn use_inplace_climb() -> bool {
     }
 }
 
-#[inline(never)]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn climb_path_inplace<const N: usize>(
+fn climb_path_inplace(
     prefix: &[u8; 12],
     start_h: u8,
     leaf_index: u64,
-    leaf: &[u8; N],
-    siblings: &[[u8; N]],
+    leaf: &[u8; 16],
+    siblings: &[[u8; 16]],
     key: &CVWords,
     flags: u8,
     platform: Platform,
-) -> [u8; N] {
-    const { assert!(N == 16) };
+) -> [u8; 16] {
+    match platform {
+        // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verify AVX-512F and AVX-512VL.
+        Platform::AVX512 => unsafe { x86_simd::climb_path_avx512vl(prefix, start_h, leaf_index, leaf, siblings, key, flags) },
+        // Sound: `Platform::SSE41` and `Platform::AVX2` are constructed only after CPUID verifies SSSE3 + SSE4.1.
+        Platform::AVX2 | Platform::SSE41 => unsafe { x86_simd::climb_path_sse41(prefix, start_h, leaf_index, leaf, siblings, key, flags) },
+    }
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn climb_path_inplace(
+    prefix: &[u8; 12],
+    start_h: u8,
+    leaf_index: u64,
+    leaf: &[u8; 16],
+    siblings: &[[u8; 16]],
+    key: &CVWords,
+    flags: u8,
+    platform: Platform,
+) -> [u8; 16] {
     if siblings.is_empty() {
         return *leaf;
     }
@@ -183,7 +206,7 @@ fn climb_path_inplace<const N: usize>(
         cur = [cv[0], cv[1], cv[2], cv[3]];
         cur_h = cur_h.wrapping_add(1);
     }
-    let mut out = [0u8; N];
+    let mut out = [0u8; 16];
     for (i, &w) in cur.iter().enumerate() {
         out[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
     }
@@ -269,6 +292,436 @@ fn climb_path_scalar<const N: usize, const NWORDS: usize, const OUT_WORDS: usize
     out
 }
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod x86_simd {
+    use core::arch::x86_64::*;
+
+    use super::{ROOT_BLOCK_FLAGS, SCHED, low_u32};
+    use crate::{CVWords, IV};
+
+    const fn mask_for_reg(idx: [usize; 4], reg: usize) -> u8 {
+        let mut m = 0u8;
+        let mut i = 0;
+        while i < 4 {
+            if idx[i] < 12 && idx[i] / 4 == reg {
+                m |= 1 << i;
+            }
+            i += 1;
+        }
+        m
+    }
+
+    const fn active_mask(idx: [usize; 4]) -> u8 {
+        let mut m = 0u8;
+        let mut i = 0;
+        while i < 4 {
+            if idx[i] < 12 {
+                m |= 1 << i;
+            }
+            i += 1;
+        }
+        m
+    }
+
+    const fn shuf_imm_for_reg(idx: [usize; 4], reg: usize) -> i32 {
+        let mut imm = 0i32;
+        let mut i = 0;
+        while i < 4 {
+            let lane = if idx[i] < 12 && idx[i] / 4 == reg {
+                match idx[i] % 4 {
+                    0 => 0,
+                    1 => 1,
+                    2 => 2,
+                    _ => 3,
+                }
+            } else {
+                0
+            };
+            imm |= lane << (2 * i);
+            i += 1;
+        }
+        imm
+    }
+
+    macro_rules! add_msg_avx512vl {
+        ($v0:expr, $m0:expr, $m1:expr, $m2:expr, $idx:expr) => {{
+            const IDX: [usize; 4] = $idx;
+            const M0: u8 = mask_for_reg(IDX, 0);
+            const M1: u8 = mask_for_reg(IDX, 1);
+            const M2: u8 = mask_for_reg(IDX, 2);
+            const ACTIVE: u8 = active_mask(IDX);
+            const IMM0: i32 = shuf_imm_for_reg(IDX, 0);
+            const IMM1: i32 = shuf_imm_for_reg(IDX, 1);
+            const IMM2: i32 = shuf_imm_for_reg(IDX, 2);
+
+            let mut msg = _mm_undefined_si128();
+            let mut started = false;
+            if M0 != 0 {
+                msg = if !started {
+                    started = true;
+                    if IMM0 == 0xE4 { $m0 } else { _mm_shuffle_epi32::<IMM0>($m0) }
+                } else {
+                    _mm_mask_shuffle_epi32::<IMM0>(msg, M0, $m0)
+                };
+            }
+            if M1 != 0 {
+                msg = if !started {
+                    started = true;
+                    if IMM1 == 0xE4 { $m1 } else { _mm_shuffle_epi32::<IMM1>($m1) }
+                } else {
+                    _mm_mask_shuffle_epi32::<IMM1>(msg, M1, $m1)
+                };
+            }
+            if M2 != 0 {
+                msg = if !started { if IMM2 == 0xE4 { $m2 } else { _mm_shuffle_epi32::<IMM2>($m2) } } else { _mm_mask_shuffle_epi32::<IMM2>(msg, M2, $m2) };
+            }
+            if ACTIVE == 0xF { _mm_add_epi32($v0, msg) } else { _mm_mask_add_epi32($v0, ACTIVE, $v0, msg) }
+        }};
+    }
+
+    macro_rules! half_round_avx512vl {
+        ($v0:expr, $v1:expr, $v2:expr, $v3:expr, $m0:expr, $m1:expr, $m2:expr, $x:expr, $y:expr) => {{
+            $v0 = add_msg_avx512vl!($v0, $m0, $m1, $m2, $x);
+            $v0 = _mm_add_epi32($v0, $v1);
+            $v3 = _mm_ror_epi32::<16>(_mm_xor_si128($v3, $v0));
+            $v2 = _mm_add_epi32($v2, $v3);
+            $v1 = _mm_ror_epi32::<12>(_mm_xor_si128($v1, $v2));
+            $v0 = add_msg_avx512vl!($v0, $m0, $m1, $m2, $y);
+            $v0 = _mm_add_epi32($v0, $v1);
+            $v3 = _mm_ror_epi32::<8>(_mm_xor_si128($v3, $v0));
+            $v2 = _mm_add_epi32($v2, $v3);
+            $v1 = _mm_ror_epi32::<7>(_mm_xor_si128($v1, $v2));
+        }};
+    }
+
+    macro_rules! round_avx512vl {
+        ($r:expr, $v0:expr, $v1:expr, $v2:expr, $v3:expr, $m0:expr, $m1:expr, $m2:expr) => {{
+            const S: [usize; 16] = SCHED[$r];
+            half_round_avx512vl!($v0, $v1, $v2, $v3, $m0, $m1, $m2, [S[0], S[2], S[4], S[6]], [S[1], S[3], S[5], S[7]]);
+            $v0 = _mm_shuffle_epi32::<0x93>($v0);
+            $v2 = _mm_shuffle_epi32::<0x39>($v2);
+            $v3 = _mm_shuffle_epi32::<0x4E>($v3);
+            half_round_avx512vl!($v0, $v1, $v2, $v3, $m0, $m1, $m2, [S[14], S[8], S[10], S[12]], [S[15], S[9], S[11], S[13]]);
+            $v0 = _mm_shuffle_epi32::<0x39>($v0);
+            $v2 = _mm_shuffle_epi32::<0x93>($v2);
+            $v3 = _mm_shuffle_epi32::<0x4E>($v3);
+        }};
+    }
+
+    #[inline(never)]
+    #[target_feature(enable = "avx512f,avx512vl")]
+    pub(super) fn climb_path_avx512vl(
+        prefix: &[u8; 12],
+        start_h: u8,
+        leaf_index: u64,
+        leaf: &[u8; 16],
+        siblings: &[[u8; 16]],
+        key: &CVWords,
+        flags: u8,
+    ) -> [u8; 16] {
+        if siblings.is_empty() {
+            return *leaf;
+        }
+        let root_flags = u32::from(flags | ROOT_BLOCK_FLAGS);
+        let pfx0_base = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], 0]);
+        let pfx1 = u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]);
+        let pfx2 = u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]);
+
+        let k0 = _mm_set_epi32(key[3].cast_signed(), key[2].cast_signed(), key[1].cast_signed(), key[0].cast_signed());
+        let k1 = _mm_set_epi32(key[7].cast_signed(), key[6].cast_signed(), key[5].cast_signed(), key[4].cast_signed());
+        let k01 = _mm_add_epi32(k0, k1);
+        let iv = _mm_set_epi32(IV[3].cast_signed(), IV[2].cast_signed(), IV[1].cast_signed(), IV[0].cast_signed());
+        let r3_init = _mm_set_epi32(root_flags.cast_signed(), 48, 0, 0);
+        let m0_base = _mm_set_epi32(0, pfx2.cast_signed(), pfx1.cast_signed(), 0);
+
+        let mut cur = _mm_set_epi32(
+            u32::from_le_bytes([leaf[12], leaf[13], leaf[14], leaf[15]]).cast_signed(),
+            u32::from_le_bytes([leaf[8], leaf[9], leaf[10], leaf[11]]).cast_signed(),
+            u32::from_le_bytes([leaf[4], leaf[5], leaf[6], leaf[7]]).cast_signed(),
+            u32::from_le_bytes([leaf[0], leaf[1], leaf[2], leaf[3]]).cast_signed(),
+        );
+        let mut cur_even = _mm_shuffle_epi32::<0x80>(cur);
+
+        let mut node_idx = leaf_index;
+        let mut cur_h = start_h;
+        for sib in siblings {
+            let swap_mask: __mmask8 = 0u8.wrapping_sub(u8::from((node_idx & 1) != 0));
+            node_idx >>= 1;
+            let u = low_u32(node_idx);
+
+            let sib_v = _mm_set_epi32(
+                u32::from_le_bytes([sib[12], sib[13], sib[14], sib[15]]).cast_signed(),
+                u32::from_le_bytes([sib[8], sib[9], sib[10], sib[11]]).cast_signed(),
+                u32::from_le_bytes([sib[4], sib[5], sib[6], sib[7]]).cast_signed(),
+                u32::from_le_bytes([sib[0], sib[1], sib[2], sib[3]]).cast_signed(),
+            );
+            let sib_even = _mm_shuffle_epi32::<0x80>(sib_v);
+            let m0 = _mm_insert_epi32::<3>(_mm_insert_epi32::<0>(m0_base, (pfx0_base | (u32::from(cur_h) << 24)).cast_signed()), u.cast_signed());
+            let m1 = _mm_mask_blend_epi32(swap_mask, cur, sib_v);
+            let m2 = _mm_mask_blend_epi32(swap_mask, sib_v, cur);
+
+            // Round 0: k01 = k0 + k1 hoisted across levels; pre-add m0's even words [m0, m2] while cur_even blends with sib_even.
+            let k01_lo = _mm_mask_add_epi32(k01, 0b0011, k01, _mm_shuffle_epi32::<0x08>(m0));
+            let col_mx_hi = _mm_mask_blend_epi32(swap_mask, cur_even, sib_even);
+            let mut v0 = _mm_mask_add_epi32(k01_lo, 0b1100, k01_lo, col_mx_hi);
+            let mut v3 = _mm_ror_epi32::<16>(_mm_xor_si128(r3_init, v0));
+            let mut v2 = _mm_add_epi32(iv, v3);
+            let mut v1 = _mm_ror_epi32::<12>(_mm_xor_si128(k1, v2));
+            v0 = add_msg_avx512vl!(v0, m0, m1, m2, [1, 3, 5, 7]);
+            v0 = _mm_add_epi32(v0, v1);
+            v3 = _mm_ror_epi32::<8>(_mm_xor_si128(v3, v0));
+            v2 = _mm_add_epi32(v2, v3);
+            v1 = _mm_ror_epi32::<7>(_mm_xor_si128(v1, v2));
+            // Round 0 diagonals: diag_mx = [14(0), 8, 10, 12(0)], diag_my = [15(0), 9, 11, 13(0)].
+            v0 = _mm_shuffle_epi32::<0x93>(v0);
+            v2 = _mm_shuffle_epi32::<0x39>(v2);
+            v3 = _mm_shuffle_epi32::<0x4E>(v3);
+            half_round_avx512vl!(v0, v1, v2, v3, m0, m1, m2, [14, 8, 10, 12], [15, 9, 11, 13]);
+            v0 = _mm_shuffle_epi32::<0x39>(v0);
+            v2 = _mm_shuffle_epi32::<0x93>(v2);
+            v3 = _mm_shuffle_epi32::<0x4E>(v3);
+
+            round_avx512vl!(1, v0, v1, v2, v3, m0, m1, m2);
+            round_avx512vl!(2, v0, v1, v2, v3, m0, m1, m2);
+            round_avx512vl!(3, v0, v1, v2, v3, m0, m1, m2);
+            round_avx512vl!(4, v0, v1, v2, v3, m0, m1, m2);
+            round_avx512vl!(5, v0, v1, v2, v3, m0, m1, m2);
+
+            // Round 6: only `v0 ^ v2` (first 16 bytes) is needed, so skip the final `v1` update and `v3` un-rotate.
+            const S6: [usize; 16] = SCHED[6];
+            half_round_avx512vl!(v0, v1, v2, v3, m0, m1, m2, [S6[0], S6[2], S6[4], S6[6]], [S6[1], S6[3], S6[5], S6[7]]);
+            v0 = _mm_shuffle_epi32::<0x93>(v0);
+            v2 = _mm_shuffle_epi32::<0x39>(v2);
+            v3 = _mm_shuffle_epi32::<0x4E>(v3);
+            v0 = add_msg_avx512vl!(v0, m0, m1, m2, [S6[14], S6[8], S6[10], S6[12]]);
+            v0 = _mm_add_epi32(v0, v1);
+            v3 = _mm_ror_epi32::<16>(_mm_xor_si128(v3, v0));
+            v2 = _mm_add_epi32(v2, v3);
+            v1 = _mm_ror_epi32::<12>(_mm_xor_si128(v1, v2));
+            v0 = add_msg_avx512vl!(v0, m0, m1, m2, [S6[15], S6[9], S6[11], S6[13]]);
+            v0 = _mm_add_epi32(v0, v1);
+            v3 = _mm_ror_epi32::<8>(_mm_xor_si128(v3, v0));
+            v2 = _mm_add_epi32(v2, v3);
+
+            // v0 (rotated 0x93) has [s3, s0, s1, s2]; v2 (rotated 0x39) has [s9, s10, s11, s8].
+            // Produce both `cur = [c0, c1, c2, c3]` and `cur_even = [_, _, c0, c2]` directly in parallel.
+            let v0_unrot = _mm_shuffle_epi32::<0x39>(v0);
+            let v0_even = _mm_shuffle_epi32::<0xD0>(v0); // lanes [0, 0, 1(s0), 3(s2)]
+            let v2_unrot = _mm_shuffle_epi32::<0x93>(v2);
+            let v2_even = _mm_shuffle_epi32::<0x70>(v2); // lanes [0, 0, 3(s8), 1(s10)]
+            cur = _mm_xor_si128(v0_unrot, v2_unrot);
+            cur_even = _mm_xor_si128(v0_even, v2_even);
+            cur_h = cur_h.wrapping_add(1);
+        }
+
+        let mut out = [0u8; 16];
+        out[0..4].copy_from_slice(&_mm_extract_epi32::<0>(cur).cast_unsigned().to_le_bytes());
+        out[4..8].copy_from_slice(&_mm_extract_epi32::<1>(cur).cast_unsigned().to_le_bytes());
+        out[8..12].copy_from_slice(&_mm_extract_epi32::<2>(cur).cast_unsigned().to_le_bytes());
+        out[12..16].copy_from_slice(&_mm_extract_epi32::<3>(cur).cast_unsigned().to_le_bytes());
+        out
+    }
+
+    const fn blend16_mask(lane_mask: u8) -> i32 {
+        let mut m = 0i32;
+        if (lane_mask & 1) != 0 {
+            m |= 0b0000_0011;
+        }
+        if (lane_mask & 2) != 0 {
+            m |= 0b0000_1100;
+        }
+        if (lane_mask & 4) != 0 {
+            m |= 0b0011_0000;
+        }
+        if (lane_mask & 8) != 0 {
+            m |= 0b1100_0000;
+        }
+        m
+    }
+
+    macro_rules! add_msg_sse41 {
+        ($v0:expr, $m0:expr, $m1:expr, $m2:expr, $zero:expr, $idx:expr) => {{
+            const IDX: [usize; 4] = $idx;
+            const M0: u8 = mask_for_reg(IDX, 0);
+            const M1: u8 = mask_for_reg(IDX, 1);
+            const M2: u8 = mask_for_reg(IDX, 2);
+            const ACTIVE: u8 = active_mask(IDX);
+            const IMM0: i32 = shuf_imm_for_reg(IDX, 0);
+            const IMM1: i32 = shuf_imm_for_reg(IDX, 1);
+            const IMM2: i32 = shuf_imm_for_reg(IDX, 2);
+            const B0: i32 = blend16_mask(M0);
+            const B1: i32 = blend16_mask(M1);
+            const B2: i32 = blend16_mask(M2);
+
+            let mut msg = $zero;
+            let mut started = false;
+            if M0 != 0 {
+                let s0 = if IMM0 == 0xE4 { $m0 } else { _mm_shuffle_epi32::<IMM0>($m0) };
+                msg = if !started {
+                    started = true;
+                    if ACTIVE == M0 && ACTIVE == 0xF { s0 } else { _mm_blend_epi16::<B0>($zero, s0) }
+                } else {
+                    _mm_blend_epi16::<B0>(msg, s0)
+                };
+            }
+            if M1 != 0 {
+                let s1 = if IMM1 == 0xE4 { $m1 } else { _mm_shuffle_epi32::<IMM1>($m1) };
+                msg = if !started {
+                    started = true;
+                    if ACTIVE == M1 && ACTIVE == 0xF { s1 } else { _mm_blend_epi16::<B1>($zero, s1) }
+                } else {
+                    _mm_blend_epi16::<B1>(msg, s1)
+                };
+            }
+            if M2 != 0 {
+                let s2 = if IMM2 == 0xE4 { $m2 } else { _mm_shuffle_epi32::<IMM2>($m2) };
+                msg = if !started { if ACTIVE == M2 && ACTIVE == 0xF { s2 } else { _mm_blend_epi16::<B2>($zero, s2) } } else { _mm_blend_epi16::<B2>(msg, s2) };
+            }
+            _mm_add_epi32($v0, msg)
+        }};
+    }
+
+    macro_rules! half_round_sse41 {
+        ($v0:expr, $v1:expr, $v2:expr, $v3:expr, $m0:expr, $m1:expr, $m2:expr, $zero:expr, $rot16:expr, $rot8:expr, $x:expr, $y:expr) => {{
+            $v0 = add_msg_sse41!($v0, $m0, $m1, $m2, $zero, $x);
+            $v0 = _mm_add_epi32($v0, $v1);
+            $v3 = _mm_shuffle_epi8(_mm_xor_si128($v3, $v0), $rot16);
+            $v2 = _mm_add_epi32($v2, $v3);
+            let t = _mm_xor_si128($v1, $v2);
+            $v1 = _mm_or_si128(_mm_srli_epi32::<12>(t), _mm_slli_epi32::<20>(t));
+            $v0 = add_msg_sse41!($v0, $m0, $m1, $m2, $zero, $y);
+            $v0 = _mm_add_epi32($v0, $v1);
+            $v3 = _mm_shuffle_epi8(_mm_xor_si128($v3, $v0), $rot8);
+            $v2 = _mm_add_epi32($v2, $v3);
+            let t = _mm_xor_si128($v1, $v2);
+            $v1 = _mm_or_si128(_mm_srli_epi32::<7>(t), _mm_slli_epi32::<25>(t));
+        }};
+    }
+
+    macro_rules! round_sse41 {
+        ($r:expr, $v0:expr, $v1:expr, $v2:expr, $v3:expr, $m0:expr, $m1:expr, $m2:expr, $zero:expr, $rot16:expr, $rot8:expr) => {{
+            const S: [usize; 16] = SCHED[$r];
+            half_round_sse41!($v0, $v1, $v2, $v3, $m0, $m1, $m2, $zero, $rot16, $rot8, [S[0], S[2], S[4], S[6]], [S[1], S[3], S[5], S[7]]);
+            $v0 = _mm_shuffle_epi32::<0x93>($v0);
+            $v2 = _mm_shuffle_epi32::<0x39>($v2);
+            $v3 = _mm_shuffle_epi32::<0x4E>($v3);
+            half_round_sse41!($v0, $v1, $v2, $v3, $m0, $m1, $m2, $zero, $rot16, $rot8, [S[14], S[8], S[10], S[12]], [S[15], S[9], S[11], S[13]]);
+            $v0 = _mm_shuffle_epi32::<0x39>($v0);
+            $v2 = _mm_shuffle_epi32::<0x93>($v2);
+            $v3 = _mm_shuffle_epi32::<0x4E>($v3);
+        }};
+    }
+
+    #[inline(never)]
+    #[target_feature(enable = "ssse3,sse4.1")]
+    pub(super) fn climb_path_sse41(
+        prefix: &[u8; 12],
+        start_h: u8,
+        leaf_index: u64,
+        leaf: &[u8; 16],
+        siblings: &[[u8; 16]],
+        key: &CVWords,
+        flags: u8,
+    ) -> [u8; 16] {
+        if siblings.is_empty() {
+            return *leaf;
+        }
+        let root_flags = u32::from(flags | ROOT_BLOCK_FLAGS);
+        let pfx0_base = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], 0]);
+        let pfx1 = u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]);
+        let pfx2 = u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]);
+
+        let zero = _mm_setzero_si128();
+        let rot16 = _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+        let rot8 = _mm_setr_epi8(1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12);
+        let k0 = _mm_set_epi32(key[3].cast_signed(), key[2].cast_signed(), key[1].cast_signed(), key[0].cast_signed());
+        let k1 = _mm_set_epi32(key[7].cast_signed(), key[6].cast_signed(), key[5].cast_signed(), key[4].cast_signed());
+        let k01 = _mm_add_epi32(k0, k1);
+        let iv = _mm_set_epi32(IV[3].cast_signed(), IV[2].cast_signed(), IV[1].cast_signed(), IV[0].cast_signed());
+        let r3_init = _mm_set_epi32(root_flags.cast_signed(), 48, 0, 0);
+        let m0_base = _mm_set_epi32(0, pfx2.cast_signed(), pfx1.cast_signed(), 0);
+
+        let mut cur = _mm_set_epi32(
+            u32::from_le_bytes([leaf[12], leaf[13], leaf[14], leaf[15]]).cast_signed(),
+            u32::from_le_bytes([leaf[8], leaf[9], leaf[10], leaf[11]]).cast_signed(),
+            u32::from_le_bytes([leaf[4], leaf[5], leaf[6], leaf[7]]).cast_signed(),
+            u32::from_le_bytes([leaf[0], leaf[1], leaf[2], leaf[3]]).cast_signed(),
+        );
+
+        let mut node_idx = leaf_index;
+        let mut cur_h = start_h;
+        for sib in siblings {
+            let swap = (node_idx & 1) != 0;
+            node_idx >>= 1;
+            let u = low_u32(node_idx);
+            let swap_v = _mm_set1_epi32(if swap { -1 } else { 0 });
+
+            let sib_v = _mm_set_epi32(
+                u32::from_le_bytes([sib[12], sib[13], sib[14], sib[15]]).cast_signed(),
+                u32::from_le_bytes([sib[8], sib[9], sib[10], sib[11]]).cast_signed(),
+                u32::from_le_bytes([sib[4], sib[5], sib[6], sib[7]]).cast_signed(),
+                u32::from_le_bytes([sib[0], sib[1], sib[2], sib[3]]).cast_signed(),
+            );
+            let m0 = _mm_insert_epi32::<3>(_mm_insert_epi32::<0>(m0_base, (pfx0_base | (u32::from(cur_h) << 24)).cast_signed()), u.cast_signed());
+            let m1 = _mm_blendv_epi8(cur, sib_v, swap_v);
+            let m2 = _mm_blendv_epi8(sib_v, cur, swap_v);
+
+            // Round 0: k01 = k0 + k1 hoisted.
+            let mut v0 = add_msg_sse41!(k01, m0, m1, m2, zero, [0, 2, 4, 6]);
+            let mut v3 = _mm_shuffle_epi8(_mm_xor_si128(r3_init, v0), rot16);
+            let mut v2 = _mm_add_epi32(iv, v3);
+            let t = _mm_xor_si128(k1, v2);
+            let mut v1 = _mm_or_si128(_mm_srli_epi32::<12>(t), _mm_slli_epi32::<20>(t));
+            v0 = add_msg_sse41!(v0, m0, m1, m2, zero, [1, 3, 5, 7]);
+            v0 = _mm_add_epi32(v0, v1);
+            v3 = _mm_shuffle_epi8(_mm_xor_si128(v3, v0), rot8);
+            v2 = _mm_add_epi32(v2, v3);
+            let t = _mm_xor_si128(v1, v2);
+            v1 = _mm_or_si128(_mm_srli_epi32::<7>(t), _mm_slli_epi32::<25>(t));
+            v0 = _mm_shuffle_epi32::<0x93>(v0);
+            v2 = _mm_shuffle_epi32::<0x39>(v2);
+            v3 = _mm_shuffle_epi32::<0x4E>(v3);
+            half_round_sse41!(v0, v1, v2, v3, m0, m1, m2, zero, rot16, rot8, [14, 8, 10, 12], [15, 9, 11, 13]);
+            v0 = _mm_shuffle_epi32::<0x39>(v0);
+            v2 = _mm_shuffle_epi32::<0x93>(v2);
+            v3 = _mm_shuffle_epi32::<0x4E>(v3);
+
+            round_sse41!(1, v0, v1, v2, v3, m0, m1, m2, zero, rot16, rot8);
+            round_sse41!(2, v0, v1, v2, v3, m0, m1, m2, zero, rot16, rot8);
+            round_sse41!(3, v0, v1, v2, v3, m0, m1, m2, zero, rot16, rot8);
+            round_sse41!(4, v0, v1, v2, v3, m0, m1, m2, zero, rot16, rot8);
+            round_sse41!(5, v0, v1, v2, v3, m0, m1, m2, zero, rot16, rot8);
+
+            // Round 6: only `v0 ^ v2` is needed.
+            const S6: [usize; 16] = SCHED[6];
+            half_round_sse41!(v0, v1, v2, v3, m0, m1, m2, zero, rot16, rot8, [S6[0], S6[2], S6[4], S6[6]], [S6[1], S6[3], S6[5], S6[7]]);
+            v0 = _mm_shuffle_epi32::<0x93>(v0);
+            v2 = _mm_shuffle_epi32::<0x39>(v2);
+            v3 = _mm_shuffle_epi32::<0x4E>(v3);
+            v0 = add_msg_sse41!(v0, m0, m1, m2, zero, [S6[14], S6[8], S6[10], S6[12]]);
+            v0 = _mm_add_epi32(v0, v1);
+            v3 = _mm_shuffle_epi8(_mm_xor_si128(v3, v0), rot16);
+            v2 = _mm_add_epi32(v2, v3);
+            let t = _mm_xor_si128(v1, v2);
+            v1 = _mm_or_si128(_mm_srli_epi32::<12>(t), _mm_slli_epi32::<20>(t));
+            v0 = add_msg_sse41!(v0, m0, m1, m2, zero, [S6[15], S6[9], S6[11], S6[13]]);
+            v0 = _mm_add_epi32(v0, v1);
+            v3 = _mm_shuffle_epi8(_mm_xor_si128(v3, v0), rot8);
+            v2 = _mm_add_epi32(v2, v3);
+
+            cur = _mm_xor_si128(_mm_shuffle_epi32::<0x39>(v0), _mm_shuffle_epi32::<0x93>(v2));
+            cur_h = cur_h.wrapping_add(1);
+        }
+
+        let mut out = [0u8; 16];
+        out[0..4].copy_from_slice(&_mm_extract_epi32::<0>(cur).cast_unsigned().to_le_bytes());
+        out[4..8].copy_from_slice(&_mm_extract_epi32::<1>(cur).cast_unsigned().to_le_bytes());
+        out[8..12].copy_from_slice(&_mm_extract_epi32::<2>(cur).cast_unsigned().to_le_bytes());
+        out[12..16].copy_from_slice(&_mm_extract_epi32::<3>(cur).cast_unsigned().to_le_bytes());
+        out
+    }
+}
+
 /// Climb `siblings.len()` Merkle levels of 16-byte nodes (`48 B -> 16 B` per level).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hash_merkle_path_16_on(
@@ -282,7 +735,7 @@ pub(crate) fn hash_merkle_path_16_on(
     platform: Platform,
 ) -> [u8; 16] {
     if use_inplace_climb() {
-        climb_path_inplace::<16>(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
+        climb_path_inplace(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
     } else {
         climb_path_scalar::<16, 12, 4>(prefix, start_h, leaf_index, leaf, siblings, key, flags)
     }
@@ -293,10 +746,27 @@ mod tests {
     use super::*;
     use crate::{DERIVE_KEY_MATERIAL, KEYED_HASH};
 
+    fn test_platforms(detected: Platform) -> ([Platform; 3], usize) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            match detected {
+                Platform::AVX512 => ([Platform::SSE41, Platform::AVX2, Platform::AVX512], 3),
+                Platform::AVX2 => ([Platform::SSE41, Platform::AVX2, Platform::AVX2], 2),
+                Platform::SSE41 => ([Platform::SSE41, Platform::SSE41, Platform::SSE41], 1),
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            ([detected, detected, detected], 1)
+        }
+    }
+
     #[test]
     fn scalar_and_inplace_climbs_agree_across_modes_and_boundaries() {
         crate::initialize();
         let platform = Platform::detect();
+        let (plat_buf, plat_n) = test_platforms(platform);
+        let platforms = &plat_buf[..plat_n];
         let key: CVWords = [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888, 0x9999_aaaa, 0xbbbb_cccc, 0xdddd_eeee, 0xffff_0001];
         let prefix = *b"merkle-node0";
         let l16 = [0x13u8; 16];
@@ -306,10 +776,10 @@ mod tests {
             for start_h in [0u8, 7, 254, 255] {
                 for leaf_index in [0u64, 1, 0x1_0000_0001, 0xAAAA_AAAA_5555_5555, u64::MAX] {
                     for h in [0usize, 1, 7, 14] {
-                        assert_eq!(
-                            climb_path_scalar::<16, 12, 4>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags),
-                            climb_path_inplace::<16>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags, platform)
-                        );
+                        let want = climb_path_scalar::<16, 12, 4>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags);
+                        for &p in platforms {
+                            assert_eq!(climb_path_inplace(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags, p), want);
+                        }
                     }
                 }
             }
@@ -339,7 +809,9 @@ mod tests {
                 want.copy_from_slice(&digest.as_bytes()[..16]);
             }
             assert_eq!(climb_path_scalar::<16, 12, 4>(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0), want);
-            assert_eq!(climb_path_inplace::<16>(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0, platform), want);
+            for &p in platforms {
+                assert_eq!(climb_path_inplace(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0, p), want);
+            }
         }
     }
 }

@@ -1,8 +1,9 @@
-//! x86-64 AVX-512 (32-lane double-pumped, 16-lane, and single-entry 16-lane
-//! varlen) and AVX2 (8-lane and single-entry 8-lane varlen) fused multi-step
-//! hash-chain FFI wrappers for 32-byte (`chain32_trunc16`, #584) slots.
+//! x86-64 AVX-512 (32-lane double-pumped, 16-lane, and single-entry 16/32-lane
+//! varlen) and AVX2 (9-lane hybrid, 8-lane, and single-entry 9-lane hybrid
+//! varlen) fused multi-step hash-chain FFI wrappers for 32-byte
+//! (`chain32_trunc16`, #584/#644) slots.
 
-use super::{STACK_QUEUE_CAP, hash_chain_padded};
+use super::{STACK_QUEUE_CAP, hash_chain_padded, scan_varlen_slice};
 use crate::{CVWords, platform::Platform};
 
 /// Minimum chain remainder padded into one 8-lane AVX2 call instead of serial
@@ -24,30 +25,7 @@ const X32_VARLEN_MIN_NZ: usize = 24;
 /// dispatch (see [`X32_VARLEN_MIN_NZ`] above).
 const X32_VARLEN_WORK_RATIO: u64 = 22;
 
-type FixedKernel = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, u32);
 type VarlenKernel = unsafe extern "C" fn(*const u8, *const u32, *const usize, u64, *const u32, *mut u8);
-
-#[inline]
-const fn fixed_kernels<const IN: usize, const OUT: usize>() -> (FixedKernel, FixedKernel, FixedKernel) {
-    match (IN, OUT) {
-        (32, 16) => {
-            (ffi_x86::blake3_servil_avx512_chain32_x32_trunc16, ffi_x86::blake3_servil_avx512_chain32_trunc16, ffi_x86::blake3_servil_avx2_chain32_trunc16)
-        }
-        _ => panic!("unsupported chain shape"),
-    }
-}
-
-#[inline]
-const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (VarlenKernel, VarlenKernel, VarlenKernel) {
-    match (IN, OUT) {
-        (32, 16) => (
-            ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16,
-            ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16,
-            ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16,
-        ),
-        _ => panic!("unsupported chain shape"),
-    }
-}
 
 /// Shared AVX-512/AVX2 single-entry varlen call (`order == null` runs the
 /// in-assembly counting sort and `st == 0` copy over `0..n`; non-null `order`
@@ -67,8 +45,8 @@ const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (VarlenKernel, V
 /// memory and functional contract for any contract-valid input. Nothing on the stack
 /// or in vector registers is wiped on return (matching the crate's crash-only contract).
 #[inline]
-unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
+unsafe fn call_varlen_x86(
+    init: &[[u8; 32]],
     steps: &[u32],
     order: *const usize,
     n: usize,
@@ -77,7 +55,7 @@ unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
     max_step: u32,
     key: &CVWords,
     rflags: u32,
-    out: &mut [[u8; OUT]],
+    out: &mut [[u8; 16]],
     platform: Platform,
 ) -> bool {
     const _: () = assert!(STACK_QUEUE_CAP <= 128);
@@ -86,13 +64,12 @@ unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
         return false;
     };
     let n_and_flags = u64::from(n_u32) | (u64::from(rflags) << 32);
-    let (k_avx512_x32, k_avx512, k_avx2) = varlen_kernels::<IN, OUT>();
-    let kernel = if matches!(platform, Platform::AVX512 { .. }) {
+    let kernel: VarlenKernel = if matches!(platform, Platform::AVX512 { .. }) {
         let use_x32 =
             active_nz >= X32_VARLEN_MIN_NZ && total_work > X32_VARLEN_WORK_RATIO.saturating_mul(u64::from(max_step)) && crate::platform::wide_avx512();
-        if use_x32 { k_avx512_x32 } else { k_avx512 }
+        if use_x32 { ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16 } else { ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16 }
     } else {
-        k_avx2
+        ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16
     };
     crate::ran_kernel(kernel as *const ());
     // Sound: caller established the AVX-512/AVX2 platform, equal slice lengths,
@@ -121,6 +98,9 @@ pub(super) unsafe fn call_avx512_x32_varlen_direct<const IN: usize, const OUT: u
     out: &mut [[u8; OUT]],
     platform: Platform,
 ) {
+    const {
+        assert!(IN == 32 && OUT == 16);
+    }
     assert!(matches!(platform, Platform::AVX512 { .. }));
     assert_eq!(init.len(), steps.len());
     assert_eq!(init.len(), out.len());
@@ -130,11 +110,17 @@ pub(super) unsafe fn call_avx512_x32_varlen_direct<const IN: usize, const OUT: u
     };
     let n_u32 = u32::try_from(n).expect("n fits u32");
     let n_and_flags = u64::from(n_u32) | (u64::from(rflags) << 32);
-    let (k_avx512_x32, _, _) = varlen_kernels::<IN, OUT>();
-    crate::ran_kernel(k_avx512_x32 as *const ());
+    crate::ran_kernel(ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16 as *const ());
     // Sound: AVX-512 platform verified above; caller established the slice and `order` contracts.
     unsafe {
-        k_avx512_x32(init.as_ptr().cast(), steps.as_ptr(), ord_ptr, n_and_flags, key.as_ptr(), out.as_mut_ptr().cast());
+        ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16(
+            init.as_ptr().cast(),
+            steps.as_ptr(),
+            ord_ptr,
+            n_and_flags,
+            key.as_ptr(),
+            out.as_mut_ptr().cast(),
+        );
     }
 }
 
@@ -144,40 +130,20 @@ pub(super) unsafe fn call_avx512_x32_varlen_direct<const IN: usize, const OUT: u
 /// # Safety
 /// Caller must ensure `init.len() == steps.len() == out.len()`.
 #[inline(never)]
-pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
+pub(super) unsafe fn try_hash_chains_varlen_slice(
+    init: &[[u8; 32]],
     steps: &[u32],
     key: &CVWords,
     rflags: u32,
-    out: &mut [[u8; OUT]],
+    out: &mut [[u8; 16]],
     platform: Platform,
 ) -> bool {
-    if !matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. })
-        || init.len() != steps.len()
-        || init.len() != out.len()
-        || init.len() < PAD_SIMD_MIN
-        || init.len() > STACK_QUEUE_CAP
-    {
+    if !matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) || init.len() != steps.len() || init.len() != out.len() {
         return false;
     }
-    let mut nz = 0usize;
-    let mut total_work = 0u64;
-    let mut max_step = 0u32;
-    for &st in steps {
-        if st > 64 {
-            return false;
-        }
-        if st != 0 {
-            nz += 1;
-            total_work += u64::from(st);
-            if st > max_step {
-                max_step = st;
-            }
-        }
-    }
-    if nz < PAD_SIMD_MIN {
+    let Some((nz, total_work, max_step)) = scan_varlen_slice(steps, PAD_SIMD_MIN) else {
         return false;
-    }
+    };
     // Sound: platform, equal lengths, `PAD_SIMD_MIN <= init.len() <= STACK_QUEUE_CAP`,
     // and `steps[i] <= 64` are verified above for the null-`order` whole-slice contract.
     unsafe { call_varlen_x86(init, steps, core::ptr::null(), init.len(), nz, total_work, max_step, key, rflags, out, platform) }
@@ -190,15 +156,15 @@ pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: us
 /// Caller must ensure `init.len() == steps.len() == out.len()` and that every
 /// entry in `order` is distinct, strictly `< init.len()`, and has `steps[idx] > 0`.
 #[inline]
-pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
+pub(super) unsafe fn try_hash_chains_varlen_wave(
+    init: &[[u8; 32]],
     steps: &[u32],
     order: &[usize],
     total_work: u64,
     max_step: u32,
     key: &CVWords,
     rflags: u32,
-    out: &mut [[u8; OUT]],
+    out: &mut [[u8; 16]],
     platform: Platform,
 ) -> bool {
     if !matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. })
@@ -214,52 +180,51 @@ pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usi
     unsafe { call_varlen_x86(init, steps, order.as_ptr(), order.len(), order.len(), total_work, max_step, key, rflags, out, platform) }
 }
 
-pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
-    steps: u32,
-    key: &CVWords,
-    rflags: u32,
-    out: &mut [[u8; OUT]],
-    platform: Platform,
-) -> usize {
-    let (k_avx512_x32, k_avx512, k_avx2) = fixed_kernels::<IN, OUT>();
+pub(super) fn hash_chain_groups(init: &[[u8; 32]], steps: u32, key: &CVWords, rflags: u32, out: &mut [[u8; 16]], platform: Platform) -> usize {
     let mut done = 0usize;
 
     if matches!(platform, Platform::AVX512 { .. }) {
         let groups32 = init.len() / 32;
         if groups32 != 0 {
-            crate::ran_kernel(k_avx512_x32 as *const ());
+            crate::ran_kernel(ffi_x86::blake3_servil_avx512_chain32_x32_trunc16 as *const ());
             // Sound: `Platform::AVX512` verified AVX-512F+VL; `init` holds at
-            // least `32 * groups32` readable `IN`-byte slots, `key` holds 8 `u32`
-            // words, and `out` holds at least `32 * groups32` writable `OUT`-byte
+            // least `32 * groups32` readable 32-byte slots, `key` holds 8 `u32`
+            // words, and `out` holds at least `32 * groups32` writable 16-byte
             // slots.
             unsafe {
-                k_avx512_x32(init.as_ptr().cast(), groups32 as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast(), steps);
+                ffi_x86::blake3_servil_avx512_chain32_x32_trunc16(init.as_ptr().cast(), groups32 as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast(), steps);
             }
             done += groups32 * 32;
         }
         let rem = init.len() - done;
         let groups16 = rem / 16;
         if groups16 != 0 {
-            crate::ran_kernel(k_avx512 as *const ());
+            crate::ran_kernel(ffi_x86::blake3_servil_avx512_chain32_trunc16 as *const ());
             // Sound: `Platform::AVX512` verified AVX-512F+VL; `init[done..]`
-            // holds at least `16 * groups16` readable `IN`-byte slots, `key`
+            // holds at least `16 * groups16` readable 32-byte slots, `key`
             // holds 8 `u32` words, and `out[done..]` holds at least
-            // `16 * groups16` writable `OUT`-byte slots.
+            // `16 * groups16` writable 16-byte slots.
             unsafe {
-                k_avx512(init[done..].as_ptr().cast(), groups16 as u64, key.as_ptr(), rflags, out[done..].as_mut_ptr().cast(), steps);
+                ffi_x86::blake3_servil_avx512_chain32_trunc16(
+                    init[done..].as_ptr().cast(),
+                    groups16 as u64,
+                    key.as_ptr(),
+                    rflags,
+                    out[done..].as_mut_ptr().cast(),
+                    steps,
+                );
             }
             done += groups16 * 16;
         }
         let rem = init.len() - done;
         if rem >= 9 {
-            hash_chain_padded::<16, IN, OUT>(&init[done..], &mut out[done..], |pin, pout| {
-                crate::ran_kernel(k_avx512 as *const ());
+            hash_chain_padded::<16>(&init[done..], &mut out[done..], |pin, pout| {
+                crate::ran_kernel(ffi_x86::blake3_servil_avx512_chain32_trunc16 as *const ());
                 // Sound: `Platform::AVX512` verified AVX-512F+VL; `pin` holds
-                // 16 initialized `IN`-byte chain slots, `key` holds 8 `u32`
-                // words, and `pout` holds 16 writable `OUT`-byte output slots.
+                // 16 initialized 32-byte chain slots, `key` holds 8 `u32`
+                // words, and `pout` holds 16 writable 16-byte output slots.
                 unsafe {
-                    k_avx512(pin, 1, key.as_ptr(), rflags, pout, steps);
+                    ffi_x86::blake3_servil_avx512_chain32_trunc16(pin, 1, key.as_ptr(), rflags, pout, steps);
                 }
             });
             done += rem;
@@ -268,27 +233,58 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
 
     if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
         let rem = init.len() - done;
+        // Dispatch 9-lane (8 AVX2 + 1 GPR scalar) hybrid when it reduces the
+        // total SIMD burst count over pure 8-lane AVX2 (or divides evenly by 9),
+        // preserving 0% regression at exact 8-multiples <= 48 (8, 16, 24, 32, 40, 48).
+        let p9_bursts = (rem / 9) + usize::from((rem % 9) >= PAD_SIMD_MIN);
+        if rem >= 9 && (rem.is_multiple_of(9) || p9_bursts < rem.div_ceil(8)) {
+            let groups = rem / 9;
+            crate::ran_kernel(ffi_x86::blake3_servil_avx2_p9_chain32_trunc16 as *const ());
+            // Sound: `Platform::AVX2`/`AVX512` guarantee AVX2; `init[done..]`
+            // holds at least `9 * groups` readable 32-byte slots, `key` holds
+            // 8 `u32` words, and `out[done..]` holds at least `9 * groups`
+            // writable 16-byte slots.
+            unsafe {
+                ffi_x86::blake3_servil_avx2_p9_chain32_trunc16(
+                    init[done..].as_ptr().cast(),
+                    groups as u64,
+                    key.as_ptr(),
+                    rflags,
+                    out[done..].as_mut_ptr().cast(),
+                    steps,
+                );
+            }
+            done += groups * 9;
+        }
+        let rem = init.len() - done;
         let groups = rem / 8;
         if groups != 0 {
-            crate::ran_kernel(k_avx2 as *const ());
+            crate::ran_kernel(ffi_x86::blake3_servil_avx2_chain32_trunc16 as *const ());
             // Sound: `Platform::AVX2`/`AVX512` guarantee AVX2; `init[done..]`
-            // holds at least `8 * groups` readable `IN`-byte slots, `key` holds
+            // holds at least `8 * groups` readable 32-byte slots, `key` holds
             // 8 `u32` words, and `out[done..]` holds at least `8 * groups`
-            // writable `OUT`-byte slots.
+            // writable 16-byte slots.
             unsafe {
-                k_avx2(init[done..].as_ptr().cast(), groups as u64, key.as_ptr(), rflags, out[done..].as_mut_ptr().cast(), steps);
+                ffi_x86::blake3_servil_avx2_chain32_trunc16(
+                    init[done..].as_ptr().cast(),
+                    groups as u64,
+                    key.as_ptr(),
+                    rflags,
+                    out[done..].as_mut_ptr().cast(),
+                    steps,
+                );
             }
             done += groups * 8;
         }
         let rem = init.len() - done;
         if rem >= PAD_SIMD_MIN {
-            hash_chain_padded::<8, IN, OUT>(&init[done..], &mut out[done..], |pin, pout| {
-                crate::ran_kernel(k_avx2 as *const ());
+            hash_chain_padded::<8>(&init[done..], &mut out[done..], |pin, pout| {
+                crate::ran_kernel(ffi_x86::blake3_servil_avx2_chain32_trunc16 as *const ());
                 // Sound: `Platform::AVX2`/`AVX512` guarantee AVX2; `pin` holds
-                // 8 initialized `IN`-byte chain slots, `key` holds 8 `u32` words,
-                // and `pout` holds 8 writable `OUT`-byte output slots.
+                // 8 initialized 32-byte chain slots, `key` holds 8 `u32` words,
+                // and `pout` holds 8 writable 16-byte output slots.
                 unsafe {
-                    k_avx2(pin, 1, key.as_ptr(), rflags, pout, steps);
+                    ffi_x86::blake3_servil_avx2_chain32_trunc16(pin, 1, key.as_ptr(), rflags, pout, steps);
                 }
             });
             done += rem;
@@ -337,6 +333,7 @@ mod ffi_x86 {
             out: *mut u8,
         );
         pub fn blake3_servil_avx2_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
+        pub fn blake3_servil_avx2_p9_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
         pub fn blake3_servil_avx2_chain32_varlen_trunc16(
             init: *const u8,
             steps: *const u32,

@@ -2,7 +2,7 @@
 
 BLAKE3, in the default hashing mode with a 256-bit output, implemented by the
 single-threaded `blake3-servil-core` Rust crate at the release pinned in
-`Cargo.lock` (0.13.0+f3c1bd7673faca62b8d7d5523fc3e588c5b9ec5d). The crate has no
+`Cargo.lock` (0.16.0, commit 54849b46a5357dfb1f61c41038f8ac93fd2ee4a0). The crate has no
 third-party runtime dependencies and selects its x86-64 or AArch64 kernels at
 run time.
 

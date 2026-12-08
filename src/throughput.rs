@@ -1081,6 +1081,122 @@ impl TreeHasher {
         crate::ffi_counter::find_counter_range_on(validated, start, count, mask, target, self.domain.key(), self.domain.flags(), matches, platform)
     }
 
+    /// Compress one single-block (`0..=64` B) message at the given 64-bit
+    /// BLAKE3 counter in this `TreeHasher`'s mode (`CHUNK_START | CHUNK_END |
+    /// ROOT`).
+    ///
+    /// For any `counter < 2^58`, this is bit-for-bit identical to seeking
+    /// standard BLAKE3 XOF output for `input` to byte offset `64 * counter`
+    /// and reading 32 bytes. Panics if `input.len() > BLOCK_LEN`.
+    #[inline]
+    pub fn compress_at(&self, input: &[u8], counter: u64) -> Hash {
+        let bytes = crate::ffi_packed::compress_one_at::<OUT_LEN>(input, counter, self.domain.key(), self.domain.flags(), self.platform());
+        Hash::from_bytes(bytes)
+    }
+
+    /// Compress `inputs.len()` fixed-width (`N` in `{16, 32, 64}`) single-block
+    /// messages with per-lane 64-bit `counters` in this `TreeHasher`'s mode.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `inputs.len() != out.len()` or `counters.len() != out.len()`.
+    pub fn compress_many_at<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; OUT_LEN]]) {
+        crate::ffi_packed::compress_many_at_on::<N, OUT_LEN>(inputs, counters, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Compress `inputs.len()` fixed-width (`N` in `{16, 32, 64}`) single-block
+    /// messages with per-lane 64-bit `counters` in this `TreeHasher`'s mode,
+    /// writing the first 16 bytes of each digest.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `inputs.len() != out.len()` or `counters.len() != out.len()`.
+    pub fn compress_many_at_trunc16<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_many_at_on::<N, 16>(inputs, counters, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Compress `inputs.len()` 32-byte single-block messages at consecutive
+    /// 64-bit counters `start_counter.wrapping_add(i as u64)` in this
+    /// `TreeHasher`'s mode.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `inputs.len() != out.len()`.
+    pub fn compress_many_32_sequential(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; OUT_LEN]]) {
+        crate::ffi_packed::compress_many_32_seq_on::<OUT_LEN>(inputs, start_counter, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Compress `inputs.len()` 32-byte single-block messages at consecutive
+    /// 64-bit counters `start_counter.wrapping_add(i as u64)` in this
+    /// `TreeHasher`'s mode, writing the first 16 bytes of each digest.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `inputs.len() != out.len()`.
+    pub fn compress_many_32_sequential_trunc16(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_many_32_seq_on::<16>(inputs, start_counter, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Compress one fixed single-block (`0..=64` B) `input` at consecutive
+    /// 64-bit counters `start_counter.wrapping_add(i as u64)` for `i in
+    /// 0..out.len()` in this `TreeHasher`'s mode.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `input.len() > BLOCK_LEN`.
+    pub fn compress_counter_range(&self, input: &[u8], start_counter: u64, out: &mut [[u8; OUT_LEN]]) {
+        crate::ffi_packed::compress_counter_range_on::<OUT_LEN>(input, start_counter, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Compress one fixed single-block (`0..=64` B) `input` at consecutive
+    /// 64-bit counters `start_counter.wrapping_add(i as u64)` for `i in
+    /// 0..out.len()`, writing the first 16 bytes of each digest.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `input.len() > BLOCK_LEN`.
+    pub fn compress_counter_range_trunc16(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_counter_range_on::<16>(input, start_counter, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Evaluate `init.len()` independent 16-byte iterated single-block
+    /// compressions in this `TreeHasher`'s mode, advancing each lane's 64-bit
+    /// counter by `1` on each step and writing its final 16-byte digest to
+    /// `out[i]`.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `init.len() != out.len()` or `base_counters.len() != out.len()`.
+    pub fn compress_chains_16_trunc16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_chains_16_on(init, base_counters, steps, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Evaluate `init.len()` independent 16-byte iterated single-block
+    /// compressions in this `TreeHasher`'s mode where lane `i` begins at 64-bit
+    /// counter `start_counter.wrapping_add((i as u64) * u64::from(lane_stride))`
+    /// and advances its counter by `1` on each step, writing its final 16-byte
+    /// digest to `out[i]`.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `init.len() != out.len()`.
+    pub fn compress_chains_16_strided_trunc16(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_chains_16_strided_on(init, start_counter, lane_stride, steps, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Find the smallest offset `i < count` where compressing single-block
+    /// `input` (`0..=64` bytes) at 64-bit counter
+    /// `start_counter.wrapping_add(i as u64)` produces output words `(w0, w1)`
+    /// satisfying `(w0 & word0_mask) == 0` and `(w1 & word1_mask) == 0`.
+    /// Returns `None` when no counter in `[0, count)` matches.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `input.len() > BLOCK_LEN`.
+    pub fn find_counter_range_at(&self, input: &[u8], start_counter: u64, count: u32, word0_mask: u32, word1_mask: u32) -> Option<u32> {
+        crate::ffi_packed::find_counter_range_at_on(
+            input,
+            start_counter,
+            count,
+            word0_mask,
+            word1_mask,
+            self.domain.key(),
+            self.domain.flags(),
+            self.platform(),
+        )
+    }
+
     /// Evaluate `init.len()` independent 32-byte iterated hash chains in this
     /// `TreeHasher`'s mode, advancing each chain by `steps` iterations and
     /// writing its final 16-byte state to `out[i]` (#584).

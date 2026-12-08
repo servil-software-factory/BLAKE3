@@ -3344,6 +3344,34 @@ L_blake3_servil_sme2_chain32_varlen_trunc16_init_sme_done:
     mov w12, #0
     mov { z16.s - z19.s }, za0v.s[w12, 0:3]
     mov { z20.s - z23.s }, za0v.s[w13, 0:3]
+    mov { z0.s - z3.s }, za3h.s[w12, 0:3]
+    mov { z4.s - z7.s }, za3h.s[w13, 0:3]
+    mov { z8.s - z11.s }, za2h.s[w12, 0:3]
+    mov z12.s, #0
+    mov z13.s, #0
+    mov z14.s, #32
+    dup z15.s, w26
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    add z0.s, z0.s, z16.s
+    add z1.s, z1.s, z18.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    add z0.s, z0.s, z4.s
+    add z0.s, z0.s, z17.s
+    xar z12.s, z12.s, z0.s, #8
+    add z8.s, z8.s, z12.s
+    xar z4.s, z4.s, z8.s, #7
+    mov za0h.s[w12, 0:3], { z0.s - z3.s }
+    mov za0h.s[w13, 0:3], { z4.s - z7.s }
+    mov za0h.s[w14, 0:3], { z8.s - z11.s }
+    mov za0h.s[w15, 0:3], { z12.s - z15.s }
     cmp x0, x28
     b.hs L_blake3_servil_sme2_chain32_varlen_trunc16_init_int_done
     ldr x11, [x7, x0, lsl #3]
@@ -3389,2124 +3417,2104 @@ L_blake3_servil_sme2_chain32_varlen_trunc16_p1_min_next:
     str w3, [sp, #80]
     mov w27, w3
 L_blake3_servil_sme2_chain32_varlen_trunc16_p1_step:
-    mov { z0.s - z3.s }, za3h.s[w12, 0:3]
+    mov { z0.s - z3.s }, za0h.s[w12, 0:3]
     ldp w0, w1, [x25, #0]
     ldp w2, w3, [x25, #8]
     ldp w4, w5, [x25, #16]
-    mov { z4.s - z7.s }, za3h.s[w13, 0:3]
+    mov { z4.s - z7.s }, za0h.s[w13, 0:3]
     ldp w6, w7, [x25, #24]
     mov w8, #58983
     movk w8, #27145, lsl #16
-    mov { z8.s - z11.s }, za2h.s[w12, 0:3]
+    mov { z8.s - z11.s }, za0h.s[w14, 0:3]
     mov w9, #44677
     movk w9, #47975, lsl #16
     mov w10, #62322
-    mov z12.s, #0
+    mov { z12.s - z15.s }, za0h.s[w15, 0:3]
     movk w10, #15470, lsl #16
     mov w11, #62778
     movk w11, #42319, lsl #16
-    mov z13.s, #0
     mov w16, #0
+    add z2.s, z2.s, z20.s
     mov w17, #0
     mov w19, #32
-    mov z14.s, #32
     mov w20, w26
-    ldr w21, [sp, #0]
-    add w0, w0, w21
-    dup z15.s, w26
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #16
-    add z0.s, z0.s, z4.s
-    add w8, w8, w16
-    eor w4, w4, w8
-    ror w4, w4, #12
-    ldr w21, [sp, #8]
-    add z1.s, z1.s, z5.s
-    add w1, w1, w21
-    add w1, w1, w5
-    eor w17, w17, w1
-    add z2.s, z2.s, z6.s
-    ror w17, w17, #16
-    add w9, w9, w17
-    eor w5, w5, w9
-    add z3.s, z3.s, z7.s
-    ror w5, w5, #12
-    ldr w21, [sp, #16]
-    add w2, w2, w21
-    add z0.s, z0.s, z16.s
-    add w2, w2, w6
-    eor w19, w19, w2
-    ror w19, w19, #16
-    add z1.s, z1.s, z18.s
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #12
-    add z2.s, z2.s, z20.s
-    ldr w21, [sp, #24]
-    add w3, w3, w21
-    add w3, w3, w7
     add z3.s, z3.s, z22.s
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
-    eor w7, w7, w11
-    xar z12.s, z12.s, z0.s, #16
-    ror w7, w7, #12
-    ldr w21, [sp, #4]
+    ldr w21, [sp, #0]
     add w0, w0, w21
-    xar z13.s, z13.s, z1.s, #16
     add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #8
     xar z14.s, z14.s, z2.s, #16
+    eor w16, w16, w0
+    ror w16, w16, #16
     add w8, w8, w16
-    eor w4, w4, w8
-    ror w4, w4, #7
     xar z15.s, z15.s, z3.s, #16
-    ldr w21, [sp, #12]
+    eor w4, w4, w8
+    ror w4, w4, #12
+    ldr w21, [sp, #8]
     add w1, w1, w21
-    add w1, w1, w5
-    add z8.s, z8.s, z12.s
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add w9, w9, w17
-    add z9.s, z9.s, z13.s
-    eor w5, w5, w9
-    ror w5, w5, #7
-    ldr w21, [sp, #20]
     add z10.s, z10.s, z14.s
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #16
+    add z11.s, z11.s, z15.s
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #12
+    xar z6.s, z6.s, z10.s, #12
+    ldr w21, [sp, #16]
     add w2, w2, w21
     add w2, w2, w6
+    xar z7.s, z7.s, z11.s, #12
     eor w19, w19, w2
-    add z11.s, z11.s, z15.s
-    ror w19, w19, #8
+    ror w19, w19, #16
     add w10, w10, w19
     eor w6, w6, w10
-    ror w6, w6, #7
-    xar z4.s, z4.s, z8.s, #12
-    ldr w21, [sp, #28]
-    add w3, w3, w21
-    add w3, w3, w7
-    xar z5.s, z5.s, z9.s, #12
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
-    xar z6.s, z6.s, z10.s, #12
-    eor w7, w7, w11
-    ror w7, w7, #7
-    add w0, w0, w5
-    xar z7.s, z7.s, z11.s, #12
-    eor w20, w20, w0
-    ror w20, w20, #16
-    add w10, w10, w20
-    add z0.s, z0.s, z4.s
-    eor w5, w5, w10
-    ror w5, w5, #12
-    add w1, w1, w6
     add z1.s, z1.s, z5.s
-    eor w16, w16, w1
-    ror w16, w16, #16
-    add w11, w11, w16
-    add z2.s, z2.s, z6.s
-    eor w6, w6, w11
     ror w6, w6, #12
-    add w2, w2, w7
-    eor w17, w17, w2
+    ldr w21, [sp, #24]
+    add w3, w3, w21
+    add z2.s, z2.s, z6.s
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #16
     add z3.s, z3.s, z7.s
-    ror w17, w17, #16
-    add w8, w8, w17
-    eor w7, w7, w8
-    add z0.s, z0.s, z17.s
+    add w11, w11, w20
+    eor w7, w7, w11
     ror w7, w7, #12
-    add w3, w3, w4
-    eor w19, w19, w3
     add z1.s, z1.s, z19.s
-    ror w19, w19, #16
-    add w9, w9, w19
-    eor w4, w4, w9
+    ldr w21, [sp, #4]
+    add w0, w0, w21
+    add w0, w0, w4
+    eor w16, w16, w0
     add z2.s, z2.s, z21.s
-    ror w4, w4, #12
-    add w0, w0, w5
-    eor w20, w20, w0
+    ror w16, w16, #8
+    add w8, w8, w16
+    eor w4, w4, w8
     add z3.s, z3.s, z23.s
-    ror w20, w20, #8
-    add w10, w10, w20
-    eor w5, w5, w10
-    xar z12.s, z12.s, z0.s, #8
+    ror w4, w4, #7
+    ldr w21, [sp, #12]
+    add w1, w1, w21
+    xar z13.s, z13.s, z1.s, #8
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #8
+    xar z14.s, z14.s, z2.s, #8
+    add w9, w9, w17
+    eor w5, w5, w9
     ror w5, w5, #7
+    ldr w21, [sp, #20]
+    xar z15.s, z15.s, z3.s, #8
+    add w2, w2, w21
+    add w2, w2, w6
+    eor w19, w19, w2
+    add z9.s, z9.s, z13.s
+    ror w19, w19, #8
+    add w10, w10, w19
+    eor w6, w6, w10
+    add z10.s, z10.s, z14.s
+    ror w6, w6, #7
+    ldr w21, [sp, #28]
+    add w3, w3, w21
+    add w3, w3, w7
+    add z11.s, z11.s, z15.s
+    eor w20, w20, w3
+    ror w20, w20, #8
+    add w11, w11, w20
+    xar z5.s, z5.s, z9.s, #7
+    eor w7, w7, w11
+    ror w7, w7, #7
+    add w0, w0, w5
+    xar z6.s, z6.s, z10.s, #7
+    eor w20, w20, w0
+    ror w20, w20, #16
+    add w10, w10, w20
+    xar z7.s, z7.s, z11.s, #7
+    eor w5, w5, w10
+    ror w5, w5, #12
     add w1, w1, w6
     eor w16, w16, w1
-    xar z13.s, z13.s, z1.s, #8
-    ror w16, w16, #8
+    add z0.s, z0.s, z5.s
+    ror w16, w16, #16
     add w11, w11, w16
     eor w6, w6, w11
-    ror w6, w6, #7
-    xar z14.s, z14.s, z2.s, #8
+    add z1.s, z1.s, z6.s
+    ror w6, w6, #12
     add w2, w2, w7
     eor w17, w17, w2
-    ror w17, w17, #8
-    xar z15.s, z15.s, z3.s, #8
+    add z2.s, z2.s, z7.s
+    ror w17, w17, #16
     add w8, w8, w17
     eor w7, w7, w8
-    ror w7, w7, #7
-    add z8.s, z8.s, z12.s
+    add z3.s, z3.s, z4.s
+    ror w7, w7, #12
     add w3, w3, w4
     eor w19, w19, w3
-    ror w19, w19, #8
-    add z9.s, z9.s, z13.s
+    ror w19, w19, #16
+    xar z15.s, z15.s, z0.s, #16
     add w9, w9, w19
     eor w4, w4, w9
+    ror w4, w4, #12
+    xar z12.s, z12.s, z1.s, #16
+    add w0, w0, w5
+    eor w20, w20, w0
+    ror w20, w20, #8
+    xar z13.s, z13.s, z2.s, #16
+    add w10, w10, w20
+    eor w5, w5, w10
+    ror w5, w5, #7
+    xar z14.s, z14.s, z3.s, #16
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    add w11, w11, w16
+    add z10.s, z10.s, z15.s
+    eor w6, w6, w11
+    ror w6, w6, #7
+    add w2, w2, w7
+    add z11.s, z11.s, z12.s
+    eor w17, w17, w2
+    ror w17, w17, #8
+    add w8, w8, w17
+    add z8.s, z8.s, z13.s
+    eor w7, w7, w8
+    ror w7, w7, #7
+    add w3, w3, w4
+    add z9.s, z9.s, z14.s
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add w9, w9, w19
+    eor w4, w4, w9
+    xar z5.s, z5.s, z10.s, #12
     ror w4, w4, #7
-    add z10.s, z10.s, z14.s
     ldr w21, [sp, #8]
     add w0, w0, w21
+    xar z6.s, z6.s, z11.s, #12
     add w0, w0, w4
-    add z11.s, z11.s, z15.s
     eor w16, w16, w0
     ror w16, w16, #16
+    xar z7.s, z7.s, z8.s, #12
     add w8, w8, w16
-    xar z4.s, z4.s, z8.s, #7
     eor w4, w4, w8
     ror w4, w4, #12
     ldr w21, [sp, #12]
-    xar z5.s, z5.s, z9.s, #7
+    xar z4.s, z4.s, z9.s, #12
     add w1, w1, w21
     add w1, w1, w5
     eor w17, w17, w1
+    add z0.s, z0.s, z5.s
     ror w17, w17, #16
-    xar z6.s, z6.s, z10.s, #7
     add w9, w9, w17
     eor w5, w5, w9
+    add z1.s, z1.s, z6.s
     ror w5, w5, #12
-    xar z7.s, z7.s, z11.s, #7
     ldr w21, [sp, #28]
     add w2, w2, w21
+    add z2.s, z2.s, z7.s
     add w2, w2, w6
-    add z0.s, z0.s, z5.s
     eor w19, w19, w2
     ror w19, w19, #16
     add w10, w10, w19
-    add z1.s, z1.s, z6.s
+    add z3.s, z3.s, z4.s
     eor w6, w6, w10
     ror w6, w6, #12
     ldr w21, [sp, #16]
-    add z2.s, z2.s, z7.s
+    xar z15.s, z15.s, z0.s, #8
     add w3, w3, w21
     add w3, w3, w7
     eor w20, w20, w3
-    add z3.s, z3.s, z4.s
+    xar z12.s, z12.s, z1.s, #8
     ror w20, w20, #16
     add w11, w11, w20
     eor w7, w7, w11
-    xar z15.s, z15.s, z0.s, #16
+    xar z13.s, z13.s, z2.s, #8
     ror w7, w7, #12
     ldr w21, [sp, #24]
     add w0, w0, w21
     add w0, w0, w4
-    xar z12.s, z12.s, z1.s, #16
+    xar z14.s, z14.s, z3.s, #8
     eor w16, w16, w0
     ror w16, w16, #8
     add w8, w8, w16
-    xar z13.s, z13.s, z2.s, #16
+    add z10.s, z10.s, z15.s
     eor w4, w4, w8
     ror w4, w4, #7
     add w1, w1, w5
-    xar z14.s, z14.s, z3.s, #16
+    add z11.s, z11.s, z12.s
     eor w17, w17, w1
     ror w17, w17, #8
     add w9, w9, w17
-    add z10.s, z10.s, z15.s
+    add z8.s, z8.s, z13.s
     eor w5, w5, w9
     ror w5, w5, #7
     ldr w21, [sp, #0]
-    add z11.s, z11.s, z12.s
     add w2, w2, w21
+    add z9.s, z9.s, z14.s
     add w2, w2, w6
     eor w19, w19, w2
-    add z8.s, z8.s, z13.s
     ror w19, w19, #8
+    xar z5.s, z5.s, z10.s, #7
     add w10, w10, w19
     eor w6, w6, w10
-    add z9.s, z9.s, z14.s
     ror w6, w6, #7
+    xar z6.s, z6.s, z11.s, #7
     add w3, w3, w7
     eor w20, w20, w3
     ror w20, w20, #8
-    xar z5.s, z5.s, z10.s, #12
+    xar z7.s, z7.s, z8.s, #7
     add w11, w11, w20
     eor w7, w7, w11
     ror w7, w7, #7
-    xar z6.s, z6.s, z11.s, #12
     ldr w21, [sp, #4]
+    xar z4.s, z4.s, z9.s, #7
     add w0, w0, w21
     add w0, w0, w5
-    xar z7.s, z7.s, z8.s, #12
     eor w20, w20, w0
+    add z0.s, z0.s, z4.s
     ror w20, w20, #16
     add w10, w10, w20
-    xar z4.s, z4.s, z9.s, #12
     eor w5, w5, w10
-    ror w5, w5, #12
-    add w1, w1, w6
-    add z0.s, z0.s, z5.s
-    eor w16, w16, w1
-    ror w16, w16, #16
-    add w11, w11, w16
-    add z1.s, z1.s, z6.s
-    eor w6, w6, w11
-    ror w6, w6, #12
-    add w2, w2, w7
-    add z2.s, z2.s, z7.s
-    eor w17, w17, w2
-    ror w17, w17, #16
-    add w8, w8, w17
-    add z3.s, z3.s, z4.s
-    eor w7, w7, w8
-    ror w7, w7, #12
-    add w3, w3, w4
-    eor w19, w19, w3
-    xar z15.s, z15.s, z0.s, #8
-    ror w19, w19, #16
-    add w9, w9, w19
-    eor w4, w4, w9
-    xar z12.s, z12.s, z1.s, #8
-    ror w4, w4, #12
-    add w0, w0, w5
-    eor w20, w20, w0
-    xar z13.s, z13.s, z2.s, #8
-    ror w20, w20, #8
-    add w10, w10, w20
-    eor w5, w5, w10
-    xar z14.s, z14.s, z3.s, #8
-    ror w5, w5, #7
-    ldr w21, [sp, #20]
-    add w1, w1, w21
-    add z10.s, z10.s, z15.s
-    add w1, w1, w6
-    eor w16, w16, w1
-    ror w16, w16, #8
-    add z11.s, z11.s, z12.s
-    add w11, w11, w16
-    eor w6, w6, w11
-    ror w6, w6, #7
-    add z8.s, z8.s, z13.s
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #8
-    add w8, w8, w17
-    add z9.s, z9.s, z14.s
-    eor w7, w7, w8
-    ror w7, w7, #7
-    add w3, w3, w4
-    xar z5.s, z5.s, z10.s, #7
-    eor w19, w19, w3
-    ror w19, w19, #8
-    add w9, w9, w19
-    xar z6.s, z6.s, z11.s, #7
-    eor w4, w4, w9
-    ror w4, w4, #7
-    ldr w21, [sp, #12]
-    xar z7.s, z7.s, z8.s, #7
-    add w0, w0, w21
-    add w0, w0, w4
-    eor w16, w16, w0
-    xar z4.s, z4.s, z9.s, #7
-    ror w16, w16, #16
-    add w8, w8, w16
-    eor w4, w4, w8
-    add z0.s, z0.s, z4.s
-    ror w4, w4, #12
-    add w1, w1, w5
-    eor w17, w17, w1
     add z1.s, z1.s, z5.s
-    ror w17, w17, #16
-    add w9, w9, w17
-    eor w5, w5, w9
-    add z2.s, z2.s, z6.s
     ror w5, w5, #12
-    add w2, w2, w6
-    eor w19, w19, w2
-    ror w19, w19, #16
-    add z3.s, z3.s, z7.s
-    add w10, w10, w19
-    eor w6, w6, w10
+    add w1, w1, w6
+    eor w16, w16, w1
+    add z2.s, z2.s, z6.s
+    ror w16, w16, #16
+    add w11, w11, w16
+    eor w6, w6, w11
     ror w6, w6, #12
+    add z3.s, z3.s, z7.s
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #16
     add z0.s, z0.s, z18.s
-    ldr w21, [sp, #28]
-    add w3, w3, w21
-    add w3, w3, w7
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #12
     add z1.s, z1.s, z19.s
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #16
+    add w9, w9, w19
     add z2.s, z2.s, z23.s
-    eor w7, w7, w11
-    ror w7, w7, #12
-    ldr w21, [sp, #16]
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add w0, w0, w5
     add z3.s, z3.s, z20.s
+    eor w20, w20, w0
+    ror w20, w20, #8
+    add w10, w10, w20
+    xar z12.s, z12.s, z0.s, #16
+    eor w5, w5, w10
+    ror w5, w5, #7
+    ldr w21, [sp, #20]
+    xar z13.s, z13.s, z1.s, #16
+    add w1, w1, w21
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    xar z14.s, z14.s, z2.s, #16
+    add w11, w11, w16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    xar z15.s, z15.s, z3.s, #16
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #8
+    add z8.s, z8.s, z12.s
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #7
+    add z9.s, z9.s, z13.s
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add w9, w9, w19
+    add z10.s, z10.s, z14.s
+    eor w4, w4, w9
+    ror w4, w4, #7
+    ldr w21, [sp, #12]
+    add z11.s, z11.s, z15.s
     add w0, w0, w21
     add w0, w0, w4
     eor w16, w16, w0
-    xar z12.s, z12.s, z0.s, #16
-    ror w16, w16, #8
+    xar z4.s, z4.s, z8.s, #12
+    ror w16, w16, #16
     add w8, w8, w16
     eor w4, w4, w8
-    xar z13.s, z13.s, z1.s, #16
-    ror w4, w4, #7
+    xar z5.s, z5.s, z9.s, #12
+    ror w4, w4, #12
     add w1, w1, w5
     eor w17, w17, w1
-    ror w17, w17, #8
-    xar z14.s, z14.s, z2.s, #16
+    ror w17, w17, #16
+    xar z6.s, z6.s, z10.s, #12
     add w9, w9, w17
     eor w5, w5, w9
-    ror w5, w5, #7
-    xar z15.s, z15.s, z3.s, #16
-    ldr w21, [sp, #8]
-    add w2, w2, w21
-    add w2, w2, w6
-    add z8.s, z8.s, z12.s
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add w10, w10, w19
-    add z9.s, z9.s, z13.s
-    eor w6, w6, w10
-    ror w6, w6, #7
-    add w3, w3, w7
-    add z10.s, z10.s, z14.s
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
-    add z11.s, z11.s, z15.s
-    eor w7, w7, w11
-    ror w7, w7, #7
-    ldr w21, [sp, #24]
-    xar z4.s, z4.s, z8.s, #12
-    add w0, w0, w21
-    add w0, w0, w5
-    eor w20, w20, w0
-    ror w20, w20, #16
-    xar z5.s, z5.s, z9.s, #12
-    add w10, w10, w20
-    eor w5, w5, w10
     ror w5, w5, #12
-    xar z6.s, z6.s, z10.s, #12
-    add w1, w1, w6
-    eor w16, w16, w1
-    ror w16, w16, #16
     xar z7.s, z7.s, z11.s, #12
-    add w11, w11, w16
-    eor w6, w6, w11
-    ror w6, w6, #12
-    add z0.s, z0.s, z4.s
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #16
-    add z1.s, z1.s, z5.s
-    add w8, w8, w17
-    eor w7, w7, w8
-    ror w7, w7, #12
-    add z2.s, z2.s, z6.s
-    add w3, w3, w4
-    eor w19, w19, w3
+    add w2, w2, w6
+    eor w19, w19, w2
     ror w19, w19, #16
+    add z0.s, z0.s, z4.s
+    add w10, w10, w19
+    eor w6, w6, w10
+    ror w6, w6, #12
+    add z1.s, z1.s, z5.s
+    ldr w21, [sp, #28]
+    add w3, w3, w21
+    add w3, w3, w7
+    eor w20, w20, w3
+    add z2.s, z2.s, z6.s
+    ror w20, w20, #16
+    add w11, w11, w20
+    eor w7, w7, w11
     add z3.s, z3.s, z7.s
-    add w9, w9, w19
-    eor w4, w4, w9
-    ror w4, w4, #12
-    add z0.s, z0.s, z22.s
-    ldr w21, [sp, #20]
+    ror w7, w7, #12
+    ldr w21, [sp, #16]
     add w0, w0, w21
-    add w0, w0, w5
-    eor w20, w20, w0
+    add z0.s, z0.s, z22.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add w8, w8, w16
     add z2.s, z2.s, z16.s
+    eor w4, w4, w8
+    ror w4, w4, #7
+    add w1, w1, w5
+    xar z12.s, z12.s, z0.s, #8
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add w9, w9, w17
+    xar z13.s, z13.s, z1.s, #8
+    eor w5, w5, w9
+    ror w5, w5, #7
+    ldr w21, [sp, #8]
+    xar z14.s, z14.s, z2.s, #8
+    add w2, w2, w21
+    add w2, w2, w6
+    eor w19, w19, w2
+    ror w19, w19, #8
+    xar z15.s, z15.s, z3.s, #8
+    add w10, w10, w19
+    eor w6, w6, w10
+    ror w6, w6, #7
+    add z8.s, z8.s, z12.s
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #8
+    add z9.s, z9.s, z13.s
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
+    add z10.s, z10.s, z14.s
+    ldr w21, [sp, #24]
+    add w0, w0, w21
+    add w0, w0, w5
+    eor w20, w20, w0
+    add z11.s, z11.s, z15.s
+    ror w20, w20, #16
+    add w10, w10, w20
+    eor w5, w5, w10
+    xar z4.s, z4.s, z8.s, #7
+    ror w5, w5, #12
+    add w1, w1, w6
+    eor w16, w16, w1
+    xar z5.s, z5.s, z9.s, #7
+    ror w16, w16, #16
+    add w11, w11, w16
+    eor w6, w6, w11
+    xar z6.s, z6.s, z10.s, #7
+    ror w6, w6, #12
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #16
+    xar z7.s, z7.s, z11.s, #7
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #12
+    add z0.s, z0.s, z5.s
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #16
+    add z1.s, z1.s, z6.s
+    add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add z2.s, z2.s, z7.s
+    ldr w21, [sp, #20]
+    add w0, w0, w21
+    add w0, w0, w5
+    eor w20, w20, w0
+    add z3.s, z3.s, z4.s
     ror w20, w20, #8
     add w10, w10, w20
     eor w5, w5, w10
-    xar z12.s, z12.s, z0.s, #8
-    ror w5, w5, #7
-    ldr w21, [sp, #0]
-    add w1, w1, w21
-    xar z13.s, z13.s, z1.s, #8
-    add w1, w1, w6
-    eor w16, w16, w1
-    ror w16, w16, #8
-    xar z14.s, z14.s, z2.s, #8
-    add w11, w11, w16
-    eor w6, w6, w11
-    ror w6, w6, #7
-    xar z15.s, z15.s, z3.s, #8
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #8
-    add z8.s, z8.s, z12.s
-    add w8, w8, w17
-    eor w7, w7, w8
-    ror w7, w7, #7
-    add z9.s, z9.s, z13.s
-    ldr w21, [sp, #4]
-    add w3, w3, w21
-    add w3, w3, w4
-    eor w19, w19, w3
-    add z10.s, z10.s, z14.s
-    ror w19, w19, #8
-    add w9, w9, w19
-    eor w4, w4, w9
-    add z11.s, z11.s, z15.s
-    ror w4, w4, #7
-    add w0, w0, w4
-    eor w16, w16, w0
-    xar z4.s, z4.s, z8.s, #7
-    ror w16, w16, #16
-    add w8, w8, w16
-    eor w4, w4, w8
-    xar z5.s, z5.s, z9.s, #7
-    ror w4, w4, #12
-    add w1, w1, w5
-    eor w17, w17, w1
-    xar z6.s, z6.s, z10.s, #7
-    ror w17, w17, #16
-    add w9, w9, w17
-    eor w5, w5, w9
-    xar z7.s, z7.s, z11.s, #7
-    ror w5, w5, #12
-    add w2, w2, w6
-    eor w19, w19, w2
-    add z0.s, z0.s, z5.s
-    ror w19, w19, #16
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #12
-    add z1.s, z1.s, z6.s
-    add w3, w3, w7
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add z2.s, z2.s, z7.s
-    add w11, w11, w20
-    eor w7, w7, w11
-    ror w7, w7, #12
-    add z3.s, z3.s, z4.s
-    ldr w21, [sp, #28]
-    add w0, w0, w21
-    add w0, w0, w4
     add z0.s, z0.s, z17.s
-    eor w16, w16, w0
-    ror w16, w16, #8
-    add w8, w8, w16
-    xar z15.s, z15.s, z0.s, #16
-    eor w4, w4, w8
-    ror w4, w4, #7
-    add w1, w1, w5
-    xar z12.s, z12.s, z1.s, #16
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add w9, w9, w17
-    xar z13.s, z13.s, z2.s, #16
-    eor w5, w5, w9
     ror w5, w5, #7
-    ldr w21, [sp, #12]
-    xar z14.s, z14.s, z3.s, #16
-    add w2, w2, w21
-    add w2, w2, w6
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add z10.s, z10.s, z15.s
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #7
-    add z11.s, z11.s, z12.s
-    add w3, w3, w7
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add z8.s, z8.s, z13.s
-    add w11, w11, w20
-    eor w7, w7, w11
-    ror w7, w7, #7
-    add z9.s, z9.s, z14.s
-    ldr w21, [sp, #16]
-    add w0, w0, w21
-    add w0, w0, w5
-    xar z5.s, z5.s, z10.s, #12
-    eor w20, w20, w0
-    ror w20, w20, #16
-    add w10, w10, w20
-    xar z6.s, z6.s, z11.s, #12
-    eor w5, w5, w10
-    ror w5, w5, #12
+    ldr w21, [sp, #0]
+    add w1, w1, w21
+    xar z15.s, z15.s, z0.s, #16
     add w1, w1, w6
-    xar z7.s, z7.s, z8.s, #12
     eor w16, w16, w1
-    ror w16, w16, #16
+    ror w16, w16, #8
+    xar z12.s, z12.s, z1.s, #16
     add w11, w11, w16
     eor w6, w6, w11
-    xar z4.s, z4.s, z9.s, #12
-    ror w6, w6, #12
-    ldr w21, [sp, #20]
-    add w2, w2, w21
-    add z0.s, z0.s, z5.s
+    ror w6, w6, #7
     add w2, w2, w7
+    xar z13.s, z13.s, z2.s, #16
     eor w17, w17, w2
-    ror w17, w17, #16
-    add z1.s, z1.s, z6.s
+    ror w17, w17, #8
     add w8, w8, w17
+    xar z14.s, z14.s, z3.s, #16
     eor w7, w7, w8
-    ror w7, w7, #12
-    add z2.s, z2.s, z7.s
+    ror w7, w7, #7
     ldr w21, [sp, #4]
+    add z10.s, z10.s, z15.s
     add w3, w3, w21
     add w3, w3, w4
-    add z3.s, z3.s, z4.s
     eor w19, w19, w3
-    ror w19, w19, #16
+    ror w19, w19, #8
+    add z11.s, z11.s, z12.s
     add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #7
+    add z8.s, z8.s, z13.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #16
+    add z9.s, z9.s, z14.s
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #12
+    xar z5.s, z5.s, z10.s, #12
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #16
+    add w9, w9, w17
+    xar z6.s, z6.s, z11.s, #12
+    eor w5, w5, w9
+    ror w5, w5, #12
+    add w2, w2, w6
+    xar z7.s, z7.s, z8.s, #12
+    eor w19, w19, w2
+    ror w19, w19, #16
+    add w10, w10, w19
+    xar z4.s, z4.s, z9.s, #12
+    eor w6, w6, w10
+    ror w6, w6, #12
+    add w3, w3, w7
+    add z0.s, z0.s, z5.s
+    eor w20, w20, w3
+    ror w20, w20, #16
+    add w11, w11, w20
+    eor w7, w7, w11
+    add z1.s, z1.s, z6.s
+    ror w7, w7, #12
+    ldr w21, [sp, #28]
+    add w0, w0, w21
+    add z2.s, z2.s, z7.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add z3.s, z3.s, z4.s
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #7
     add z1.s, z1.s, z21.s
-    eor w4, w4, w9
-    ror w4, w4, #12
-    ldr w21, [sp, #0]
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add w9, w9, w17
     xar z15.s, z15.s, z0.s, #8
+    eor w5, w5, w9
+    ror w5, w5, #7
+    ldr w21, [sp, #12]
+    xar z12.s, z12.s, z1.s, #8
+    add w2, w2, w21
+    add w2, w2, w6
+    eor w19, w19, w2
+    xar z13.s, z13.s, z2.s, #8
+    ror w19, w19, #8
+    add w10, w10, w19
+    eor w6, w6, w10
+    xar z14.s, z14.s, z3.s, #8
+    ror w6, w6, #7
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #8
+    add z10.s, z10.s, z15.s
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
+    add z11.s, z11.s, z12.s
+    ldr w21, [sp, #16]
     add w0, w0, w21
     add w0, w0, w5
+    add z8.s, z8.s, z13.s
     eor w20, w20, w0
-    xar z12.s, z12.s, z1.s, #8
-    ror w20, w20, #8
+    ror w20, w20, #16
     add w10, w10, w20
     eor w5, w5, w10
-    ror w5, w5, #7
-    xar z13.s, z13.s, z2.s, #8
-    ldr w21, [sp, #8]
-    add w1, w1, w21
-    add w1, w1, w6
-    xar z14.s, z14.s, z3.s, #8
-    eor w16, w16, w1
-    ror w16, w16, #8
-    add w11, w11, w16
-    add z10.s, z10.s, z15.s
-    eor w6, w6, w11
-    ror w6, w6, #7
-    add w2, w2, w7
-    add z11.s, z11.s, z12.s
-    eor w17, w17, w2
-    ror w17, w17, #8
-    add w8, w8, w17
-    add z8.s, z8.s, z13.s
-    eor w7, w7, w8
-    ror w7, w7, #7
-    ldr w21, [sp, #24]
     add z9.s, z9.s, z14.s
+    ror w5, w5, #12
+    add w1, w1, w6
+    eor w16, w16, w1
+    xar z5.s, z5.s, z10.s, #7
+    ror w16, w16, #16
+    add w11, w11, w16
+    eor w6, w6, w11
+    xar z6.s, z6.s, z11.s, #7
+    ror w6, w6, #12
+    ldr w21, [sp, #20]
+    add w2, w2, w21
+    xar z7.s, z7.s, z8.s, #7
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #16
+    add w8, w8, w17
+    xar z4.s, z4.s, z9.s, #7
+    eor w7, w7, w8
+    ror w7, w7, #12
+    ldr w21, [sp, #4]
+    add z0.s, z0.s, z4.s
     add w3, w3, w21
     add w3, w3, w4
     eor w19, w19, w3
-    xar z5.s, z5.s, z10.s, #7
-    ror w19, w19, #8
+    add z1.s, z1.s, z5.s
+    ror w19, w19, #16
     add w9, w9, w19
     eor w4, w4, w9
-    ror w4, w4, #7
-    xar z6.s, z6.s, z11.s, #7
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #16
-    xar z7.s, z7.s, z8.s, #7
-    add w8, w8, w16
-    eor w4, w4, w8
-    ror w4, w4, #12
-    xar z4.s, z4.s, z9.s, #7
-    add w1, w1, w5
-    eor w17, w17, w1
-    ror w17, w17, #16
-    add z0.s, z0.s, z4.s
-    add w9, w9, w17
-    eor w5, w5, w9
-    ror w5, w5, #12
-    add z1.s, z1.s, z5.s
-    add w2, w2, w6
-    eor w19, w19, w2
-    ror w19, w19, #16
     add z2.s, z2.s, z6.s
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #12
+    ror w4, w4, #12
+    ldr w21, [sp, #0]
+    add w0, w0, w21
+    add w0, w0, w5
     add z3.s, z3.s, z7.s
-    add w3, w3, w7
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
+    eor w20, w20, w0
+    ror w20, w20, #8
+    add w10, w10, w20
     add z0.s, z0.s, z19.s
-    eor w7, w7, w11
-    ror w7, w7, #12
-    add w0, w0, w4
+    eor w5, w5, w10
+    ror w5, w5, #7
+    ldr w21, [sp, #8]
     add z3.s, z3.s, z23.s
-    eor w16, w16, w0
-    ror w16, w16, #8
-    add w8, w8, w16
-    xar z12.s, z12.s, z0.s, #16
-    eor w4, w4, w8
-    ror w4, w4, #7
-    add w1, w1, w5
-    xar z13.s, z13.s, z1.s, #16
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add w9, w9, w17
-    xar z14.s, z14.s, z2.s, #16
-    eor w5, w5, w9
-    ror w5, w5, #7
-    add w2, w2, w6
-    xar z15.s, z15.s, z3.s, #16
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add w10, w10, w19
-    add z8.s, z8.s, z12.s
-    eor w6, w6, w10
-    ror w6, w6, #7
-    add w3, w3, w7
-    add z9.s, z9.s, z13.s
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
-    eor w7, w7, w11
-    add z10.s, z10.s, z14.s
-    ror w7, w7, #7
-    ldr w21, [sp, #28]
-    add w0, w0, w21
-    add z11.s, z11.s, z15.s
-    add w0, w0, w5
-    eor w20, w20, w0
-    ror w20, w20, #16
-    xar z4.s, z4.s, z8.s, #12
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #12
-    xar z5.s, z5.s, z9.s, #12
-    ldr w21, [sp, #20]
     add w1, w1, w21
     add w1, w1, w6
-    xar z6.s, z6.s, z10.s, #12
     eor w16, w16, w1
-    ror w16, w16, #16
+    xar z12.s, z12.s, z0.s, #16
+    ror w16, w16, #8
     add w11, w11, w16
-    xar z7.s, z7.s, z11.s, #12
     eor w6, w6, w11
-    ror w6, w6, #12
-    ldr w21, [sp, #0]
-    add z0.s, z0.s, z4.s
-    add w2, w2, w21
+    ror w6, w6, #7
+    xar z13.s, z13.s, z1.s, #16
     add w2, w2, w7
     eor w17, w17, w2
-    ror w17, w17, #16
-    add z1.s, z1.s, z5.s
+    ror w17, w17, #8
+    xar z14.s, z14.s, z2.s, #16
     add w8, w8, w17
     eor w7, w7, w8
-    ror w7, w7, #12
-    add z2.s, z2.s, z6.s
+    ror w7, w7, #7
+    xar z15.s, z15.s, z3.s, #16
     ldr w21, [sp, #24]
     add w3, w3, w21
     add w3, w3, w4
-    add z3.s, z3.s, z7.s
+    add z8.s, z8.s, z12.s
     eor w19, w19, w3
-    ror w19, w19, #16
+    ror w19, w19, #8
     add w9, w9, w19
+    eor w4, w4, w9
+    add z9.s, z9.s, z13.s
+    ror w4, w4, #7
+    add w0, w0, w4
+    eor w16, w16, w0
+    add z10.s, z10.s, z14.s
+    ror w16, w16, #16
+    add w8, w8, w16
+    eor w4, w4, w8
+    add z11.s, z11.s, z15.s
+    ror w4, w4, #12
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #16
+    xar z4.s, z4.s, z8.s, #12
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #12
+    xar z5.s, z5.s, z9.s, #12
+    add w2, w2, w6
+    eor w19, w19, w2
+    ror w19, w19, #16
+    xar z6.s, z6.s, z10.s, #12
+    add w10, w10, w19
+    eor w6, w6, w10
+    ror w6, w6, #12
+    xar z7.s, z7.s, z11.s, #12
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #16
+    add w11, w11, w20
+    add z0.s, z0.s, z4.s
+    eor w7, w7, w11
+    ror w7, w7, #12
+    add w0, w0, w4
+    add z1.s, z1.s, z5.s
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add w8, w8, w16
+    add z2.s, z2.s, z6.s
+    eor w4, w4, w8
+    ror w4, w4, #7
+    add w1, w1, w5
+    add z3.s, z3.s, z7.s
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add w9, w9, w17
+    eor w5, w5, w9
     add z0.s, z0.s, z20.s
-    eor w4, w4, w9
-    ror w4, w4, #12
-    ldr w21, [sp, #8]
+    ror w5, w5, #7
+    add w2, w2, w6
+    eor w19, w19, w2
     add z2.s, z2.s, z18.s
+    ror w19, w19, #8
+    add w10, w10, w19
+    eor w6, w6, w10
+    xar z12.s, z12.s, z0.s, #8
+    ror w6, w6, #7
+    add w3, w3, w7
+    eor w20, w20, w3
+    xar z13.s, z13.s, z1.s, #8
+    ror w20, w20, #8
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
+    xar z14.s, z14.s, z2.s, #8
+    ldr w21, [sp, #28]
     add w0, w0, w21
     add w0, w0, w5
+    xar z15.s, z15.s, z3.s, #8
     eor w20, w20, w0
-    xar z12.s, z12.s, z0.s, #8
-    ror w20, w20, #8
+    ror w20, w20, #16
     add w10, w10, w20
+    add z8.s, z8.s, z12.s
     eor w5, w5, w10
-    xar z13.s, z13.s, z1.s, #8
-    ror w5, w5, #7
-    ldr w21, [sp, #12]
+    ror w5, w5, #12
+    ldr w21, [sp, #20]
+    add z9.s, z9.s, z13.s
     add w1, w1, w21
     add w1, w1, w6
-    xar z14.s, z14.s, z2.s, #8
     eor w16, w16, w1
-    ror w16, w16, #8
+    ror w16, w16, #16
+    add z10.s, z10.s, z14.s
     add w11, w11, w16
-    xar z15.s, z15.s, z3.s, #8
     eor w6, w6, w11
-    ror w6, w6, #7
-    ldr w21, [sp, #4]
-    add z8.s, z8.s, z12.s
+    ror w6, w6, #12
+    add z11.s, z11.s, z15.s
+    ldr w21, [sp, #0]
     add w2, w2, w21
     add w2, w2, w7
+    xar z4.s, z4.s, z8.s, #7
     eor w17, w17, w2
-    add z9.s, z9.s, z13.s
-    ror w17, w17, #8
+    ror w17, w17, #16
     add w8, w8, w17
+    xar z5.s, z5.s, z9.s, #7
     eor w7, w7, w8
-    add z10.s, z10.s, z14.s
-    ror w7, w7, #7
-    ldr w21, [sp, #16]
+    ror w7, w7, #12
+    ldr w21, [sp, #24]
     add w3, w3, w21
-    add z11.s, z11.s, z15.s
+    xar z6.s, z6.s, z10.s, #7
     add w3, w3, w4
     eor w19, w19, w3
-    ror w19, w19, #8
-    xar z4.s, z4.s, z8.s, #7
-    add w9, w9, w19
-    eor w4, w4, w9
-    ror w4, w4, #7
-    xar z5.s, z5.s, z9.s, #7
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #16
-    add w8, w8, w16
-    xar z6.s, z6.s, z10.s, #7
-    eor w4, w4, w8
-    ror w4, w4, #12
-    add w1, w1, w5
+    ror w19, w19, #16
     xar z7.s, z7.s, z11.s, #7
+    add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add z0.s, z0.s, z5.s
+    ldr w21, [sp, #8]
+    add w0, w0, w21
+    add w0, w0, w5
+    eor w20, w20, w0
+    add z1.s, z1.s, z6.s
+    ror w20, w20, #8
+    add w10, w10, w20
+    eor w5, w5, w10
+    add z2.s, z2.s, z7.s
+    ror w5, w5, #7
+    ldr w21, [sp, #12]
+    add w1, w1, w21
+    add z3.s, z3.s, z4.s
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    add z0.s, z0.s, z22.s
+    add w11, w11, w16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    ldr w21, [sp, #4]
+    xar z15.s, z15.s, z0.s, #16
+    add w2, w2, w21
+    add w2, w2, w7
+    eor w17, w17, w2
+    xar z12.s, z12.s, z1.s, #16
+    ror w17, w17, #8
+    add w8, w8, w17
+    eor w7, w7, w8
+    xar z13.s, z13.s, z2.s, #16
+    ror w7, w7, #7
+    ldr w21, [sp, #16]
+    add w3, w3, w21
+    xar z14.s, z14.s, z3.s, #16
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add w9, w9, w19
+    add z10.s, z10.s, z15.s
+    eor w4, w4, w9
+    ror w4, w4, #7
+    add w0, w0, w4
+    add z11.s, z11.s, z12.s
+    eor w16, w16, w0
+    ror w16, w16, #16
+    add w8, w8, w16
+    add z8.s, z8.s, z13.s
+    eor w4, w4, w8
+    ror w4, w4, #12
+    add w1, w1, w5
+    add z9.s, z9.s, z14.s
     eor w17, w17, w1
     ror w17, w17, #16
     add w9, w9, w17
-    add z0.s, z0.s, z5.s
     eor w5, w5, w9
+    xar z5.s, z5.s, z10.s, #12
     ror w5, w5, #12
     add w2, w2, w6
-    add z1.s, z1.s, z6.s
     eor w19, w19, w2
+    xar z6.s, z6.s, z11.s, #12
     ror w19, w19, #16
     add w10, w10, w19
-    add z2.s, z2.s, z7.s
     eor w6, w6, w10
+    xar z7.s, z7.s, z8.s, #12
     ror w6, w6, #12
     add w3, w3, w7
-    add z3.s, z3.s, z4.s
     eor w20, w20, w3
+    xar z4.s, z4.s, z9.s, #12
     ror w20, w20, #16
     add w11, w11, w20
-    add z0.s, z0.s, z22.s
     eor w7, w7, w11
     ror w7, w7, #12
+    add z0.s, z0.s, z5.s
     add w0, w0, w4
     eor w16, w16, w0
-    xar z15.s, z15.s, z0.s, #16
     ror w16, w16, #8
+    add z1.s, z1.s, z6.s
     add w8, w8, w16
     eor w4, w4, w8
-    xar z12.s, z12.s, z1.s, #16
     ror w4, w4, #7
+    add z2.s, z2.s, z7.s
     ldr w21, [sp, #20]
     add w1, w1, w21
-    xar z13.s, z13.s, z2.s, #16
     add w1, w1, w5
     eor w17, w17, w1
+    add z3.s, z3.s, z4.s
     ror w17, w17, #8
-    xar z14.s, z14.s, z3.s, #16
     add w9, w9, w17
     eor w5, w5, w9
+    add z0.s, z0.s, z21.s
     ror w5, w5, #7
-    add z10.s, z10.s, z15.s
     add w2, w2, w6
     eor w19, w19, w2
+    add z1.s, z1.s, z16.s
     ror w19, w19, #8
-    add z11.s, z11.s, z12.s
     add w10, w10, w19
     eor w6, w6, w10
+    add z3.s, z3.s, z17.s
     ror w6, w6, #7
-    add z8.s, z8.s, z13.s
     ldr w21, [sp, #4]
     add w3, w3, w21
     add w3, w3, w7
-    add z9.s, z9.s, z14.s
+    xar z15.s, z15.s, z0.s, #8
     eor w20, w20, w3
     ror w20, w20, #8
     add w11, w11, w20
+    xar z12.s, z12.s, z1.s, #8
     eor w7, w7, w11
-    xar z5.s, z5.s, z10.s, #12
     ror w7, w7, #7
     add w0, w0, w5
+    xar z13.s, z13.s, z2.s, #8
     eor w20, w20, w0
-    xar z6.s, z6.s, z11.s, #12
     ror w20, w20, #16
     add w10, w10, w20
+    xar z14.s, z14.s, z3.s, #8
     eor w5, w5, w10
-    xar z7.s, z7.s, z8.s, #12
     ror w5, w5, #12
     ldr w21, [sp, #0]
     add w1, w1, w21
-    xar z4.s, z4.s, z9.s, #12
+    add z10.s, z10.s, z15.s
     add w1, w1, w6
     eor w16, w16, w1
     ror w16, w16, #16
-    add z0.s, z0.s, z5.s
+    add z11.s, z11.s, z12.s
     add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #12
-    add z1.s, z1.s, z6.s
+    add z8.s, z8.s, z13.s
     ldr w21, [sp, #8]
     add w2, w2, w21
     add w2, w2, w7
-    add z2.s, z2.s, z7.s
+    add z9.s, z9.s, z14.s
     eor w17, w17, w2
     ror w17, w17, #16
     add w8, w8, w17
     eor w7, w7, w8
-    add z3.s, z3.s, z4.s
+    xar z5.s, z5.s, z10.s, #7
     ror w7, w7, #12
     ldr w21, [sp, #16]
     add w3, w3, w21
-    add z0.s, z0.s, z21.s
+    xar z6.s, z6.s, z11.s, #7
     add w3, w3, w4
     eor w19, w19, w3
     ror w19, w19, #16
-    add z1.s, z1.s, z16.s
+    xar z7.s, z7.s, z8.s, #7
     add w9, w9, w19
     eor w4, w4, w9
     ror w4, w4, #12
-    add z3.s, z3.s, z17.s
+    xar z4.s, z4.s, z9.s, #7
     ldr w21, [sp, #12]
     add w0, w0, w21
     add w0, w0, w5
-    xar z15.s, z15.s, z0.s, #8
     eor w20, w20, w0
+    add z0.s, z0.s, z4.s
     ror w20, w20, #8
     add w10, w10, w20
-    xar z12.s, z12.s, z1.s, #8
     eor w5, w5, w10
+    add z1.s, z1.s, z5.s
     ror w5, w5, #7
     add w1, w1, w6
-    xar z13.s, z13.s, z2.s, #8
     eor w16, w16, w1
+    add z2.s, z2.s, z6.s
     ror w16, w16, #8
     add w11, w11, w16
     eor w6, w6, w11
-    xar z14.s, z14.s, z3.s, #8
+    add z3.s, z3.s, z7.s
     ror w6, w6, #7
     ldr w21, [sp, #24]
     add w2, w2, w21
-    add z10.s, z10.s, z15.s
     add w2, w2, w7
+    xar z12.s, z12.s, z0.s, #16
     eor w17, w17, w2
     ror w17, w17, #8
-    add z11.s, z11.s, z12.s
     add w8, w8, w17
+    xar z13.s, z13.s, z1.s, #16
     eor w7, w7, w8
     ror w7, w7, #7
-    add z8.s, z8.s, z13.s
     ldr w21, [sp, #28]
+    xar z14.s, z14.s, z2.s, #16
     add w3, w3, w21
     add w3, w3, w4
-    add z9.s, z9.s, z14.s
     eor w19, w19, w3
     ror w19, w19, #8
+    xar z15.s, z15.s, z3.s, #16
     add w9, w9, w19
-    xar z5.s, z5.s, z10.s, #7
     eor w4, w4, w9
     ror w4, w4, #7
+    add z8.s, z8.s, z12.s
     add w0, w0, w4
-    xar z6.s, z6.s, z11.s, #7
     eor w16, w16, w0
     ror w16, w16, #16
+    add z9.s, z9.s, z13.s
     add w8, w8, w16
-    xar z7.s, z7.s, z8.s, #7
     eor w4, w4, w8
     ror w4, w4, #12
+    add z10.s, z10.s, z14.s
     ldr w21, [sp, #20]
     add w1, w1, w21
-    xar z4.s, z4.s, z9.s, #7
     add w1, w1, w5
     eor w17, w17, w1
+    add z11.s, z11.s, z15.s
     ror w17, w17, #16
-    add z0.s, z0.s, z4.s
     add w9, w9, w17
     eor w5, w5, w9
+    xar z4.s, z4.s, z8.s, #12
     ror w5, w5, #12
-    add z1.s, z1.s, z5.s
     ldr w21, [sp, #4]
     add w2, w2, w21
+    xar z5.s, z5.s, z9.s, #12
     add w2, w2, w6
-    add z2.s, z2.s, z6.s
     eor w19, w19, w2
     ror w19, w19, #16
+    xar z6.s, z6.s, z10.s, #12
     add w10, w10, w19
-    add z3.s, z3.s, z7.s
     eor w6, w6, w10
     ror w6, w6, #12
     add w3, w3, w7
-    xar z12.s, z12.s, z0.s, #16
+    xar z7.s, z7.s, z11.s, #12
     eor w20, w20, w3
     ror w20, w20, #16
     add w11, w11, w20
-    xar z13.s, z13.s, z1.s, #16
+    add z0.s, z0.s, z4.s
     eor w7, w7, w11
     ror w7, w7, #12
     add w0, w0, w4
+    add z1.s, z1.s, z5.s
     eor w16, w16, w0
-    xar z14.s, z14.s, z2.s, #16
     ror w16, w16, #8
     add w8, w8, w16
+    add z2.s, z2.s, z6.s
     eor w4, w4, w8
-    xar z15.s, z15.s, z3.s, #16
     ror w4, w4, #7
     ldr w21, [sp, #0]
     add w1, w1, w21
-    add z8.s, z8.s, z12.s
+    add z3.s, z3.s, z7.s
     add w1, w1, w5
     eor w17, w17, w1
     ror w17, w17, #8
-    add z9.s, z9.s, z13.s
+    add z0.s, z0.s, z23.s
     add w9, w9, w17
     eor w5, w5, w9
     ror w5, w5, #7
-    add z10.s, z10.s, z14.s
+    add z2.s, z2.s, z19.s
     add w2, w2, w6
     eor w19, w19, w2
     ror w19, w19, #8
-    add z11.s, z11.s, z15.s
+    xar z12.s, z12.s, z0.s, #8
     add w10, w10, w19
     eor w6, w6, w10
     ror w6, w6, #7
-    xar z4.s, z4.s, z8.s, #12
     ldr w21, [sp, #24]
+    xar z13.s, z13.s, z1.s, #8
     add w3, w3, w21
     add w3, w3, w7
     eor w20, w20, w3
-    xar z5.s, z5.s, z9.s, #12
+    xar z14.s, z14.s, z2.s, #8
     ror w20, w20, #8
     add w11, w11, w20
     eor w7, w7, w11
-    xar z6.s, z6.s, z10.s, #12
+    xar z15.s, z15.s, z3.s, #8
     ror w7, w7, #7
     add w0, w0, w5
     eor w20, w20, w0
-    xar z7.s, z7.s, z11.s, #12
     ror w20, w20, #16
+    add z8.s, z8.s, z12.s
     add w10, w10, w20
     eor w5, w5, w10
-    add z0.s, z0.s, z4.s
     ror w5, w5, #12
+    add z9.s, z9.s, z13.s
     ldr w21, [sp, #8]
     add w1, w1, w21
-    add z1.s, z1.s, z5.s
     add w1, w1, w6
+    add z10.s, z10.s, z14.s
     eor w16, w16, w1
     ror w16, w16, #16
-    add z2.s, z2.s, z6.s
     add w11, w11, w16
+    add z11.s, z11.s, z15.s
     eor w6, w6, w11
     ror w6, w6, #12
-    add z3.s, z3.s, z7.s
     ldr w21, [sp, #12]
     add w2, w2, w21
+    xar z4.s, z4.s, z8.s, #7
     add w2, w2, w7
-    add z0.s, z0.s, z23.s
     eor w17, w17, w2
     ror w17, w17, #16
+    xar z5.s, z5.s, z9.s, #7
     add w8, w8, w17
     eor w7, w7, w8
-    add z2.s, z2.s, z19.s
     ror w7, w7, #12
+    xar z6.s, z6.s, z10.s, #7
     ldr w21, [sp, #28]
     add w3, w3, w21
-    xar z12.s, z12.s, z0.s, #8
     add w3, w3, w4
+    xar z7.s, z7.s, z11.s, #7
     eor w19, w19, w3
     ror w19, w19, #16
-    xar z13.s, z13.s, z1.s, #8
     add w9, w9, w19
     eor w4, w4, w9
+    add z0.s, z0.s, z5.s
     ror w4, w4, #12
-    xar z14.s, z14.s, z2.s, #8
     add w0, w0, w5
     eor w20, w20, w0
+    add z1.s, z1.s, z6.s
     ror w20, w20, #8
-    xar z15.s, z15.s, z3.s, #8
     add w10, w10, w20
     eor w5, w5, w10
+    add z2.s, z2.s, z7.s
     ror w5, w5, #7
-    add z8.s, z8.s, z12.s
     add w1, w1, w6
     eor w16, w16, w1
+    add z3.s, z3.s, z4.s
     ror w16, w16, #8
-    add z9.s, z9.s, z13.s
     add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #7
+    add z0.s, z0.s, z20.s
     ldr w21, [sp, #16]
-    add z10.s, z10.s, z14.s
     add w2, w2, w21
     add w2, w2, w7
+    add z2.s, z2.s, z21.s
     eor w17, w17, w2
-    add z11.s, z11.s, z15.s
     ror w17, w17, #8
     add w8, w8, w17
+    add z3.s, z3.s, z17.s
     eor w7, w7, w8
-    xar z4.s, z4.s, z8.s, #7
     ror w7, w7, #7
     add w3, w3, w4
+    xar z15.s, z15.s, z0.s, #16
     eor w19, w19, w3
-    xar z5.s, z5.s, z9.s, #7
     ror w19, w19, #8
     add w9, w9, w19
     eor w4, w4, w9
-    xar z6.s, z6.s, z10.s, #7
+    xar z12.s, z12.s, z1.s, #16
     ror w4, w4, #7
     eor w0, w0, w8
     eor w1, w1, w9
-    xar z7.s, z7.s, z11.s, #7
+    xar z13.s, z13.s, z2.s, #16
     eor w2, w2, w10
     eor w3, w3, w11
     stp w0, w1, [sp, #16]
-    add z0.s, z0.s, z5.s
+    xar z14.s, z14.s, z3.s, #16
     stp w2, w3, [sp, #24]
     ldr w21, [sp, #12]
     add w21, w21, #1
     str w21, [sp, #12]
-    add z1.s, z1.s, z6.s
+    add z10.s, z10.s, z15.s
     ldp w0, w1, [x25, #0]
     ldp w2, w3, [x25, #8]
     ldp w4, w5, [x25, #16]
-    add z2.s, z2.s, z7.s
+    add z11.s, z11.s, z12.s
     ldp w6, w7, [x25, #24]
     mov w8, #58983
     movk w8, #27145, lsl #16
-    add z3.s, z3.s, z4.s
+    add z8.s, z8.s, z13.s
     mov w9, #44677
     movk w9, #47975, lsl #16
     mov w10, #62322
-    add z0.s, z0.s, z20.s
+    add z9.s, z9.s, z14.s
     movk w10, #15470, lsl #16
     mov w11, #62778
     movk w11, #42319, lsl #16
-    add z2.s, z2.s, z21.s
     mov w16, #0
+    xar z5.s, z5.s, z10.s, #12
     mov w17, #0
     mov w19, #32
-    add z3.s, z3.s, z17.s
     mov w20, w26
+    xar z6.s, z6.s, z11.s, #12
     ldr w21, [sp, #32]
     add w0, w0, w21
-    xar z15.s, z15.s, z0.s, #16
     add w0, w0, w4
+    xar z7.s, z7.s, z8.s, #12
     eor w16, w16, w0
     ror w16, w16, #16
-    xar z12.s, z12.s, z1.s, #16
     add w8, w8, w16
+    xar z4.s, z4.s, z9.s, #12
     eor w4, w4, w8
     ror w4, w4, #12
     ldr w21, [sp, #40]
-    xar z13.s, z13.s, z2.s, #16
     add w1, w1, w21
+    add z0.s, z0.s, z5.s
     add w1, w1, w5
     eor w17, w17, w1
-    xar z14.s, z14.s, z3.s, #16
     ror w17, w17, #16
+    add z1.s, z1.s, z6.s
     add w9, w9, w17
     eor w5, w5, w9
-    add z10.s, z10.s, z15.s
     ror w5, w5, #12
+    add z2.s, z2.s, z7.s
     ldr w21, [sp, #48]
     add w2, w2, w21
-    add z11.s, z11.s, z12.s
     add w2, w2, w6
+    add z3.s, z3.s, z4.s
     eor w19, w19, w2
     ror w19, w19, #16
-    add z8.s, z8.s, z13.s
     add w10, w10, w19
     eor w6, w6, w10
-    ror w6, w6, #12
-    add z9.s, z9.s, z14.s
-    ldr w21, [sp, #56]
-    add w3, w3, w21
-    add w3, w3, w7
-    xar z5.s, z5.s, z10.s, #12
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
-    eor w7, w7, w11
-    xar z6.s, z6.s, z11.s, #12
-    ror w7, w7, #12
-    ldr w21, [sp, #36]
-    add w0, w0, w21
-    xar z7.s, z7.s, z8.s, #12
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #8
-    xar z4.s, z4.s, z9.s, #12
-    add w8, w8, w16
-    eor w4, w4, w8
-    ror w4, w4, #7
-    add z0.s, z0.s, z5.s
-    ldr w21, [sp, #44]
-    add w1, w1, w21
-    add w1, w1, w5
-    add z1.s, z1.s, z6.s
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add w9, w9, w17
-    add z2.s, z2.s, z7.s
-    eor w5, w5, w9
-    ror w5, w5, #7
-    ldr w21, [sp, #52]
-    add z3.s, z3.s, z4.s
-    add w2, w2, w21
-    add w2, w2, w6
-    eor w19, w19, w2
     add z0.s, z0.s, z16.s
+    ror w6, w6, #12
+    ldr w21, [sp, #56]
+    add w3, w3, w21
+    add z1.s, z1.s, z18.s
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #16
+    add z3.s, z3.s, z22.s
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #12
+    xar z15.s, z15.s, z0.s, #8
+    ldr w21, [sp, #36]
+    add w0, w0, w21
+    add w0, w0, w4
+    eor w16, w16, w0
+    xar z12.s, z12.s, z1.s, #8
+    ror w16, w16, #8
+    add w8, w8, w16
+    eor w4, w4, w8
+    xar z13.s, z13.s, z2.s, #8
+    ror w4, w4, #7
+    ldr w21, [sp, #44]
+    add w1, w1, w21
+    xar z14.s, z14.s, z3.s, #8
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add z10.s, z10.s, z15.s
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #7
+    ldr w21, [sp, #52]
+    add z11.s, z11.s, z12.s
+    add w2, w2, w21
+    add w2, w2, w6
+    eor w19, w19, w2
+    add z8.s, z8.s, z13.s
     ror w19, w19, #8
     add w10, w10, w19
     eor w6, w6, w10
+    add z9.s, z9.s, z14.s
     ror w6, w6, #7
-    add z1.s, z1.s, z18.s
     ldr w21, [sp, #60]
     add w3, w3, w21
     add w3, w3, w7
-    add z3.s, z3.s, z22.s
+    xar z5.s, z5.s, z10.s, #7
     eor w20, w20, w3
     ror w20, w20, #8
     add w11, w11, w20
-    xar z15.s, z15.s, z0.s, #8
+    xar z6.s, z6.s, z11.s, #7
     eor w7, w7, w11
     ror w7, w7, #7
     add w0, w0, w5
-    xar z12.s, z12.s, z1.s, #8
+    xar z7.s, z7.s, z8.s, #7
     eor w20, w20, w0
     ror w20, w20, #16
     add w10, w10, w20
-    xar z13.s, z13.s, z2.s, #8
+    xar z4.s, z4.s, z9.s, #7
     eor w5, w5, w10
     ror w5, w5, #12
     add w1, w1, w6
-    xar z14.s, z14.s, z3.s, #8
     eor w16, w16, w1
+    add z0.s, z0.s, z4.s
     ror w16, w16, #16
     add w11, w11, w16
-    add z10.s, z10.s, z15.s
     eor w6, w6, w11
+    add z1.s, z1.s, z5.s
     ror w6, w6, #12
     add w2, w2, w7
     eor w17, w17, w2
-    add z11.s, z11.s, z12.s
+    add z2.s, z2.s, z6.s
     ror w17, w17, #16
     add w8, w8, w17
     eor w7, w7, w8
-    add z8.s, z8.s, z13.s
+    add z3.s, z3.s, z7.s
     ror w7, w7, #12
     add w3, w3, w4
     eor w19, w19, w3
-    add z9.s, z9.s, z14.s
     ror w19, w19, #16
+    xar z12.s, z12.s, z0.s, #16
     add w9, w9, w19
     eor w4, w4, w9
-    xar z5.s, z5.s, z10.s, #7
     ror w4, w4, #12
+    xar z13.s, z13.s, z1.s, #16
     add w0, w0, w5
     eor w20, w20, w0
-    xar z6.s, z6.s, z11.s, #7
     ror w20, w20, #8
+    xar z14.s, z14.s, z2.s, #16
     add w10, w10, w20
     eor w5, w5, w10
-    xar z7.s, z7.s, z8.s, #7
     ror w5, w5, #7
+    xar z15.s, z15.s, z3.s, #16
     add w1, w1, w6
     eor w16, w16, w1
-    xar z4.s, z4.s, z9.s, #7
     ror w16, w16, #8
     add w11, w11, w16
+    add z8.s, z8.s, z12.s
     eor w6, w6, w11
     ror w6, w6, #7
-    add z0.s, z0.s, z4.s
     add w2, w2, w7
+    add z9.s, z9.s, z13.s
     eor w17, w17, w2
     ror w17, w17, #8
-    add z1.s, z1.s, z5.s
     add w8, w8, w17
+    add z10.s, z10.s, z14.s
     eor w7, w7, w8
     ror w7, w7, #7
-    add z2.s, z2.s, z6.s
     add w3, w3, w4
+    add z11.s, z11.s, z15.s
     eor w19, w19, w3
     ror w19, w19, #8
-    add z3.s, z3.s, z7.s
     add w9, w9, w19
     eor w4, w4, w9
+    xar z4.s, z4.s, z8.s, #12
     ror w4, w4, #7
-    xar z12.s, z12.s, z0.s, #16
     ldr w21, [sp, #40]
     add w0, w0, w21
+    xar z5.s, z5.s, z9.s, #12
     add w0, w0, w4
-    xar z13.s, z13.s, z1.s, #16
     eor w16, w16, w0
     ror w16, w16, #16
+    xar z6.s, z6.s, z10.s, #12
     add w8, w8, w16
-    xar z14.s, z14.s, z2.s, #16
     eor w4, w4, w8
     ror w4, w4, #12
     ldr w21, [sp, #44]
-    xar z15.s, z15.s, z3.s, #16
+    xar z7.s, z7.s, z11.s, #12
     add w1, w1, w21
     add w1, w1, w5
     eor w17, w17, w1
+    add z0.s, z0.s, z4.s
     ror w17, w17, #16
-    add z8.s, z8.s, z12.s
     add w9, w9, w17
     eor w5, w5, w9
+    add z1.s, z1.s, z5.s
     ror w5, w5, #12
-    add z9.s, z9.s, z13.s
     ldr w21, [sp, #60]
     add w2, w2, w21
+    add z2.s, z2.s, z6.s
     add w2, w2, w6
-    add z10.s, z10.s, z14.s
     eor w19, w19, w2
     ror w19, w19, #16
     add w10, w10, w19
-    add z11.s, z11.s, z15.s
+    add z3.s, z3.s, z7.s
     eor w6, w6, w10
     ror w6, w6, #12
     ldr w21, [sp, #48]
-    xar z4.s, z4.s, z8.s, #12
+    xar z12.s, z12.s, z0.s, #8
     add w3, w3, w21
     add w3, w3, w7
     eor w20, w20, w3
-    xar z5.s, z5.s, z9.s, #12
+    xar z13.s, z13.s, z1.s, #8
     ror w20, w20, #16
     add w11, w11, w20
     eor w7, w7, w11
-    xar z6.s, z6.s, z10.s, #12
+    xar z14.s, z14.s, z2.s, #8
     ror w7, w7, #12
     ldr w21, [sp, #56]
     add w0, w0, w21
     add w0, w0, w4
-    xar z7.s, z7.s, z11.s, #12
+    xar z15.s, z15.s, z3.s, #8
     eor w16, w16, w0
     ror w16, w16, #8
     add w8, w8, w16
-    add z0.s, z0.s, z4.s
+    add z8.s, z8.s, z12.s
     eor w4, w4, w8
     ror w4, w4, #7
     add w1, w1, w5
-    add z1.s, z1.s, z5.s
+    add z9.s, z9.s, z13.s
     eor w17, w17, w1
     ror w17, w17, #8
     add w9, w9, w17
-    add z2.s, z2.s, z6.s
+    add z10.s, z10.s, z14.s
     eor w5, w5, w9
     ror w5, w5, #7
     ldr w21, [sp, #32]
-    add z3.s, z3.s, z7.s
     add w2, w2, w21
+    add z11.s, z11.s, z15.s
     add w2, w2, w6
     eor w19, w19, w2
-    xar z12.s, z12.s, z0.s, #8
     ror w19, w19, #8
+    xar z4.s, z4.s, z8.s, #7
     add w10, w10, w19
     eor w6, w6, w10
-    xar z13.s, z13.s, z1.s, #8
     ror w6, w6, #7
+    xar z5.s, z5.s, z9.s, #7
     add w3, w3, w7
     eor w20, w20, w3
     ror w20, w20, #8
-    xar z14.s, z14.s, z2.s, #8
+    xar z6.s, z6.s, z10.s, #7
     add w11, w11, w20
     eor w7, w7, w11
     ror w7, w7, #7
-    xar z15.s, z15.s, z3.s, #8
     ldr w21, [sp, #36]
-    add w0, w0, w21
-    add w0, w0, w5
-    add z8.s, z8.s, z12.s
-    eor w20, w20, w0
-    ror w20, w20, #16
-    add w10, w10, w20
-    add z9.s, z9.s, z13.s
-    eor w5, w5, w10
-    ror w5, w5, #12
-    add w1, w1, w6
-    add z10.s, z10.s, z14.s
-    eor w16, w16, w1
-    ror w16, w16, #16
-    add w11, w11, w16
-    add z11.s, z11.s, z15.s
-    eor w6, w6, w11
-    ror w6, w6, #12
-    add w2, w2, w7
-    xar z4.s, z4.s, z8.s, #7
-    eor w17, w17, w2
-    ror w17, w17, #16
-    add w8, w8, w17
-    xar z5.s, z5.s, z9.s, #7
-    eor w7, w7, w8
-    ror w7, w7, #12
-    add w3, w3, w4
-    eor w19, w19, w3
-    xar z6.s, z6.s, z10.s, #7
-    ror w19, w19, #16
-    add w9, w9, w19
-    eor w4, w4, w9
     xar z7.s, z7.s, z11.s, #7
-    ror w4, w4, #12
+    add w0, w0, w21
     add w0, w0, w5
     eor w20, w20, w0
     add z0.s, z0.s, z5.s
-    ror w20, w20, #8
+    ror w20, w20, #16
     add w10, w10, w20
     eor w5, w5, w10
     add z1.s, z1.s, z6.s
-    ror w5, w5, #7
-    ldr w21, [sp, #52]
-    add w1, w1, w21
-    add z2.s, z2.s, z7.s
+    ror w5, w5, #12
     add w1, w1, w6
     eor w16, w16, w1
-    ror w16, w16, #8
-    add z3.s, z3.s, z4.s
+    add z2.s, z2.s, z7.s
+    ror w16, w16, #16
     add w11, w11, w16
     eor w6, w6, w11
-    ror w6, w6, #7
+    ror w6, w6, #12
+    add z3.s, z3.s, z4.s
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #16
     add z0.s, z0.s, z23.s
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #8
     add w8, w8, w17
-    add z1.s, z1.s, z21.s
     eor w7, w7, w8
-    ror w7, w7, #7
+    ror w7, w7, #12
+    add z1.s, z1.s, z21.s
     add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #16
+    add w9, w9, w19
     add z2.s, z2.s, z16.s
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add w0, w0, w5
+    add z3.s, z3.s, z22.s
+    eor w20, w20, w0
+    ror w20, w20, #8
+    add w10, w10, w20
+    xar z15.s, z15.s, z0.s, #16
+    eor w5, w5, w10
+    ror w5, w5, #7
+    ldr w21, [sp, #52]
+    xar z12.s, z12.s, z1.s, #16
+    add w1, w1, w21
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    xar z13.s, z13.s, z2.s, #16
+    add w11, w11, w16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    xar z14.s, z14.s, z3.s, #16
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #8
+    add z10.s, z10.s, z15.s
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #7
+    add z11.s, z11.s, z12.s
+    add w3, w3, w4
     eor w19, w19, w3
     ror w19, w19, #8
     add w9, w9, w19
-    add z3.s, z3.s, z22.s
+    add z8.s, z8.s, z13.s
     eor w4, w4, w9
     ror w4, w4, #7
     ldr w21, [sp, #44]
-    xar z15.s, z15.s, z0.s, #16
+    add z9.s, z9.s, z14.s
     add w0, w0, w21
     add w0, w0, w4
     eor w16, w16, w0
-    xar z12.s, z12.s, z1.s, #16
+    xar z5.s, z5.s, z10.s, #12
     ror w16, w16, #16
     add w8, w8, w16
     eor w4, w4, w8
-    xar z13.s, z13.s, z2.s, #16
+    xar z6.s, z6.s, z11.s, #12
     ror w4, w4, #12
     add w1, w1, w5
     eor w17, w17, w1
-    xar z14.s, z14.s, z3.s, #16
     ror w17, w17, #16
+    xar z7.s, z7.s, z8.s, #12
     add w9, w9, w17
     eor w5, w5, w9
-    add z10.s, z10.s, z15.s
     ror w5, w5, #12
+    xar z4.s, z4.s, z9.s, #12
     add w2, w2, w6
     eor w19, w19, w2
     ror w19, w19, #16
-    add z11.s, z11.s, z12.s
+    add z0.s, z0.s, z5.s
     add w10, w10, w19
     eor w6, w6, w10
     ror w6, w6, #12
-    add z8.s, z8.s, z13.s
+    add z1.s, z1.s, z6.s
     ldr w21, [sp, #60]
     add w3, w3, w21
     add w3, w3, w7
-    add z9.s, z9.s, z14.s
     eor w20, w20, w3
+    add z2.s, z2.s, z7.s
     ror w20, w20, #16
     add w11, w11, w20
-    xar z5.s, z5.s, z10.s, #12
     eor w7, w7, w11
+    add z3.s, z3.s, z4.s
     ror w7, w7, #12
     ldr w21, [sp, #48]
-    xar z6.s, z6.s, z11.s, #12
     add w0, w0, w21
-    add w0, w0, w4
-    eor w16, w16, w0
-    xar z7.s, z7.s, z8.s, #12
-    ror w16, w16, #8
-    add w8, w8, w16
-    eor w4, w4, w8
-    xar z4.s, z4.s, z9.s, #12
-    ror w4, w4, #7
-    add w1, w1, w5
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add z0.s, z0.s, z5.s
-    add w9, w9, w17
-    eor w5, w5, w9
-    ror w5, w5, #7
-    add z1.s, z1.s, z6.s
-    ldr w21, [sp, #40]
-    add w2, w2, w21
-    add w2, w2, w6
-    add z2.s, z2.s, z7.s
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add w10, w10, w19
-    add z3.s, z3.s, z4.s
-    eor w6, w6, w10
-    ror w6, w6, #7
-    add w3, w3, w7
     add z0.s, z0.s, z18.s
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add w8, w8, w16
     add z1.s, z1.s, z19.s
-    eor w7, w7, w11
-    ror w7, w7, #7
-    ldr w21, [sp, #56]
+    eor w4, w4, w8
+    ror w4, w4, #7
+    add w1, w1, w5
     add z2.s, z2.s, z17.s
-    add w0, w0, w21
-    add w0, w0, w5
-    eor w20, w20, w0
-    ror w20, w20, #16
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add w9, w9, w17
     add z3.s, z3.s, z20.s
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #12
+    eor w5, w5, w9
+    ror w5, w5, #7
+    ldr w21, [sp, #40]
     xar z15.s, z15.s, z0.s, #8
-    add w1, w1, w6
-    eor w16, w16, w1
-    ror w16, w16, #16
-    xar z12.s, z12.s, z1.s, #8
-    add w11, w11, w16
-    eor w6, w6, w11
-    ror w6, w6, #12
-    xar z13.s, z13.s, z2.s, #8
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #16
-    xar z14.s, z14.s, z3.s, #8
-    add w8, w8, w17
-    eor w7, w7, w8
-    ror w7, w7, #12
-    add z10.s, z10.s, z15.s
-    add w3, w3, w4
-    eor w19, w19, w3
-    ror w19, w19, #16
-    add z11.s, z11.s, z12.s
-    add w9, w9, w19
-    eor w4, w4, w9
-    ror w4, w4, #12
-    add z8.s, z8.s, z13.s
-    ldr w21, [sp, #52]
-    add w0, w0, w21
-    add w0, w0, w5
-    eor w20, w20, w0
-    add z9.s, z9.s, z14.s
-    ror w20, w20, #8
-    add w10, w10, w20
-    eor w5, w5, w10
-    xar z5.s, z5.s, z10.s, #7
-    ror w5, w5, #7
-    ldr w21, [sp, #32]
-    add w1, w1, w21
-    xar z6.s, z6.s, z11.s, #7
-    add w1, w1, w6
-    eor w16, w16, w1
-    ror w16, w16, #8
-    xar z7.s, z7.s, z8.s, #7
-    add w11, w11, w16
-    eor w6, w6, w11
-    ror w6, w6, #7
-    xar z4.s, z4.s, z9.s, #7
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #8
-    add z0.s, z0.s, z4.s
-    add w8, w8, w17
-    eor w7, w7, w8
-    ror w7, w7, #7
-    add z1.s, z1.s, z5.s
-    ldr w21, [sp, #36]
-    add w3, w3, w21
-    add w3, w3, w4
-    eor w19, w19, w3
-    add z2.s, z2.s, z6.s
-    ror w19, w19, #8
-    add w9, w9, w19
-    eor w4, w4, w9
-    add z3.s, z3.s, z7.s
-    ror w4, w4, #7
-    add w0, w0, w4
-    eor w16, w16, w0
-    xar z12.s, z12.s, z0.s, #16
-    ror w16, w16, #16
-    add w8, w8, w16
-    eor w4, w4, w8
-    xar z13.s, z13.s, z1.s, #16
-    ror w4, w4, #12
-    add w1, w1, w5
-    eor w17, w17, w1
-    xar z14.s, z14.s, z2.s, #16
-    ror w17, w17, #16
-    add w9, w9, w17
-    eor w5, w5, w9
-    xar z15.s, z15.s, z3.s, #16
-    ror w5, w5, #12
-    add w2, w2, w6
-    eor w19, w19, w2
-    add z8.s, z8.s, z12.s
-    ror w19, w19, #16
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #12
-    add z9.s, z9.s, z13.s
-    add w3, w3, w7
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add z10.s, z10.s, z14.s
-    add w11, w11, w20
-    eor w7, w7, w11
-    ror w7, w7, #12
-    add z11.s, z11.s, z15.s
-    ldr w21, [sp, #60]
-    add w0, w0, w21
-    add w0, w0, w4
-    xar z4.s, z4.s, z8.s, #12
-    eor w16, w16, w0
-    ror w16, w16, #8
-    add w8, w8, w16
-    xar z5.s, z5.s, z9.s, #12
-    eor w4, w4, w8
-    ror w4, w4, #7
-    add w1, w1, w5
-    xar z6.s, z6.s, z10.s, #12
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add w9, w9, w17
-    xar z7.s, z7.s, z11.s, #12
-    eor w5, w5, w9
-    ror w5, w5, #7
-    ldr w21, [sp, #44]
-    add z0.s, z0.s, z4.s
     add w2, w2, w21
     add w2, w2, w6
     eor w19, w19, w2
     ror w19, w19, #8
-    add z1.s, z1.s, z5.s
+    xar z12.s, z12.s, z1.s, #8
     add w10, w10, w19
     eor w6, w6, w10
     ror w6, w6, #7
-    add z2.s, z2.s, z6.s
+    xar z13.s, z13.s, z2.s, #8
     add w3, w3, w7
     eor w20, w20, w3
     ror w20, w20, #8
-    add z3.s, z3.s, z7.s
+    xar z14.s, z14.s, z3.s, #8
     add w11, w11, w20
     eor w7, w7, w11
     ror w7, w7, #7
-    add z1.s, z1.s, z21.s
-    ldr w21, [sp, #48]
+    add z10.s, z10.s, z15.s
+    ldr w21, [sp, #56]
     add w0, w0, w21
     add w0, w0, w5
+    eor w20, w20, w0
+    add z11.s, z11.s, z12.s
+    ror w20, w20, #16
+    add w10, w10, w20
+    eor w5, w5, w10
+    add z8.s, z8.s, z13.s
+    ror w5, w5, #12
+    add w1, w1, w6
+    eor w16, w16, w1
+    add z9.s, z9.s, z14.s
+    ror w16, w16, #16
+    add w11, w11, w16
+    eor w6, w6, w11
+    xar z5.s, z5.s, z10.s, #7
+    ror w6, w6, #12
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #16
+    xar z6.s, z6.s, z11.s, #7
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #12
+    xar z7.s, z7.s, z8.s, #7
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #16
+    xar z4.s, z4.s, z9.s, #7
+    add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add z0.s, z0.s, z4.s
+    ldr w21, [sp, #52]
+    add w0, w0, w21
+    add w0, w0, w5
+    eor w20, w20, w0
+    add z1.s, z1.s, z5.s
+    ror w20, w20, #8
+    add w10, w10, w20
+    eor w5, w5, w10
+    add z2.s, z2.s, z6.s
+    ror w5, w5, #7
+    ldr w21, [sp, #32]
+    add w1, w1, w21
+    add z3.s, z3.s, z7.s
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    xar z12.s, z12.s, z0.s, #16
+    add w11, w11, w16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    add w2, w2, w7
+    xar z13.s, z13.s, z1.s, #16
+    eor w17, w17, w2
+    ror w17, w17, #8
+    add w8, w8, w17
+    xar z14.s, z14.s, z2.s, #16
+    eor w7, w7, w8
+    ror w7, w7, #7
+    ldr w21, [sp, #36]
+    xar z15.s, z15.s, z3.s, #16
+    add w3, w3, w21
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add z8.s, z8.s, z12.s
+    add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #7
+    add z9.s, z9.s, z13.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #16
+    add z10.s, z10.s, z14.s
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #12
+    add z11.s, z11.s, z15.s
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #16
+    add w9, w9, w17
+    xar z4.s, z4.s, z8.s, #12
+    eor w5, w5, w9
+    ror w5, w5, #12
+    add w2, w2, w6
+    xar z5.s, z5.s, z9.s, #12
+    eor w19, w19, w2
+    ror w19, w19, #16
+    add w10, w10, w19
+    xar z6.s, z6.s, z10.s, #12
+    eor w6, w6, w10
+    ror w6, w6, #12
+    add w3, w3, w7
+    xar z7.s, z7.s, z11.s, #12
+    eor w20, w20, w3
+    ror w20, w20, #16
+    add w11, w11, w20
+    eor w7, w7, w11
+    add z0.s, z0.s, z4.s
+    ror w7, w7, #12
+    ldr w21, [sp, #60]
+    add w0, w0, w21
+    add z1.s, z1.s, z5.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add z2.s, z2.s, z6.s
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #7
+    add z3.s, z3.s, z7.s
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add w9, w9, w17
+    add z1.s, z1.s, z21.s
+    eor w5, w5, w9
+    ror w5, w5, #7
+    ldr w21, [sp, #44]
     add z3.s, z3.s, z17.s
+    add w2, w2, w21
+    add w2, w2, w6
+    eor w19, w19, w2
+    xar z12.s, z12.s, z0.s, #8
+    ror w19, w19, #8
+    add w10, w10, w19
+    eor w6, w6, w10
+    xar z13.s, z13.s, z1.s, #8
+    ror w6, w6, #7
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #8
+    xar z14.s, z14.s, z2.s, #8
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
+    xar z15.s, z15.s, z3.s, #8
+    ldr w21, [sp, #48]
+    add w0, w0, w21
+    add w0, w0, w5
+    add z8.s, z8.s, z12.s
     eor w20, w20, w0
     ror w20, w20, #16
     add w10, w10, w20
-    xar z12.s, z12.s, z0.s, #8
     eor w5, w5, w10
+    add z9.s, z9.s, z13.s
     ror w5, w5, #12
     add w1, w1, w6
-    xar z13.s, z13.s, z1.s, #8
     eor w16, w16, w1
+    add z10.s, z10.s, z14.s
     ror w16, w16, #16
     add w11, w11, w16
     eor w6, w6, w11
-    xar z14.s, z14.s, z2.s, #8
+    add z11.s, z11.s, z15.s
     ror w6, w6, #12
     ldr w21, [sp, #52]
     add w2, w2, w21
-    xar z15.s, z15.s, z3.s, #8
+    xar z4.s, z4.s, z8.s, #7
     add w2, w2, w7
     eor w17, w17, w2
     ror w17, w17, #16
-    add z8.s, z8.s, z12.s
     add w8, w8, w17
+    xar z5.s, z5.s, z9.s, #7
     eor w7, w7, w8
     ror w7, w7, #12
-    add z9.s, z9.s, z13.s
     ldr w21, [sp, #36]
+    xar z6.s, z6.s, z10.s, #7
     add w3, w3, w21
     add w3, w3, w4
-    add z10.s, z10.s, z14.s
     eor w19, w19, w3
+    xar z7.s, z7.s, z11.s, #7
     ror w19, w19, #16
     add w9, w9, w19
-    add z11.s, z11.s, z15.s
     eor w4, w4, w9
+    add z0.s, z0.s, z5.s
     ror w4, w4, #12
     ldr w21, [sp, #32]
-    xar z4.s, z4.s, z8.s, #7
     add w0, w0, w21
     add w0, w0, w5
+    add z1.s, z1.s, z6.s
     eor w20, w20, w0
-    xar z5.s, z5.s, z9.s, #7
     ror w20, w20, #8
     add w10, w10, w20
+    add z2.s, z2.s, z7.s
     eor w5, w5, w10
     ror w5, w5, #7
-    xar z6.s, z6.s, z10.s, #7
     ldr w21, [sp, #40]
+    add z3.s, z3.s, z4.s
     add w1, w1, w21
     add w1, w1, w6
-    xar z7.s, z7.s, z11.s, #7
     eor w16, w16, w1
+    add z1.s, z1.s, z16.s
     ror w16, w16, #8
     add w11, w11, w16
-    add z0.s, z0.s, z5.s
     eor w6, w6, w11
     ror w6, w6, #7
-    add w2, w2, w7
-    add z1.s, z1.s, z6.s
-    eor w17, w17, w2
-    ror w17, w17, #8
-    add w8, w8, w17
-    add z2.s, z2.s, z7.s
-    eor w7, w7, w8
-    ror w7, w7, #7
-    ldr w21, [sp, #56]
-    add z3.s, z3.s, z4.s
-    add w3, w3, w21
-    add w3, w3, w4
-    eor w19, w19, w3
-    add z1.s, z1.s, z16.s
-    ror w19, w19, #8
-    add w9, w9, w19
-    eor w4, w4, w9
-    ror w4, w4, #7
     add z2.s, z2.s, z18.s
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #16
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #8
     add z3.s, z3.s, z20.s
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #7
+    xar z15.s, z15.s, z0.s, #16
+    ldr w21, [sp, #56]
+    add w3, w3, w21
+    add w3, w3, w4
+    xar z12.s, z12.s, z1.s, #16
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add w9, w9, w19
+    eor w4, w4, w9
+    xar z13.s, z13.s, z2.s, #16
+    ror w4, w4, #7
+    add w0, w0, w4
+    eor w16, w16, w0
+    xar z14.s, z14.s, z3.s, #16
+    ror w16, w16, #16
     add w8, w8, w16
     eor w4, w4, w8
+    add z10.s, z10.s, z15.s
     ror w4, w4, #12
-    xar z15.s, z15.s, z0.s, #16
     add w1, w1, w5
     eor w17, w17, w1
     ror w17, w17, #16
-    xar z12.s, z12.s, z1.s, #16
+    add z11.s, z11.s, z12.s
     add w9, w9, w17
     eor w5, w5, w9
     ror w5, w5, #12
-    xar z13.s, z13.s, z2.s, #16
+    add z8.s, z8.s, z13.s
     add w2, w2, w6
     eor w19, w19, w2
     ror w19, w19, #16
-    xar z14.s, z14.s, z3.s, #16
+    add z9.s, z9.s, z14.s
     add w10, w10, w19
     eor w6, w6, w10
     ror w6, w6, #12
-    add z10.s, z10.s, z15.s
+    xar z5.s, z5.s, z10.s, #12
     add w3, w3, w7
     eor w20, w20, w3
     ror w20, w20, #16
     add w11, w11, w20
-    add z11.s, z11.s, z12.s
+    xar z6.s, z6.s, z11.s, #12
     eor w7, w7, w11
     ror w7, w7, #12
     add w0, w0, w4
-    add z8.s, z8.s, z13.s
+    xar z7.s, z7.s, z8.s, #12
     eor w16, w16, w0
     ror w16, w16, #8
     add w8, w8, w16
-    add z9.s, z9.s, z14.s
+    xar z4.s, z4.s, z9.s, #12
     eor w4, w4, w8
     ror w4, w4, #7
     add w1, w1, w5
-    xar z5.s, z5.s, z10.s, #12
+    add z0.s, z0.s, z5.s
     eor w17, w17, w1
     ror w17, w17, #8
     add w9, w9, w17
-    xar z6.s, z6.s, z11.s, #12
     eor w5, w5, w9
+    add z1.s, z1.s, z6.s
     ror w5, w5, #7
     add w2, w2, w6
-    xar z7.s, z7.s, z8.s, #12
     eor w19, w19, w2
+    add z2.s, z2.s, z7.s
     ror w19, w19, #8
     add w10, w10, w19
-    xar z4.s, z4.s, z9.s, #12
     eor w6, w6, w10
+    add z3.s, z3.s, z4.s
     ror w6, w6, #7
     add w3, w3, w7
-    add z0.s, z0.s, z5.s
     eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
-    eor w7, w7, w11
-    add z1.s, z1.s, z6.s
-    ror w7, w7, #7
-    ldr w21, [sp, #60]
-    add w0, w0, w21
-    add z2.s, z2.s, z7.s
-    add w0, w0, w5
-    eor w20, w20, w0
-    ror w20, w20, #16
-    add z3.s, z3.s, z4.s
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #12
     add z0.s, z0.s, z19.s
-    ldr w21, [sp, #52]
-    add w1, w1, w21
-    add w1, w1, w6
+    ror w20, w20, #8
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
     add z2.s, z2.s, z22.s
+    ldr w21, [sp, #60]
+    add w0, w0, w21
+    add w0, w0, w5
+    add z3.s, z3.s, z23.s
+    eor w20, w20, w0
+    ror w20, w20, #16
+    add w10, w10, w20
+    xar z15.s, z15.s, z0.s, #8
+    eor w5, w5, w10
+    ror w5, w5, #12
+    ldr w21, [sp, #52]
+    xar z12.s, z12.s, z1.s, #8
+    add w1, w1, w21
+    add w1, w1, w6
     eor w16, w16, w1
     ror w16, w16, #16
+    xar z13.s, z13.s, z2.s, #8
     add w11, w11, w16
-    add z3.s, z3.s, z23.s
     eor w6, w6, w11
     ror w6, w6, #12
+    xar z14.s, z14.s, z3.s, #8
     ldr w21, [sp, #32]
-    xar z15.s, z15.s, z0.s, #8
     add w2, w2, w21
     add w2, w2, w7
+    add z10.s, z10.s, z15.s
     eor w17, w17, w2
     ror w17, w17, #16
-    xar z12.s, z12.s, z1.s, #8
     add w8, w8, w17
+    add z11.s, z11.s, z12.s
     eor w7, w7, w8
     ror w7, w7, #12
-    xar z13.s, z13.s, z2.s, #8
     ldr w21, [sp, #56]
     add w3, w3, w21
+    add z8.s, z8.s, z13.s
     add w3, w3, w4
-    xar z14.s, z14.s, z3.s, #8
     eor w19, w19, w3
     ror w19, w19, #16
+    add z9.s, z9.s, z14.s
     add w9, w9, w19
-    add z10.s, z10.s, z15.s
     eor w4, w4, w9
     ror w4, w4, #12
+    xar z5.s, z5.s, z10.s, #7
     ldr w21, [sp, #40]
-    add z11.s, z11.s, z12.s
     add w0, w0, w21
     add w0, w0, w5
     eor w20, w20, w0
-    add z8.s, z8.s, z13.s
+    xar z6.s, z6.s, z11.s, #7
     ror w20, w20, #8
     add w10, w10, w20
     eor w5, w5, w10
-    add z9.s, z9.s, z14.s
+    xar z7.s, z7.s, z8.s, #7
     ror w5, w5, #7
     ldr w21, [sp, #44]
     add w1, w1, w21
+    xar z4.s, z4.s, z9.s, #7
     add w1, w1, w6
-    xar z5.s, z5.s, z10.s, #7
     eor w16, w16, w1
     ror w16, w16, #8
+    add z0.s, z0.s, z4.s
     add w11, w11, w16
-    xar z6.s, z6.s, z11.s, #7
     eor w6, w6, w11
     ror w6, w6, #7
     ldr w21, [sp, #36]
-    xar z7.s, z7.s, z8.s, #7
+    add z1.s, z1.s, z5.s
     add w2, w2, w21
     add w2, w2, w7
     eor w17, w17, w2
-    xar z4.s, z4.s, z9.s, #7
+    add z2.s, z2.s, z6.s
     ror w17, w17, #8
     add w8, w8, w17
     eor w7, w7, w8
-    add z0.s, z0.s, z4.s
+    add z3.s, z3.s, z7.s
     ror w7, w7, #7
     ldr w21, [sp, #48]
     add w3, w3, w21
-    add z1.s, z1.s, z5.s
-    add w3, w3, w4
-    eor w19, w19, w3
-    ror w19, w19, #8
-    add z2.s, z2.s, z6.s
-    add w9, w9, w19
-    eor w4, w4, w9
-    ror w4, w4, #7
-    add z3.s, z3.s, z7.s
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #16
-    add w8, w8, w16
     add z1.s, z1.s, z21.s
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add w9, w9, w19
+    add z2.s, z2.s, z17.s
+    eor w4, w4, w9
+    ror w4, w4, #7
+    add w0, w0, w4
+    xar z12.s, z12.s, z0.s, #16
+    eor w16, w16, w0
+    ror w16, w16, #16
+    add w8, w8, w16
+    xar z13.s, z13.s, z1.s, #16
     eor w4, w4, w8
     ror w4, w4, #12
     add w1, w1, w5
-    add z2.s, z2.s, z17.s
+    xar z14.s, z14.s, z2.s, #16
     eor w17, w17, w1
     ror w17, w17, #16
     add w9, w9, w17
-    xar z12.s, z12.s, z0.s, #16
     eor w5, w5, w9
+    xar z15.s, z15.s, z3.s, #16
     ror w5, w5, #12
     add w2, w2, w6
-    xar z13.s, z13.s, z1.s, #16
     eor w19, w19, w2
+    add z8.s, z8.s, z12.s
     ror w19, w19, #16
     add w10, w10, w19
-    xar z14.s, z14.s, z2.s, #16
     eor w6, w6, w10
+    add z9.s, z9.s, z13.s
     ror w6, w6, #12
     add w3, w3, w7
-    xar z15.s, z15.s, z3.s, #16
     eor w20, w20, w3
+    add z10.s, z10.s, z14.s
     ror w20, w20, #16
     add w11, w11, w20
-    add z8.s, z8.s, z12.s
     eor w7, w7, w11
     ror w7, w7, #12
+    add z11.s, z11.s, z15.s
     add w0, w0, w4
     eor w16, w16, w0
-    add z9.s, z9.s, z13.s
     ror w16, w16, #8
+    xar z4.s, z4.s, z8.s, #12
     add w8, w8, w16
     eor w4, w4, w8
-    add z10.s, z10.s, z14.s
     ror w4, w4, #7
+    xar z5.s, z5.s, z9.s, #12
     ldr w21, [sp, #52]
     add w1, w1, w21
-    add z11.s, z11.s, z15.s
     add w1, w1, w5
     eor w17, w17, w1
+    xar z6.s, z6.s, z10.s, #12
     ror w17, w17, #8
-    xar z4.s, z4.s, z8.s, #12
     add w9, w9, w17
     eor w5, w5, w9
+    xar z7.s, z7.s, z11.s, #12
     ror w5, w5, #7
-    xar z5.s, z5.s, z9.s, #12
     add w2, w2, w6
     eor w19, w19, w2
+    add z0.s, z0.s, z4.s
     ror w19, w19, #8
-    xar z6.s, z6.s, z10.s, #12
     add w10, w10, w19
     eor w6, w6, w10
+    add z1.s, z1.s, z5.s
     ror w6, w6, #7
-    xar z7.s, z7.s, z11.s, #12
     ldr w21, [sp, #36]
     add w3, w3, w21
     add w3, w3, w7
-    add z0.s, z0.s, z4.s
+    add z2.s, z2.s, z6.s
     eor w20, w20, w3
     ror w20, w20, #8
     add w11, w11, w20
+    add z3.s, z3.s, z7.s
     eor w7, w7, w11
-    add z1.s, z1.s, z5.s
     ror w7, w7, #7
     add w0, w0, w5
+    add z1.s, z1.s, z16.s
     eor w20, w20, w0
-    add z2.s, z2.s, z6.s
     ror w20, w20, #16
     add w10, w10, w20
+    add z3.s, z3.s, z22.s
     eor w5, w5, w10
-    add z3.s, z3.s, z7.s
     ror w5, w5, #12
     ldr w21, [sp, #32]
     add w1, w1, w21
-    add z1.s, z1.s, z16.s
+    xar z12.s, z12.s, z0.s, #8
     add w1, w1, w6
     eor w16, w16, w1
     ror w16, w16, #16
-    add z3.s, z3.s, z22.s
+    xar z13.s, z13.s, z1.s, #8
     add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #12
-    xar z12.s, z12.s, z0.s, #8
+    xar z14.s, z14.s, z2.s, #8
     ldr w21, [sp, #40]
     add w2, w2, w21
     add w2, w2, w7
-    xar z13.s, z13.s, z1.s, #8
+    xar z15.s, z15.s, z3.s, #8
     eor w17, w17, w2
     ror w17, w17, #16
     add w8, w8, w17
     eor w7, w7, w8
-    xar z14.s, z14.s, z2.s, #8
+    add z8.s, z8.s, z12.s
     ror w7, w7, #12
     ldr w21, [sp, #48]
     add w3, w3, w21
-    xar z15.s, z15.s, z3.s, #8
+    add z9.s, z9.s, z13.s
     add w3, w3, w4
     eor w19, w19, w3
     ror w19, w19, #16
-    add z8.s, z8.s, z12.s
+    add z10.s, z10.s, z14.s
     add w9, w9, w19
     eor w4, w4, w9
     ror w4, w4, #12
-    add z9.s, z9.s, z13.s
+    add z11.s, z11.s, z15.s
     ldr w21, [sp, #44]
     add w0, w0, w21
     add w0, w0, w5
-    add z10.s, z10.s, z14.s
     eor w20, w20, w0
+    xar z4.s, z4.s, z8.s, #7
     ror w20, w20, #8
     add w10, w10, w20
-    add z11.s, z11.s, z15.s
     eor w5, w5, w10
+    xar z5.s, z5.s, z9.s, #7
     ror w5, w5, #7
     add w1, w1, w6
-    xar z4.s, z4.s, z8.s, #7
     eor w16, w16, w1
+    xar z6.s, z6.s, z10.s, #7
     ror w16, w16, #8
     add w11, w11, w16
     eor w6, w6, w11
-    xar z5.s, z5.s, z9.s, #7
+    xar z7.s, z7.s, z11.s, #7
     ror w6, w6, #7
     ldr w21, [sp, #56]
     add w2, w2, w21
-    xar z6.s, z6.s, z10.s, #7
     add w2, w2, w7
+    add z0.s, z0.s, z5.s
     eor w17, w17, w2
     ror w17, w17, #8
-    xar z7.s, z7.s, z11.s, #7
     add w8, w8, w17
+    add z1.s, z1.s, z6.s
     eor w7, w7, w8
     ror w7, w7, #7
-    add z0.s, z0.s, z5.s
     ldr w21, [sp, #60]
+    add z2.s, z2.s, z7.s
     add w3, w3, w21
     add w3, w3, w4
-    add z1.s, z1.s, z6.s
     eor w19, w19, w3
     ror w19, w19, #8
+    add z3.s, z3.s, z4.s
     add w9, w9, w19
-    add z2.s, z2.s, z7.s
     eor w4, w4, w9
     ror w4, w4, #7
+    add z1.s, z1.s, z18.s
     add w0, w0, w4
-    add z3.s, z3.s, z4.s
     eor w16, w16, w0
     ror w16, w16, #16
+    add z2.s, z2.s, z19.s
     add w8, w8, w16
-    add z1.s, z1.s, z18.s
     eor w4, w4, w8
     ror w4, w4, #12
+    add z3.s, z3.s, z23.s
     ldr w21, [sp, #52]
     add w1, w1, w21
-    add z2.s, z2.s, z19.s
     add w1, w1, w5
     eor w17, w17, w1
+    xar z15.s, z15.s, z0.s, #16
     ror w17, w17, #16
-    add z3.s, z3.s, z23.s
     add w9, w9, w17
     eor w5, w5, w9
+    xar z12.s, z12.s, z1.s, #16
     ror w5, w5, #12
-    xar z15.s, z15.s, z0.s, #16
     ldr w21, [sp, #36]
     add w2, w2, w21
+    xar z13.s, z13.s, z2.s, #16
     add w2, w2, w6
-    xar z12.s, z12.s, z1.s, #16
     eor w19, w19, w2
     ror w19, w19, #16
+    xar z14.s, z14.s, z3.s, #16
     add w10, w10, w19
-    xar z13.s, z13.s, z2.s, #16
     eor w6, w6, w10
     ror w6, w6, #12
     add w3, w3, w7
-    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
     eor w20, w20, w3
     ror w20, w20, #16
     add w11, w11, w20
-    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
     eor w7, w7, w11
     ror w7, w7, #12
     add w0, w0, w4
+    add z8.s, z8.s, z13.s
     eor w16, w16, w0
-    add z11.s, z11.s, z12.s
     ror w16, w16, #8
     add w8, w8, w16
+    add z9.s, z9.s, z14.s
     eor w4, w4, w8
-    add z8.s, z8.s, z13.s
     ror w4, w4, #7
     ldr w21, [sp, #32]
     add w1, w1, w21
-    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
     add w1, w1, w5
     eor w17, w17, w1
     ror w17, w17, #8
-    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
     add w9, w9, w17
     eor w5, w5, w9
     ror w5, w5, #7
-    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
     add w2, w2, w6
     eor w19, w19, w2
     ror w19, w19, #8
-    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
     add w10, w10, w19
     eor w6, w6, w10
     ror w6, w6, #7
-    xar z4.s, z4.s, z9.s, #12
     ldr w21, [sp, #56]
+    add z0.s, z0.s, z5.s
     add w3, w3, w21
     add w3, w3, w7
     eor w20, w20, w3
-    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
     ror w20, w20, #8
     add w11, w11, w20
     eor w7, w7, w11
-    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
     ror w7, w7, #7
     add w0, w0, w5
     eor w20, w20, w0
-    add z2.s, z2.s, z7.s
     ror w20, w20, #16
+    add z3.s, z3.s, z4.s
     add w10, w10, w20
     eor w5, w5, w10
-    add z3.s, z3.s, z4.s
     ror w5, w5, #12
+    add z2.s, z2.s, z20.s
     ldr w21, [sp, #40]
     add w1, w1, w21
-    add z2.s, z2.s, z20.s
     add w1, w1, w6
+    xar z15.s, z15.s, z0.s, #8
     eor w16, w16, w1
     ror w16, w16, #16
-    xar z15.s, z15.s, z0.s, #8
     add w11, w11, w16
+    xar z12.s, z12.s, z1.s, #8
     eor w6, w6, w11
     ror w6, w6, #12
-    xar z12.s, z12.s, z1.s, #8
     ldr w21, [sp, #44]
     add w2, w2, w21
-    add w2, w2, w7
     xar z13.s, z13.s, z2.s, #8
+    add w2, w2, w7
     eor w17, w17, w2
     ror w17, w17, #16
+    xar z14.s, z14.s, z3.s, #8
     add w8, w8, w17
     eor w7, w7, w8
-    xar z14.s, z14.s, z3.s, #8
     ror w7, w7, #12
+    add z10.s, z10.s, z15.s
     ldr w21, [sp, #60]
     add w3, w3, w21
-    add z10.s, z10.s, z15.s
     add w3, w3, w4
+    add z11.s, z11.s, z12.s
     eor w19, w19, w3
     ror w19, w19, #16
-    add z11.s, z11.s, z12.s
     add w9, w9, w19
     eor w4, w4, w9
-    ror w4, w4, #12
     add z8.s, z8.s, z13.s
+    ror w4, w4, #12
     add w0, w0, w5
     eor w20, w20, w0
-    ror w20, w20, #8
     add z9.s, z9.s, z14.s
+    ror w20, w20, #8
     add w10, w10, w20
     eor w5, w5, w10
-    ror w5, w5, #7
     xar z5.s, z5.s, z10.s, #7
+    ror w5, w5, #7
     add w1, w1, w6
     eor w16, w16, w1
-    ror w16, w16, #8
     xar z6.s, z6.s, z11.s, #7
+    ror w16, w16, #8
     add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #7
-    ldr w21, [sp, #48]
     xar z7.s, z7.s, z8.s, #7
+    ldr w21, [sp, #48]
     add w2, w2, w21
     add w2, w2, w7
-    eor w17, w17, w2
     xar z4.s, z4.s, z9.s, #7
+    eor w17, w17, w2
     ror w17, w17, #8
     add w8, w8, w17
-    eor w7, w7, w8
     eor z20.d, z0.d, z8.d
+    eor w7, w7, w8
     ror w7, w7, #7
     add w3, w3, w4
-    eor w19, w19, w3
     eor z21.d, z1.d, z9.d
+    eor w19, w19, w3
     ror w19, w19, #8
     add w9, w9, w19
     eor w4, w4, w9
@@ -5594,6 +5602,34 @@ L_blake3_servil_sme2_chain32_varlen_trunc16_p1_refill_next:
     mov w12, #0
     mov { z16.s - z19.s }, za0v.s[w12, 0:3]
     mov { z20.s - z23.s }, za0v.s[w13, 0:3]
+    mov { z0.s - z3.s }, za3h.s[w12, 0:3]
+    mov { z4.s - z7.s }, za3h.s[w13, 0:3]
+    mov { z8.s - z11.s }, za2h.s[w12, 0:3]
+    mov z12.s, #0
+    mov z13.s, #0
+    mov z14.s, #32
+    dup z15.s, w26
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    add z0.s, z0.s, z16.s
+    add z1.s, z1.s, z18.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    add z0.s, z0.s, z4.s
+    add z0.s, z0.s, z17.s
+    xar z12.s, z12.s, z0.s, #8
+    add z8.s, z8.s, z12.s
+    xar z4.s, z4.s, z8.s, #7
+    mov za0h.s[w12, 0:3], { z0.s - z3.s }
+    mov za0h.s[w13, 0:3], { z4.s - z7.s }
+    mov za0h.s[w14, 0:3], { z8.s - z11.s }
+    mov za0h.s[w15, 0:3], { z12.s - z15.s }
 L_blake3_servil_sme2_chain32_varlen_trunc16_p1_int:
     ldr x7, [sp, #64]
     ldr w4, [x9, #64]
@@ -5712,2118 +5748,2098 @@ L_blake3_servil_sme2_chain32_varlen_trunc16_p2_step:
     ldp w6, w7, [x25, #24]
     mov w8, #58983
     movk w8, #27145, lsl #16
-    mov { z0.s - z3.s }, za3h.s[w12, 0:3]
+    mov { z0.s - z3.s }, za0h.s[w12, 0:3]
     mov w9, #44677
     movk w9, #47975, lsl #16
     mov w10, #62322
-    mov { z4.s - z7.s }, za3h.s[w13, 0:3]
+    mov { z4.s - z7.s }, za0h.s[w13, 0:3]
     movk w10, #15470, lsl #16
     mov w11, #62778
     movk w11, #42319, lsl #16
-    mov { z8.s - z11.s }, za2h.s[w12, 0:3]
+    mov { z8.s - z11.s }, za0h.s[w14, 0:3]
     mov w16, #0
     mov w17, #0
     mov w19, #32
-    mov z12.s, #0
     mov w20, w26
+    mov { z12.s - z15.s }, za0h.s[w15, 0:3]
     ldr w21, [sp, #0]
     add w0, w0, w21
-    mov z13.s, #0
     add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #16
-    mov z14.s, #32
-    add w8, w8, w16
-    eor w4, w4, w8
-    ror w4, w4, #12
-    dup z15.s, w26
-    ldr w21, [sp, #8]
-    add w1, w1, w21
-    add w1, w1, w5
-    add z0.s, z0.s, z4.s
-    eor w17, w17, w1
-    ror w17, w17, #16
-    add w9, w9, w17
-    add z1.s, z1.s, z5.s
-    eor w5, w5, w9
-    ror w5, w5, #12
-    ldr w21, [sp, #16]
-    add w2, w2, w21
-    add z2.s, z2.s, z6.s
-    add w2, w2, w6
-    eor w19, w19, w2
-    ror w19, w19, #16
-    add z3.s, z3.s, z7.s
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #12
-    add z0.s, z0.s, z16.s
-    ldr w21, [sp, #24]
-    add w3, w3, w21
-    add w3, w3, w7
-    add z1.s, z1.s, z18.s
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
     add z2.s, z2.s, z20.s
-    eor w7, w7, w11
-    ror w7, w7, #12
-    ldr w21, [sp, #4]
+    eor w16, w16, w0
+    ror w16, w16, #16
+    add w8, w8, w16
     add z3.s, z3.s, z22.s
-    add w0, w0, w21
-    add w0, w0, w4
-    eor w16, w16, w0
-    xar z12.s, z12.s, z0.s, #16
-    ror w16, w16, #8
-    add w8, w8, w16
     eor w4, w4, w8
-    xar z13.s, z13.s, z1.s, #16
-    ror w4, w4, #7
-    ldr w21, [sp, #12]
-    add w1, w1, w21
+    ror w4, w4, #12
+    ldr w21, [sp, #8]
     xar z14.s, z14.s, z2.s, #16
+    add w1, w1, w21
     add w1, w1, w5
     eor w17, w17, w1
-    ror w17, w17, #8
+    ror w17, w17, #16
     xar z15.s, z15.s, z3.s, #16
     add w9, w9, w17
     eor w5, w5, w9
-    ror w5, w5, #7
-    ldr w21, [sp, #20]
-    add z8.s, z8.s, z12.s
+    ror w5, w5, #12
+    add z10.s, z10.s, z14.s
+    ldr w21, [sp, #16]
     add w2, w2, w21
     add w2, w2, w6
-    eor w19, w19, w2
-    add z9.s, z9.s, z13.s
-    ror w19, w19, #8
-    add w10, w10, w19
-    eor w6, w6, w10
-    add z10.s, z10.s, z14.s
-    ror w6, w6, #7
-    ldr w21, [sp, #28]
-    add w3, w3, w21
     add z11.s, z11.s, z15.s
+    eor w19, w19, w2
+    ror w19, w19, #16
+    add w10, w10, w19
+    xar z6.s, z6.s, z10.s, #12
+    eor w6, w6, w10
+    ror w6, w6, #12
+    ldr w21, [sp, #24]
+    xar z7.s, z7.s, z11.s, #12
+    add w3, w3, w21
     add w3, w3, w7
     eor w20, w20, w3
-    ror w20, w20, #8
-    xar z4.s, z4.s, z8.s, #12
+    ror w20, w20, #16
+    add z1.s, z1.s, z5.s
     add w11, w11, w20
     eor w7, w7, w11
-    ror w7, w7, #7
-    xar z5.s, z5.s, z9.s, #12
-    add w0, w0, w5
-    eor w20, w20, w0
-    ror w20, w20, #16
-    xar z6.s, z6.s, z10.s, #12
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #12
-    xar z7.s, z7.s, z11.s, #12
-    add w1, w1, w6
-    eor w16, w16, w1
-    ror w16, w16, #16
-    add z0.s, z0.s, z4.s
-    add w11, w11, w16
-    eor w6, w6, w11
-    ror w6, w6, #12
-    add z1.s, z1.s, z5.s
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #16
-    add w8, w8, w17
-    add z2.s, z2.s, z6.s
-    eor w7, w7, w8
     ror w7, w7, #12
-    add w3, w3, w4
+    add z2.s, z2.s, z6.s
+    ldr w21, [sp, #4]
+    add w0, w0, w21
+    add w0, w0, w4
     add z3.s, z3.s, z7.s
-    eor w19, w19, w3
-    ror w19, w19, #16
-    add w9, w9, w19
-    add z0.s, z0.s, z17.s
-    eor w4, w4, w9
-    ror w4, w4, #12
-    add w0, w0, w5
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add w8, w8, w16
     add z1.s, z1.s, z19.s
-    eor w20, w20, w0
-    ror w20, w20, #8
-    add w10, w10, w20
+    eor w4, w4, w8
+    ror w4, w4, #7
+    ldr w21, [sp, #12]
+    add w1, w1, w21
     add z2.s, z2.s, z21.s
-    eor w5, w5, w10
-    ror w5, w5, #7
-    add w1, w1, w6
-    add z3.s, z3.s, z23.s
-    eor w16, w16, w1
-    ror w16, w16, #8
-    add w11, w11, w16
-    xar z12.s, z12.s, z0.s, #8
-    eor w6, w6, w11
-    ror w6, w6, #7
-    add w2, w2, w7
-    xar z13.s, z13.s, z1.s, #8
-    eor w17, w17, w2
+    add w1, w1, w5
+    eor w17, w17, w1
     ror w17, w17, #8
-    add w8, w8, w17
+    add z3.s, z3.s, z23.s
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #7
+    xar z13.s, z13.s, z1.s, #8
+    ldr w21, [sp, #20]
+    add w2, w2, w21
+    add w2, w2, w6
     xar z14.s, z14.s, z2.s, #8
-    eor w7, w7, w8
-    ror w7, w7, #7
-    add w3, w3, w4
-    xar z15.s, z15.s, z3.s, #8
-    eor w19, w19, w3
+    eor w19, w19, w2
     ror w19, w19, #8
+    add w10, w10, w19
+    xar z15.s, z15.s, z3.s, #8
+    eor w6, w6, w10
+    ror w6, w6, #7
+    ldr w21, [sp, #28]
+    add w3, w3, w21
+    add z9.s, z9.s, z13.s
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #8
+    add z10.s, z10.s, z14.s
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
+    add z11.s, z11.s, z15.s
+    add w0, w0, w5
+    eor w20, w20, w0
+    ror w20, w20, #16
+    xar z5.s, z5.s, z9.s, #7
+    add w10, w10, w20
+    eor w5, w5, w10
+    ror w5, w5, #12
+    add w1, w1, w6
+    xar z6.s, z6.s, z10.s, #7
+    eor w16, w16, w1
+    ror w16, w16, #16
+    add w11, w11, w16
+    xar z7.s, z7.s, z11.s, #7
+    eor w6, w6, w11
+    ror w6, w6, #12
+    add w2, w2, w7
+    add z0.s, z0.s, z5.s
+    eor w17, w17, w2
+    ror w17, w17, #16
+    add w8, w8, w17
+    add z1.s, z1.s, z6.s
+    eor w7, w7, w8
+    ror w7, w7, #12
+    add w3, w3, w4
+    add z2.s, z2.s, z7.s
+    eor w19, w19, w3
+    ror w19, w19, #16
     add w9, w9, w19
     eor w4, w4, w9
-    add z8.s, z8.s, z12.s
+    add z3.s, z3.s, z4.s
+    ror w4, w4, #12
+    add w0, w0, w5
+    eor w20, w20, w0
+    xar z15.s, z15.s, z0.s, #16
+    ror w20, w20, #8
+    add w10, w10, w20
+    eor w5, w5, w10
+    xar z12.s, z12.s, z1.s, #16
+    ror w5, w5, #7
+    add w1, w1, w6
+    eor w16, w16, w1
+    xar z13.s, z13.s, z2.s, #16
+    ror w16, w16, #8
+    add w11, w11, w16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    xar z14.s, z14.s, z3.s, #16
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #8
+    add z10.s, z10.s, z15.s
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #7
+    add z11.s, z11.s, z12.s
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add z8.s, z8.s, z13.s
+    add w9, w9, w19
+    eor w4, w4, w9
     ror w4, w4, #7
+    add z9.s, z9.s, z14.s
     ldr w21, [sp, #8]
     add w0, w0, w21
-    add z9.s, z9.s, z13.s
     add w0, w0, w4
     eor w16, w16, w0
+    xar z5.s, z5.s, z10.s, #12
     ror w16, w16, #16
-    add z10.s, z10.s, z14.s
     add w8, w8, w16
     eor w4, w4, w8
+    xar z6.s, z6.s, z11.s, #12
     ror w4, w4, #12
-    add z11.s, z11.s, z15.s
     ldr w21, [sp, #12]
     add w1, w1, w21
+    xar z7.s, z7.s, z8.s, #12
     add w1, w1, w5
-    xar z4.s, z4.s, z8.s, #7
     eor w17, w17, w1
     ror w17, w17, #16
+    xar z4.s, z4.s, z9.s, #12
     add w9, w9, w17
-    xar z5.s, z5.s, z9.s, #7
     eor w5, w5, w9
     ror w5, w5, #12
     ldr w21, [sp, #28]
-    xar z6.s, z6.s, z10.s, #7
+    add z0.s, z0.s, z5.s
     add w2, w2, w21
     add w2, w2, w6
     eor w19, w19, w2
-    xar z7.s, z7.s, z11.s, #7
+    add z1.s, z1.s, z6.s
     ror w19, w19, #16
     add w10, w10, w19
     eor w6, w6, w10
-    add z0.s, z0.s, z5.s
+    add z2.s, z2.s, z7.s
     ror w6, w6, #12
     ldr w21, [sp, #16]
     add w3, w3, w21
-    add z1.s, z1.s, z6.s
+    add z3.s, z3.s, z4.s
     add w3, w3, w7
     eor w20, w20, w3
     ror w20, w20, #16
+    xar z15.s, z15.s, z0.s, #8
     add w11, w11, w20
-    add z2.s, z2.s, z7.s
     eor w7, w7, w11
     ror w7, w7, #12
     ldr w21, [sp, #24]
-    add z3.s, z3.s, z4.s
+    xar z12.s, z12.s, z1.s, #8
     add w0, w0, w21
     add w0, w0, w4
     eor w16, w16, w0
-    xar z15.s, z15.s, z0.s, #16
+    xar z13.s, z13.s, z2.s, #8
     ror w16, w16, #8
     add w8, w8, w16
     eor w4, w4, w8
-    xar z12.s, z12.s, z1.s, #16
+    xar z14.s, z14.s, z3.s, #8
     ror w4, w4, #7
     add w1, w1, w5
     eor w17, w17, w1
-    xar z13.s, z13.s, z2.s, #16
+    add z10.s, z10.s, z15.s
     ror w17, w17, #8
     add w9, w9, w17
     eor w5, w5, w9
-    xar z14.s, z14.s, z3.s, #16
     ror w5, w5, #7
+    add z11.s, z11.s, z12.s
     ldr w21, [sp, #0]
     add w2, w2, w21
-    add z10.s, z10.s, z15.s
     add w2, w2, w6
+    add z8.s, z8.s, z13.s
     eor w19, w19, w2
     ror w19, w19, #8
-    add z11.s, z11.s, z12.s
     add w10, w10, w19
+    add z9.s, z9.s, z14.s
     eor w6, w6, w10
     ror w6, w6, #7
-    add z8.s, z8.s, z13.s
     add w3, w3, w7
+    xar z5.s, z5.s, z10.s, #7
     eor w20, w20, w3
     ror w20, w20, #8
-    add z9.s, z9.s, z14.s
     add w11, w11, w20
+    xar z6.s, z6.s, z11.s, #7
     eor w7, w7, w11
     ror w7, w7, #7
     ldr w21, [sp, #4]
-    xar z5.s, z5.s, z10.s, #12
     add w0, w0, w21
+    xar z7.s, z7.s, z8.s, #7
     add w0, w0, w5
     eor w20, w20, w0
-    xar z6.s, z6.s, z11.s, #12
     ror w20, w20, #16
+    xar z4.s, z4.s, z9.s, #7
     add w10, w10, w20
     eor w5, w5, w10
-    xar z7.s, z7.s, z8.s, #12
     ror w5, w5, #12
+    add z0.s, z0.s, z4.s
     add w1, w1, w6
     eor w16, w16, w1
-    xar z4.s, z4.s, z9.s, #12
     ror w16, w16, #16
+    add z1.s, z1.s, z5.s
     add w11, w11, w16
     eor w6, w6, w11
-    add z0.s, z0.s, z5.s
     ror w6, w6, #12
     add w2, w2, w7
+    add z2.s, z2.s, z6.s
     eor w17, w17, w2
-    add z1.s, z1.s, z6.s
     ror w17, w17, #16
     add w8, w8, w17
+    add z3.s, z3.s, z7.s
     eor w7, w7, w8
-    add z2.s, z2.s, z7.s
     ror w7, w7, #12
     add w3, w3, w4
-    eor w19, w19, w3
-    add z3.s, z3.s, z4.s
-    ror w19, w19, #16
-    add w9, w9, w19
-    eor w4, w4, w9
-    xar z15.s, z15.s, z0.s, #8
-    ror w4, w4, #12
-    add w0, w0, w5
-    eor w20, w20, w0
-    xar z12.s, z12.s, z1.s, #8
-    ror w20, w20, #8
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #7
-    xar z13.s, z13.s, z2.s, #8
-    ldr w21, [sp, #20]
-    add w1, w1, w21
-    add w1, w1, w6
-    xar z14.s, z14.s, z3.s, #8
-    eor w16, w16, w1
-    ror w16, w16, #8
-    add w11, w11, w16
-    add z10.s, z10.s, z15.s
-    eor w6, w6, w11
-    ror w6, w6, #7
-    add w2, w2, w7
-    add z11.s, z11.s, z12.s
-    eor w17, w17, w2
-    ror w17, w17, #8
-    add w8, w8, w17
-    add z8.s, z8.s, z13.s
-    eor w7, w7, w8
-    ror w7, w7, #7
-    add w3, w3, w4
-    add z9.s, z9.s, z14.s
-    eor w19, w19, w3
-    ror w19, w19, #8
-    add w9, w9, w19
-    xar z5.s, z5.s, z10.s, #7
-    eor w4, w4, w9
-    ror w4, w4, #7
-    ldr w21, [sp, #12]
-    xar z6.s, z6.s, z11.s, #7
-    add w0, w0, w21
-    add w0, w0, w4
-    eor w16, w16, w0
-    xar z7.s, z7.s, z8.s, #7
-    ror w16, w16, #16
-    add w8, w8, w16
-    eor w4, w4, w8
-    xar z4.s, z4.s, z9.s, #7
-    ror w4, w4, #12
-    add w1, w1, w5
-    eor w17, w17, w1
-    ror w17, w17, #16
-    add z0.s, z0.s, z4.s
-    add w9, w9, w17
-    eor w5, w5, w9
-    ror w5, w5, #12
-    add z1.s, z1.s, z5.s
-    add w2, w2, w6
-    eor w19, w19, w2
-    ror w19, w19, #16
-    add z2.s, z2.s, z6.s
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #12
-    add z3.s, z3.s, z7.s
-    ldr w21, [sp, #28]
-    add w3, w3, w21
-    add w3, w3, w7
     add z0.s, z0.s, z18.s
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
+    eor w19, w19, w3
+    ror w19, w19, #16
+    add w9, w9, w19
     add z1.s, z1.s, z19.s
-    eor w7, w7, w11
-    ror w7, w7, #12
-    ldr w21, [sp, #16]
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add w0, w0, w5
     add z2.s, z2.s, z23.s
-    add w0, w0, w21
-    add w0, w0, w4
-    eor w16, w16, w0
+    eor w20, w20, w0
+    ror w20, w20, #8
+    add w10, w10, w20
+    eor w5, w5, w10
     add z3.s, z3.s, z20.s
-    ror w16, w16, #8
-    add w8, w8, w16
-    eor w4, w4, w8
-    xar z12.s, z12.s, z0.s, #16
-    ror w4, w4, #7
-    add w1, w1, w5
-    eor w17, w17, w1
-    xar z13.s, z13.s, z1.s, #16
-    ror w17, w17, #8
-    add w9, w9, w17
-    eor w5, w5, w9
     ror w5, w5, #7
-    xar z14.s, z14.s, z2.s, #16
-    ldr w21, [sp, #8]
-    add w2, w2, w21
-    add w2, w2, w6
-    xar z15.s, z15.s, z3.s, #16
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add w10, w10, w19
-    add z8.s, z8.s, z12.s
-    eor w6, w6, w10
-    ror w6, w6, #7
-    add w3, w3, w7
-    add z9.s, z9.s, z13.s
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
-    add z10.s, z10.s, z14.s
-    eor w7, w7, w11
-    ror w7, w7, #7
-    ldr w21, [sp, #24]
-    add z11.s, z11.s, z15.s
-    add w0, w0, w21
-    add w0, w0, w5
-    eor w20, w20, w0
-    xar z4.s, z4.s, z8.s, #12
-    ror w20, w20, #16
-    add w10, w10, w20
-    eor w5, w5, w10
-    xar z5.s, z5.s, z9.s, #12
-    ror w5, w5, #12
+    ldr w21, [sp, #20]
+    add w1, w1, w21
+    xar z12.s, z12.s, z0.s, #16
     add w1, w1, w6
     eor w16, w16, w1
-    xar z6.s, z6.s, z10.s, #12
-    ror w16, w16, #16
+    ror w16, w16, #8
+    xar z13.s, z13.s, z1.s, #16
     add w11, w11, w16
     eor w6, w6, w11
-    xar z7.s, z7.s, z11.s, #12
-    ror w6, w6, #12
+    ror w6, w6, #7
+    xar z14.s, z14.s, z2.s, #16
     add w2, w2, w7
     eor w17, w17, w2
-    ror w17, w17, #16
-    add z0.s, z0.s, z4.s
+    ror w17, w17, #8
     add w8, w8, w17
+    xar z15.s, z15.s, z3.s, #16
     eor w7, w7, w8
-    ror w7, w7, #12
-    add z1.s, z1.s, z5.s
+    ror w7, w7, #7
     add w3, w3, w4
+    add z8.s, z8.s, z12.s
     eor w19, w19, w3
-    ror w19, w19, #16
-    add z2.s, z2.s, z6.s
+    ror w19, w19, #8
     add w9, w9, w19
+    add z9.s, z9.s, z13.s
     eor w4, w4, w9
-    ror w4, w4, #12
-    add z3.s, z3.s, z7.s
-    ldr w21, [sp, #20]
+    ror w4, w4, #7
+    ldr w21, [sp, #12]
+    add z10.s, z10.s, z14.s
     add w0, w0, w21
-    add w0, w0, w5
+    add w0, w0, w4
+    eor w16, w16, w0
+    add z11.s, z11.s, z15.s
+    ror w16, w16, #16
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #12
+    xar z4.s, z4.s, z8.s, #12
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #16
+    xar z5.s, z5.s, z9.s, #12
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #12
+    xar z6.s, z6.s, z10.s, #12
+    add w2, w2, w6
+    eor w19, w19, w2
+    ror w19, w19, #16
+    xar z7.s, z7.s, z11.s, #12
+    add w10, w10, w19
+    eor w6, w6, w10
+    ror w6, w6, #12
+    ldr w21, [sp, #28]
+    add z0.s, z0.s, z4.s
+    add w3, w3, w21
+    add w3, w3, w7
+    eor w20, w20, w3
+    add z1.s, z1.s, z5.s
+    ror w20, w20, #16
+    add w11, w11, w20
+    eor w7, w7, w11
+    add z2.s, z2.s, z6.s
+    ror w7, w7, #12
+    ldr w21, [sp, #16]
+    add w0, w0, w21
+    add z3.s, z3.s, z7.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #8
     add z0.s, z0.s, z22.s
-    eor w20, w20, w0
-    ror w20, w20, #8
-    add w10, w10, w20
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #7
+    add w1, w1, w5
     add z2.s, z2.s, z16.s
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add w9, w9, w17
+    xar z12.s, z12.s, z0.s, #8
+    eor w5, w5, w9
+    ror w5, w5, #7
+    ldr w21, [sp, #8]
+    xar z13.s, z13.s, z1.s, #8
+    add w2, w2, w21
+    add w2, w2, w6
+    eor w19, w19, w2
+    xar z14.s, z14.s, z2.s, #8
+    ror w19, w19, #8
+    add w10, w10, w19
+    eor w6, w6, w10
+    ror w6, w6, #7
+    xar z15.s, z15.s, z3.s, #8
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #8
+    add z8.s, z8.s, z12.s
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
+    add z9.s, z9.s, z13.s
+    ldr w21, [sp, #24]
+    add w0, w0, w21
+    add w0, w0, w5
+    add z10.s, z10.s, z14.s
+    eor w20, w20, w0
+    ror w20, w20, #16
+    add w10, w10, w20
+    add z11.s, z11.s, z15.s
+    eor w5, w5, w10
+    ror w5, w5, #12
+    add w1, w1, w6
+    eor w16, w16, w1
+    xar z4.s, z4.s, z8.s, #7
+    ror w16, w16, #16
+    add w11, w11, w16
+    eor w6, w6, w11
+    xar z5.s, z5.s, z9.s, #7
+    ror w6, w6, #12
+    add w2, w2, w7
+    eor w17, w17, w2
+    xar z6.s, z6.s, z10.s, #7
+    ror w17, w17, #16
+    add w8, w8, w17
+    eor w7, w7, w8
+    xar z7.s, z7.s, z11.s, #7
+    ror w7, w7, #12
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #16
+    add z0.s, z0.s, z5.s
+    add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add z1.s, z1.s, z6.s
+    ldr w21, [sp, #20]
+    add w0, w0, w21
+    add w0, w0, w5
+    add z2.s, z2.s, z7.s
+    eor w20, w20, w0
+    ror w20, w20, #8
+    add w10, w10, w20
+    add z3.s, z3.s, z4.s
     eor w5, w5, w10
     ror w5, w5, #7
     ldr w21, [sp, #0]
-    xar z12.s, z12.s, z0.s, #8
-    add w1, w1, w21
-    add w1, w1, w6
-    eor w16, w16, w1
-    xar z13.s, z13.s, z1.s, #8
-    ror w16, w16, #8
-    add w11, w11, w16
-    eor w6, w6, w11
-    xar z14.s, z14.s, z2.s, #8
-    ror w6, w6, #7
-    add w2, w2, w7
-    eor w17, w17, w2
-    xar z15.s, z15.s, z3.s, #8
-    ror w17, w17, #8
-    add w8, w8, w17
-    eor w7, w7, w8
-    ror w7, w7, #7
-    add z8.s, z8.s, z12.s
-    ldr w21, [sp, #4]
-    add w3, w3, w21
-    add w3, w3, w4
-    add z9.s, z9.s, z13.s
-    eor w19, w19, w3
-    ror w19, w19, #8
-    add w9, w9, w19
-    add z10.s, z10.s, z14.s
-    eor w4, w4, w9
-    ror w4, w4, #7
-    add w0, w0, w4
-    add z11.s, z11.s, z15.s
-    eor w16, w16, w0
-    ror w16, w16, #16
-    add w8, w8, w16
-    xar z4.s, z4.s, z8.s, #7
-    eor w4, w4, w8
-    ror w4, w4, #12
-    add w1, w1, w5
-    xar z5.s, z5.s, z9.s, #7
-    eor w17, w17, w1
-    ror w17, w17, #16
-    add w9, w9, w17
-    xar z6.s, z6.s, z10.s, #7
-    eor w5, w5, w9
-    ror w5, w5, #12
-    add w2, w2, w6
-    xar z7.s, z7.s, z11.s, #7
-    eor w19, w19, w2
-    ror w19, w19, #16
-    add w10, w10, w19
-    add z0.s, z0.s, z5.s
-    eor w6, w6, w10
-    ror w6, w6, #12
-    add w3, w3, w7
-    add z1.s, z1.s, z6.s
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
-    eor w7, w7, w11
-    add z2.s, z2.s, z7.s
-    ror w7, w7, #12
-    ldr w21, [sp, #28]
-    add w0, w0, w21
-    add z3.s, z3.s, z4.s
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #8
     add z0.s, z0.s, z17.s
-    add w8, w8, w16
-    eor w4, w4, w8
-    ror w4, w4, #7
-    xar z15.s, z15.s, z0.s, #16
-    add w1, w1, w5
-    eor w17, w17, w1
-    ror w17, w17, #8
-    xar z12.s, z12.s, z1.s, #16
-    add w9, w9, w17
-    eor w5, w5, w9
-    ror w5, w5, #7
-    xar z13.s, z13.s, z2.s, #16
-    ldr w21, [sp, #12]
-    add w2, w2, w21
-    add w2, w2, w6
-    xar z14.s, z14.s, z3.s, #16
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add w10, w10, w19
-    add z10.s, z10.s, z15.s
-    eor w6, w6, w10
-    ror w6, w6, #7
-    add w3, w3, w7
-    add z11.s, z11.s, z12.s
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
-    add z8.s, z8.s, z13.s
-    eor w7, w7, w11
-    ror w7, w7, #7
-    ldr w21, [sp, #16]
-    add w0, w0, w21
-    add z9.s, z9.s, z14.s
-    add w0, w0, w5
-    eor w20, w20, w0
-    ror w20, w20, #16
-    xar z5.s, z5.s, z10.s, #12
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #12
-    xar z6.s, z6.s, z11.s, #12
+    add w1, w1, w21
     add w1, w1, w6
     eor w16, w16, w1
-    ror w16, w16, #16
-    xar z7.s, z7.s, z8.s, #12
+    ror w16, w16, #8
+    xar z15.s, z15.s, z0.s, #16
     add w11, w11, w16
     eor w6, w6, w11
-    ror w6, w6, #12
-    xar z4.s, z4.s, z9.s, #12
-    ldr w21, [sp, #20]
-    add w2, w2, w21
+    ror w6, w6, #7
+    xar z12.s, z12.s, z1.s, #16
     add w2, w2, w7
-    add z0.s, z0.s, z5.s
     eor w17, w17, w2
-    ror w17, w17, #16
+    ror w17, w17, #8
+    xar z13.s, z13.s, z2.s, #16
     add w8, w8, w17
-    add z1.s, z1.s, z6.s
     eor w7, w7, w8
-    ror w7, w7, #12
+    ror w7, w7, #7
+    xar z14.s, z14.s, z3.s, #16
     ldr w21, [sp, #4]
-    add z2.s, z2.s, z7.s
     add w3, w3, w21
     add w3, w3, w4
     eor w19, w19, w3
-    add z3.s, z3.s, z4.s
-    ror w19, w19, #16
+    add z10.s, z10.s, z15.s
+    ror w19, w19, #8
     add w9, w9, w19
     eor w4, w4, w9
+    add z11.s, z11.s, z12.s
+    ror w4, w4, #7
+    add w0, w0, w4
+    eor w16, w16, w0
+    add z8.s, z8.s, z13.s
+    ror w16, w16, #16
+    add w8, w8, w16
+    eor w4, w4, w8
+    add z9.s, z9.s, z14.s
+    ror w4, w4, #12
+    add w1, w1, w5
+    eor w17, w17, w1
+    xar z5.s, z5.s, z10.s, #12
+    ror w17, w17, #16
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #12
+    xar z6.s, z6.s, z11.s, #12
+    add w2, w2, w6
+    eor w19, w19, w2
+    ror w19, w19, #16
+    xar z7.s, z7.s, z8.s, #12
+    add w10, w10, w19
+    eor w6, w6, w10
+    ror w6, w6, #12
+    xar z4.s, z4.s, z9.s, #12
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #16
+    add z0.s, z0.s, z5.s
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #12
+    ldr w21, [sp, #28]
+    add z1.s, z1.s, z6.s
+    add w0, w0, w21
+    add w0, w0, w4
+    eor w16, w16, w0
+    add z2.s, z2.s, z7.s
+    ror w16, w16, #8
+    add w8, w8, w16
+    eor w4, w4, w8
+    add z3.s, z3.s, z4.s
+    ror w4, w4, #7
+    add w1, w1, w5
+    eor w17, w17, w1
     add z1.s, z1.s, z21.s
-    ror w4, w4, #12
-    ldr w21, [sp, #0]
-    add w0, w0, w21
-    add w0, w0, w5
+    ror w17, w17, #8
+    add w9, w9, w17
+    eor w5, w5, w9
     xar z15.s, z15.s, z0.s, #8
-    eor w20, w20, w0
-    ror w20, w20, #8
-    add w10, w10, w20
-    xar z12.s, z12.s, z1.s, #8
-    eor w5, w5, w10
     ror w5, w5, #7
-    ldr w21, [sp, #8]
+    ldr w21, [sp, #12]
+    add w2, w2, w21
+    add w2, w2, w6
+    xar z12.s, z12.s, z1.s, #8
+    eor w19, w19, w2
+    ror w19, w19, #8
+    add w10, w10, w19
     xar z13.s, z13.s, z2.s, #8
-    add w1, w1, w21
+    eor w6, w6, w10
+    ror w6, w6, #7
+    add w3, w3, w7
+    xar z14.s, z14.s, z3.s, #8
+    eor w20, w20, w3
+    ror w20, w20, #8
+    add w11, w11, w20
+    add z10.s, z10.s, z15.s
+    eor w7, w7, w11
+    ror w7, w7, #7
+    ldr w21, [sp, #16]
+    add w0, w0, w21
+    add z11.s, z11.s, z12.s
+    add w0, w0, w5
+    eor w20, w20, w0
+    ror w20, w20, #16
+    add z8.s, z8.s, z13.s
+    add w10, w10, w20
+    eor w5, w5, w10
+    ror w5, w5, #12
+    add z9.s, z9.s, z14.s
     add w1, w1, w6
     eor w16, w16, w1
-    xar z14.s, z14.s, z3.s, #8
-    ror w16, w16, #8
+    ror w16, w16, #16
+    xar z5.s, z5.s, z10.s, #7
     add w11, w11, w16
     eor w6, w6, w11
-    add z10.s, z10.s, z15.s
-    ror w6, w6, #7
+    ror w6, w6, #12
+    ldr w21, [sp, #20]
+    xar z6.s, z6.s, z11.s, #7
+    add w2, w2, w21
     add w2, w2, w7
     eor w17, w17, w2
-    add z11.s, z11.s, z12.s
-    ror w17, w17, #8
+    xar z7.s, z7.s, z8.s, #7
+    ror w17, w17, #16
     add w8, w8, w17
     eor w7, w7, w8
-    add z8.s, z8.s, z13.s
-    ror w7, w7, #7
-    ldr w21, [sp, #24]
+    xar z4.s, z4.s, z9.s, #7
+    ror w7, w7, #12
+    ldr w21, [sp, #4]
     add w3, w3, w21
-    add z9.s, z9.s, z14.s
+    add z0.s, z0.s, z4.s
     add w3, w3, w4
     eor w19, w19, w3
-    ror w19, w19, #8
-    xar z5.s, z5.s, z10.s, #7
+    ror w19, w19, #16
+    add z1.s, z1.s, z5.s
     add w9, w9, w19
     eor w4, w4, w9
-    ror w4, w4, #7
-    xar z6.s, z6.s, z11.s, #7
-    add w0, w0, w4
-    eor w16, w16, w0
-    ror w16, w16, #16
-    add w8, w8, w16
-    xar z7.s, z7.s, z8.s, #7
-    eor w4, w4, w8
     ror w4, w4, #12
-    add w1, w1, w5
-    xar z4.s, z4.s, z9.s, #7
-    eor w17, w17, w1
-    ror w17, w17, #16
-    add w9, w9, w17
-    add z0.s, z0.s, z4.s
-    eor w5, w5, w9
-    ror w5, w5, #12
-    add w2, w2, w6
-    add z1.s, z1.s, z5.s
-    eor w19, w19, w2
-    ror w19, w19, #16
-    add w10, w10, w19
+    ldr w21, [sp, #0]
     add z2.s, z2.s, z6.s
-    eor w6, w6, w10
-    ror w6, w6, #12
-    add w3, w3, w7
+    add w0, w0, w21
+    add w0, w0, w5
+    eor w20, w20, w0
     add z3.s, z3.s, z7.s
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
+    ror w20, w20, #8
+    add w10, w10, w20
+    eor w5, w5, w10
     add z0.s, z0.s, z19.s
+    ror w5, w5, #7
+    ldr w21, [sp, #8]
+    add w1, w1, w21
+    add z3.s, z3.s, z23.s
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    add w11, w11, w16
+    xar z12.s, z12.s, z0.s, #16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    add w2, w2, w7
+    xar z13.s, z13.s, z1.s, #16
+    eor w17, w17, w2
+    ror w17, w17, #8
+    add w8, w8, w17
+    xar z14.s, z14.s, z2.s, #16
+    eor w7, w7, w8
+    ror w7, w7, #7
+    ldr w21, [sp, #24]
+    xar z15.s, z15.s, z3.s, #16
+    add w3, w3, w21
+    add w3, w3, w4
+    eor w19, w19, w3
+    add z8.s, z8.s, z12.s
+    ror w19, w19, #8
+    add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #7
+    add z9.s, z9.s, z13.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #16
+    add z10.s, z10.s, z14.s
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #12
+    add z11.s, z11.s, z15.s
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #16
+    xar z4.s, z4.s, z8.s, #12
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #12
+    add w2, w2, w6
+    xar z5.s, z5.s, z9.s, #12
+    eor w19, w19, w2
+    ror w19, w19, #16
+    add w10, w10, w19
+    xar z6.s, z6.s, z10.s, #12
+    eor w6, w6, w10
+    ror w6, w6, #12
+    add w3, w3, w7
+    xar z7.s, z7.s, z11.s, #12
+    eor w20, w20, w3
+    ror w20, w20, #16
+    add w11, w11, w20
+    add z0.s, z0.s, z4.s
     eor w7, w7, w11
     ror w7, w7, #12
     add w0, w0, w4
-    add z3.s, z3.s, z23.s
+    add z1.s, z1.s, z5.s
     eor w16, w16, w0
     ror w16, w16, #8
     add w8, w8, w16
-    xar z12.s, z12.s, z0.s, #16
     eor w4, w4, w8
+    add z2.s, z2.s, z6.s
     ror w4, w4, #7
     add w1, w1, w5
-    xar z13.s, z13.s, z1.s, #16
     eor w17, w17, w1
+    add z3.s, z3.s, z7.s
     ror w17, w17, #8
     add w9, w9, w17
     eor w5, w5, w9
-    xar z14.s, z14.s, z2.s, #16
+    add z0.s, z0.s, z20.s
     ror w5, w5, #7
     add w2, w2, w6
     eor w19, w19, w2
-    xar z15.s, z15.s, z3.s, #16
+    add z2.s, z2.s, z18.s
     ror w19, w19, #8
     add w10, w10, w19
     eor w6, w6, w10
-    add z8.s, z8.s, z12.s
     ror w6, w6, #7
+    xar z12.s, z12.s, z0.s, #8
     add w3, w3, w7
     eor w20, w20, w3
-    add z9.s, z9.s, z13.s
     ror w20, w20, #8
+    xar z13.s, z13.s, z1.s, #8
     add w11, w11, w20
     eor w7, w7, w11
-    add z10.s, z10.s, z14.s
     ror w7, w7, #7
+    xar z14.s, z14.s, z2.s, #8
     ldr w21, [sp, #28]
     add w0, w0, w21
-    add z11.s, z11.s, z15.s
     add w0, w0, w5
+    xar z15.s, z15.s, z3.s, #8
     eor w20, w20, w0
     ror w20, w20, #16
-    xar z4.s, z4.s, z8.s, #12
     add w10, w10, w20
+    add z8.s, z8.s, z12.s
     eor w5, w5, w10
     ror w5, w5, #12
-    xar z5.s, z5.s, z9.s, #12
     ldr w21, [sp, #20]
     add w1, w1, w21
+    add z9.s, z9.s, z13.s
     add w1, w1, w6
-    xar z6.s, z6.s, z10.s, #12
     eor w16, w16, w1
     ror w16, w16, #16
+    add z10.s, z10.s, z14.s
     add w11, w11, w16
-    xar z7.s, z7.s, z11.s, #12
     eor w6, w6, w11
     ror w6, w6, #12
+    add z11.s, z11.s, z15.s
     ldr w21, [sp, #0]
     add w2, w2, w21
-    add z0.s, z0.s, z4.s
     add w2, w2, w7
+    xar z4.s, z4.s, z8.s, #7
     eor w17, w17, w2
     ror w17, w17, #16
-    add z1.s, z1.s, z5.s
     add w8, w8, w17
     eor w7, w7, w8
+    xar z5.s, z5.s, z9.s, #7
     ror w7, w7, #12
-    add z2.s, z2.s, z6.s
     ldr w21, [sp, #24]
     add w3, w3, w21
+    xar z6.s, z6.s, z10.s, #7
     add w3, w3, w4
-    add z3.s, z3.s, z7.s
     eor w19, w19, w3
     ror w19, w19, #16
+    xar z7.s, z7.s, z11.s, #7
     add w9, w9, w19
-    add z0.s, z0.s, z20.s
     eor w4, w4, w9
     ror w4, w4, #12
+    add z0.s, z0.s, z5.s
     ldr w21, [sp, #8]
-    add z2.s, z2.s, z18.s
     add w0, w0, w21
     add w0, w0, w5
+    add z1.s, z1.s, z6.s
     eor w20, w20, w0
-    xar z12.s, z12.s, z0.s, #8
     ror w20, w20, #8
     add w10, w10, w20
     eor w5, w5, w10
-    xar z13.s, z13.s, z1.s, #8
+    add z2.s, z2.s, z7.s
     ror w5, w5, #7
     ldr w21, [sp, #12]
     add w1, w1, w21
-    xar z14.s, z14.s, z2.s, #8
+    add z3.s, z3.s, z4.s
     add w1, w1, w6
     eor w16, w16, w1
     ror w16, w16, #8
-    xar z15.s, z15.s, z3.s, #8
+    add z0.s, z0.s, z22.s
     add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #7
+    xar z15.s, z15.s, z0.s, #16
     ldr w21, [sp, #4]
-    add z8.s, z8.s, z12.s
     add w2, w2, w21
     add w2, w2, w7
     eor w17, w17, w2
-    add z9.s, z9.s, z13.s
+    xar z12.s, z12.s, z1.s, #16
     ror w17, w17, #8
     add w8, w8, w17
     eor w7, w7, w8
-    add z10.s, z10.s, z14.s
+    xar z13.s, z13.s, z2.s, #16
     ror w7, w7, #7
     ldr w21, [sp, #16]
     add w3, w3, w21
-    add z11.s, z11.s, z15.s
+    xar z14.s, z14.s, z3.s, #16
     add w3, w3, w4
     eor w19, w19, w3
     ror w19, w19, #8
-    xar z4.s, z4.s, z8.s, #7
+    add z10.s, z10.s, z15.s
     add w9, w9, w19
     eor w4, w4, w9
     ror w4, w4, #7
-    xar z5.s, z5.s, z9.s, #7
+    add z11.s, z11.s, z12.s
     add w0, w0, w4
     eor w16, w16, w0
     ror w16, w16, #16
-    xar z6.s, z6.s, z10.s, #7
     add w8, w8, w16
+    add z8.s, z8.s, z13.s
     eor w4, w4, w8
     ror w4, w4, #12
-    xar z7.s, z7.s, z11.s, #7
     add w1, w1, w5
+    add z9.s, z9.s, z14.s
     eor w17, w17, w1
     ror w17, w17, #16
-    add z0.s, z0.s, z5.s
     add w9, w9, w17
+    xar z5.s, z5.s, z10.s, #12
     eor w5, w5, w9
     ror w5, w5, #12
-    add z1.s, z1.s, z6.s
     add w2, w2, w6
+    xar z6.s, z6.s, z11.s, #12
     eor w19, w19, w2
     ror w19, w19, #16
     add w10, w10, w19
-    add z2.s, z2.s, z7.s
     eor w6, w6, w10
+    xar z7.s, z7.s, z8.s, #12
     ror w6, w6, #12
     add w3, w3, w7
-    add z3.s, z3.s, z4.s
     eor w20, w20, w3
+    xar z4.s, z4.s, z9.s, #12
     ror w20, w20, #16
     add w11, w11, w20
-    add z0.s, z0.s, z22.s
     eor w7, w7, w11
+    add z0.s, z0.s, z5.s
     ror w7, w7, #12
     add w0, w0, w4
-    xar z15.s, z15.s, z0.s, #16
     eor w16, w16, w0
+    add z1.s, z1.s, z6.s
     ror w16, w16, #8
     add w8, w8, w16
-    xar z12.s, z12.s, z1.s, #16
     eor w4, w4, w8
+    add z2.s, z2.s, z7.s
     ror w4, w4, #7
     ldr w21, [sp, #20]
-    xar z13.s, z13.s, z2.s, #16
     add w1, w1, w21
     add w1, w1, w5
+    add z3.s, z3.s, z4.s
     eor w17, w17, w1
-    xar z14.s, z14.s, z3.s, #16
     ror w17, w17, #8
     add w9, w9, w17
+    add z0.s, z0.s, z21.s
     eor w5, w5, w9
-    add z10.s, z10.s, z15.s
     ror w5, w5, #7
     add w2, w2, w6
+    add z1.s, z1.s, z16.s
     eor w19, w19, w2
-    add z11.s, z11.s, z12.s
     ror w19, w19, #8
     add w10, w10, w19
+    add z3.s, z3.s, z17.s
     eor w6, w6, w10
-    add z8.s, z8.s, z13.s
     ror w6, w6, #7
     ldr w21, [sp, #4]
     add w3, w3, w21
-    add w3, w3, w7
-    add z9.s, z9.s, z14.s
-    eor w20, w20, w3
-    ror w20, w20, #8
-    add w11, w11, w20
-    xar z5.s, z5.s, z10.s, #12
-    eor w7, w7, w11
-    ror w7, w7, #7
-    add w0, w0, w5
-    xar z6.s, z6.s, z11.s, #12
-    eor w20, w20, w0
-    ror w20, w20, #16
-    add w10, w10, w20
-    xar z7.s, z7.s, z8.s, #12
-    eor w5, w5, w10
-    ror w5, w5, #12
-    ldr w21, [sp, #0]
-    xar z4.s, z4.s, z9.s, #12
-    add w1, w1, w21
-    add w1, w1, w6
-    eor w16, w16, w1
-    add z0.s, z0.s, z5.s
-    ror w16, w16, #16
-    add w11, w11, w16
-    eor w6, w6, w11
-    add z1.s, z1.s, z6.s
-    ror w6, w6, #12
-    ldr w21, [sp, #8]
-    add w2, w2, w21
-    add z2.s, z2.s, z7.s
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #16
-    add z3.s, z3.s, z4.s
-    add w8, w8, w17
-    eor w7, w7, w8
-    ror w7, w7, #12
-    add z0.s, z0.s, z21.s
-    ldr w21, [sp, #16]
-    add w3, w3, w21
-    add w3, w3, w4
-    eor w19, w19, w3
-    add z1.s, z1.s, z16.s
-    ror w19, w19, #16
-    add w9, w9, w19
-    eor w4, w4, w9
-    add z3.s, z3.s, z17.s
-    ror w4, w4, #12
-    ldr w21, [sp, #12]
-    add w0, w0, w21
     xar z15.s, z15.s, z0.s, #8
-    add w0, w0, w5
-    eor w20, w20, w0
+    add w3, w3, w7
+    eor w20, w20, w3
     ror w20, w20, #8
     xar z12.s, z12.s, z1.s, #8
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
+    xar z13.s, z13.s, z2.s, #8
+    add w0, w0, w5
+    eor w20, w20, w0
+    ror w20, w20, #16
+    xar z14.s, z14.s, z3.s, #8
     add w10, w10, w20
     eor w5, w5, w10
-    ror w5, w5, #7
-    xar z13.s, z13.s, z2.s, #8
+    ror w5, w5, #12
+    add z10.s, z10.s, z15.s
+    ldr w21, [sp, #0]
+    add w1, w1, w21
     add w1, w1, w6
     eor w16, w16, w1
-    ror w16, w16, #8
-    xar z14.s, z14.s, z3.s, #8
+    add z11.s, z11.s, z12.s
+    ror w16, w16, #16
     add w11, w11, w16
     eor w6, w6, w11
-    ror w6, w6, #7
-    add z10.s, z10.s, z15.s
-    ldr w21, [sp, #24]
-    add w2, w2, w21
-    add w2, w2, w7
-    add z11.s, z11.s, z12.s
-    eor w17, w17, w2
-    ror w17, w17, #8
-    add w8, w8, w17
     add z8.s, z8.s, z13.s
-    eor w7, w7, w8
-    ror w7, w7, #7
-    ldr w21, [sp, #28]
+    ror w6, w6, #12
+    ldr w21, [sp, #8]
+    add w2, w2, w21
     add z9.s, z9.s, z14.s
+    add w2, w2, w7
+    eor w17, w17, w2
+    ror w17, w17, #16
+    xar z5.s, z5.s, z10.s, #7
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #12
+    ldr w21, [sp, #16]
+    xar z6.s, z6.s, z11.s, #7
     add w3, w3, w21
     add w3, w3, w4
     eor w19, w19, w3
-    ror w19, w19, #8
-    xar z5.s, z5.s, z10.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    ror w19, w19, #16
     add w9, w9, w19
     eor w4, w4, w9
+    xar z4.s, z4.s, z9.s, #7
+    ror w4, w4, #12
+    ldr w21, [sp, #12]
+    add w0, w0, w21
+    add z0.s, z0.s, z4.s
+    add w0, w0, w5
+    eor w20, w20, w0
+    ror w20, w20, #8
+    add z1.s, z1.s, z5.s
+    add w10, w10, w20
+    eor w5, w5, w10
+    ror w5, w5, #7
+    add w1, w1, w6
+    add z2.s, z2.s, z6.s
+    eor w16, w16, w1
+    ror w16, w16, #8
+    add w11, w11, w16
+    add z3.s, z3.s, z7.s
+    eor w6, w6, w11
+    ror w6, w6, #7
+    ldr w21, [sp, #24]
+    xar z12.s, z12.s, z0.s, #16
+    add w2, w2, w21
+    add w2, w2, w7
+    eor w17, w17, w2
+    xar z13.s, z13.s, z1.s, #16
+    ror w17, w17, #8
+    add w8, w8, w17
+    eor w7, w7, w8
+    ror w7, w7, #7
+    xar z14.s, z14.s, z2.s, #16
+    ldr w21, [sp, #28]
+    add w3, w3, w21
+    add w3, w3, w4
+    xar z15.s, z15.s, z3.s, #16
+    eor w19, w19, w3
+    ror w19, w19, #8
+    add w9, w9, w19
+    add z8.s, z8.s, z12.s
+    eor w4, w4, w9
     ror w4, w4, #7
-    xar z6.s, z6.s, z11.s, #7
     add w0, w0, w4
+    add z9.s, z9.s, z13.s
     eor w16, w16, w0
     ror w16, w16, #16
-    xar z7.s, z7.s, z8.s, #7
     add w8, w8, w16
+    add z10.s, z10.s, z14.s
     eor w4, w4, w8
     ror w4, w4, #12
-    xar z4.s, z4.s, z9.s, #7
     ldr w21, [sp, #20]
     add w1, w1, w21
+    add z11.s, z11.s, z15.s
     add w1, w1, w5
-    add z0.s, z0.s, z4.s
     eor w17, w17, w1
     ror w17, w17, #16
+    xar z4.s, z4.s, z8.s, #12
     add w9, w9, w17
-    add z1.s, z1.s, z5.s
     eor w5, w5, w9
     ror w5, w5, #12
+    xar z5.s, z5.s, z9.s, #12
     ldr w21, [sp, #4]
-    add z2.s, z2.s, z6.s
     add w2, w2, w21
     add w2, w2, w6
+    xar z6.s, z6.s, z10.s, #12
     eor w19, w19, w2
-    add z3.s, z3.s, z7.s
     ror w19, w19, #16
     add w10, w10, w19
     eor w6, w6, w10
-    xar z12.s, z12.s, z0.s, #16
+    xar z7.s, z7.s, z11.s, #12
     ror w6, w6, #12
     add w3, w3, w7
     eor w20, w20, w3
-    xar z13.s, z13.s, z1.s, #16
+    add z0.s, z0.s, z4.s
     ror w20, w20, #16
     add w11, w11, w20
     eor w7, w7, w11
+    add z1.s, z1.s, z5.s
     ror w7, w7, #12
-    xar z14.s, z14.s, z2.s, #16
     add w0, w0, w4
     eor w16, w16, w0
+    add z2.s, z2.s, z6.s
     ror w16, w16, #8
-    xar z15.s, z15.s, z3.s, #16
     add w8, w8, w16
     eor w4, w4, w8
+    add z3.s, z3.s, z7.s
     ror w4, w4, #7
-    add z8.s, z8.s, z12.s
     ldr w21, [sp, #0]
     add w1, w1, w21
     add w1, w1, w5
-    add z9.s, z9.s, z13.s
+    add z0.s, z0.s, z23.s
     eor w17, w17, w1
     ror w17, w17, #8
     add w9, w9, w17
-    add z10.s, z10.s, z14.s
+    add z2.s, z2.s, z19.s
     eor w5, w5, w9
     ror w5, w5, #7
     add w2, w2, w6
-    add z11.s, z11.s, z15.s
+    xar z12.s, z12.s, z0.s, #8
     eor w19, w19, w2
     ror w19, w19, #8
     add w10, w10, w19
-    xar z4.s, z4.s, z8.s, #12
+    xar z13.s, z13.s, z1.s, #8
     eor w6, w6, w10
     ror w6, w6, #7
     ldr w21, [sp, #24]
-    xar z5.s, z5.s, z9.s, #12
     add w3, w3, w21
+    xar z14.s, z14.s, z2.s, #8
     add w3, w3, w7
     eor w20, w20, w3
-    xar z6.s, z6.s, z10.s, #12
     ror w20, w20, #8
+    xar z15.s, z15.s, z3.s, #8
     add w11, w11, w20
     eor w7, w7, w11
-    xar z7.s, z7.s, z11.s, #12
     ror w7, w7, #7
+    add z8.s, z8.s, z12.s
     add w0, w0, w5
     eor w20, w20, w0
     ror w20, w20, #16
-    add z0.s, z0.s, z4.s
+    add z9.s, z9.s, z13.s
     add w10, w10, w20
     eor w5, w5, w10
     ror w5, w5, #12
-    add z1.s, z1.s, z5.s
+    add z10.s, z10.s, z14.s
     ldr w21, [sp, #8]
     add w1, w1, w21
     add w1, w1, w6
-    add z2.s, z2.s, z6.s
     eor w16, w16, w1
+    add z11.s, z11.s, z15.s
     ror w16, w16, #16
     add w11, w11, w16
-    add z3.s, z3.s, z7.s
     eor w6, w6, w11
+    xar z4.s, z4.s, z8.s, #7
     ror w6, w6, #12
     ldr w21, [sp, #12]
-    add z0.s, z0.s, z23.s
     add w2, w2, w21
+    xar z5.s, z5.s, z9.s, #7
     add w2, w2, w7
     eor w17, w17, w2
-    add z2.s, z2.s, z19.s
     ror w17, w17, #16
+    xar z6.s, z6.s, z10.s, #7
     add w8, w8, w17
     eor w7, w7, w8
-    xar z12.s, z12.s, z0.s, #8
     ror w7, w7, #12
     ldr w21, [sp, #28]
+    xar z7.s, z7.s, z11.s, #7
     add w3, w3, w21
-    xar z13.s, z13.s, z1.s, #8
     add w3, w3, w4
     eor w19, w19, w3
+    add z0.s, z0.s, z5.s
     ror w19, w19, #16
-    xar z14.s, z14.s, z2.s, #8
     add w9, w9, w19
     eor w4, w4, w9
+    add z1.s, z1.s, z6.s
     ror w4, w4, #12
-    xar z15.s, z15.s, z3.s, #8
     add w0, w0, w5
     eor w20, w20, w0
+    add z2.s, z2.s, z7.s
     ror w20, w20, #8
     add w10, w10, w20
-    add z8.s, z8.s, z12.s
     eor w5, w5, w10
+    add z3.s, z3.s, z4.s
     ror w5, w5, #7
     add w1, w1, w6
-    add z9.s, z9.s, z13.s
     eor w16, w16, w1
     ror w16, w16, #8
+    add z0.s, z0.s, z20.s
     add w11, w11, w16
-    add z10.s, z10.s, z14.s
     eor w6, w6, w11
     ror w6, w6, #7
+    add z2.s, z2.s, z21.s
     ldr w21, [sp, #16]
-    add z11.s, z11.s, z15.s
     add w2, w2, w21
     add w2, w2, w7
+    add z3.s, z3.s, z17.s
     eor w17, w17, w2
-    xar z4.s, z4.s, z8.s, #7
     ror w17, w17, #8
     add w8, w8, w17
+    xar z15.s, z15.s, z0.s, #16
     eor w7, w7, w8
-    xar z5.s, z5.s, z9.s, #7
     ror w7, w7, #7
     add w3, w3, w4
     eor w19, w19, w3
-    xar z6.s, z6.s, z10.s, #7
+    xar z12.s, z12.s, z1.s, #16
     ror w19, w19, #8
     add w9, w9, w19
     eor w4, w4, w9
-    xar z7.s, z7.s, z11.s, #7
+    xar z13.s, z13.s, z2.s, #16
     ror w4, w4, #7
     eor w0, w0, w8
     eor w1, w1, w9
-    add z0.s, z0.s, z5.s
+    xar z14.s, z14.s, z3.s, #16
     eor w2, w2, w10
     eor w3, w3, w11
     stp w0, w1, [sp, #16]
-    add z1.s, z1.s, z6.s
+    add z10.s, z10.s, z15.s
     stp w2, w3, [sp, #24]
     ldr w21, [sp, #12]
     add w21, w21, #1
     str w21, [sp, #12]
-    add z2.s, z2.s, z7.s
+    add z11.s, z11.s, z12.s
     ldp w0, w1, [x25, #0]
     ldp w2, w3, [x25, #8]
     ldp w4, w5, [x25, #16]
-    add z3.s, z3.s, z4.s
+    add z8.s, z8.s, z13.s
     ldp w6, w7, [x25, #24]
     mov w8, #58983
     movk w8, #27145, lsl #16
-    add z0.s, z0.s, z20.s
+    add z9.s, z9.s, z14.s
     mov w9, #44677
     movk w9, #47975, lsl #16
     mov w10, #62322
-    add z2.s, z2.s, z21.s
+    xar z5.s, z5.s, z10.s, #12
     movk w10, #15470, lsl #16
     mov w11, #62778
     movk w11, #42319, lsl #16
-    add z3.s, z3.s, z17.s
+    xar z6.s, z6.s, z11.s, #12
     mov w16, #0
     mov w17, #0
     mov w19, #32
-    xar z15.s, z15.s, z0.s, #16
     mov w20, w26
+    xar z7.s, z7.s, z8.s, #12
     ldr w21, [sp, #32]
     add w0, w0, w21
-    xar z12.s, z12.s, z1.s, #16
     add w0, w0, w4
+    xar z4.s, z4.s, z9.s, #12
     eor w16, w16, w0
     ror w16, w16, #16
-    xar z13.s, z13.s, z2.s, #16
     add w8, w8, w16
+    add z0.s, z0.s, z5.s
     eor w4, w4, w8
     ror w4, w4, #12
-    xar z14.s, z14.s, z3.s, #16
     ldr w21, [sp, #40]
+    add z1.s, z1.s, z6.s
     add w1, w1, w21
     add w1, w1, w5
-    add z10.s, z10.s, z15.s
     eor w17, w17, w1
     ror w17, w17, #16
+    add z2.s, z2.s, z7.s
     add w9, w9, w17
-    add z11.s, z11.s, z12.s
     eor w5, w5, w9
     ror w5, w5, #12
+    add z3.s, z3.s, z4.s
     ldr w21, [sp, #48]
     add w2, w2, w21
-    add z8.s, z8.s, z13.s
     add w2, w2, w6
-    eor w19, w19, w2
-    ror w19, w19, #16
-    add z9.s, z9.s, z14.s
-    add w10, w10, w19
-    eor w6, w6, w10
-    ror w6, w6, #12
-    xar z5.s, z5.s, z10.s, #12
-    ldr w21, [sp, #56]
-    add w3, w3, w21
-    add w3, w3, w7
-    xar z6.s, z6.s, z11.s, #12
-    eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
-    xar z7.s, z7.s, z8.s, #12
-    eor w7, w7, w11
-    ror w7, w7, #12
-    ldr w21, [sp, #36]
-    xar z4.s, z4.s, z9.s, #12
-    add w0, w0, w21
-    add w0, w0, w4
-    eor w16, w16, w0
-    add z0.s, z0.s, z5.s
-    ror w16, w16, #8
-    add w8, w8, w16
-    eor w4, w4, w8
-    add z1.s, z1.s, z6.s
-    ror w4, w4, #7
-    ldr w21, [sp, #44]
-    add w1, w1, w21
-    add z2.s, z2.s, z7.s
-    add w1, w1, w5
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add z3.s, z3.s, z4.s
-    add w9, w9, w17
-    eor w5, w5, w9
-    ror w5, w5, #7
-    ldr w21, [sp, #52]
     add z0.s, z0.s, z16.s
+    eor w19, w19, w2
+    ror w19, w19, #16
+    add w10, w10, w19
+    add z1.s, z1.s, z18.s
+    eor w6, w6, w10
+    ror w6, w6, #12
+    ldr w21, [sp, #56]
+    add z3.s, z3.s, z22.s
+    add w3, w3, w21
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #16
+    xar z15.s, z15.s, z0.s, #8
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #12
+    xar z12.s, z12.s, z1.s, #8
+    ldr w21, [sp, #36]
+    add w0, w0, w21
+    add w0, w0, w4
+    xar z13.s, z13.s, z2.s, #8
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add w8, w8, w16
+    xar z14.s, z14.s, z3.s, #8
+    eor w4, w4, w8
+    ror w4, w4, #7
+    ldr w21, [sp, #44]
+    add w1, w1, w21
+    add z10.s, z10.s, z15.s
+    add w1, w1, w5
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add z11.s, z11.s, z12.s
+    add w9, w9, w17
+    eor w5, w5, w9
+    ror w5, w5, #7
+    add z8.s, z8.s, z13.s
+    ldr w21, [sp, #52]
     add w2, w2, w21
     add w2, w2, w6
+    add z9.s, z9.s, z14.s
     eor w19, w19, w2
-    add z1.s, z1.s, z18.s
     ror w19, w19, #8
     add w10, w10, w19
+    xar z5.s, z5.s, z10.s, #7
     eor w6, w6, w10
-    add z3.s, z3.s, z22.s
     ror w6, w6, #7
     ldr w21, [sp, #60]
     add w3, w3, w21
-    xar z15.s, z15.s, z0.s, #8
+    xar z6.s, z6.s, z11.s, #7
     add w3, w3, w7
     eor w20, w20, w3
     ror w20, w20, #8
-    xar z12.s, z12.s, z1.s, #8
+    xar z7.s, z7.s, z8.s, #7
     add w11, w11, w20
     eor w7, w7, w11
     ror w7, w7, #7
-    xar z13.s, z13.s, z2.s, #8
+    xar z4.s, z4.s, z9.s, #7
     add w0, w0, w5
     eor w20, w20, w0
     ror w20, w20, #16
-    xar z14.s, z14.s, z3.s, #8
+    add z0.s, z0.s, z4.s
     add w10, w10, w20
     eor w5, w5, w10
     ror w5, w5, #12
-    add z10.s, z10.s, z15.s
     add w1, w1, w6
+    add z1.s, z1.s, z5.s
     eor w16, w16, w1
     ror w16, w16, #16
-    add z11.s, z11.s, z12.s
     add w11, w11, w16
+    add z2.s, z2.s, z6.s
     eor w6, w6, w11
     ror w6, w6, #12
-    add z8.s, z8.s, z13.s
     add w2, w2, w7
+    add z3.s, z3.s, z7.s
     eor w17, w17, w2
     ror w17, w17, #16
     add w8, w8, w17
-    add z9.s, z9.s, z14.s
+    xar z12.s, z12.s, z0.s, #16
     eor w7, w7, w8
     ror w7, w7, #12
     add w3, w3, w4
-    xar z5.s, z5.s, z10.s, #7
+    xar z13.s, z13.s, z1.s, #16
     eor w19, w19, w3
     ror w19, w19, #16
     add w9, w9, w19
-    xar z6.s, z6.s, z11.s, #7
     eor w4, w4, w9
+    xar z14.s, z14.s, z2.s, #16
     ror w4, w4, #12
     add w0, w0, w5
-    xar z7.s, z7.s, z8.s, #7
     eor w20, w20, w0
+    xar z15.s, z15.s, z3.s, #16
     ror w20, w20, #8
     add w10, w10, w20
-    xar z4.s, z4.s, z9.s, #7
     eor w5, w5, w10
+    add z8.s, z8.s, z12.s
     ror w5, w5, #7
     add w1, w1, w6
-    add z0.s, z0.s, z4.s
     eor w16, w16, w1
+    add z9.s, z9.s, z13.s
     ror w16, w16, #8
     add w11, w11, w16
-    add z1.s, z1.s, z5.s
     eor w6, w6, w11
     ror w6, w6, #7
+    add z10.s, z10.s, z14.s
     add w2, w2, w7
-    add z2.s, z2.s, z6.s
     eor w17, w17, w2
     ror w17, w17, #8
+    add z11.s, z11.s, z15.s
     add w8, w8, w17
-    add z3.s, z3.s, z7.s
     eor w7, w7, w8
     ror w7, w7, #7
+    xar z4.s, z4.s, z8.s, #12
     add w3, w3, w4
-    xar z12.s, z12.s, z0.s, #16
     eor w19, w19, w3
     ror w19, w19, #8
+    xar z5.s, z5.s, z9.s, #12
     add w9, w9, w19
     eor w4, w4, w9
-    xar z13.s, z13.s, z1.s, #16
     ror w4, w4, #7
+    xar z6.s, z6.s, z10.s, #12
     ldr w21, [sp, #40]
     add w0, w0, w21
-    xar z14.s, z14.s, z2.s, #16
     add w0, w0, w4
     eor w16, w16, w0
+    xar z7.s, z7.s, z11.s, #12
     ror w16, w16, #16
-    xar z15.s, z15.s, z3.s, #16
     add w8, w8, w16
     eor w4, w4, w8
+    add z0.s, z0.s, z4.s
     ror w4, w4, #12
-    add z8.s, z8.s, z12.s
     ldr w21, [sp, #44]
     add w1, w1, w21
+    add z1.s, z1.s, z5.s
     add w1, w1, w5
-    add z9.s, z9.s, z13.s
     eor w17, w17, w1
     ror w17, w17, #16
+    add z2.s, z2.s, z6.s
     add w9, w9, w17
-    add z10.s, z10.s, z14.s
     eor w5, w5, w9
     ror w5, w5, #12
     ldr w21, [sp, #60]
-    add z11.s, z11.s, z15.s
+    add z3.s, z3.s, z7.s
     add w2, w2, w21
     add w2, w2, w6
     eor w19, w19, w2
-    xar z4.s, z4.s, z8.s, #12
+    xar z12.s, z12.s, z0.s, #8
     ror w19, w19, #16
     add w10, w10, w19
     eor w6, w6, w10
-    xar z5.s, z5.s, z9.s, #12
+    xar z13.s, z13.s, z1.s, #8
     ror w6, w6, #12
     ldr w21, [sp, #48]
     add w3, w3, w21
-    xar z6.s, z6.s, z10.s, #12
+    xar z14.s, z14.s, z2.s, #8
     add w3, w3, w7
     eor w20, w20, w3
     ror w20, w20, #16
+    xar z15.s, z15.s, z3.s, #8
     add w11, w11, w20
-    xar z7.s, z7.s, z11.s, #12
     eor w7, w7, w11
     ror w7, w7, #12
     ldr w21, [sp, #56]
-    add z0.s, z0.s, z4.s
+    add z8.s, z8.s, z12.s
     add w0, w0, w21
     add w0, w0, w4
     eor w16, w16, w0
-    add z1.s, z1.s, z5.s
+    add z9.s, z9.s, z13.s
     ror w16, w16, #8
     add w8, w8, w16
     eor w4, w4, w8
-    add z2.s, z2.s, z6.s
+    add z10.s, z10.s, z14.s
     ror w4, w4, #7
     add w1, w1, w5
     eor w17, w17, w1
-    add z3.s, z3.s, z7.s
+    add z11.s, z11.s, z15.s
     ror w17, w17, #8
     add w9, w9, w17
     eor w5, w5, w9
-    xar z12.s, z12.s, z0.s, #8
     ror w5, w5, #7
+    xar z4.s, z4.s, z8.s, #7
     ldr w21, [sp, #32]
     add w2, w2, w21
-    xar z13.s, z13.s, z1.s, #8
     add w2, w2, w6
+    xar z5.s, z5.s, z9.s, #7
     eor w19, w19, w2
     ror w19, w19, #8
-    xar z14.s, z14.s, z2.s, #8
     add w10, w10, w19
+    xar z6.s, z6.s, z10.s, #7
     eor w6, w6, w10
     ror w6, w6, #7
-    xar z15.s, z15.s, z3.s, #8
     add w3, w3, w7
+    xar z7.s, z7.s, z11.s, #7
     eor w20, w20, w3
     ror w20, w20, #8
-    add z8.s, z8.s, z12.s
     add w11, w11, w20
+    add z0.s, z0.s, z5.s
     eor w7, w7, w11
     ror w7, w7, #7
     ldr w21, [sp, #36]
-    add z9.s, z9.s, z13.s
     add w0, w0, w21
+    add z1.s, z1.s, z6.s
     add w0, w0, w5
     eor w20, w20, w0
-    add z10.s, z10.s, z14.s
     ror w20, w20, #16
+    add z2.s, z2.s, z7.s
     add w10, w10, w20
     eor w5, w5, w10
-    add z11.s, z11.s, z15.s
     ror w5, w5, #12
+    add z3.s, z3.s, z4.s
     add w1, w1, w6
     eor w16, w16, w1
-    xar z4.s, z4.s, z8.s, #7
     ror w16, w16, #16
-    add w11, w11, w16
-    eor w6, w6, w11
-    xar z5.s, z5.s, z9.s, #7
-    ror w6, w6, #12
-    add w2, w2, w7
-    eor w17, w17, w2
-    xar z6.s, z6.s, z10.s, #7
-    ror w17, w17, #16
-    add w8, w8, w17
-    eor w7, w7, w8
-    xar z7.s, z7.s, z11.s, #7
-    ror w7, w7, #12
-    add w3, w3, w4
-    eor w19, w19, w3
-    add z0.s, z0.s, z5.s
-    ror w19, w19, #16
-    add w9, w9, w19
-    eor w4, w4, w9
-    add z1.s, z1.s, z6.s
-    ror w4, w4, #12
-    add w0, w0, w5
-    eor w20, w20, w0
-    add z2.s, z2.s, z7.s
-    ror w20, w20, #8
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #7
-    add z3.s, z3.s, z4.s
-    ldr w21, [sp, #52]
-    add w1, w1, w21
-    add w1, w1, w6
     add z0.s, z0.s, z23.s
-    eor w16, w16, w1
-    ror w16, w16, #8
     add w11, w11, w16
-    add z1.s, z1.s, z21.s
     eor w6, w6, w11
-    ror w6, w6, #7
+    ror w6, w6, #12
     add w2, w2, w7
+    add z1.s, z1.s, z21.s
+    eor w17, w17, w2
+    ror w17, w17, #16
+    add w8, w8, w17
     add z2.s, z2.s, z16.s
+    eor w7, w7, w8
+    ror w7, w7, #12
+    add w3, w3, w4
+    add z3.s, z3.s, z22.s
+    eor w19, w19, w3
+    ror w19, w19, #16
+    add w9, w9, w19
+    xar z15.s, z15.s, z0.s, #16
+    eor w4, w4, w9
+    ror w4, w4, #12
+    add w0, w0, w5
+    xar z12.s, z12.s, z1.s, #16
+    eor w20, w20, w0
+    ror w20, w20, #8
+    add w10, w10, w20
+    eor w5, w5, w10
+    xar z13.s, z13.s, z2.s, #16
+    ror w5, w5, #7
+    ldr w21, [sp, #52]
+    add w1, w1, w21
+    xar z14.s, z14.s, z3.s, #16
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    add z10.s, z10.s, z15.s
+    add w11, w11, w16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    add z11.s, z11.s, z12.s
+    add w2, w2, w7
     eor w17, w17, w2
     ror w17, w17, #8
     add w8, w8, w17
-    add z3.s, z3.s, z22.s
+    add z8.s, z8.s, z13.s
     eor w7, w7, w8
     ror w7, w7, #7
     add w3, w3, w4
-    xar z15.s, z15.s, z0.s, #16
+    add z9.s, z9.s, z14.s
     eor w19, w19, w3
     ror w19, w19, #8
     add w9, w9, w19
-    xar z12.s, z12.s, z1.s, #16
+    xar z5.s, z5.s, z10.s, #12
     eor w4, w4, w9
     ror w4, w4, #7
     ldr w21, [sp, #44]
-    xar z13.s, z13.s, z2.s, #16
+    xar z6.s, z6.s, z11.s, #12
     add w0, w0, w21
     add w0, w0, w4
     eor w16, w16, w0
-    xar z14.s, z14.s, z3.s, #16
+    xar z7.s, z7.s, z8.s, #12
     ror w16, w16, #16
     add w8, w8, w16
     eor w4, w4, w8
-    add z10.s, z10.s, z15.s
     ror w4, w4, #12
+    xar z4.s, z4.s, z9.s, #12
     add w1, w1, w5
     eor w17, w17, w1
     ror w17, w17, #16
-    add z11.s, z11.s, z12.s
+    add z0.s, z0.s, z5.s
     add w9, w9, w17
     eor w5, w5, w9
     ror w5, w5, #12
-    add z8.s, z8.s, z13.s
+    add z1.s, z1.s, z6.s
     add w2, w2, w6
     eor w19, w19, w2
     ror w19, w19, #16
-    add z9.s, z9.s, z14.s
+    add z2.s, z2.s, z7.s
     add w10, w10, w19
     eor w6, w6, w10
     ror w6, w6, #12
-    xar z5.s, z5.s, z10.s, #12
     ldr w21, [sp, #60]
+    add z3.s, z3.s, z4.s
     add w3, w3, w21
     add w3, w3, w7
-    xar z6.s, z6.s, z11.s, #12
     eor w20, w20, w3
-    ror w20, w20, #16
-    add w11, w11, w20
-    xar z7.s, z7.s, z8.s, #12
-    eor w7, w7, w11
-    ror w7, w7, #12
-    ldr w21, [sp, #48]
-    xar z4.s, z4.s, z9.s, #12
-    add w0, w0, w21
-    add w0, w0, w4
-    eor w16, w16, w0
-    add z0.s, z0.s, z5.s
-    ror w16, w16, #8
-    add w8, w8, w16
-    eor w4, w4, w8
-    add z1.s, z1.s, z6.s
-    ror w4, w4, #7
-    add w1, w1, w5
-    eor w17, w17, w1
-    add z2.s, z2.s, z7.s
-    ror w17, w17, #8
-    add w9, w9, w17
-    eor w5, w5, w9
-    ror w5, w5, #7
-    add z3.s, z3.s, z4.s
-    ldr w21, [sp, #40]
-    add w2, w2, w21
-    add w2, w2, w6
     add z0.s, z0.s, z18.s
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add w10, w10, w19
+    ror w20, w20, #16
+    add w11, w11, w20
+    eor w7, w7, w11
     add z1.s, z1.s, z19.s
+    ror w7, w7, #12
+    ldr w21, [sp, #48]
+    add w0, w0, w21
+    add z2.s, z2.s, z17.s
+    add w0, w0, w4
+    eor w16, w16, w0
+    ror w16, w16, #8
+    add z3.s, z3.s, z20.s
+    add w8, w8, w16
+    eor w4, w4, w8
+    ror w4, w4, #7
+    add w1, w1, w5
+    xar z15.s, z15.s, z0.s, #8
+    eor w17, w17, w1
+    ror w17, w17, #8
+    add w9, w9, w17
+    xar z12.s, z12.s, z1.s, #8
+    eor w5, w5, w9
+    ror w5, w5, #7
+    ldr w21, [sp, #40]
+    xar z13.s, z13.s, z2.s, #8
+    add w2, w2, w21
+    add w2, w2, w6
+    eor w19, w19, w2
+    xar z14.s, z14.s, z3.s, #8
+    ror w19, w19, #8
+    add w10, w10, w19
     eor w6, w6, w10
     ror w6, w6, #7
+    add z10.s, z10.s, z15.s
     add w3, w3, w7
-    add z2.s, z2.s, z17.s
     eor w20, w20, w3
     ror w20, w20, #8
+    add z11.s, z11.s, z12.s
     add w11, w11, w20
-    add z3.s, z3.s, z20.s
     eor w7, w7, w11
     ror w7, w7, #7
+    add z8.s, z8.s, z13.s
     ldr w21, [sp, #56]
-    xar z15.s, z15.s, z0.s, #8
     add w0, w0, w21
     add w0, w0, w5
+    add z9.s, z9.s, z14.s
     eor w20, w20, w0
-    xar z12.s, z12.s, z1.s, #8
     ror w20, w20, #16
     add w10, w10, w20
+    xar z5.s, z5.s, z10.s, #7
     eor w5, w5, w10
-    xar z13.s, z13.s, z2.s, #8
     ror w5, w5, #12
     add w1, w1, w6
     eor w16, w16, w1
-    xar z14.s, z14.s, z3.s, #8
+    xar z6.s, z6.s, z11.s, #7
     ror w16, w16, #16
     add w11, w11, w16
     eor w6, w6, w11
-    add z10.s, z10.s, z15.s
+    xar z7.s, z7.s, z8.s, #7
     ror w6, w6, #12
     add w2, w2, w7
     eor w17, w17, w2
+    xar z4.s, z4.s, z9.s, #7
     ror w17, w17, #16
-    add z11.s, z11.s, z12.s
     add w8, w8, w17
     eor w7, w7, w8
+    add z0.s, z0.s, z4.s
     ror w7, w7, #12
-    add z8.s, z8.s, z13.s
     add w3, w3, w4
     eor w19, w19, w3
     ror w19, w19, #16
-    add z9.s, z9.s, z14.s
+    add z1.s, z1.s, z5.s
     add w9, w9, w19
     eor w4, w4, w9
     ror w4, w4, #12
-    xar z5.s, z5.s, z10.s, #7
+    add z2.s, z2.s, z6.s
     ldr w21, [sp, #52]
     add w0, w0, w21
     add w0, w0, w5
-    xar z6.s, z6.s, z11.s, #7
+    add z3.s, z3.s, z7.s
     eor w20, w20, w0
     ror w20, w20, #8
     add w10, w10, w20
-    xar z7.s, z7.s, z8.s, #7
+    xar z12.s, z12.s, z0.s, #16
     eor w5, w5, w10
     ror w5, w5, #7
     ldr w21, [sp, #32]
-    xar z4.s, z4.s, z9.s, #7
+    xar z13.s, z13.s, z1.s, #16
     add w1, w1, w21
     add w1, w1, w6
     eor w16, w16, w1
-    add z0.s, z0.s, z4.s
     ror w16, w16, #8
+    xar z14.s, z14.s, z2.s, #16
     add w11, w11, w16
     eor w6, w6, w11
-    add z1.s, z1.s, z5.s
     ror w6, w6, #7
+    xar z15.s, z15.s, z3.s, #16
     add w2, w2, w7
     eor w17, w17, w2
-    add z2.s, z2.s, z6.s
     ror w17, w17, #8
+    add z8.s, z8.s, z12.s
     add w8, w8, w17
     eor w7, w7, w8
     ror w7, w7, #7
-    add z3.s, z3.s, z7.s
+    add z9.s, z9.s, z13.s
     ldr w21, [sp, #36]
     add w3, w3, w21
     add w3, w3, w4
-    xar z12.s, z12.s, z0.s, #16
     eor w19, w19, w3
+    add z10.s, z10.s, z14.s
     ror w19, w19, #8
     add w9, w9, w19
-    xar z13.s, z13.s, z1.s, #16
     eor w4, w4, w9
+    add z11.s, z11.s, z15.s
     ror w4, w4, #7
     add w0, w0, w4
-    xar z14.s, z14.s, z2.s, #16
     eor w16, w16, w0
+    xar z4.s, z4.s, z8.s, #12
     ror w16, w16, #16
     add w8, w8, w16
-    xar z15.s, z15.s, z3.s, #16
     eor w4, w4, w8
+    xar z5.s, z5.s, z9.s, #12
     ror w4, w4, #12
     add w1, w1, w5
-    add z8.s, z8.s, z12.s
     eor w17, w17, w1
+    xar z6.s, z6.s, z10.s, #12
     ror w17, w17, #16
     add w9, w9, w17
-    add z9.s, z9.s, z13.s
     eor w5, w5, w9
     ror w5, w5, #12
+    xar z7.s, z7.s, z11.s, #12
     add w2, w2, w6
-    add z10.s, z10.s, z14.s
     eor w19, w19, w2
     ror w19, w19, #16
+    add z0.s, z0.s, z4.s
     add w10, w10, w19
-    add z11.s, z11.s, z15.s
     eor w6, w6, w10
     ror w6, w6, #12
+    add z1.s, z1.s, z5.s
     add w3, w3, w7
-    xar z4.s, z4.s, z8.s, #12
     eor w20, w20, w3
     ror w20, w20, #16
+    add z2.s, z2.s, z6.s
     add w11, w11, w20
     eor w7, w7, w11
-    xar z5.s, z5.s, z9.s, #12
     ror w7, w7, #12
     ldr w21, [sp, #60]
+    add z3.s, z3.s, z7.s
     add w0, w0, w21
-    xar z6.s, z6.s, z10.s, #12
     add w0, w0, w4
     eor w16, w16, w0
+    add z1.s, z1.s, z21.s
     ror w16, w16, #8
-    xar z7.s, z7.s, z11.s, #12
     add w8, w8, w16
     eor w4, w4, w8
-    ror w4, w4, #7
-    add z0.s, z0.s, z4.s
-    add w1, w1, w5
-    eor w17, w17, w1
-    ror w17, w17, #8
-    add z1.s, z1.s, z5.s
-    add w9, w9, w17
-    eor w5, w5, w9
-    ror w5, w5, #7
-    add z2.s, z2.s, z6.s
-    ldr w21, [sp, #44]
-    add w2, w2, w21
-    add w2, w2, w6
-    add z3.s, z3.s, z7.s
-    eor w19, w19, w2
-    ror w19, w19, #8
-    add w10, w10, w19
-    add z1.s, z1.s, z21.s
-    eor w6, w6, w10
-    ror w6, w6, #7
-    add w3, w3, w7
     add z3.s, z3.s, z17.s
+    ror w4, w4, #7
+    add w1, w1, w5
+    eor w17, w17, w1
+    xar z12.s, z12.s, z0.s, #8
+    ror w17, w17, #8
+    add w9, w9, w17
+    eor w5, w5, w9
+    xar z13.s, z13.s, z1.s, #8
+    ror w5, w5, #7
+    ldr w21, [sp, #44]
+    add w2, w2, w21
+    add w2, w2, w6
+    xar z14.s, z14.s, z2.s, #8
+    eor w19, w19, w2
+    ror w19, w19, #8
+    add w10, w10, w19
+    xar z15.s, z15.s, z3.s, #8
+    eor w6, w6, w10
+    ror w6, w6, #7
+    add w3, w3, w7
+    add z8.s, z8.s, z12.s
     eor w20, w20, w3
     ror w20, w20, #8
     add w11, w11, w20
-    xar z12.s, z12.s, z0.s, #8
+    add z9.s, z9.s, z13.s
     eor w7, w7, w11
     ror w7, w7, #7
     ldr w21, [sp, #48]
     add w0, w0, w21
-    xar z13.s, z13.s, z1.s, #8
+    add z10.s, z10.s, z14.s
     add w0, w0, w5
     eor w20, w20, w0
     ror w20, w20, #16
-    xar z14.s, z14.s, z2.s, #8
+    add z11.s, z11.s, z15.s
     add w10, w10, w20
     eor w5, w5, w10
     ror w5, w5, #12
-    xar z15.s, z15.s, z3.s, #8
+    xar z4.s, z4.s, z8.s, #7
     add w1, w1, w6
     eor w16, w16, w1
     ror w16, w16, #16
-    add z8.s, z8.s, z12.s
+    xar z5.s, z5.s, z9.s, #7
     add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #12
-    add z9.s, z9.s, z13.s
     ldr w21, [sp, #52]
+    xar z6.s, z6.s, z10.s, #7
     add w2, w2, w21
     add w2, w2, w7
-    add z10.s, z10.s, z14.s
     eor w17, w17, w2
+    xar z7.s, z7.s, z11.s, #7
     ror w17, w17, #16
     add w8, w8, w17
-    add z11.s, z11.s, z15.s
     eor w7, w7, w8
+    add z0.s, z0.s, z5.s
     ror w7, w7, #12
     ldr w21, [sp, #36]
-    xar z4.s, z4.s, z8.s, #7
     add w3, w3, w21
+    add z1.s, z1.s, z6.s
     add w3, w3, w4
     eor w19, w19, w3
-    xar z5.s, z5.s, z9.s, #7
     ror w19, w19, #16
+    add z2.s, z2.s, z7.s
     add w9, w9, w19
     eor w4, w4, w9
-    xar z6.s, z6.s, z10.s, #7
     ror w4, w4, #12
     ldr w21, [sp, #32]
+    add z3.s, z3.s, z4.s
     add w0, w0, w21
     add w0, w0, w5
-    xar z7.s, z7.s, z11.s, #7
     eor w20, w20, w0
+    add z1.s, z1.s, z16.s
     ror w20, w20, #8
     add w10, w10, w20
-    add z0.s, z0.s, z5.s
     eor w5, w5, w10
-    ror w5, w5, #7
-    ldr w21, [sp, #40]
-    add z1.s, z1.s, z6.s
-    add w1, w1, w21
-    add w1, w1, w6
-    eor w16, w16, w1
-    add z2.s, z2.s, z7.s
-    ror w16, w16, #8
-    add w11, w11, w16
-    eor w6, w6, w11
-    add z3.s, z3.s, z4.s
-    ror w6, w6, #7
-    add w2, w2, w7
-    eor w17, w17, w2
-    add z1.s, z1.s, z16.s
-    ror w17, w17, #8
-    add w8, w8, w17
-    eor w7, w7, w8
     add z2.s, z2.s, z18.s
-    ror w7, w7, #7
-    ldr w21, [sp, #56]
-    add w3, w3, w21
+    ror w5, w5, #7
+    ldr w21, [sp, #40]
+    add w1, w1, w21
     add z3.s, z3.s, z20.s
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #8
+    add w11, w11, w16
+    xar z15.s, z15.s, z0.s, #16
+    eor w6, w6, w11
+    ror w6, w6, #7
+    add w2, w2, w7
+    xar z12.s, z12.s, z1.s, #16
+    eor w17, w17, w2
+    ror w17, w17, #8
+    add w8, w8, w17
+    xar z13.s, z13.s, z2.s, #16
+    eor w7, w7, w8
+    ror w7, w7, #7
+    ldr w21, [sp, #56]
+    xar z14.s, z14.s, z3.s, #16
+    add w3, w3, w21
     add w3, w3, w4
     eor w19, w19, w3
+    add z10.s, z10.s, z15.s
     ror w19, w19, #8
-    xar z15.s, z15.s, z0.s, #16
     add w9, w9, w19
     eor w4, w4, w9
     ror w4, w4, #7
-    xar z12.s, z12.s, z1.s, #16
+    add z11.s, z11.s, z12.s
     add w0, w0, w4
     eor w16, w16, w0
     ror w16, w16, #16
+    add z8.s, z8.s, z13.s
     add w8, w8, w16
-    xar z13.s, z13.s, z2.s, #16
     eor w4, w4, w8
     ror w4, w4, #12
+    add z9.s, z9.s, z14.s
     add w1, w1, w5
-    xar z14.s, z14.s, z3.s, #16
     eor w17, w17, w1
     ror w17, w17, #16
+    xar z5.s, z5.s, z10.s, #12
     add w9, w9, w17
-    add z10.s, z10.s, z15.s
     eor w5, w5, w9
     ror w5, w5, #12
     add w2, w2, w6
-    add z11.s, z11.s, z12.s
+    xar z6.s, z6.s, z11.s, #12
     eor w19, w19, w2
     ror w19, w19, #16
     add w10, w10, w19
-    add z8.s, z8.s, z13.s
+    xar z7.s, z7.s, z8.s, #12
     eor w6, w6, w10
     ror w6, w6, #12
     add w3, w3, w7
-    add z9.s, z9.s, z14.s
+    xar z4.s, z4.s, z9.s, #12
     eor w20, w20, w3
     ror w20, w20, #16
     add w11, w11, w20
-    xar z5.s, z5.s, z10.s, #12
+    add z0.s, z0.s, z5.s
     eor w7, w7, w11
     ror w7, w7, #12
     add w0, w0, w4
-    xar z6.s, z6.s, z11.s, #12
+    add z1.s, z1.s, z6.s
     eor w16, w16, w0
     ror w16, w16, #8
     add w8, w8, w16
-    xar z7.s, z7.s, z8.s, #12
     eor w4, w4, w8
+    add z2.s, z2.s, z7.s
     ror w4, w4, #7
     add w1, w1, w5
-    xar z4.s, z4.s, z9.s, #12
     eor w17, w17, w1
+    add z3.s, z3.s, z4.s
     ror w17, w17, #8
     add w9, w9, w17
     eor w5, w5, w9
-    add z0.s, z0.s, z5.s
-    ror w5, w5, #7
-    add w2, w2, w6
-    eor w19, w19, w2
-    add z1.s, z1.s, z6.s
-    ror w19, w19, #8
-    add w10, w10, w19
-    eor w6, w6, w10
-    add z2.s, z2.s, z7.s
-    ror w6, w6, #7
-    add w3, w3, w7
-    eor w20, w20, w3
-    add z3.s, z3.s, z4.s
-    ror w20, w20, #8
-    add w11, w11, w20
-    eor w7, w7, w11
     add z0.s, z0.s, z19.s
-    ror w7, w7, #7
-    ldr w21, [sp, #60]
-    add w0, w0, w21
+    ror w5, w5, #7
+    add w2, w2, w6
+    eor w19, w19, w2
     add z2.s, z2.s, z22.s
-    add w0, w0, w5
-    eor w20, w20, w0
-    ror w20, w20, #16
+    ror w19, w19, #8
+    add w10, w10, w19
+    eor w6, w6, w10
+    ror w6, w6, #7
     add z3.s, z3.s, z23.s
-    add w10, w10, w20
-    eor w5, w5, w10
-    ror w5, w5, #12
+    add w3, w3, w7
+    eor w20, w20, w3
+    ror w20, w20, #8
     xar z15.s, z15.s, z0.s, #8
-    ldr w21, [sp, #52]
-    add w1, w1, w21
-    add w1, w1, w6
+    add w11, w11, w20
+    eor w7, w7, w11
+    ror w7, w7, #7
     xar z12.s, z12.s, z1.s, #8
-    eor w16, w16, w1
-    ror w16, w16, #16
-    add w11, w11, w16
-    xar z13.s, z13.s, z2.s, #8
-    eor w6, w6, w11
-    ror w6, w6, #12
-    ldr w21, [sp, #32]
-    add w2, w2, w21
-    xar z14.s, z14.s, z3.s, #8
-    add w2, w2, w7
-    eor w17, w17, w2
-    ror w17, w17, #16
-    add z10.s, z10.s, z15.s
-    add w8, w8, w17
-    eor w7, w7, w8
-    ror w7, w7, #12
-    add z11.s, z11.s, z12.s
-    ldr w21, [sp, #56]
-    add w3, w3, w21
-    add w3, w3, w4
-    add z8.s, z8.s, z13.s
-    eor w19, w19, w3
-    ror w19, w19, #16
-    add w9, w9, w19
-    add z9.s, z9.s, z14.s
-    eor w4, w4, w9
-    ror w4, w4, #12
-    ldr w21, [sp, #40]
-    xar z5.s, z5.s, z10.s, #7
+    ldr w21, [sp, #60]
     add w0, w0, w21
     add w0, w0, w5
+    xar z13.s, z13.s, z2.s, #8
     eor w20, w20, w0
+    ror w20, w20, #16
+    add w10, w10, w20
+    xar z14.s, z14.s, z3.s, #8
+    eor w5, w5, w10
+    ror w5, w5, #12
+    ldr w21, [sp, #52]
+    add w1, w1, w21
+    add z10.s, z10.s, z15.s
+    add w1, w1, w6
+    eor w16, w16, w1
+    ror w16, w16, #16
+    add z11.s, z11.s, z12.s
+    add w11, w11, w16
+    eor w6, w6, w11
+    ror w6, w6, #12
+    add z8.s, z8.s, z13.s
+    ldr w21, [sp, #32]
+    add w2, w2, w21
+    add w2, w2, w7
+    add z9.s, z9.s, z14.s
+    eor w17, w17, w2
+    ror w17, w17, #16
+    add w8, w8, w17
+    eor w7, w7, w8
+    xar z5.s, z5.s, z10.s, #7
+    ror w7, w7, #12
+    ldr w21, [sp, #56]
+    add w3, w3, w21
     xar z6.s, z6.s, z11.s, #7
+    add w3, w3, w4
+    eor w19, w19, w3
+    ror w19, w19, #16
+    xar z7.s, z7.s, z8.s, #7
+    add w9, w9, w19
+    eor w4, w4, w9
+    ror w4, w4, #12
+    xar z4.s, z4.s, z9.s, #7
+    ldr w21, [sp, #40]
+    add w0, w0, w21
+    add w0, w0, w5
+    add z0.s, z0.s, z4.s
+    eor w20, w20, w0
     ror w20, w20, #8
     add w10, w10, w20
     eor w5, w5, w10
-    xar z7.s, z7.s, z8.s, #7
+    add z1.s, z1.s, z5.s
     ror w5, w5, #7
     ldr w21, [sp, #44]
     add w1, w1, w21
-    xar z4.s, z4.s, z9.s, #7
+    add z2.s, z2.s, z6.s
     add w1, w1, w6
     eor w16, w16, w1
     ror w16, w16, #8
-    add z0.s, z0.s, z4.s
+    add z3.s, z3.s, z7.s
     add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #7
-    ldr w21, [sp, #36]
-    add z1.s, z1.s, z5.s
-    add w2, w2, w21
-    add w2, w2, w7
-    eor w17, w17, w2
-    add z2.s, z2.s, z6.s
-    ror w17, w17, #8
-    add w8, w8, w17
-    eor w7, w7, w8
-    add z3.s, z3.s, z7.s
-    ror w7, w7, #7
-    ldr w21, [sp, #48]
-    add w3, w3, w21
     add z1.s, z1.s, z21.s
+    ldr w21, [sp, #36]
+    add w2, w2, w21
+    add w2, w2, w7
+    eor w17, w17, w2
+    add z2.s, z2.s, z17.s
+    ror w17, w17, #8
+    add w8, w8, w17
+    eor w7, w7, w8
+    xar z12.s, z12.s, z0.s, #16
+    ror w7, w7, #7
+    ldr w21, [sp, #48]
+    add w3, w3, w21
+    xar z13.s, z13.s, z1.s, #16
     add w3, w3, w4
     eor w19, w19, w3
     ror w19, w19, #8
-    add z2.s, z2.s, z17.s
+    xar z14.s, z14.s, z2.s, #16
     add w9, w9, w19
     eor w4, w4, w9
     ror w4, w4, #7
-    xar z12.s, z12.s, z0.s, #16
+    xar z15.s, z15.s, z3.s, #16
     add w0, w0, w4
     eor w16, w16, w0
     ror w16, w16, #16
-    xar z13.s, z13.s, z1.s, #16
     add w8, w8, w16
+    add z8.s, z8.s, z12.s
     eor w4, w4, w8
     ror w4, w4, #12
-    xar z14.s, z14.s, z2.s, #16
     add w1, w1, w5
+    add z9.s, z9.s, z13.s
     eor w17, w17, w1
     ror w17, w17, #16
-    xar z15.s, z15.s, z3.s, #16
     add w9, w9, w17
+    add z10.s, z10.s, z14.s
     eor w5, w5, w9
     ror w5, w5, #12
-    add z8.s, z8.s, z12.s
     add w2, w2, w6
+    add z11.s, z11.s, z15.s
     eor w19, w19, w2
     ror w19, w19, #16
     add w10, w10, w19
-    add z9.s, z9.s, z13.s
     eor w6, w6, w10
+    xar z4.s, z4.s, z8.s, #12
     ror w6, w6, #12
     add w3, w3, w7
-    add z10.s, z10.s, z14.s
     eor w20, w20, w3
+    xar z5.s, z5.s, z9.s, #12
     ror w20, w20, #16
     add w11, w11, w20
-    add z11.s, z11.s, z15.s
     eor w7, w7, w11
+    xar z6.s, z6.s, z10.s, #12
     ror w7, w7, #12
     add w0, w0, w4
-    xar z4.s, z4.s, z8.s, #12
     eor w16, w16, w0
+    xar z7.s, z7.s, z11.s, #12
     ror w16, w16, #8
     add w8, w8, w16
-    xar z5.s, z5.s, z9.s, #12
     eor w4, w4, w8
+    add z0.s, z0.s, z4.s
     ror w4, w4, #7
     ldr w21, [sp, #52]
-    xar z6.s, z6.s, z10.s, #12
     add w1, w1, w21
     add w1, w1, w5
+    add z1.s, z1.s, z5.s
     eor w17, w17, w1
-    xar z7.s, z7.s, z11.s, #12
     ror w17, w17, #8
     add w9, w9, w17
+    add z2.s, z2.s, z6.s
     eor w5, w5, w9
-    add z0.s, z0.s, z4.s
     ror w5, w5, #7
     add w2, w2, w6
+    add z3.s, z3.s, z7.s
     eor w19, w19, w2
-    add z1.s, z1.s, z5.s
     ror w19, w19, #8
     add w10, w10, w19
+    add z1.s, z1.s, z16.s
     eor w6, w6, w10
-    add z2.s, z2.s, z6.s
     ror w6, w6, #7
     ldr w21, [sp, #36]
     add w3, w3, w21
+    add z3.s, z3.s, z22.s
     add w3, w3, w7
-    add z3.s, z3.s, z7.s
     eor w20, w20, w3
     ror w20, w20, #8
+    xar z12.s, z12.s, z0.s, #8
     add w11, w11, w20
-    add z1.s, z1.s, z16.s
     eor w7, w7, w11
     ror w7, w7, #7
+    xar z13.s, z13.s, z1.s, #8
     add w0, w0, w5
-    add z3.s, z3.s, z22.s
     eor w20, w20, w0
     ror w20, w20, #16
+    xar z14.s, z14.s, z2.s, #8
     add w10, w10, w20
-    xar z12.s, z12.s, z0.s, #8
     eor w5, w5, w10
     ror w5, w5, #12
+    xar z15.s, z15.s, z3.s, #8
     ldr w21, [sp, #32]
-    xar z13.s, z13.s, z1.s, #8
     add w1, w1, w21
     add w1, w1, w6
     eor w16, w16, w1
-    xar z14.s, z14.s, z2.s, #8
+    add z8.s, z8.s, z12.s
     ror w16, w16, #16
     add w11, w11, w16
     eor w6, w6, w11
-    xar z15.s, z15.s, z3.s, #8
+    add z9.s, z9.s, z13.s
     ror w6, w6, #12
     ldr w21, [sp, #40]
     add w2, w2, w21
-    add z8.s, z8.s, z12.s
+    add z10.s, z10.s, z14.s
     add w2, w2, w7
     eor w17, w17, w2
     ror w17, w17, #16
-    add z9.s, z9.s, z13.s
+    add z11.s, z11.s, z15.s
     add w8, w8, w17
     eor w7, w7, w8
     ror w7, w7, #12
-    add z10.s, z10.s, z14.s
     ldr w21, [sp, #48]
+    xar z4.s, z4.s, z8.s, #7
     add w3, w3, w21
     add w3, w3, w4
     eor w19, w19, w3
-    add z11.s, z11.s, z15.s
+    xar z5.s, z5.s, z9.s, #7
     ror w19, w19, #16
     add w9, w9, w19
     eor w4, w4, w9
-    xar z4.s, z4.s, z8.s, #7
+    xar z6.s, z6.s, z10.s, #7
     ror w4, w4, #12
     ldr w21, [sp, #44]
     add w0, w0, w21
-    xar z5.s, z5.s, z9.s, #7
+    xar z7.s, z7.s, z11.s, #7
     add w0, w0, w5
     eor w20, w20, w0
     ror w20, w20, #8
-    xar z6.s, z6.s, z10.s, #7
+    add z0.s, z0.s, z5.s
     add w10, w10, w20
     eor w5, w5, w10
     ror w5, w5, #7
-    xar z7.s, z7.s, z11.s, #7
     add w1, w1, w6
+    add z1.s, z1.s, z6.s
     eor w16, w16, w1
     ror w16, w16, #8
-    add z0.s, z0.s, z5.s
     add w11, w11, w16
+    add z2.s, z2.s, z7.s
     eor w6, w6, w11
     ror w6, w6, #7
-    add z1.s, z1.s, z6.s
     ldr w21, [sp, #56]
+    add z3.s, z3.s, z4.s
     add w2, w2, w21
     add w2, w2, w7
-    add z2.s, z2.s, z7.s
     eor w17, w17, w2
+    add z1.s, z1.s, z18.s
     ror w17, w17, #8
     add w8, w8, w17
-    add z3.s, z3.s, z4.s
     eor w7, w7, w8
     ror w7, w7, #7
+    add z2.s, z2.s, z19.s
     ldr w21, [sp, #60]
-    add z1.s, z1.s, z18.s
     add w3, w3, w21
     add w3, w3, w4
+    add z3.s, z3.s, z23.s
     eor w19, w19, w3
     ror w19, w19, #8
-    add z2.s, z2.s, z19.s
     add w9, w9, w19
+    xar z15.s, z15.s, z0.s, #16
     eor w4, w4, w9
     ror w4, w4, #7
-    add z3.s, z3.s, z23.s
     add w0, w0, w4
+    xar z12.s, z12.s, z1.s, #16
     eor w16, w16, w0
     ror w16, w16, #16
-    xar z15.s, z15.s, z0.s, #16
     add w8, w8, w16
+    xar z13.s, z13.s, z2.s, #16
     eor w4, w4, w8
     ror w4, w4, #12
-    xar z12.s, z12.s, z1.s, #16
     ldr w21, [sp, #52]
     add w1, w1, w21
+    xar z14.s, z14.s, z3.s, #16
     add w1, w1, w5
-    xar z13.s, z13.s, z2.s, #16
     eor w17, w17, w1
     ror w17, w17, #16
+    add z10.s, z10.s, z15.s
     add w9, w9, w17
-    xar z14.s, z14.s, z3.s, #16
     eor w5, w5, w9
     ror w5, w5, #12
+    add z11.s, z11.s, z12.s
     ldr w21, [sp, #36]
-    add z10.s, z10.s, z15.s
     add w2, w2, w21
     add w2, w2, w6
+    add z8.s, z8.s, z13.s
     eor w19, w19, w2
-    add z11.s, z11.s, z12.s
     ror w19, w19, #16
     add w10, w10, w19
     eor w6, w6, w10
-    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
     ror w6, w6, #12
     add w3, w3, w7
     eor w20, w20, w3
-    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
     ror w20, w20, #16
     add w11, w11, w20
     eor w7, w7, w11
+    xar z6.s, z6.s, z11.s, #12
     ror w7, w7, #12
-    xar z5.s, z5.s, z10.s, #12
     add w0, w0, w4
     eor w16, w16, w0
+    xar z7.s, z7.s, z8.s, #12
     ror w16, w16, #8
-    xar z6.s, z6.s, z11.s, #12
     add w8, w8, w16
     eor w4, w4, w8
+    xar z4.s, z4.s, z9.s, #12
     ror w4, w4, #7
-    xar z7.s, z7.s, z8.s, #12
     ldr w21, [sp, #32]
     add w1, w1, w21
     add w1, w1, w5
-    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
     eor w17, w17, w1
     ror w17, w17, #8
     add w9, w9, w17
-    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
     eor w5, w5, w9
     ror w5, w5, #7
     add w2, w2, w6
-    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
     eor w19, w19, w2
     ror w19, w19, #8
     add w10, w10, w19
-    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
     eor w6, w6, w10
     ror w6, w6, #7
     ldr w21, [sp, #56]
-    add z3.s, z3.s, z4.s
     add w3, w3, w21
+    add z2.s, z2.s, z20.s
     add w3, w3, w7
     eor w20, w20, w3
-    add z2.s, z2.s, z20.s
     ror w20, w20, #8
+    xar z15.s, z15.s, z0.s, #8
     add w11, w11, w20
     eor w7, w7, w11
-    xar z15.s, z15.s, z0.s, #8
     ror w7, w7, #7
+    xar z12.s, z12.s, z1.s, #8
     add w0, w0, w5
     eor w20, w20, w0
     ror w20, w20, #16
-    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
     add w10, w10, w20
     eor w5, w5, w10
     ror w5, w5, #12
-    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
     ldr w21, [sp, #40]
     add w1, w1, w21
     add w1, w1, w6
-    xar z14.s, z14.s, z3.s, #8
     eor w16, w16, w1
+    add z10.s, z10.s, z15.s
     ror w16, w16, #16
     add w11, w11, w16
-    add z10.s, z10.s, z15.s
     eor w6, w6, w11
+    add z11.s, z11.s, z12.s
     ror w6, w6, #12
     ldr w21, [sp, #44]
-    add z11.s, z11.s, z12.s
     add w2, w2, w21
+    add z8.s, z8.s, z13.s
     add w2, w2, w7
     eor w17, w17, w2
-    add z8.s, z8.s, z13.s
     ror w17, w17, #16
+    add z9.s, z9.s, z14.s
     add w8, w8, w17
     eor w7, w7, w8
-    add z9.s, z9.s, z14.s
     ror w7, w7, #12
     ldr w21, [sp, #60]
-    add w3, w3, w21
     xar z5.s, z5.s, z10.s, #7
+    add w3, w3, w21
     add w3, w3, w4
     eor w19, w19, w3
-    ror w19, w19, #16
     xar z6.s, z6.s, z11.s, #7
+    ror w19, w19, #16
     add w9, w9, w19
     eor w4, w4, w9
-    ror w4, w4, #12
     xar z7.s, z7.s, z8.s, #7
+    ror w4, w4, #12
     add w0, w0, w5
     eor w20, w20, w0
+    xar z4.s, z4.s, z9.s, #7
     ror w20, w20, #8
     add w10, w10, w20
-    xar z4.s, z4.s, z9.s, #7
     eor w5, w5, w10
+    eor z0.d, z0.d, z8.d
     ror w5, w5, #7
     add w1, w1, w6
-    eor z0.d, z0.d, z8.d
     eor w16, w16, w1
     ror w16, w16, #8
-    add w11, w11, w16
     eor z1.d, z1.d, z9.d
+    add w11, w11, w16
     eor w6, w6, w11
     ror w6, w6, #7
-    ldr w21, [sp, #48]
     eor z2.d, z2.d, z10.d
+    ldr w21, [sp, #48]
     add w2, w2, w21
     add w2, w2, w7
-    eor w17, w17, w2
     eor z3.d, z3.d, z11.d
+    eor w17, w17, w2
     ror w17, w17, #8
     add w8, w8, w17
-    eor w7, w7, w8
     sel z20.s, p2, z0.s, z20.s
+    eor w7, w7, w8
     ror w7, w7, #7
     add w3, w3, w4
     eor w19, w19, w3

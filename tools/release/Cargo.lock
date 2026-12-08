@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil"
-version = "0.16.0+5df9c97022e6db0e6704569acae159002db9b052"
+version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
 dependencies = [
  "blake3",
  "blake3-servil-core",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil-core"
-version = "0.16.0+5df9c97022e6db0e6704569acae159002db9b052"
+version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
 dependencies = [
  "blake3",
  "blake3-servil-version",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil-version"
-version = "0.16.0+5df9c97022e6db0e6704569acae159002db9b052"
+version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
 
 [[package]]
 name = "cc"

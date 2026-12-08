@@ -1365,6 +1365,11 @@ pub mod __private {
 /// let _ = ContextKey::from_bytes([0u8; 32]);
 /// ```
 ///
+/// `ContextKey` is `#[repr(transparent)]` over `[u8; KEY_LEN]`, so FFI wrappers
+/// (such as C bindings) may embed it in `#[repr(C)]` types or pass it across
+/// `extern "C"` boundaries while safe Rust callers still cannot forge one from
+/// arbitrary bytes.
+///
 /// # Trait implementations
 ///
 /// - `Clone` copies the 32-byte context key.
@@ -1372,6 +1377,7 @@ pub mod __private {
 /// - `Debug` prints `ContextKey([..])` without disclosing key bytes.
 /// - `Eq` treats two context keys as equal exactly when their 32 bytes match.
 /// - `PartialEq` compares the underlying 32 bytes (not constant-time).
+#[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ContextKey([u8; KEY_LEN]);
 

@@ -112,6 +112,7 @@ pairs = [
     ("tools/gen_output_sme2.py", "c/blake3_output_sme2_aarch64.S"),
     ("tools/gen_output_neon.py", "c/blake3_output_neon_aarch64.S"),
     ("tools/gen_riscv_scalar.py", "c/blake3_scalar_riscv64.S"),
+    ("tools/gen_riscv_rvv.py", "c/blake3_rvv_riscv64.S"),
     ("tools/gen_thumb_scalar.py", "c/blake3_scalar_thumbv8m.S"),
     ("tools/gen_chain_thumb.py", "c/blake3_chain_thumbv8m.S"),
     ("tools/gen_mve.py", "c/blake3_mve_thumbv8m.S"),

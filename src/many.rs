@@ -846,9 +846,16 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
     // trailing 1..=3 messages, and every other platform, run as before.
     #[cfg(target_arch = "x86_64")]
     let done = crate::ffi_output::one_block_groups(messages, outputs, last_len, key, flags, platform);
+    #[cfg(target_arch = "riscv64")]
+    let done = if matches!(platform, Platform::RiscvZve32x | Platform::RiscvZvkb) {
+        // Sound: `Platform::RiscvZve32x`/`RiscvZvkb` verified RVV (+Zvkb) and VLEN >= 128.
+        unsafe { crate::riscv::hash_one_block_rvv(messages, outputs, last_len, key, flags, matches!(platform, Platform::RiscvZvkb)) }
+    } else {
+        0
+    };
     #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
     let done = crate::cortex_m::hash_one_block_mve(messages, outputs, last_len, key, flags);
-    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "arm", blake3_cortex_m_mve))))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "riscv64", all(target_arch = "arm", blake3_cortex_m_mve))))]
     let done = 0;
     let (messages, outputs) = (&messages[done * BLOCK_LEN..], &mut outputs[done..]);
     #[cfg(target_arch = "aarch64")]

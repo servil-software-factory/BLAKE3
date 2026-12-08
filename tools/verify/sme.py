@@ -165,6 +165,15 @@ def step(m, pc, mnem, ops):
         a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
         m.v[d] = [x & y for x, y in zip(a, b)]
         return True
+    if mnem == "orr" and size == "d" and len(ops) == 3:
+        a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
+        m.v[d] = [x | y for x, y in zip(a, b)]
+        return True
+    if mnem == "mov" and size == "d" and len(ops) == 2:
+        src_r, src_sz = zreg(ops[1])
+        if src_r is not None and src_sz == "d":
+            m.v[d] = list(m.v[src_r])
+            return True
     if mnem == "ext" and size == "b" and len(ops) == 4:
         k = aarch64.imm(ops[3])
         assert zreg(ops[1])[0] == d and k % 4 == 0 and 0 <= k < 4 * LANES
@@ -188,6 +197,12 @@ def step(m, pc, mnem, ops):
         g = m.p[preg(ops[1])]
         a, b = m.v[r1], m.v[r2]
         m.v[d] = [x if gi is True else (y if gi is False else If(gi, x, y)) for gi, x, y in zip(g, a, b)]
+        return True
+    if mnem in ("uzp1", "uzp2") and size == "s" and len(ops) == 3:
+        a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
+        odd = 0 if mnem == "uzp1" else 1
+        cat = a + b
+        m.v[d] = [cat[2 * i + odd] for i in range(LANES)]
         return True
     if mnem in ("zip1", "zip2") and size in ("s", "d") and len(ops) == 3:
         a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]

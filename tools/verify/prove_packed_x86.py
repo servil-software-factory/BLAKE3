@@ -14,12 +14,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
+import aarch64
 import lean_spec as spec
 import prove_x86
 import x86
 from aarch64 import Ptr, Region, Unproved
 from prove_hybrid import byte_symbols, same
-from z3 import BitVec, BitVecVal, ZeroExt, simplify
+from z3 import BitVec, BitVecVal, Concat, Extract, If, ZeroExt, simplify, substitute
 
 
 def assemble_so():
@@ -30,17 +31,20 @@ def assemble_so():
     return x86.link(obj)
 
 
-def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
+def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False, tweak=False):
     n = lanes_per_group * groups
     out_stride = 16 if trunc16 else 32
     out_words = 4 if trunc16 else 8
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
-        "input": Region("input", max(n * nbytes, 1), False, lambda o: raw[o]),
+        "input": Region("input", n * nbytes if nbytes == 0 else max(n * nbytes, 1), False, lambda o: raw[o]),
         "key": Region("key", 32, False, lambda o: key[o]),
         "out": Region("out", max(out_stride * n, 1), True, None),
     }
+    ctr_raw = byte_symbols("ctr_", max(8 * n, 1)) if tweak else None
+    if tweak:
+        regions["counters"] = Region("counters", max(8 * n, 1), False, lambda o: ctr_raw[o])
     flags = BitVec("flags", 8)
     flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     args = [
@@ -50,6 +54,8 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
         flags_arg,
         Ptr("out", 0),
     ]
+    if tweak:
+        args.append(Ptr("counters", 0))
     s = prove_x86.Setup(so, name, regions, args)
     m = s.run()
 
@@ -69,8 +75,407 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
     f32 = ZeroExt(24, flags)
 
     for lane in range(n):
-        padded = raw[lane * nbytes:(lane + 1) * nbytes] + [zero] * (64 - nbytes)
-        want = spec.compress(key_words, spec.words(padded), ctr0, bl, f32)[:out_words]
+        padded = (raw[lane * nbytes:(lane + 1) * nbytes] if nbytes else []) + [zero] * (64 - nbytes)
+        ctr = Concat(*reversed(ctr_raw[8 * lane:8 * (lane + 1)])) if tweak else ctr0
+        want = spec.compress(key_words, spec.words(padded), ctr, bl, f32)[:out_words]
+        got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
+        for wi in range(out_words):
+            if not same(got[wi], want[wi]):
+                raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
+    return m.steps
+
+
+def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
+    """Prove fused multi-step 16 B counter-tweak chain kernel (trunc16) equal to
+    `steps` sequential applications of `lean_spec.compress` with 64-bit `ctr + s`
+    (exact across u32::MAX wraparound for ALL symbolic 64-bit counters!)."""
+    n = lanes_per_group * groups
+    raw = byte_symbols("in_", max(n * 16, 1))
+    key = byte_symbols("key", 32)
+    ctr_raw = byte_symbols("ctr_", max(8 * n, 1))
+    regions = {
+        "input": Region("input", max(n * 16, 1), False, lambda o: raw[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(16 * n, 1), True, None),
+        "counters": Region("counters", max(8 * n, 1), False, lambda o: ctr_raw[o]),
+    }
+    flags = BitVec("flags", 8)
+    flags_and_steps = ZeroExt(56, flags) | BitVecVal(steps << 32, 64)
+    args = [
+        Ptr("input", 0),
+        BitVecVal(groups, 64),
+        Ptr("key", 0),
+        flags_and_steps,
+        Ptr("out", 0),
+        Ptr("counters", 0),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0 or steps == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: groups={groups} steps={steps} wrote output bytes")
+        return m.steps
+
+    if any(i not in out.bytes for i in range(16 * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero32 = BitVecVal(0, 32)
+    bl = BitVecVal(16, 32)
+    f32 = ZeroExt(24, flags)
+
+    for lane in range(n):
+        state = spec.words(raw[16 * lane:16 * (lane + 1)])
+        ctr = Concat(*reversed(ctr_raw[8 * lane:8 * (lane + 1)]))
+        t_lo = Extract(31, 0, ctr)
+        t_hi = Extract(63, 32, ctr)
+        is_avx2 = "avx2" in name
+        for st in range(steps):
+            if st > 0:
+                t_lo = t_lo + BitVecVal(1, 32)
+                if is_avx2:
+                    t_hi = t_hi - If(t_lo == BitVecVal(0, 32), BitVecVal(0xFFFFFFFF, 32), BitVecVal(0, 32))
+                else:
+                    t_hi = If(simplify(t_lo == BitVecVal(0, 32)), t_hi + BitVecVal(1, 32), t_hi)
+                # Formally prove via Z3 SAT that our branchless 32-bit carry step
+                # equals exact 64-bit `ctr + st` for ALL 64-bit counters (incl. u32 wrap).
+                if lane == 0:
+                    if not aarch64.unsatisfiable([], Concat(t_hi, t_lo) != ctr + BitVecVal(st, 64)):
+                        raise Unproved(f"{name}: carry arithmetic != ctr + {st}")
+            msg = list(state) + [zero32] * 12
+            state = spec.compress(key_words, msg, Concat(t_hi, t_lo), bl, f32)[:4]
+        got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
+        for wi in range(4):
+            if not same(got[wi], state[wi]):
+                raise Unproved(f"{name} g={groups} st={steps}: lane {lane} word {wi} differs!")
+    return m.steps
+
+
+def prove_tweak_range0(so, name, lanes_per_group, groups, trunc16=False):
+    """Prove sequential 0 B counter-range PRF kernel equal to `lean_spec.compress`
+    at counter `Concat(t_hi, base_lo + lane)` for ALL keys, flags, base_lo, t_hi."""
+    n = lanes_per_group * groups
+    out_stride = 16 if trunc16 else 32
+    out_words = 4 if trunc16 else 8
+    key = byte_symbols("key", 32)
+    regions = {
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(out_stride * n, 1), True, None),
+    }
+    base_lo = BitVec("base_lo", 32)
+    t_hi = BitVec("t_hi", 32)
+    start_ctr = Concat(t_hi, base_lo)
+    flags = BitVec("flags", 8)
+    flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
+    args = [
+        start_ctr,
+        BitVecVal(groups, 64),
+        Ptr("key", 0),
+        flags_arg,
+        Ptr("out", 0),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: groups=0 wrote output bytes")
+        return m.steps
+    if any(i not in out.bytes for i in range(out_stride * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero_msg = [BitVecVal(0, 32)] * 16
+    bl = BitVecVal(0, 32)
+    f32 = ZeroExt(24, flags)
+
+    for lane in range(n):
+        ctr = Concat(t_hi, base_lo + BitVecVal(lane, 32))
+        want = spec.compress(key_words, zero_msg, ctr, bl, f32)[:out_words]
+        got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
+        for wi in range(out_words):
+            if not same(got[wi], want[wi]):
+                raise Unproved(f"{name} t16={trunc16} g={groups}: lane {lane} word {wi} differs!")
+    return m.steps
+
+
+def prove_tweak_find32(so, name, lanes, groups, hit_group):
+    """Compositionally prove constant-32B-input counter-tweak search kernel against
+    `lean_spec.compress` for ALL 32 B inputs, keys, flags, base_lo, t_hi, mask0, mask1."""
+    raw_in = byte_symbols("in_", 32)
+    key = byte_symbols("key", 32)
+    regions = {
+        "in32": Region("in32", 32, False, lambda o: raw_in[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+    }
+    base_lo = BitVec("base_lo", 32)
+    t_hi = BitVec("t_hi", 32)
+    start_ctr = Concat(t_hi, base_lo)
+    flags = BitVec("flags", 8)
+    mask0 = BitVec("mask0", 32)
+    mask1 = BitVec("mask1", 32)
+    args = [
+        Ptr("in32", 0),
+        start_ctr,
+        Ptr("key", 0),
+        ZeroExt(56, flags),
+        Concat(mask1, mask0),
+        BitVecVal(groups, 64),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.m
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    msg = [simplify(w) for w in spec.words(raw_in)] + [BitVecVal(0, 32)] * 8
+    bl = BitVecVal(32, 32)
+    f32 = ZeroExt(24, flags)
+
+    def spec_w01(lane):
+        ctr = Concat(t_hi, base_lo + BitVecVal(lane, 32))
+        d = spec.compress(key_words, msg, ctr, bl, f32)
+        return d[0], d[1]
+
+    fresh_bits = [BitVec(f"hit_{i}", 1) for i in range(lanes)]
+    fresh_mask = ZeroExt(64 - lanes, Concat(*reversed(fresh_bits)))
+    state = {"group": 0}
+
+    def decide_hook(m, c):
+        g = state["group"]
+        gbase = lanes * g
+        got_rax = Extract(lanes - 1, 0, m.x["rax"])
+        if lanes == 32:
+            for i in range(16):
+                w0, w1 = spec_w01(gbase + i)
+                if not same(m.v[0][i], w0 & mask0) or not same(m.v[1][i], w1 & mask1):
+                    raise Unproved(f"{name} g={g}: A lane {i} masked w0/w1 != spec")
+                w0b, w1b = spec_w01(gbase + 16 + i)
+                if not same(m.v[16][i], w0b & mask0) or not same(m.v[17][i], w1b & mask1):
+                    raise Unproved(f"{name} g={g}: B lane {i} masked w0/w1 != spec")
+            wk1 = simplify(Concat(*reversed([If(m.v[0][i] == 0, BitVecVal(1, 1), BitVecVal(0, 1)) for i in range(16)])))
+            wk2 = simplify(Concat(*reversed([If(m.v[1][i] == 0, BitVecVal(1, 1), BitVecVal(0, 1)) for i in range(16)])))
+            wk3 = simplify(Concat(*reversed([If(m.v[16][i] == 0, BitVecVal(1, 1), BitVecVal(0, 1)) for i in range(16)])))
+            wk4 = simplify(Concat(*reversed([If(m.v[17][i] == 0, BitVecVal(1, 1), BitVecVal(0, 1)) for i in range(16)])))
+            if not (m.k[1].eq(wk1) and m.k[2].eq(wk2) and m.k[3].eq(wk3) and m.k[4].eq(wk4)):
+                raise Unproved(f"{name} g={g}: k1..k4 mask mismatch")
+            sk = [BitVec(f"sk{j}", 16) for j in range(1, 5)]
+            sub = [(wk1, sk[0]), (wk2, sk[1]), (wk3, sk[2]), (wk4, sk[3])]
+            if not aarch64.unsatisfiable([], substitute(got_rax, *sub) != Concat(sk[2] & sk[3], sk[0] & sk[1])):
+                raise Unproved(f"{name} g={g}: rax != combined hit_mask_32")
+            if not aarch64.unsatisfiable([], substitute(c, *sub) != (Concat(sk[2] & sk[3], sk[0] & sk[1]) != BitVecVal(0, 32))):
+                raise Unproved(f"{name} g={g}: branch condition != (hit_mask_32 != 0)")
+        elif lanes == 16:
+            for i in range(16):
+                w0, w1 = spec_w01(gbase + i)
+                if not same(m.v[0][i], w0 & mask0) or not same(m.v[1][i], w1 & mask1):
+                    raise Unproved(f"{name} g={g}: lane {i} masked w0/w1 != spec")
+            wk1 = simplify(Concat(*reversed([If(m.v[0][i] == 0, BitVecVal(1, 1), BitVecVal(0, 1)) for i in range(16)])))
+            wk2 = simplify(Concat(*reversed([If(m.v[1][i] == 0, BitVecVal(1, 1), BitVecVal(0, 1)) for i in range(16)])))
+            if not (m.k[1].eq(wk1) and m.k[2].eq(wk2)):
+                raise Unproved(f"{name} g={g}: k1..k2 mask mismatch")
+            sk = [BitVec(f"sk{j}", 16) for j in range(1, 3)]
+            sub = [(wk1, sk[0]), (wk2, sk[1])]
+            if not aarch64.unsatisfiable([], substitute(got_rax, *sub) != (sk[0] & sk[1])):
+                raise Unproved(f"{name} g={g}: eax != hit_mask_16")
+            if not aarch64.unsatisfiable([], substitute(c, *sub) != ((sk[0] & sk[1]) != BitVecVal(0, 16))):
+                raise Unproved(f"{name} g={g}: branch condition != (hit_mask_16 != 0)")
+        else:
+            for i in range(8):
+                w0, w1 = spec_w01(gbase + i)
+                lane_val = m.v[0][i]
+                if lane_val.decl().name() != "if":
+                    raise Unproved(f"{name} g={g}: AVX2 lane {i} not pcmpeqd If")
+                cond_i = lane_val.arg(0)
+                z32 = BitVecVal(0, 32)
+                want_or = (w0 & mask0) | (w1 & mask1)
+                ok_cmp = cond_i.decl().name() == "=" and (
+                    (cond_i.arg(0).eq(z32) and same(cond_i.arg(1), want_or))
+                    or (cond_i.arg(1).eq(z32) and same(cond_i.arg(0), want_or))
+                )
+                if not ok_cmp:
+                    raise Unproved(f"{name} g={g}: AVX2 lane {i} cmp != spec")
+                if not (lane_val.arg(1).eq(BitVecVal(0xFFFFFFFF, 32)) and lane_val.arg(2).eq(BitVecVal(0, 32))):
+                    raise Unproved(f"{name} g={g}: AVX2 lane {i} pcmpeqd values wrong")
+            sf = [BitVec(f"sf{j}", 1) for j in range(8)]
+            sub = [(Extract(31, 31, m.v[0][i]), sf[i]) for i in range(8)]
+            want_m = simplify(Concat(*reversed([Extract(31, 31, m.v[0][i]) for i in range(8)])))
+            if not simplify(got_rax).eq(want_m):
+                raise Unproved(f"{name} g={g}: eax != vmovmskps")
+            want_sf = Concat(*reversed(sf))
+            if not aarch64.unsatisfiable([], substitute(c, *sub) != (want_sf != BitVecVal(0, 8))):
+                raise Unproved(f"{name} g={g}: branch condition != (hit_mask != 0)")
+        if hit_group is not None and g == hit_group:
+            m.x["rax"] = fresh_mask
+            return True
+        state["group"] = g + 1
+        return False
+
+    m.decide_hook = decide_hook
+    s.run()
+
+    if hit_group is None:
+        want = BitVecVal(groups << lanes, 64)
+        if not same(m.x["rax"], want):
+            raise Unproved(f"{name}: miss return mismatch")
+    else:
+        want = BitVecVal(hit_group << lanes, 64) | fresh_mask
+        if not aarch64.unsatisfiable([], m.x["rax"] != want):
+            raise Unproved(f"{name}: hit return mismatch at group {hit_group}")
+    return m.steps
+
+
+def prove_tweak_chain16_strided(so, name, lanes, groups, steps):
+    n = lanes * groups
+    raw = byte_symbols("in_", max(n * 16, 1))
+    key = byte_symbols("key", 32)
+    regions = {
+        "input": Region("input", max(n * 16, 1), False, lambda o: raw[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(16 * n, 1), True, None),
+    }
+    flags = BitVec("flags", 8)
+    stride = BitVec("stride", 32)
+    base_lo = BitVec("base_lo", 32)
+    t_hi = BitVec("t_hi", 32)
+    args = [
+        Ptr("input", 0),
+        BitVecVal(groups, 64),
+        Ptr("key", 0),
+        Concat(stride, BitVecVal(steps, 24), flags),
+        Ptr("out", 0),
+        Concat(t_hi, base_lo),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0 or steps == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: g={groups} st={steps} wrote output bytes")
+        return m.steps
+    if any(i not in out.bytes for i in range(16 * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero32 = BitVecVal(0, 32)
+    bl = BitVecVal(16, 32)
+    f32 = ZeroExt(24, flags)
+    sh = 5 if lanes == 32 else (4 if lanes == 16 else 3)
+
+    for lane in range(n):
+        state = spec.words(raw[16 * lane:16 * (lane + 1)])
+        g_idx = lane // lanes
+        i_idx = lane % lanes
+        lane_lo = base_lo
+        for _ in range(i_idx):
+            lane_lo = lane_lo + stride
+        for _ in range(g_idx):
+            lane_lo = lane_lo + (stride << sh)
+        if not aarch64.unsatisfiable([], lane_lo != base_lo + BitVecVal(lane, 32) * stride):
+            raise Unproved(f"{name}: strided lane_lo != base_lo + {lane}*stride")
+        for st in range(steps):
+            ctr = Concat(t_hi, lane_lo + BitVecVal(st, 32))
+            msg = list(state) + [zero32] * 12
+            state = spec.compress(key_words, msg, ctr, bl, f32)[:4]
+        got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
+        for wi in range(4):
+            if not same(got[wi], state[wi]):
+                raise Unproved(f"{name} g={groups} st={steps}: lane {lane} word {wi} differs!")
+    return m.steps
+
+
+def prove_tweak_range16(so, name, lanes, groups, trunc16=False):
+    n = lanes * groups
+    out_stride = 16 if trunc16 else 32
+    out_words = 4 if trunc16 else 8
+    raw_in = byte_symbols("in_", 16)
+    key = byte_symbols("key", 32)
+    regions = {
+        "in16": Region("in16", 16, False, lambda o: raw_in[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(out_stride * n, 1), True, None),
+    }
+    base_lo = BitVec("base_lo", 32)
+    t_hi = BitVec("t_hi", 32)
+    flags = BitVec("flags", 8)
+    args = [
+        Ptr("in16", 0),
+        Concat(t_hi, base_lo),
+        BitVecVal(groups, 64),
+        Ptr("key", 0),
+        ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64),
+        Ptr("out", 0),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: groups=0 wrote output bytes")
+        return m.steps
+    if any(i not in out.bytes for i in range(out_stride * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    msg = [simplify(w) for w in spec.words(raw_in)] + [BitVecVal(0, 32)] * 12
+    bl = BitVecVal(16, 32)
+    f32 = ZeroExt(24, flags)
+
+    for lane in range(n):
+        ctr = Concat(t_hi, base_lo + BitVecVal(lane, 32))
+        want = spec.compress(key_words, msg, ctr, bl, f32)[:out_words]
+        got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
+        for wi in range(out_words):
+            if not same(got[wi], want[wi]):
+                raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
+    return m.steps
+
+
+def prove_tweak_seq32(so, name, lanes, groups, trunc16=False):
+    n = lanes * groups
+    out_stride = 16 if trunc16 else 32
+    out_words = 4 if trunc16 else 8
+    raw = byte_symbols("in_", max(n * 32, 1))
+    key = byte_symbols("key", 32)
+    regions = {
+        "input": Region("input", max(n * 32, 1), False, lambda o: raw[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(out_stride * n, 1), True, None),
+    }
+    base_lo = BitVec("base_lo", 32)
+    t_hi = BitVec("t_hi", 32)
+    flags = BitVec("flags", 8)
+    args = [
+        Ptr("input", 0),
+        Concat(t_hi, base_lo),
+        BitVecVal(groups, 64),
+        Ptr("key", 0),
+        ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64),
+        Ptr("out", 0),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: groups=0 wrote output bytes")
+        return m.steps
+    if any(i not in out.bytes for i in range(out_stride * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero = BitVecVal(0, 8)
+    bl = BitVecVal(32, 32)
+    f32 = ZeroExt(24, flags)
+
+    for lane in range(n):
+        padded = raw[32 * lane:32 * (lane + 1)] + [zero] * 32
+        ctr = Concat(t_hi, base_lo + BitVecVal(lane, 32))
+        want = spec.compress(key_words, spec.words(padded), ctr, bl, f32)[:out_words]
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
@@ -81,25 +486,97 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
 def main():
     t0 = time.monotonic()
     so = assemble_so()
-    specs = [
-        ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64)),
-        ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64)),
-        ("blake3_servil_avx2_packed", 8, "", (16, 32, 48)),
-    ]
+    only_new = "--new-only" in sys.argv
+    r2_only = "--r2-only" in sys.argv
+    r3_only = "--r3-only" in sys.argv
     cases = 0
-    for prefix, lpg, suffix, widths in specs:
-        for nbytes in widths:
-            name = f"{prefix}{nbytes}{suffix}"
+    if not only_new and not r2_only and not r3_only:
+        specs = [
+            ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64), False),
+            ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64), False),
+            ("blake3_servil_avx2_packed", 8, "", (16, 32, 48), False),
+            ("blake3_servil_avx512_packed_tweak", 32, "_x32", (0, 16, 32, 64), True),
+            ("blake3_servil_avx512_packed_tweak", 16, "", (0, 16, 32, 64), True),
+            ("blake3_servil_avx2_packed_tweak", 8, "", (0, 16, 32, 64), True),
+        ]
+        for prefix, lpg, suffix, widths, tweak in specs:
+            for nbytes in widths:
+                name = f"{prefix}{nbytes}{suffix}"
+                for trunc16 in (False, True):
+                    for groups in (0, 1, 2):
+                        tk = time.monotonic()
+                        steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16, tweak=tweak)
+                        cases += 1
+                        mode = "t16" if trunc16 else "f32"
+                        print(
+                            f"PROVED {name:42s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
+                            f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+                        )
+    if not r2_only and not r3_only:
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_chain16_x32", 32),
+            ("blake3_servil_avx512_tweak_chain16", 16),
+            ("blake3_servil_avx2_tweak_chain16", 8),
+        ):
+            for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
+                tk = time.monotonic()
+                steps = prove_tweak_chain16(so, name, lpg, groups, st)
+                cases += 1
+                print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_range0_x32", 32),
+            ("blake3_servil_avx512_tweak_range0", 16),
+            ("blake3_servil_avx2_tweak_range0", 8),
+        ):
             for trunc16 in (False, True):
                 for groups in (0, 1, 2):
                     tk = time.monotonic()
-                    steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16)
+                    steps = prove_tweak_range0(so, name, lpg, groups, trunc16=trunc16)
                     cases += 1
-                    mode = "t16" if trunc16 else "f32"
-                    print(
-                        f"PROVED {name:30s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
-                        f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
-                    )
+                    print(f"PROVED {name:42s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_find32_x32", 32),
+            ("blake3_servil_avx512_tweak_find32", 16),
+            ("blake3_servil_avx2_tweak_find32", 8),
+        ):
+            for groups, hg in ((0, None), (2, None), (2, 0), (2, 1)):
+                tk = time.monotonic()
+                steps = prove_tweak_find32(so, name, lpg, groups, hg)
+                cases += 1
+                print(f"PROVED {name:42s} g={groups} hit={str(hg):4s} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+    if not r3_only:
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_chain16_strided_x32", 32),
+            ("blake3_servil_avx512_tweak_chain16_strided", 16),
+            ("blake3_servil_avx2_tweak_chain16_strided", 8),
+        ):
+            for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
+                tk = time.monotonic()
+                steps = prove_tweak_chain16_strided(so, name, lpg, groups, st)
+                cases += 1
+                print(f"PROVED {name:48s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_range16_x32", 32),
+            ("blake3_servil_avx512_tweak_range16", 16),
+            ("blake3_servil_avx2_tweak_range16", 8),
+        ):
+            for trunc16 in (False, True):
+                for groups in (0, 1, 2):
+                    tk = time.monotonic()
+                    steps = prove_tweak_range16(so, name, lpg, groups, trunc16=trunc16)
+                    cases += 1
+                    print(f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+    for name, lpg in (
+        ("blake3_servil_avx512_tweak_seq32_x32", 32),
+        ("blake3_servil_avx512_tweak_seq32", 16),
+        ("blake3_servil_avx2_tweak_seq32", 8),
+    ):
+        for trunc16 in (False, True):
+            for groups in (0, 1, 2):
+                tk = time.monotonic()
+                steps = prove_tweak_seq32(so, name, lpg, groups, trunc16=trunc16)
+                cases += 1
+                print(f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
     print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
     sys.stdout.flush()
     os._exit(0)

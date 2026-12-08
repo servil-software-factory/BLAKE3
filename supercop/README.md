@@ -53,6 +53,13 @@ pinned commit.
    ebats-subscribe@list.cr.yp.to), with the tarball's URL at that commit:
 4. After sending, record the date, commit, URL and both tarball hashes here.
 
+   Sent so far:
+   - December 7, 2026, by Zooko to the eBATS list: `blake3-servil-core` 0.16.0 (release commit
+     `54849b46a5357dfb1f61c41038f8ac93fd2ee4a0`), the tarball at
+     `https://raw.githubusercontent.com/servil-software-factory/BLAKE3/dc8ba55f73cfd455bde8df8bc52a370598590a44/supercop/blake3-servil-core-54849b4.tar.gz`,
+     SHA-256 `4819ed7a1e3bed92523549e97a34d6c96299c47dbaf7460284f2ee2e58bdf9ba`,
+     BLAKE3 `e1587d1fac28c5d94d0a2fec04928f77c282f07a6729ef748964d65f81af88e7`.
+
 ```
 To: ebats@list.cr.yp.to
 Subject: BLAKE3: new implementation crypto_hash/blake3/rust_servil
@@ -95,7 +102,7 @@ measures only that one at every length to 64 KiB. When the crate wins at 1536 by
 its own choice of kernel by length gives every point.
 
 **eBASH's Arm machines** (those that ran SUPERCOP in the past year): Neoverse N1, Cortex-A72
-(Pi 4), Cortex-A76 (Pi 5), Cortex-A53 (Pi 3), with no SHA-3 and no SME2. The 0.13.0 crate
+(Pi 4), Cortex-A76 (Pi 5), Cortex-A53 (Pi 3), with no SHA-3 and no SME2. Since 0.13.0 the crate
 embeds all assembly kernels directly via `core::arch::global_asm!` (no C compiler needed),
 running its non-SHA3 NEON hybrid kernels (`kn`, `pn`) for whole chunks, its NEON pair kernel
 for two-chunk/1536-byte inputs, and its scalar kernel (`c1`) for single compressions (messages
@@ -107,12 +114,13 @@ directories, SUPERCOP tuning it at 16 KiB. It measured a mix no user runs (upstr
 its users call it, replaced it.
 
 Open:
-- AArch64 performance. With 0.13.0 (PR #604 pair-compression kernel), on AmpereOne
-  (`arm-vm`, SUPERCOP 20261018) all 9 `rust_servil` builds pass with 0 failing checksums
-  and 1 distinct checksum, and SUPERCOP selects `rust_servil` at 1536 bytes
-  (`4,187–4,350` cycles). On EPYC 9255 (`x86-epyc-9255`, SUPERCOP 20261018) all 8 builds
-  pass with 0 failing checksums and 1 distinct checksum, and SUPERCOP selects `rust_servil`
-  (`6,034–6,048` cycles at 1536 bytes). Whether the scalar kernel beats upstream's portable C
+- AArch64 performance. The 0.16.0 tarball (`blake3-servil-core-54849b4.tar.gz`, December 7,
+  2026, SUPERCOP 20261018) passes on five machines with 0 failing checksums and 1 distinct
+  checksum, and SUPERCOP selects `rust_servil` at 1536 bytes on each: AmpereOne (`arm-vm`,
+  9 builds) `4,187–4,350` cycles against `4,657` for `neon`; EPYC 9255 and Ryzen 7 9700X
+  (8 builds each) `6,035–6,052` against `8,408` for `avx512`; Xeon Ice Lake (8 builds)
+  `3,527–3,535` against `4,693` for `avx512`; EPYC 7443 (8 builds) `4,178–4,251` against
+  `5,726` for `avx2`. Whether the scalar kernel beats upstream's portable C
   on Cortex-A72 and Cortex-A76 remains open: it runs more instructions (`hash()` of 64 bytes
   1178 against 1002, of 1 KiB 17138 against 14612, under qemu's models, October 15, 2026),
   and a Raspberry Pi answers it.

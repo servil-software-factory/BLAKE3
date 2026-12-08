@@ -107,6 +107,13 @@ pub const SMALL: usize = 16;
 /// without zero-initializing 768 bytes of scratch space.
 const TINY: usize = 4;
 
+#[inline(always)]
+fn root_children_with<const N: usize, const HALF: usize, K: Kernels>(k: &K, input: &[u8], ahead: usize, counter: u64) -> [Cv; 2] {
+    let mut cvs = [[0u8; OUT_LEN]; N];
+    let mut next = [[0u8; OUT_LEN]; HALF];
+    children(k, input, ahead, counter, &mut cvs, &mut next)
+}
+
 /// The chaining values of the root's two children, for `input` of more
 /// than one chunk, its first chunk numbered `counter`; `ahead` bytes of the
 /// caller's input follow it. Out of line: its arrays (6 KiB at a degree of
@@ -117,17 +124,11 @@ pub fn root_children<K: Kernels>(k: &K, input: &[u8], ahead: usize, counter: u64
         return c;
     }
     if input.len() <= TINY * CHUNK_LEN {
-        let mut cvs = [[0u8; OUT_LEN]; TINY];
-        let mut next = [[0u8; OUT_LEN]; TINY / 2];
-        children(k, input, ahead, counter, &mut cvs, &mut next)
+        root_children_with::<TINY, { TINY / 2 }, _>(k, input, ahead, counter)
     } else if input.len() <= SMALL * CHUNK_LEN {
-        let mut cvs = [[0u8; OUT_LEN]; SMALL];
-        let mut next = [[0u8; OUT_LEN]; SMALL / 2];
-        children(k, input, ahead, counter, &mut cvs, &mut next)
+        root_children_with::<SMALL, { SMALL / 2 }, _>(k, input, ahead, counter)
     } else {
-        let mut cvs = [[0u8; OUT_LEN]; MAX];
-        let mut next = [[0u8; OUT_LEN]; MAX / 2];
-        children(k, input, ahead, counter, &mut cvs, &mut next)
+        root_children_with::<MAX, { MAX / 2 }, _>(k, input, ahead, counter)
     }
 }
 

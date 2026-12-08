@@ -532,7 +532,7 @@ def orr(x, y):
 
 
 def kbit(m, k, j):
-    return Extract(j, j, m.k[k]) == 1
+    return simplify(Extract(j, j, m.k[k]) == 1)
 
 
 def step(m, pc, mnem, ops, nxt):

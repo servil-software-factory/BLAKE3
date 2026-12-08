@@ -1,3 +1,81 @@
+# blake3-servil 0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33, against blake3-servil 0.16.0
+
+What changed since `0.16.0`, each item with its issue or commit. Every
+figure names its machine.
+
+## Added
+
+- **Z3-proved 64-bit counter-tweak single-block SIMD primitives (`#651` `6483b1c3`):**
+  - Added general-purpose single-block (`<= 64 B`) counter-tweak primitives
+    across AVX-512 (x32/x16), AVX2 (x8), AArch64 pure 16-lane SME2, AArch64
+    NEON (p11/x4), and Arm Cortex-M33/M55 Helium MVE (plus matching
+    `TreeHasher` and `blake3-servil` wrappers and full `docs/core-api.md`
+    signatures):
+    - `compress_many_{0,16,32,64}_at_trunc16` (`packed_tweak{0,16,32,64}`):
+      arbitrary per-lane 64-bit BLAKE3 block counters;
+    - `compress_chains_16_strided_trunc16` (`tweak_chain16_strided`):
+      strided iterated 16-byte hash chains with per-step counter;
+    - `compress_range_{0,16}_at_trunc16` (`tweak_range0`, `tweak_range16`):
+      contiguous counter-range 0 B / 16 B generation;
+    - `compress_many_32_seq_at_trunc16` (`tweak_seq32`): sequential-counter
+      32 B compression for contiguous Merkle folds;
+    - `find_counter_range_at` (`tweak_find32`): SIMD search over contiguous
+      counters matching a predicate mask.
+  - Every generated assembly kernel is proved byte-for-byte against Lean's
+    BLAKE3 spec with Z3 (`394/394` cases: `234/234` x86-64 + `160/160`
+    AArch64), cross-checked against real x86-64 (`384/384` vector forms) and
+    Arm64 (`89/89` vector forms) hardware, and verified across all 26
+    `long-proofs.sh` checks.
+- **RISC-V Tier 2 RVV 1.0 (`Zve32x` + optional `Zvkb`) multi-lane kernels (`#631` `dbf3b54e`, `d966763e`):**
+  - Added `Platform::RiscvZve32x` and `Platform::RiscvZvkb` with Linux
+    runtime detection via raw `SYS_riscv_hwprobe` (plus `AT_HWCAP` fallback
+    for pre-6.4 kernels) and bare-metal `no_std` compile-time detection
+    (zero libc).
+  - Accelerated `hash_many`, `hash_chains_32_trunc16`,
+    `hash_chains_varlen_32_trunc16`, `hash_pairs_16_trunc16`, `Packed<N>`,
+    short `Batch`, and `hash_counter_range_*` with Z3-proved RVV 1.0
+    kernels (`44` proof cases across `VLEN=128/256`, zero unresolved ELF
+    relocations) and QEMU 11.1.2 cross-checks across `VLEN=64/128/256/512/1024`.
+
+## Faster
+
+- **AVX2 9-lane (`8 AVX2 + 1 GPR scalar`) hybrid `chain32` fixed and varlen kernels (`#644` `e4fe597e`):**
+  - Interleaves one Round-0-hoisted GPR scalar lane alongside 8 AVX2 lanes on
+    non-AVX-512 x86-64 CPUs, Z3-proved across all 25 fixed-9 and varlen-9
+    symbolic cases.
+  - Measured native AMD EPYC 7443 (Zen 3) A/B speedups:
+    - Fixed `hash_chains_32_trunc16`: `n=9` `-35.1%`, `n=18` `-29.3%`,
+      `n=36` `-16.7%`, `n=128 (steps=7)` `-2.1%`, `n=128 (steps=15)` `-3.9%`.
+    - Varlen `hash_chains_varlen_32_trunc16`: `n=32` `-1.4%`, `n=64` `-7.2%`,
+      `n=128` `-7.7%`.
+- **In-register zero-word-pruned Intel AVX-512VL and SSE4.1 `merkle_path` climb (`#645` `cce17cfc`):**
+  - Keeps the running 16-byte Merkle node, 4 state rows, and 3 non-zero
+    message vectors in XMM registers across all levels on Intel x86-64
+    (AMD x86-64 remains on scalar).
+  - Measured native Intel Xeon Gold 6330 (Ice Lake, 2.0 GHz, `no_turbo=1`)
+    speedups:
+    - AVX-512VL: `h=12` `-9.9%`, `h=35` `-9.2%`, `h=42` `-9.2%` (`201.4 -> 183.0 cyc/lvl`).
+    - SSE4.1 (non-AVX-512 Intel): `h=12` `-5.0%`, `h=35` `-4.5%`, `h=42` `-4.3%`.
+- **SME2 `chain32_varlen` Round-0 `za0h` hoisting (`#643` `96b995b1`):**
+  - Hoists loop-invariant Round-0 state into `za0h` inside
+    `blake3_servil_sme2_chain32_varlen_trunc16` (saving 20 SME2 vector
+    instructions per step across all 16 lanes; 55 Z3 proof cases).
+
+## Fixed and Changed
+
+- **`ContextKey` marked `#[repr(transparent)]` (`#647` `e6afef8b`):**
+  - Guarantees `ContextKey` has the exact layout and ABI of `[u8; KEY_LEN]`
+    so C-ABI FFI wrappers (such as `blake3-servil-c`) can embed and pass it
+    across `extern "C"` boundaries without `improper_ctypes_definitions`,
+    while keeping safe-Rust construction opaque.
+- **Core simplicity pass (`#354` `81e45df2`):**
+  - Removed vestigial chain/Merkle const generics and dead panic tables
+    (`-81` shipped LOC, `-40 B` Cortex-M stack) with zero public API or
+    algorithmic changes.
+- **SUPERCOP `0.16.0` eBASH submission (`dc8ba55f`, `ed424471`):**
+  - Pinned `supercop/crypto_hash/blake3/rust_servil` to `0.16.0` (`54849b46`)
+    and recorded the eBASH submission hashes and native 5-host cycle counts.
+
 # blake3-servil 0.16.0+5df9c97022e6db0e6704569acae159002db9b052, against blake3-servil 0.15.0
 
 What changed since `0.15.0`, each item with its issue or commit. Every

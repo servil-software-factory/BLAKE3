@@ -335,7 +335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("c/blake3_output_neon_aarch64.S", "output_neon"),
             ("c/blake3_output_sme2_aarch64.S", "output_sme2"),
         ],
-        "riscv64" => &[("c/blake3_scalar_riscv64.S", "scalar_riscv64")],
+        "riscv64" => &[("c/blake3_scalar_riscv64.S", "scalar_riscv64"), ("c/blake3_rvv_riscv64.S", "rvv_riscv64")],
         "arm" => &[("c/blake3_scalar_thumbv8m.S", "scalar_thumbv8m"), ("c/blake3_chain_thumbv8m.S", "chain_thumbv8m")],
         _ => &[],
     };

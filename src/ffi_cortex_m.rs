@@ -34,27 +34,26 @@ mod asm {
     }
 }
 
-/// Read `IN / 4` little-endian `u32` words from an arbitrarily aligned `init`
-/// slice into `[u32; 10]` without ever triggering an unaligned word load under
+/// Read 8 little-endian `u32` words from an arbitrarily aligned 32-byte `init`
+/// slice into `[u32; 8]` without ever triggering an unaligned word load under
 /// `CCR.UNALIGN_TRP = 1`.
 #[inline]
-fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 10] {
-    let mut msg = [0u32; 10];
-    let words = IN / 4;
+fn read_chain_words(init: &[u8; 32]) -> [u32; 8] {
+    let mut msg = [0u32; 8];
     if (init.as_ptr() as usize) & 3 == 0 {
         let src = init.as_ptr().cast::<u32>();
-        // Sound: `init` is 4-byte aligned and holds `IN = 4 * words` initialized bytes.
+        // Sound: `init` is 4-byte aligned and holds 32 initialized bytes (8 `u32` words).
         unsafe {
-            core::ptr::copy_nonoverlapping(src, msg.as_mut_ptr(), words);
+            core::ptr::copy_nonoverlapping(src, msg.as_mut_ptr(), 8);
         }
     } else {
         // Read byte-by-byte via `read_volatile::<u8>` so LLVM cannot coalesce
         // into unaligned `ldr`/`ldm` word loads (which fault under
         // `CCR.UNALIGN_TRP = 1` on `thumbv8m.main-*` targets without `+strict-align`).
         let p = init.as_ptr();
-        for (w, dst) in msg[..words].iter_mut().enumerate() {
+        for (w, dst) in msg.iter_mut().enumerate() {
             let base = w * 4;
-            // Sound: `base + 3 < IN`, so all 4 byte offsets are in-bounds of `init`.
+            // Sound: `base + 3 < 32`, so all 4 byte offsets are in-bounds of `init`.
             let (b0, b1, b2, b3) =
                 unsafe { (p.add(base).read_volatile(), p.add(base + 1).read_volatile(), p.add(base + 2).read_volatile(), p.add(base + 3).read_volatile()) };
             *dst = u32::from_le_bytes([b0, b1, b2, b3]);
@@ -63,26 +62,7 @@ fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 10] {
     msg
 }
 
-type CortexMChainKernel = unsafe extern "C" fn(*const u32, *mut u32, u32, u32);
-
-#[inline]
-const fn thumb_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKernel {
-    match (IN, OUT) {
-        (32, 16) => asm::blake3_servil_chain32_trunc16_thumbv8m,
-        _ => panic!("unsupported chain shape"),
-    }
-}
-
-#[cfg(blake3_cortex_m_mve)]
-#[inline]
-const fn mve_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKernel {
-    match (IN, OUT) {
-        (32, 16) => asm::blake3_servil_chain32_trunc16_mve,
-        _ => panic!("unsupported chain shape"),
-    }
-}
-
-/// Advance a single 32-byte (`IN == 32, OUT == 16`) hash chain for
+/// Advance a single 32-byte (`32 B -> 16 B`) hash chain for
 /// `steps >= 1` iterations inside a single Thumb-2 loop (`c/blake3_chain_thumbv8m.S`),
 /// preserving `CCR.UNALIGN_TRP = 1` safety on arbitrarily aligned `init` slices.
 ///
@@ -92,49 +72,45 @@ const fn mve_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKe
 /// iteration and is cross-checked on QEMU up to `steps = 255` with `u32::MAX`
 /// wraparound). Like the x86-64 and AArch64 chain kernels, neither the Rust
 /// wrapper nor the Thumb-2 frame zeroizes stack temporaries on return.
-pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; OUT] {
-    let kernel = const { thumb_chain_kernel::<IN, OUT>() };
+pub(crate) fn hash_chain_one(init: &[u8; 32], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; 16] {
     let mut msg = read_chain_words(init);
-    // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 10 readable/writable
+    // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 8 readable/writable
     // aligned u32 words, and `steps` is `NonZeroU32` (`>= 1`). Kernel ABI and
     // functional correctness are Z3-proved for steps in {1, 2, 3} and cross-checked
     // on QEMU through `steps = 255`.
     unsafe {
-        kernel(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
+        asm::blake3_servil_chain32_trunc16_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
     }
-    let mut out = [0u8; OUT];
-    for i in 0..(OUT / 4) {
+    let mut out = [0u8; 16];
+    for i in 0..4 {
         out[4 * i..4 * i + 4].copy_from_slice(&msg[4 + i].to_le_bytes());
     }
     out
 }
 
-/// Advance 4 independent 32-byte (`IN == 32, OUT == 16`) hash chains in
+/// Advance 4 independent 32-byte (`32 B -> 16 B`) hash chains in
 /// parallel using the Z3-proved 4-lane Helium MVE in-loop kernel
 /// (`c/blake3_mve_thumbv8m.S`).
 #[cfg(blake3_cortex_m_mve)]
-fn hash_chains_4_mve<const IN: usize, const OUT: usize>(inits: [&[u8; IN]; 4], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [[u8; OUT]; 4] {
-    let kernel = const { mve_chain_kernel::<IN, OUT>() };
-    let words = IN / 4;
-    let out_words = OUT / 4;
-    let mut msg4 = [[0u32; 4]; 10];
+fn hash_chains_4_mve(inits: [&[u8; 32]; 4], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [[u8; 16]; 4] {
+    let mut msg4 = [[0u32; 4]; 8];
     for (lane, init) in inits.iter().enumerate() {
         let w = read_chain_words(init);
-        for wi in 0..words {
+        for wi in 0..8 {
             msg4[wi][lane] = w[wi];
         }
     }
-    // Sound: `key` holds 8 readable aligned u32 words, `msg4` holds `10 * 4`
-    // aligned readable/writable u32 words (160 B >= 128/144/160 B), and
-    // `steps` is `NonZeroU32` (`>= 1`). All 4-lane MVE kernels are Z3-proved
-    // for `steps in {1, 2, 3}` by `prove_thumb.py` (with loop-body register
-    // independence) and cross-checked on QEMU Cortex-M55 through `steps = 16`.
+    // Sound: `key` holds 8 readable aligned u32 words, `msg4` holds `8 * 4`
+    // aligned readable/writable u32 words (128 B), and `steps` is `NonZeroU32`
+    // (`>= 1`). The 4-lane MVE kernel is Z3-proved for `steps in {1, 2, 3}` by
+    // `prove_thumb.py` (with loop-body register independence) and cross-checked
+    // on QEMU Cortex-M55 through `steps = 16`.
     unsafe {
-        kernel(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
+        asm::blake3_servil_chain32_trunc16_mve(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
     }
-    let mut out = [[0u8; OUT]; 4];
+    let mut out = [[0u8; 16]; 4];
     for lane in 0..4 {
-        for wi in 0..out_words {
+        for wi in 0..4 {
             out[lane][4 * wi..4 * wi + 4].copy_from_slice(&msg4[4 + wi][lane].to_le_bytes());
         }
     }
@@ -145,21 +121,15 @@ fn hash_chains_4_mve<const IN: usize, const OUT: usize>(inits: [&[u8; IN]; 4], s
 /// full 4-lane quads and 3-chain tails run on the 4-lane MVE kernel (`~348`
 /// insns/step/lane), while 1..=2-chain tails stay on the scalar Thumb-2 loop.
 #[cfg(blake3_cortex_m_mve)]
-pub(crate) fn hash_chains_fixed_mve<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
-    steps: NonZeroU32,
-    key: &CVWords,
-    root_flags: u8,
-    out: &mut [[u8; OUT]],
-) -> usize {
+pub(crate) fn hash_chains_fixed_mve(init: &[[u8; 32]], steps: NonZeroU32, key: &CVWords, root_flags: u8, out: &mut [[u8; 16]]) -> usize {
     let mut done = 0usize;
     while init.len() - done >= 4 {
-        let res = hash_chains_4_mve::<IN, OUT>([&init[done], &init[done + 1], &init[done + 2], &init[done + 3]], steps, key, root_flags);
+        let res = hash_chains_4_mve([&init[done], &init[done + 1], &init[done + 2], &init[done + 3]], steps, key, root_flags);
         out[done..done + 4].copy_from_slice(&res);
         done += 4;
     }
     if init.len() - done == 3 {
-        let res = hash_chains_4_mve::<IN, OUT>([&init[done], &init[done + 1], &init[done + 2], &init[done + 2]], steps, key, root_flags);
+        let res = hash_chains_4_mve([&init[done], &init[done + 1], &init[done + 2], &init[done + 2]], steps, key, root_flags);
         out[done..done + 3].copy_from_slice(&res[..3]);
         done += 3;
     }
@@ -172,18 +142,12 @@ pub(crate) fn hash_chains_fixed_mve<const IN: usize, const OUT: usize>(
 /// parallel on the 4-lane MVE kernel and finishes only the small residual
 /// `steps[q[k]] - min_s` on the scalar Thumb-2 chain loop.
 #[cfg(blake3_cortex_m_mve)]
-pub(crate) fn hash_chains_varlen_mve<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
-    steps: &[u32],
-    key: &CVWords,
-    root_flags: u8,
-    out: &mut [[u8; OUT]],
-) {
+pub(crate) fn hash_chains_varlen_mve(init: &[[u8; 32]], steps: &[u32], key: &CVWords, root_flags: u8, out: &mut [[u8; 16]]) {
     const WAVE_CAP: usize = 64;
     let mut wave = [0usize; WAVE_CAP];
     let mut wlen = 0usize;
 
-    let flush = |idxs: &mut [usize], out: &mut [[u8; OUT]]| {
+    let flush = |idxs: &mut [usize], out: &mut [[u8; 16]]| {
         // Insertion sort descending by step count (tiny `<= 64`, zero alloc).
         for i in 1..idxs.len() {
             let cur = idxs[i];
@@ -200,15 +164,15 @@ pub(crate) fn hash_chains_varlen_mve<const IN: usize, const OUT: usize>(
             let q = [idxs[pos], idxs[pos + 1], idxs[pos + 2], idxs[pos + 3]];
             let min_s = steps[q[3]];
             let nz_min = NonZeroU32::new(min_s).expect("wave holds nonzero steps");
-            let mid = hash_chains_4_mve::<IN, OUT>([&init[q[0]], &init[q[1]], &init[q[2]], &init[q[3]]], nz_min, key, root_flags);
+            let mid = hash_chains_4_mve([&init[q[0]], &init[q[1]], &init[q[2]], &init[q[3]]], nz_min, key, root_flags);
             for (lane, &idx) in q.iter().enumerate() {
                 let rem = steps[idx] - min_s;
                 if let Some(nz_rem) = NonZeroU32::new(rem) {
                     let mut next_in = init[idx];
                     let st0 = u32::from_le_bytes([next_in[12], next_in[13], next_in[14], next_in[15]]);
                     next_in[12..16].copy_from_slice(&st0.wrapping_add(min_s).to_le_bytes());
-                    next_in[16..IN].copy_from_slice(&mid[lane]);
-                    out[idx] = hash_chain_one::<IN, OUT>(&next_in, nz_rem, key, root_flags);
+                    next_in[16..32].copy_from_slice(&mid[lane]);
+                    out[idx] = hash_chain_one(&next_in, nz_rem, key, root_flags);
                 } else {
                     out[idx] = mid[lane];
                 }
@@ -217,13 +181,13 @@ pub(crate) fn hash_chains_varlen_mve<const IN: usize, const OUT: usize>(
         }
         for &idx in &idxs[pos..] {
             let nz = NonZeroU32::new(steps[idx]).expect("wave holds nonzero steps");
-            out[idx] = hash_chain_one::<IN, OUT>(&init[idx], nz, key, root_flags);
+            out[idx] = hash_chain_one(&init[idx], nz, key, root_flags);
         }
     };
 
     for (i, &st) in steps.iter().enumerate() {
         if st == 0 {
-            out[i].copy_from_slice(&init[i][16..IN]);
+            out[i].copy_from_slice(&init[i][16..32]);
         } else {
             wave[wlen] = i;
             wlen += 1;
@@ -358,16 +322,24 @@ unsafe fn write_le_u32_unalign(ptr: *mut u8, word: u32) {
 
 /// Run the narrowest Z3-proved 4-lane Helium MVE kernel (`w4`/`w8`/`w12`/`w16`)
 /// on four pre-transposed single-block messages (`msg4[word][lane]`, trailing
-/// words zero) with shared `key`, `block_len`, counter 0, and `root_flags`,
-/// returning `cv4[word][lane]`.
+/// Compress 4 single-block messages in `msg4[word][lane]` (unused high message
+/// words zero) with shared `key`, `block_len`, per-lane 64-bit `counters`, and
+/// `root_flags`, returning `cv4[word][lane]`.
 #[cfg(blake3_cortex_m_mve)]
 #[inline]
-fn compress4_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, root_flags: u8) -> [[u32; 4]; 8] {
+fn compress4_short_mve_at(msg4: &[[u32; 4]; 16], block_len: u32, counters: [u64; 4], key: &CVWords, root_flags: u8) -> [[u32; 4]; 8] {
     let mut cv4 = [[0u32; 4]; 8];
     for w in 0..8 {
         cv4[w] = [key[w]; 4];
     }
-    let meta4 = [[0u32; 4], [0u32; 4], [block_len; 4], [u32::from(root_flags); 4]];
+    let lo = |c: u64| u32::try_from(c & u64::from(u32::MAX)).expect("masked to u32");
+    let hi = |c: u64| u32::try_from(c >> 32).expect("shifted to u32");
+    let meta4 = [
+        [lo(counters[0]), lo(counters[1]), lo(counters[2]), lo(counters[3])],
+        [hi(counters[0]), hi(counters[1]), hi(counters[2]), hi(counters[3])],
+        [block_len; 4],
+        [u32::from(root_flags); 4],
+    ];
     let kernel: unsafe extern "C" fn(*mut u32, *const u32, *const u32) = if block_len <= 16 {
         asm::blake3_servil_compress4_w4_mve
     } else if block_len <= 32 {
@@ -386,6 +358,12 @@ fn compress4_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, roo
         kernel(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
     }
     cv4
+}
+
+#[cfg(blake3_cortex_m_mve)]
+#[inline]
+fn compress4_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, root_flags: u8) -> [[u32; 4]; 8] {
+    compress4_short_mve_at(msg4, block_len, [0; 4], key, root_flags)
 }
 
 /// Hash adjacent 16-byte child pairs (`MSG_LEN == 48`) in 4-lane Helium MVE
@@ -470,6 +448,99 @@ pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &
             for w in 0..out_words {
                 // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
                 unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
+            }
+        }
+        done += take;
+    }
+    done
+}
+
+/// Hash contiguous packed messages (`len` in `{0, 16, 32, 48, 64}`, `OUT` in
+/// `{16, 32}`) with per-lane 64-bit `counters` in 4-lane Helium MVE quads
+/// (+ 3-message padded tail).
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn hash_packed_tweak_mve<const OUT: usize>(
+    input: &[u8],
+    len: usize,
+    counters: &[u64],
+    key: &CVWords,
+    root_flags: u8,
+    outputs: &mut [[u8; OUT]],
+) -> usize {
+    if OUT > OUT_LEN || OUT % 4 != 0 || len % 4 != 0 || len > BLOCK_LEN {
+        return 0;
+    }
+    let in_words = len / 4;
+    let out_words = OUT / 4;
+    let len_u32 = u32::try_from(len).expect("packed len <= 64");
+    let mut msg4 = [[0u32; 4]; 16];
+    let mut done = 0usize;
+    if outputs.len() >= 3 {
+        crate::ran_kernel(hash_packed_tweak_mve::<OUT> as *const ());
+    }
+    while outputs.len() - done >= 3 {
+        let take = (outputs.len() - done).min(4);
+        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        if in_words > 0 {
+            for lane in 0..4 {
+                let msg = &input[idxs[lane] * len..][..len];
+                let base = msg.as_ptr();
+                for w in 0..in_words {
+                    // Sound: `msg` has verified length `len` and `w * 4 + 4 <= len`.
+                    msg4[w][lane] = unsafe { read_le_u32_unalign(base.add(w * 4)) };
+                }
+            }
+        }
+        let c4 = [counters[idxs[0]], counters[idxs[1]], counters[idxs[2]], counters[idxs[3]]];
+        let cv4 = compress4_short_mve_at(&msg4, len_u32, c4, key, root_flags);
+        for lane in 0..take {
+            let dst = outputs[done + lane].as_mut_ptr();
+            for w in 0..out_words {
+                // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
+            }
+        }
+        done += take;
+    }
+    done
+}
+
+/// Evaluate `steps` iterated 16-byte compressions per lane in 4-lane Helium
+/// MVE quads (+ 3-lane padded tail), keeping all 4 lane states in `msg4[0..4]`
+/// across steps with zero intermediate unpack/repack overhead.
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn compress_chains_16_mve(init: &[[u8; 16]], base_counters: &[u64], steps: u32, key: &CVWords, root_flags: u8, out: &mut [[u8; 16]]) -> usize {
+    let mut msg4 = [[0u32; 4]; 16];
+    let mut done = 0usize;
+    if out.len() >= 3 && steps > 0 {
+        crate::ran_kernel(compress_chains_16_mve as *const ());
+    }
+    while out.len() - done >= 3 {
+        let take = (out.len() - done).min(4);
+        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        for lane in 0..4 {
+            let base = init[idxs[lane]].as_ptr();
+            for w in 0..4 {
+                // Sound: `init[idxs[lane]]` is `[u8; 16]` and `w * 4 + 4 <= 16`.
+                msg4[w][lane] = unsafe { read_le_u32_unalign(base.add(w * 4)) };
+            }
+        }
+        let mut c4 = [base_counters[idxs[0]], base_counters[idxs[1]], base_counters[idxs[2]], base_counters[idxs[3]]];
+        for _ in 0..steps {
+            let cv4 = compress4_short_mve_at(&msg4, 16, c4, key, root_flags);
+            msg4[0] = cv4[0];
+            msg4[1] = cv4[1];
+            msg4[2] = cv4[2];
+            msg4[3] = cv4[3];
+            for c in &mut c4 {
+                *c = c.wrapping_add(1);
+            }
+        }
+        for lane in 0..take {
+            let dst = out[done + lane].as_mut_ptr();
+            for w in 0..4 {
+                // Sound: `out[done + lane]` is `[u8; 16]` and `w * 4 + 4 <= 16`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), msg4[w][lane]) };
             }
         }
         done += take;
