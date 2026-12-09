@@ -537,7 +537,7 @@ impl Hasher {
             // group boundaries (#404). Non-consuming mid-chunk `finalize()` on a
             // staged plain first chunk rehashes that prefix fresh.
             #[cfg(target_arch = "x86_64")]
-            if crate::ffi_partial::first_chunk_to_core(self.stage.is_empty(), hold, self.core.domain.is_plain(), self.core.count(), input.len()) {
+            if self.stage.is_empty() && hold && !self.core.domain.is_plain() && self.core.count() + input.len() as u64 <= CHUNK_LEN as u64 {
                 self.core.update_pooled(input, pooled);
                 return &[];
             }

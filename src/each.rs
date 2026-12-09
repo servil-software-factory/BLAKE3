@@ -153,9 +153,7 @@ pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OU
     }
     // Delegate multi-hasher batching to an out-of-line architecture helper so
     // empty and singleton calls never reserve the 128-slot batch stack frame.
-    #[cfg(target_arch = "x86_64")]
-    crate::ffi_partial::finalize_each(hashers, which, out);
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     crate::ffi_output::finalize_each(hashers, which, out);
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     for (k, &i) in which.iter().enumerate() {

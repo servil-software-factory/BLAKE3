@@ -28,6 +28,10 @@ mod waker_sync {
     }
 }
 
+#[path = "../src/aligned.rs"]
+#[allow(dead_code)]
+mod aligned;
+
 #[path = "../src/waker.rs"]
 mod waker;
 

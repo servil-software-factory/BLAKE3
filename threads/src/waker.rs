@@ -13,12 +13,11 @@ use super::waker_sync::{AtomicUsize, Ordering, UnsafeCell, fence, spin, with_mut
 use core::task::{Context, Waker};
 
 const IDLE: usize = 0;
+use super::aligned::Aligned128 as Line;
+
 const WRITING: usize = 1;
 const REGISTERED: usize = 2;
 const WAKING: usize = 3;
-
-#[repr(align(128))]
-pub(crate) struct Line<T>(pub(crate) T);
 
 /// Ends the process if it is dropped: held across a call that must not
 /// unwind, and forgotten when the call returns.

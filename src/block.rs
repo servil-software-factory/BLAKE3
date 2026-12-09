@@ -146,9 +146,9 @@ impl<'a> Batch<'a> {
         Batch { blocks, message_len }
     }
 
-    /// For the crate's own tests and `blake3-servil`'s tests: `blocks` as a
-    /// batch of `message_len`-byte messages in place, checking trailing zero
-    /// padding. Exposed cross-crate only through `crate::__private::batch_in_place`.
+    /// For the crate's own tests: `blocks` as a batch of `message_len`-byte
+    /// messages in place, checking trailing zero padding.
+    #[cfg(test)]
     pub(crate) fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
         let slot = batch_slot_bytes(blocks.len(), message_len);
         assert!(

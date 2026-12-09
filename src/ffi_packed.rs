@@ -322,6 +322,129 @@ fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWord
 /// `32`) per message to `outputs` and returning the number of messages hashed.
 ///
 /// Requires `input.len() == len * outputs.len()`.
+/// Shared AArch64 packed-group dispatch ladder (16-lane SME2 -> 11-lane NEON
+/// -> overlapping or padded 11-lane NEON tail), monomorphized over the
+/// plain and per-lane-counter kernels.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn run_packed_aarch64<const OUT: usize>(
+    outputs: &mut [[u8; OUT]],
+    platform: Platform,
+    pad_min: usize,
+    mut run_sme2: impl FnMut(&mut [[u8; OUT]], usize) -> bool,
+    mut run_neon: impl FnMut(&mut [[u8; OUT]], usize, usize),
+    mut pad_neon: impl FnMut(&mut [[u8; OUT]]),
+) -> usize {
+    let total = outputs.len();
+    let mut done = 0usize;
+    if matches!(platform, Platform::SME2 { .. }) {
+        let groups = total / 16;
+        if groups > 0 && run_sme2(outputs, groups) {
+            done += groups * 16;
+        }
+    }
+    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
+        let rem = total - done;
+        let groups = rem / 11;
+        if groups > 0 {
+            run_neon(outputs, done, groups);
+            done += groups * 11;
+        }
+        let rem = total - done;
+        if rem >= pad_min {
+            if done > 0 {
+                run_neon(outputs, total - 11, 1);
+            } else {
+                pad_neon(outputs);
+            }
+            done += rem;
+        }
+    }
+    done
+}
+
+/// Shared x86-64 packed-group dispatch ladder (AVX-512 32 -> 16 -> AVX2 8,
+/// with overlapping or padded tails), monomorphized over the plain and
+/// per-lane-counter kernels.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn run_packed_x86<const OUT: usize, const ALLOW_COLD_X32_TAIL: bool>(
+    outputs: &mut [[u8; OUT]],
+    platform: Platform,
+    wide: bool,
+    allow_avx2: bool,
+    mut run32: impl FnMut(&mut [[u8; OUT]], usize, usize),
+    mut pad32: impl FnMut(&mut [[u8; OUT]]),
+    mut run16: impl FnMut(&mut [[u8; OUT]], usize, usize),
+    mut pad16: impl FnMut(&mut [[u8; OUT]]),
+    mut run8: impl FnMut(&mut [[u8; OUT]], usize, usize),
+    mut pad8: impl FnMut(&mut [[u8; OUT]]),
+) -> usize {
+    let total = outputs.len();
+    let mut done = 0usize;
+    if matches!(platform, Platform::AVX512 { .. }) {
+        let groups32 = total / 32;
+        if groups32 > 0 {
+            run32(outputs, 0, groups32);
+            done += groups32 * 32;
+        }
+        let rem = total - done;
+        // On plain packed hashing (`ALLOW_COLD_X32_TAIL == false`), only take
+        // the `x32` overlapping tail when `done > 0` (`x32` already hot in L1I)
+        // so `17..=31` small-verify batches stay on 16-lane AVX-512.
+        if wide && rem >= 17 && (ALLOW_COLD_X32_TAIL || done > 0) {
+            if done > 0 {
+                run32(outputs, total - 32, 1);
+            } else {
+                pad32(outputs);
+            }
+            done += rem;
+        }
+        let rem = total - done;
+        let groups = rem / 16;
+        if groups > 0 {
+            run16(outputs, done, groups);
+            done += groups * 16;
+        }
+        let rem = total - done;
+        // On wide AVX-512 (Zen 5), 16-lane AVX-512 beats AVX2 and `output16`
+        // for `rem in 3..=15`; on !wide (Ice Lake), `rem in 9..=15` uses
+        // 16-lane AVX-512 while `3..=8` falls through to 8-lane AVX2.
+        if rem >= X86_PACKED_PAD_MIN && (wide || rem >= 9) {
+            if done > 0 {
+                run16(outputs, total - 16, 1);
+            } else {
+                pad16(outputs);
+            }
+            done += rem;
+        }
+    }
+    if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) && allow_avx2 {
+        let rem = total - done;
+        let groups = rem / 8;
+        if groups > 0 {
+            run8(outputs, done, groups);
+            done += groups * 8;
+        }
+        let rem = total - done;
+        let min_pad = if done > 0 { X86_PACKED_OVERLAP_MIN } else { X86_PACKED_PAD_MIN };
+        if rem >= min_pad {
+            if done > 0 {
+                run8(outputs, total - 8, 1);
+            } else {
+                pad8(outputs);
+            }
+            done += rem;
+        }
+    }
+    done
+}
+
+/// Hash full SIMD groups (and padded or overlapping remainders on x86-64
+/// AVX-512/AVX2, AArch64 SME2/NEON, RISC-V RVV, and Cortex-M55 Helium MVE) of
+/// `len`-byte packed messages (`len` in `{16, 32, 48, 64}`), returning the
+/// number of messages hashed.
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
 pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) -> usize {
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
@@ -329,99 +452,72 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
     let out_bit = if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 };
     let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | out_bit;
-    let mut done = 0usize;
 
     #[cfg(target_arch = "aarch64")]
-    if matches!(platform, Platform::SME2 { .. }) {
-        let groups = outputs.len() / 16;
-        if groups > 0 {
-            let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64) -> u64 = match len {
-                16 => ffi_sme2::blake3_servil_sme2_packed16,
-                32 => ffi_sme2::blake3_servil_sme2_packed32,
-                48 => ffi_sme2::blake3_servil_sme2_packed48,
-                64 => ffi_sme2::blake3_servil_sme2_packed64,
-                _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
-            };
-            // Sound: `Platform::SME2` verified SME2 support; `input` holds at
-            // least `16 * groups * len` bytes and `outputs` holds at least
-            // `16 * groups` writable `OUT`-byte slots (matching mode bits in `root_flags`).
-            // The kernel checks SVL == 16 via `rdsvl` before touching ZA/streaming
-            // state and returns the live SVL; only when it returns 16 were the
-            // outputs written.
-            let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
-            if svl == 16 {
-                crate::ran_kernel(kernel as *const ());
-                done += groups * 16;
-            }
-        }
-        // Any remaining messages (either SVL != 16 on Linux, < 16 messages,
-        // or the 11..15 tail after full SME2 groups) fall through to NEON 8+3.
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
-        let rem = outputs.len() - done;
-        let groups = rem / 11;
-        if groups > 0 {
-            let kernel = neon_packed_kernel(len);
-            // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-            // `input[done * len..]` has at least `11 * groups * len` readable
-            // bytes and `outputs[done..]` has at least `11 * groups` writable
-            // `OUT`-byte slots (matching mode bits in `root_flags`).
-            unsafe {
-                call_neon_packed(kernel, input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast());
-            }
-            done += groups * 11;
-        }
-        let rem = outputs.len() - done;
-        if rem >= NEON_PACKED_PAD_MIN {
-            if done > 0 {
-                // At least 11 contiguous messages already sit at the end of
-                // `input` / `outputs` (`done >= 11` after NEON or `>= 16` after
-                // SME2): finish the final 11 slots in place with zero scratch
-                // buffer, zero zero-fill, and zero copies.
-                let tail_start = outputs.len() - 11;
-                let kernel = neon_packed_kernel(len);
-                // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-                // `done > 0` guarantees `outputs.len() >= 11`, so
-                // `input[tail_start * len..]` has `11 * len` readable bytes and
-                // `outputs[tail_start..]` has 11 writable `OUT`-byte slots.
-                unsafe {
-                    call_neon_packed(kernel, input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
-                }
-            } else {
-                match len {
-                    16 => neon_packed_tail::<16, OUT>(input, key, root_flags, outputs),
-                    32 => neon_packed_tail::<32, OUT>(input, key, root_flags, outputs),
-                    48 => neon_packed_tail::<48, OUT>(input, key, root_flags, outputs),
-                    64 => neon_packed_tail::<64, OUT>(input, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
-                }
-            }
-            done += rem;
-        }
-        return done;
-    }
-
-    #[cfg(target_arch = "x86_64")]
     {
-        done += hash_packed_groups_x86::<OUT>(input, len, key, root_flags, outputs, platform, crate::platform::wide_avx512());
+        run_packed_aarch64(
+            outputs,
+            platform,
+            NEON_PACKED_PAD_MIN,
+            |outputs, groups| {
+                let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64) -> u64 = match len {
+                    16 => ffi_sme2::blake3_servil_sme2_packed16,
+                    32 => ffi_sme2::blake3_servil_sme2_packed32,
+                    48 => ffi_sme2::blake3_servil_sme2_packed48,
+                    64 => ffi_sme2::blake3_servil_sme2_packed64,
+                    _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
+                };
+                // Sound: `Platform::SME2` verified SME2; `input` and `outputs` cover `16 * groups` lanes.
+                // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
+                let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
+                if svl == 16 {
+                    crate::ran_kernel(kernel as *const ());
+                    true
+                } else {
+                    false
+                }
+            },
+            |outputs, start, groups| {
+                let kernel = neon_packed_kernel(len);
+                // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; slices cover `11 * groups` lanes from `start`.
+                unsafe {
+                    call_neon_packed(kernel, input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast());
+                }
+            },
+            |outputs| match len {
+                16 => neon_packed_tail::<16, OUT>(input, key, root_flags, outputs),
+                32 => neon_packed_tail::<32, OUT>(input, key, root_flags, outputs),
+                48 => neon_packed_tail::<48, OUT>(input, key, root_flags, outputs),
+                64 => neon_packed_tail::<64, OUT>(input, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
+            },
+        )
     }
 
-    #[cfg(target_arch = "riscv64")]
-    if OUT <= 32 && matches!(platform, Platform::RiscvZve32x | Platform::RiscvZvkb) {
-        // Sound: `Platform::RiscvZve32x`/`RiscvZvkb` verified RVV (+Zvkb) and VLEN >= 128.
-        done += unsafe {
-            crate::riscv::hash_packed_rvv::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs, matches!(platform, Platform::RiscvZvkb))
-        };
-    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut done = 0usize;
 
-    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
-    if OUT <= 32 {
-        done += crate::cortex_m::hash_packed_mve::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
-    }
+        #[cfg(target_arch = "x86_64")]
+        {
+            done += hash_packed_groups_x86::<OUT>(input, len, key, root_flags, outputs, platform, crate::platform::wide_avx512());
+        }
 
-    done
+        #[cfg(target_arch = "riscv64")]
+        if OUT <= 32 && matches!(platform, Platform::RiscvZve32x | Platform::RiscvZvkb) {
+            // Sound: `Platform::RiscvZve32x`/`RiscvZvkb` verified RVV (+Zvkb) and VLEN >= 128.
+            done += unsafe {
+                crate::riscv::hash_packed_rvv::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs, matches!(platform, Platform::RiscvZvkb))
+            };
+        }
+
+        #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+        if OUT <= 32 {
+            done += crate::cortex_m::hash_packed_mve::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
+        }
+
+        done
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -435,130 +531,51 @@ fn hash_packed_groups_x86<const OUT: usize>(
     platform: Platform,
     wide: bool,
 ) -> usize {
-    let mut done = 0usize;
-
-    if matches!(platform, Platform::AVX512 { .. }) {
-        let groups32 = outputs.len() / 32;
-        if groups32 > 0 {
+    // For 64-byte messages, AVX2 `output8` beats an 8-lane packed64 kernel (#639).
+    run_packed_x86::<OUT, false>(
+        outputs,
+        platform,
+        wide,
+        len != crate::BLOCK_LEN,
+        |outputs, start, groups| {
             let kernel = avx512_packed_x32_kernel(len);
-            crate::ran_kernel(kernel as *const ());
-            crate::ran_kernel_width(kernel as *const (), groups32 * 32);
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; `input` holds at
-            // least `32 * groups32 * len` readable bytes and `outputs` holds at
-            // least `32 * groups32` writable `OUT`-byte slots.
-            unsafe {
-                kernel(input.as_ptr(), groups32 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast());
-            }
-            done += groups32 * 32;
-        }
-        let rem = outputs.len() - done;
-        // When `done > 0` (`outputs.len() >= 32`), the 32-lane kernel is already
-        // hot in L1I, so an overlapping `x32` tail finishes `rem >= 17` cleanly
-        // with zero extra code footprint. For `17..=31` (`done == 0`), fall
-        // through to the 16-lane kernel + fast tail so small verify workloads
-        // never pull a cold 14 KiB `x32` kernel into the 32 KiB L1I cache.
-        if wide && done > 0 && rem >= 17 {
-            let kernel = avx512_packed_x32_kernel(len);
-            let tail_start = outputs.len() - 32;
-            crate::ran_kernel(kernel as *const ());
-            crate::ran_kernel_width(kernel as *const (), 32);
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; top-of-function
-            // asserted `input.len() == outputs.len() * len` and `done > 0`
-            // guarantees `outputs.len() >= 32`, so `input[tail_start * len..]`
-            // has `32 * len` readable bytes and `outputs[tail_start..]` has
-            // `32` writable `OUT`-byte slots. Recomputing overlapping trailing
-            // lanes writes identical deterministic digests in place.
-            unsafe {
-                kernel(input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
-            }
-            done += rem;
-        }
-        let rem = outputs.len() - done;
-        let groups = rem / 16;
-        if groups > 0 {
+            crate::ran_kernel_width(kernel as *const (), groups * 32);
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`.
+            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+        },
+        |_| unreachable!("ALLOW_COLD_X32_TAIL is false"),
+        |outputs, start, groups| {
             let kernel = avx512_packed_kernel(len);
-            crate::ran_kernel(kernel as *const ());
             crate::ran_kernel_width(kernel as *const (), groups * 16);
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; `input[done * len..]`
-            // holds at least `16 * groups * len` readable bytes and `outputs[done..]`
-            // holds at least `16 * groups` writable `OUT`-byte slots.
-            unsafe {
-                kernel(input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast());
-            }
-            done += groups * 16;
-        }
-        let rem = outputs.len() - done;
-        // On wide AVX-512 (Zen 5), a single 16-lane AVX-512 call beats AVX2
-        // and `output16` for every `rem in 3..=15` (-20%..-49%); on !wide
-        // AVX-512 (Ice Lake), `rem in 9..=15` wins via 16-lane AVX-512
-        // (-19%..-32%) while `rem in 3..=8` wins via 8-lane AVX2 (-12%..-21%).
-        if rem >= X86_PACKED_PAD_MIN && (wide || rem >= 9) {
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `16 * groups` lanes from `start`.
+            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+        },
+        |outputs| {
             let kernel = avx512_packed_kernel(len);
-            if done > 0 {
-                let tail_start = outputs.len() - 16;
-                crate::ran_kernel(kernel as *const ());
-                crate::ran_kernel_width(kernel as *const (), 16);
-                // Sound: `done > 0` guarantees `outputs.len() >= 16`; recomputing
-                // overlapping trailing lanes writes identical bytes in place.
-                unsafe {
-                    kernel(input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
-                }
-            } else {
-                match len {
-                    16 => x86_packed_tail::<16, OUT, 16>(kernel, input, key, root_flags, outputs),
-                    32 => x86_packed_tail::<32, OUT, 16>(kernel, input, key, root_flags, outputs),
-                    48 => x86_packed_tail::<48, OUT, 16>(kernel, input, key, root_flags, outputs),
-                    64 => x86_packed_tail::<64, OUT, 16>(kernel, input, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
-                }
+            match len {
+                16 => x86_packed_tail::<16, OUT, 16>(kernel, input, key, root_flags, outputs),
+                32 => x86_packed_tail::<32, OUT, 16>(kernel, input, key, root_flags, outputs),
+                48 => x86_packed_tail::<48, OUT, 16>(kernel, input, key, root_flags, outputs),
+                64 => x86_packed_tail::<64, OUT, 16>(kernel, input, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{16, 32, 48, 64}}"),
             }
-            done += rem;
-        }
-    }
-
-    // For 64-byte messages, AVX2's `output8` beats an 8-lane packed64 kernel
-    // (13.02 vs 13.50 ns/comp on Zen 3; 250 vs 284 ns at n=3 on Ice Lake), so
-    // only 16/32/48-byte messages use the AVX2 packed path (#639).
-    if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) && len != crate::BLOCK_LEN {
-        let rem = outputs.len() - done;
-        let groups = rem / 8;
-        if groups > 0 {
+        },
+        |outputs, start, groups| {
             let kernel = avx2_packed_kernel(len);
             crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX2` and `Platform::AVX512` guarantee AVX2;
-            // `input[done * len..]` holds at least `8 * groups * len` readable
-            // bytes and `outputs[done..]` holds at least `8 * groups` writable
-            // `OUT`-byte slots.
-            unsafe {
-                kernel(input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast());
-            }
-            done += groups * 8;
-        }
-        let rem = outputs.len() - done;
-        let min_pad = if done > 0 { X86_PACKED_OVERLAP_MIN } else { X86_PACKED_PAD_MIN };
-        if rem >= min_pad {
+            // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; slices cover `8 * groups` lanes from `start`.
+            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+        },
+        |outputs| {
             let kernel = avx2_packed_kernel(len);
-            if done > 0 {
-                let tail_start = outputs.len() - 8;
-                crate::ran_kernel(kernel as *const ());
-                // Sound: `done > 0` guarantees `outputs.len() >= 8`; recomputing
-                // overlapping trailing lanes writes identical bytes in place.
-                unsafe {
-                    kernel(input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
-                }
-            } else {
-                match len {
-                    16 => x86_packed_tail::<16, OUT, 8>(kernel, input, key, root_flags, outputs),
-                    32 => x86_packed_tail::<32, OUT, 8>(kernel, input, key, root_flags, outputs),
-                    48 => x86_packed_tail::<48, OUT, 8>(kernel, input, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 48}}"),
-                }
+            match len {
+                16 => x86_packed_tail::<16, OUT, 8>(kernel, input, key, root_flags, outputs),
+                32 => x86_packed_tail::<32, OUT, 8>(kernel, input, key, root_flags, outputs),
+                48 => x86_packed_tail::<48, OUT, 8>(kernel, input, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{16, 32, 48}}"),
             }
-            done += rem;
-        }
-    }
-
-    done
+        },
+    )
 }
 
 /// Compress one single-block (`0..=64` B) message at `counter` on `platform`,
@@ -598,91 +615,70 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
     let out_bit = if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 };
     let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | out_bit;
-    let mut done = 0usize;
 
     #[cfg(target_arch = "aarch64")]
-    if matches!(platform, Platform::SME2 { .. }) {
-        let lpg = 16;
-        let groups = outputs.len() / lpg;
-        if groups > 0 {
-            let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match len {
-                16 => ffi_sme2::blake3_servil_sme2_packed_tweak16,
-                32 => ffi_sme2::blake3_servil_sme2_packed_tweak32,
-                64 => ffi_sme2::blake3_servil_sme2_packed_tweak64,
-                _ => unreachable!("asserted len in {{16, 32, 64}}"),
-            };
-            // Sound: `Platform::SME2` verified SME2 support; `input` holds at
-            // least `lpg * groups * len` bytes, `counters` holds `lpg * groups`
-            // `u64`s, and `outputs` holds `lpg * groups` writable `OUT`-byte
-            // slots (matching mode bits in `root_flags`). The kernel checks
-            // SVL == 16 via `rdsvl` before touching ZA/streaming state.
-            let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64, counters.as_ptr()) };
-            if svl == 16 {
-                crate::ran_kernel(kernel as *const ());
-                done += groups * lpg;
-            }
-        }
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
-        let rem = outputs.len() - done;
-        let groups = rem / 11;
-        if groups > 0 {
-            let kernel = neon_packed_tweak_kernel(len);
-            crate::ran_kernel(kernel as *const ());
-            // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-            // `input[done * len..]` has `11 * groups * len` readable bytes,
-            // `counters[done..]` has `11 * groups` `u64`s, and `outputs[done..]`
-            // has `11 * groups` writable `OUT`-byte slots.
-            unsafe {
-                kernel(input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast(), counters[done..].as_ptr());
-            }
-            done += groups * 11;
-        }
-        let rem = outputs.len() - done;
-        if rem >= NEON_TWEAK_PAD_MIN {
-            if done > 0 {
-                let tail_start = outputs.len() - 11;
+    {
+        run_packed_aarch64(
+            outputs,
+            platform,
+            NEON_TWEAK_PAD_MIN,
+            |outputs, groups| {
+                let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match len {
+                    16 => ffi_sme2::blake3_servil_sme2_packed_tweak16,
+                    32 => ffi_sme2::blake3_servil_sme2_packed_tweak32,
+                    64 => ffi_sme2::blake3_servil_sme2_packed_tweak64,
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
+                };
+                // Sound: `Platform::SME2` verified SME2; slices cover `16 * groups` lanes.
+                // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
+                let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64, counters.as_ptr()) };
+                if svl == 16 {
+                    crate::ran_kernel(kernel as *const ());
+                    true
+                } else {
+                    false
+                }
+            },
+            |outputs, start, groups| {
                 let kernel = neon_packed_tweak_kernel(len);
                 crate::ran_kernel(kernel as *const ());
-                // Sound: `done > 0` guarantees `outputs.len() >= 11`;
-                // recomputing overlapping trailing lanes with identical inputs
-                // and counters writes identical deterministic digests in place.
+                // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; slices cover `11 * groups` lanes from `start`.
                 unsafe {
                     kernel(
-                        input[tail_start * len..].as_ptr(),
-                        1,
+                        input[start * len..].as_ptr(),
+                        groups as u64,
                         key.as_ptr(),
                         root_flags,
-                        outputs[tail_start..].as_mut_ptr().cast(),
-                        counters[tail_start..].as_ptr(),
+                        outputs[start..].as_mut_ptr().cast(),
+                        counters[start..].as_ptr(),
                     );
                 }
-            } else {
-                match len {
-                    16 => neon_packed_tweak_tail::<16, OUT>(input, counters, key, root_flags, outputs),
-                    32 => neon_packed_tweak_tail::<32, OUT>(input, counters, key, root_flags, outputs),
-                    64 => neon_packed_tweak_tail::<64, OUT>(input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
-                }
-            }
-            done += rem;
-        }
-        return done;
+            },
+            |outputs| match len {
+                16 => neon_packed_tweak_tail::<16, OUT>(input, counters, key, root_flags, outputs),
+                32 => neon_packed_tweak_tail::<32, OUT>(input, counters, key, root_flags, outputs),
+                64 => neon_packed_tweak_tail::<64, OUT>(input, counters, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{16, 32, 64}}"),
+            },
+        )
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(not(target_arch = "aarch64"))]
     {
-        done += hash_packed_tweak_groups_x86::<OUT>(input, len, counters, key, root_flags, outputs, platform, crate::platform::wide_avx512());
-    }
+        let mut done = 0usize;
 
-    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
-    if OUT <= 32 {
-        done += crate::cortex_m::hash_packed_tweak_mve::<OUT>(input, len, counters, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
-    }
+        #[cfg(target_arch = "x86_64")]
+        {
+            done += hash_packed_tweak_groups_x86::<OUT>(input, len, counters, key, root_flags, outputs, platform, crate::platform::wide_avx512());
+        }
 
-    done
+        #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+        if OUT <= 32 {
+            done += crate::cortex_m::hash_packed_tweak_mve::<OUT>(input, len, counters, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
+        }
+
+        done
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -698,137 +694,84 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
     platform: Platform,
     wide: bool,
 ) -> usize {
-    let mut done = 0usize;
-
-    if matches!(platform, Platform::AVX512 { .. }) {
-        let groups32 = outputs.len() / 32;
-        if groups32 > 0 {
+    run_packed_x86::<OUT, true>(
+        outputs,
+        platform,
+        wide,
+        true,
+        |outputs, start, groups| {
             let kernel = avx512_packed_tweak_x32_kernel(len);
             crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; `input` holds
-            // `32 * groups32 * len` readable bytes, `counters` holds
-            // `32 * groups32` `u64`s, and `outputs` holds `32 * groups32`
-            // writable `OUT`-byte slots.
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`.
             unsafe {
-                kernel(input.as_ptr(), groups32 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
+                kernel(
+                    input[start * len..].as_ptr(),
+                    groups as u64,
+                    key.as_ptr(),
+                    root_flags,
+                    outputs[start..].as_mut_ptr().cast(),
+                    counters[start..].as_ptr(),
+                );
             }
-            done += groups32 * 32;
-        }
-        let rem = outputs.len() - done;
-        if wide && rem >= 17 {
+        },
+        |outputs| {
             let kernel = avx512_packed_tweak_x32_kernel(len);
-            if done > 0 {
-                let tail_start = outputs.len() - 32;
-                crate::ran_kernel(kernel as *const ());
-                // Sound: `done > 0` guarantees `outputs.len() >= 32`; recomputing
-                // overlapping trailing lanes writes identical bytes in place.
-                unsafe {
-                    kernel(
-                        input[tail_start * len..].as_ptr(),
-                        1,
-                        key.as_ptr(),
-                        root_flags,
-                        outputs[tail_start..].as_mut_ptr().cast(),
-                        counters[tail_start..].as_ptr(),
-                    );
-                }
-            } else {
-                match len {
-                    16 => x86_packed_tweak_tail::<16, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
-                    32 => x86_packed_tweak_tail::<32, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
-                    64 => x86_packed_tweak_tail::<64, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
-                }
+            match len {
+                16 => x86_packed_tweak_tail::<16, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                32 => x86_packed_tweak_tail::<32, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                64 => x86_packed_tweak_tail::<64, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{16, 32, 64}}"),
             }
-            done += rem;
-        }
-        let rem = outputs.len() - done;
-        let groups = rem / 16;
-        if groups > 0 {
+        },
+        |outputs, start, groups| {
             let kernel = avx512_packed_tweak_kernel(len);
             crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover
-            // `16 * groups` contiguous lanes.
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `16 * groups` lanes from `start`.
             unsafe {
-                kernel(input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast(), counters[done..].as_ptr());
+                kernel(
+                    input[start * len..].as_ptr(),
+                    groups as u64,
+                    key.as_ptr(),
+                    root_flags,
+                    outputs[start..].as_mut_ptr().cast(),
+                    counters[start..].as_ptr(),
+                );
             }
-            done += groups * 16;
-        }
-        let rem = outputs.len() - done;
-        if rem >= X86_PACKED_PAD_MIN && (wide || rem >= 9) {
+        },
+        |outputs| {
             let kernel = avx512_packed_tweak_kernel(len);
-            if done > 0 {
-                let tail_start = outputs.len() - 16;
-                crate::ran_kernel(kernel as *const ());
-                // Sound: `done > 0` guarantees `outputs.len() >= 16`; recomputing
-                // overlapping trailing lanes writes identical bytes in place.
-                unsafe {
-                    kernel(
-                        input[tail_start * len..].as_ptr(),
-                        1,
-                        key.as_ptr(),
-                        root_flags,
-                        outputs[tail_start..].as_mut_ptr().cast(),
-                        counters[tail_start..].as_ptr(),
-                    );
-                }
-            } else {
-                match len {
-                    16 => x86_packed_tweak_tail::<16, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
-                    32 => x86_packed_tweak_tail::<32, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
-                    64 => x86_packed_tweak_tail::<64, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
-                }
+            match len {
+                16 => x86_packed_tweak_tail::<16, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
+                32 => x86_packed_tweak_tail::<32, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
+                64 => x86_packed_tweak_tail::<64, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{16, 32, 64}}"),
             }
-            done += rem;
-        }
-    }
-
-    if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
-        let rem = outputs.len() - done;
-        let groups = rem / 8;
-        if groups > 0 {
+        },
+        |outputs, start, groups| {
             let kernel = avx2_packed_tweak_kernel(len);
             crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX2` and `Platform::AVX512` guarantee AVX2;
-            // slices cover `8 * groups` contiguous lanes.
+            // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; slices cover `8 * groups` lanes from `start`.
             unsafe {
-                kernel(input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast(), counters[done..].as_ptr());
+                kernel(
+                    input[start * len..].as_ptr(),
+                    groups as u64,
+                    key.as_ptr(),
+                    root_flags,
+                    outputs[start..].as_mut_ptr().cast(),
+                    counters[start..].as_ptr(),
+                );
             }
-            done += groups * 8;
-        }
-        let rem = outputs.len() - done;
-        let min_pad = if done > 0 { X86_PACKED_OVERLAP_MIN } else { X86_PACKED_PAD_MIN };
-        if rem >= min_pad {
+        },
+        |outputs| {
             let kernel = avx2_packed_tweak_kernel(len);
-            if done > 0 {
-                let tail_start = outputs.len() - 8;
-                crate::ran_kernel(kernel as *const ());
-                // Sound: `done > 0` guarantees `outputs.len() >= 8`; recomputing
-                // overlapping trailing lanes writes identical bytes in place.
-                unsafe {
-                    kernel(
-                        input[tail_start * len..].as_ptr(),
-                        1,
-                        key.as_ptr(),
-                        root_flags,
-                        outputs[tail_start..].as_mut_ptr().cast(),
-                        counters[tail_start..].as_ptr(),
-                    );
-                }
-            } else {
-                match len {
-                    16 => x86_packed_tweak_tail::<16, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
-                    32 => x86_packed_tweak_tail::<32, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
-                    64 => x86_packed_tweak_tail::<64, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
-                }
+            match len {
+                16 => x86_packed_tweak_tail::<16, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
+                32 => x86_packed_tweak_tail::<32, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
+                64 => x86_packed_tweak_tail::<64, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{16, 32, 64}}"),
             }
-            done += rem;
-        }
-    }
-
-    done
+        },
+    )
 }
 
 /// Compress `inputs.len()` fixed-width (`N` in `{16, 32, 64}`) single-block

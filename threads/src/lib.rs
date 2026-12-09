@@ -303,6 +303,7 @@ mod action_ring_sync {
     pub use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 }
 mod action_ring;
+mod aligned;
 /// The primitives src/finish.rs runs on: the standard library's here, and
 /// Shuttle's in tests/shuttle_finish.rs, which compiles that file beside its own
 /// `finish_sync`.
@@ -576,7 +577,7 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
 /// ```compile_fail,E0425
 /// let _ = blake3_servil::__is_forked();
 /// ```
-/// ```compile_fail,E0624
+/// ```compile_fail,E0599
 /// use blake3_servil::throughput::Batch;
 /// let _ = Batch::in_place;
 /// ```

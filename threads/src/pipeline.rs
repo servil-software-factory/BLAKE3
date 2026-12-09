@@ -14,9 +14,10 @@
 //! written or read by one worker core are reused only after a full lap of
 //! the ring rather than immediately bounced to another core.
 
+use crate::aligned::Aligned128;
 use crate::lanes::places::{Kind as PlaceKind, Plan};
 use crate::lanes::sources::{ACTION_SME2, Source};
-use crate::lanes::{MEMBERS, Member, OwnLine, TASK_LEN, Task};
+use crate::lanes::{MEMBERS, Member, TASK_LEN, Task};
 use crate::throughput::{Cv, LastCv, OwnedBatch, Prepared, TreeHasher, level_of};
 use crate::{CHUNK_LEN, Hash, Mode, OUT_LEN};
 use core::future::Future;
@@ -443,10 +444,10 @@ struct PipeSlot {
     waker: WakerSlot,
     /// Per-group monotonic completion epochs (at most 256 cache-line-isolated
     /// `AtomicU64`s); short `Lent` guards borrow directly from here.
-    group_completed: Box<[OwnLine<AtomicU64>]>,
+    group_completed: Box<[Aligned128<AtomicU64>]>,
     /// Per-slot monotonic completion epochs for multi-piece (`> TASK_LEN`)
     /// `Lent` guards; `cap / MAX_SLOT_PIECES >= Limits.messages` always holds.
-    loan_completed: Box<[OwnLine<AtomicU64>]>,
+    loan_completed: Box<[Aligned128<AtomicU64>]>,
 }
 
 /// Recycled `PipeSlot` entry in `FREE_PIPE_SLOTS`, transferring the slot's
@@ -528,8 +529,8 @@ impl PipeSlot {
         let raw = Box::into_raw(Box::new(PipeSlot {
             source,
             waker: WakerSlot::new(),
-            group_completed: (0..max_groups).map(|_| OwnLine(AtomicU64::new(0))).collect(),
-            loan_completed: (0..max_slots).map(|_| OwnLine(AtomicU64::new(0))).collect(),
+            group_completed: (0..max_groups).map(|_| Aligned128(AtomicU64::new(0))).collect(),
+            loan_completed: (0..max_slots).map(|_| Aligned128(AtomicU64::new(0))).collect(),
         }));
         #[cfg(shuttle)]
         MODEL_OWNED_PIPE_SLOTS.lock().unwrap().push(OwnedPipeSlotPtr(raw));
@@ -559,13 +560,13 @@ pub(crate) struct PipeStorage {
     slot_trees: Box<[UnsafeCell<TreeHasher>]>,
     hashes: Box<[UnsafeCell<[u8; OUT_LEN]>]>,
     cvs: Box<[UnsafeCell<PieceValues>]>,
-    slot_done: Box<[OwnLine<AtomicBool>]>,
-    tasks_left: Box<[OwnLine<AtomicUsize>]>,
+    slot_done: Box<[Aligned128<AtomicBool>]>,
+    tasks_left: Box<[Aligned128<AtomicUsize>]>,
     multi: Box<[UnsafeCell<MultiDesc>]>,
     pieces: Box<[PieceNode]>,
     /// Who holds this storage: its `Pipeline` while alive (1), plus teardown
     /// reservations for surviving [`Room`]s stamped with `ROOM_CLOSING_BIT`.
-    holders: OwnLine<AtomicUsize>,
+    holders: Aligned128<AtomicUsize>,
 }
 
 // Sound: each mutable location inside `PipeStorage` has one writer at a time
@@ -625,8 +626,8 @@ impl PipeStorage {
                 .collect(),
             hashes: (0..messages).map(|_| UnsafeCell::new([0u8; OUT_LEN])).collect(),
             cvs: (0..messages).map(|_| UnsafeCell::new(PieceValues { whole: [Cv::unset(); MAX_SLOT_PIECES], last: None })).collect(),
-            slot_done: (0..messages).map(|_| OwnLine(AtomicBool::new(true))).collect(),
-            tasks_left: (0..messages).map(|_| OwnLine(AtomicUsize::new(0))).collect(),
+            slot_done: (0..messages).map(|_| Aligned128(AtomicBool::new(true))).collect(),
+            tasks_left: (0..messages).map(|_| Aligned128(AtomicUsize::new(0))).collect(),
             multi: (0..messages).map(|_| UnsafeCell::new(MultiDesc::empty())).collect(),
             pieces: (0..pieces)
                 .map(|_| PieceNode {
@@ -635,12 +636,12 @@ impl PipeStorage {
                     offset: UnsafeCell::new(0),
                     len: UnsafeCell::new(0),
                     index: UnsafeCell::new(0),
-                    out: OwnLine(UnsafeCell::new(RoomValue::Whole(Cv::unset()))),
-                    done: OwnLine(AtomicBool::new(true)),
+                    out: Aligned128(UnsafeCell::new(RoomValue::Whole(Cv::unset()))),
+                    done: Aligned128(AtomicBool::new(true)),
                     next: UnsafeCell::new(NONE),
                 })
                 .collect(),
-            holders: OwnLine(AtomicUsize::new(1)),
+            holders: Aligned128(AtomicUsize::new(1)),
         }));
         crate::pipeline_sync::register_storage!(raw);
         raw
@@ -778,8 +779,8 @@ struct PieceNode {
     offset: UnsafeCell<u32>,
     len: UnsafeCell<u32>,
     index: UnsafeCell<u64>,
-    out: OwnLine<UnsafeCell<RoomValue>>,
-    done: OwnLine<AtomicBool>,
+    out: Aligned128<UnsafeCell<RoomValue>>,
+    done: Aligned128<AtomicBool>,
     next: UnsafeCell<u32>,
 }
 
