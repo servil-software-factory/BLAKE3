@@ -52,7 +52,7 @@ fn update_each_aligned_16k_turns_cut_exact_rows() {
         })
         .collect();
 
-    let mut hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain, None)).collect();
+    let mut hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain)).collect();
     let turn1: Vec<(usize, &[u8])> = (0..N).map(|i| (i, pieces_a[i].as_slice())).collect();
     let turn2: Vec<(usize, &[u8])> = (0..N).map(|i| (i, pieces_b[i].as_slice())).collect();
 
@@ -88,7 +88,7 @@ fn update_each_aligned_16k_turns_cut_exact_rows() {
             crate::test::official::hash(Mode::Plain, &full)
         })
         .collect();
-    let mut big_hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain, None)).collect();
+    let mut big_hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain)).collect();
     let big_t1: Vec<(usize, &[u8])> = (0..N).map(|i| (i, big_a[i].as_slice())).collect();
     let big_t2: Vec<(usize, &[u8])> = (0..N).map(|i| (i, big_b[i].as_slice())).collect();
     throughput::update_each(&mut big_hashers, &big_t1);
@@ -123,7 +123,7 @@ fn streaming_hasher_work_counts_match_arithmetic() {
 
     // 1. Short <= 64 byte first update.
     clear_counts();
-    let mut small = Hasher::new(Mode::Plain, None);
+    let mut small = Hasher::new(Mode::Plain);
     small.update(&[0x42u8; 37]);
     #[cfg(target_arch = "x86_64")]
     {
@@ -146,7 +146,7 @@ fn streaming_hasher_work_counts_match_arithmetic() {
     all.extend_from_slice(&head);
     all.extend_from_slice(&tail_data);
 
-    let mut big = Hasher::new(Mode::Plain, None);
+    let mut big = Hasher::new(Mode::Plain);
     big.update(&head);
     clear_counts();
     big.update(&tail_data);

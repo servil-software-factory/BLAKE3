@@ -5,17 +5,19 @@ use std::io;
 pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher) -> io::Result<()> {
     // Use an 8 KiB stack buffer for the first read (zero heap allocation for
     // small readers while staying comfortably inside `blake3-servil`'s 16 KiB
-    // per-frame stack budget). If the reader fills 8 KiB, promote to a 1 MiB
-    // heap buffer so large streams hash whole 1 MiB subtrees (avoiding SME2's
-    // slow state between 64 KiB reads on Apple M4/M6). Every byte read is
-    // hashed before returning an error so a retrying caller loses nothing.
+    // per-frame stack budget). If the reader fills 8 KiB, grow a heap buffer
+    // progressively (64 KiB -> 256 KiB -> 1 MiB) so 16-256 KiB readers avoid
+    // a 1 MiB mmap/page-fault storm while large streams still hash whole 1 MiB
+    // subtrees (avoiding SME2's slow state between 64 KiB reads on Apple M4/M6).
+    // Every byte read is hashed before returning an error so a retrying caller
+    // loses nothing.
     let mut small = [0u8; 8192];
     let (n, read) = fill(&mut reader, &mut small);
     if n < small.len() || read.is_err() {
         hasher.update(&small[..n]);
         return read;
     }
-    let mut buffer = std::vec![0u8; 1 << 20];
+    let mut buffer = std::vec![0u8; 64 << 10];
     buffer[..n].copy_from_slice(&small);
     let mut start = n;
     loop {
@@ -29,6 +31,9 @@ pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenien
         // The loop's variant: a pass that goes on filled the buffer, so it
         // read at least one byte; the reader has that many fewer.
         assert!(filled > 0, "a full buffer with nothing read");
+        if buffer.len() < (1 << 20) {
+            buffer.resize((buffer.len() * 4).min(1 << 20), 0);
+        }
         start = 0;
     }
 }
@@ -101,11 +106,22 @@ mod test {
             }
         }
         let mut reader = FlakyReader { rest: &data, step: 0 };
-        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
+        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
         while let Err(e) = hasher.update_reader(&mut reader) {
             assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
         }
         assert_eq!(hasher.finalize(), crate::convenience::hash(&data));
+    }
+
+    #[test]
+    fn test_update_reader_progressive_buffer_tiers_match_hash() {
+        crate::initialize();
+        for len in [0usize, 1, 8192, 8193, 16_384, 65_536, 65_537, 262_144, 262_145, (1 << 20) + 1234] {
+            let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(29) ^ (i >> 8)) as u8).collect();
+            let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
+            hasher.update_reader(&data[..]).unwrap();
+            assert_eq!(hasher.finalize(), crate::convenience::hash(&data), "len={len}");
+        }
     }
 
     #[test]
@@ -129,7 +145,7 @@ mod test {
         }
         let data = b"interrupted read keeps going";
         let mut reader = InterruptReader { rest: data, interrupted: false };
-        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
+        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
         hasher.update_reader(&mut reader)?;
         assert_eq!(hasher.finalize(), crate::convenience::hash(data));
         Ok(())

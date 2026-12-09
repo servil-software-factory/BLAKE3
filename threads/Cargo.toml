@@ -25,19 +25,8 @@ shuttle = { version = "=0.8.1", default-features = false }
 
 # Tests inherit `[profile.test]` from the workspace root `Cargo.toml`.
 
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unused_must_use = "deny"
-unreachable_patterns = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }
-
-[lints.clippy]
-correctness = { level = "deny", priority = -1 }
-suspicious = { level = "warn", priority = -1 }
-complexity = { level = "allow", priority = -1 }
-style = { level = "allow", priority = -1 }
-perf = { level = "allow", priority = -1 }
-cast_possible_truncation = "deny"
+[lints]
+workspace = true
 
 [[test]]
 name = "forked_child_one_thread"

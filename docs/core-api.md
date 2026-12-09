@@ -121,7 +121,7 @@ The convenience API.
 A message's hash, fed in pieces.
 
 ```rust
-fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self
+fn new(mode: Mode<'_>) -> Self
 fn update(&mut self, input: &[u8]) -> &mut Self
 fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self
 fn finalize(&self) -> Hash

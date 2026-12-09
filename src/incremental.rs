@@ -70,7 +70,7 @@ impl Drop for PoisonOnUnwind<'_> {
 /// ```
 /// # blake3_servil_core::initialize();
 /// // Hash an input incrementally.
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 /// hasher.update(b"foo");
 /// hasher.update(b"bar");
 /// hasher.update(b"baz");
@@ -79,7 +79,7 @@ impl Drop for PoisonOnUnwind<'_> {
 ///
 /// // Extended output.
 /// let mut output = [0; 1000];
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 /// hasher.update(b"foobarbaz");
 /// let mut output_reader = hasher.finalize_xof();
 /// output_reader.fill(&mut output);
@@ -537,7 +537,7 @@ impl Hasher {
             // group boundaries (#404). Non-consuming mid-chunk `finalize()` on a
             // staged plain first chunk rehashes that prefix fresh.
             #[cfg(target_arch = "x86_64")]
-            if crate::ffi_partial::first_chunk_to_core(self.stage.is_empty(), hold, self.core.domain.is_plain(), self.core.count(), input.len()) {
+            if self.stage.is_empty() && hold && !self.core.domain.is_plain() && self.core.count() + input.len() as u64 <= CHUNK_LEN as u64 {
                 self.core.update_pooled(input, pooled);
                 return &[];
             }
@@ -687,15 +687,9 @@ impl Hasher {
     /// Construct a new `Hasher` in a [`Mode`]: the plain hash, the keyed
     /// hash, or key derivation with a context string or a context key.
     ///
-    /// `length_hint` is the message's likely length in bytes, where the
-    /// program knows one (a file's size, a protocol's length field), or
-    /// `None`: a scheduling hint, never part of the hash, so the digest is
-    /// the same whatever it says and however many bytes then arrive. The
-    /// Hasher does not use it today; keeping it in the constructor avoids a
-    /// breaking signature change when scheduling uses it later.
+    /// Start hashing a message in `mode`, on the calling thread.
     #[inline]
-    pub fn new(mode: Mode, length_hint: Option<u64>) -> Self {
-        let _ = length_hint;
+    pub fn new(mode: Mode) -> Self {
         Self::from_core(HasherCore::new_internal(Domain::from_mode(mode)))
     }
 
@@ -962,7 +956,7 @@ mod test {
 
     fn update_with_one_wrong_half(wrong: usize) {
         crate::initialize();
-        Hasher::new(Mode::Plain, None).update_with(&[0; STAGE_LEN], STAGE_LEN, &|tree, level, index, input| {
+        Hasher::new(Mode::Plain).update_with(&[0; STAGE_LEN], STAGE_LEN, &|tree, level, index, input| {
             let mut halves = tree.subtree_halves(level, index, input);
             halves[wrong] = halves[1 - wrong];
             halves
@@ -994,7 +988,7 @@ mod test {
         crate::test::paint_test_input(&mut input);
         let panics = |_: &TreeHasher, _: u32, _: u64, _: &[u8]| -> [Cv; 2] { panic!("this callback panics") };
         for whole in [true, false] {
-            let mut hasher = Hasher::new(Mode::Plain, None);
+            let mut hasher = Hasher::new(Mode::Plain);
             let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
                 if whole {
                     hasher.update_with(&input, STAGE_LEN, &panics);
@@ -1006,7 +1000,7 @@ mod test {
             }));
             let message = call.expect_err("the callback's panic did not come out");
             assert_eq!(message.downcast_ref::<&str>(), Some(&"this callback panics"), "whole: {whole}");
-            let mut hasher = Hasher::new(Mode::Plain, None);
+            let mut hasher = Hasher::new(Mode::Plain);
             hasher.update_with(&input, STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
             assert_eq!(*hasher.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input), "whole: {whole}");
         }
@@ -1044,7 +1038,7 @@ mod test {
         #[cfg(not(target_arch = "aarch64"))]
         let flat_here = false;
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("below the pool's threshold")] {
-            let (mut serial, mut pooled) = (Hasher::new(mode, None), Hasher::new(mode, None));
+            let (mut serial, mut pooled) = (Hasher::new(mode), Hasher::new(mode));
             let (mut fed, mut seen) = (0, [0u64; 2]);
             // A group; a group and a part; the rest of that group; a
             // group; then, from the 64 KiB boundary, four groups that are
@@ -1096,7 +1090,7 @@ mod test {
         let input = painted();
         let input = &input[..2 * STAGE_LEN + 5];
         let asked = core::cell::RefCell::new(std::vec::Vec::new());
-        let mut hasher = Hasher::new(Mode::Plain, None);
+        let mut hasher = Hasher::new(Mode::Plain);
         hasher.update(&input[..STAGE_LEN - 1]);
         hasher.update_with(&input[STAGE_LEN - 1..STAGE_LEN], STAGE_LEN, &|tree, level, index, bytes| {
             asked.borrow_mut().push((level, index, bytes.len()));
@@ -1108,7 +1102,7 @@ mod test {
         // One byte under the threshold, and the message's second group:
         // its first cuts no row on either path.
         let rows = || crate::COUNTED.with(|c| c[crate::Counted::Row as usize].replace(0));
-        let (mut serial, mut pooled) = (Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None));
+        let (mut serial, mut pooled) = (Hasher::new(Mode::Plain), Hasher::new(Mode::Plain));
         serial.update(&input[..2 * STAGE_LEN - 1]);
         pooled.update(&input[..2 * STAGE_LEN - 1]);
         let last = &input[2 * STAGE_LEN - 1..2 * STAGE_LEN];
@@ -1130,7 +1124,7 @@ mod test {
         let input = painted();
         let input = &input[..2 * STAGE_LEN];
         let key = [3; KEY_LEN];
-        let mut hasher = Hasher::new(Mode::Keyed(&key), None);
+        let mut hasher = Hasher::new(Mode::Keyed(&key));
         hasher.update(&input[..STAGE_LEN]);
         hasher.update_with(&input[STAGE_LEN..], STAGE_LEN, &|tree, level, index, input| {
             assert_eq!((level, index, input.len()), (4, 1, STAGE_LEN));
@@ -1148,33 +1142,6 @@ mod test {
     }
 
     /// The length hint is a scheduling hint and never part of the hash:
-    /// every hint, accurate, short, long, zero or absent, gives the
-    /// one-shot digest, in every mode, through `new` and through `reset`.
-    /// A Hasher that one day uses the hint keeps this contract or fails here.
-    #[test]
-    fn test_the_length_hint_never_changes_the_digest() {
-        let input = painted();
-        let key = [3u8; 32];
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("hint test")] {
-            for len in [0, 1, CHUNK_LEN, CHUNK_LEN + 1, STAGE_LEN + 7, input.len()] {
-                let message = &input[..len];
-                let want = crate::convenience::hash_with(mode, message);
-                let hints = [None, Some(0), Some(1), Some(len as u64), Some(len as u64 / 2), Some(2 * len as u64 + 1), Some(u64::MAX)];
-                let mut reused = Hasher::new(mode, Some(7));
-                for hint in hints {
-                    let mut fresh = Hasher::new(mode, hint);
-                    for piece in message.chunks(1000) {
-                        fresh.update(piece);
-                    }
-                    assert_eq!(fresh.finalize(), want, "{len} bytes, hint {hint:?}");
-                    reused.reset();
-                    reused.update(message);
-                    assert_eq!(reused.clone().finalize(), want, "{len} bytes, hint {hint:?}, after reset");
-                }
-            }
-        }
-    }
-
     /// In-place checkpointing overwrites the live stage prefix only. A
     /// full-capacity copy gives identical digests but changes the canary
     /// in unused destination storage, making the performance invariant
@@ -1187,7 +1154,7 @@ mod test {
         let other_key = [0x73u8; 32];
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("in-place prefix checkpoint")] {
             for len in [0usize, 64, 1024, 1025, 2048, STAGE_LEN - 1, STAGE_LEN, 2 * STAGE_LEN + 17] {
-                let mut source = Hasher::new(mode, None);
+                let mut source = Hasher::new(mode);
                 for part in input[..len].chunks(17) {
                     source.update(part);
                 }
@@ -1196,7 +1163,7 @@ mod test {
                 // ends inside it); nothing of an empty stage.
                 let live = if source.stage.len() == 0 { 0 } else { source.stage.len().max(BLOCK_LEN) };
                 source.stage.fill_from_for_test(live, 0xbb);
-                let mut copy = Hasher::new(Mode::Keyed(&other_key), None);
+                let mut copy = Hasher::new(Mode::Keyed(&other_key));
                 copy.update(&input[..2 * STAGE_LEN]);
                 copy.stage.fill_from_for_test(0, 0xaa);
                 copy.clone_from(&source);
@@ -1231,7 +1198,7 @@ mod test {
     #[test]
     fn test_update_stages_exactly_what_it_must() {
         let input = painted();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         for (end, staged) in [(CHUNK_LEN, CHUNK_LEN), (CHUNK_LEN + 100, CHUNK_LEN + 100), (STAGE_LEN, 0), (2 * STAGE_LEN, 0)] {
             let from = h.count() as usize;
             h.update(&input[from..end]);
@@ -1255,7 +1222,7 @@ mod test {
                 for more in [0usize, 1, 64, 1500, STAGE_LEN] {
                     for piece in [usize::MAX, 7] {
                         let what = std::format!("first={first} more={more} piece={piece}");
-                        let mut h = Hasher::new(mode, None);
+                        let mut h = Hasher::new(mode);
                         for part in input[..first].chunks(piece.min(first.max(1))) {
                             h.update(part);
                         }
@@ -1296,7 +1263,7 @@ mod test {
                     let want = crate::test::official::hash(mode, message);
                     // Reset by finalize_each, then the short message, whole and in two parts.
                     for split in [0, short / 2] {
-                        let mut hashers = std::vec![Hasher::new(mode, None)];
+                        let mut hashers = std::vec![Hasher::new(mode)];
                         hashers[0].update(&input[..long]);
                         let mut out = [[0u8; OUT_LEN]];
                         crate::each::finalize_each(&mut hashers, &[0], &mut out);
@@ -1308,15 +1275,15 @@ mod test {
                         assert_eq!(out[0], want, "finished with others after a reset, {what} split={split}");
                     }
                     // clone_from over a Hasher that held the longer message.
-                    let mut source = Hasher::new(mode, None);
+                    let mut source = Hasher::new(mode);
                     source.update(message);
-                    let mut copy = Hasher::new(mode, None);
+                    let mut copy = Hasher::new(mode);
                     copy.update(&input[..long]);
                     copy.clone_from(&source);
                     assert_eq!(*copy.finalize().as_bytes(), want, "after clone_from, {what}");
                     assert_eq!(*source.clone().finalize().as_bytes(), want, "a clone, {what}");
                     // The bytes by `gather`, in two parts.
-                    let mut gathered = Hasher::new(mode, None);
+                    let mut gathered = Hasher::new(mode);
                     gathered.gather(&message[..short / 2], None);
                     gathered.gather(&message[short / 2..], None);
                     assert_eq!(*gathered.finalize().as_bytes(), want, "gathered, {what}");
@@ -1353,7 +1320,7 @@ mod test {
                 // The record names the kernels of a chunk or less on every
                 // machine; of longer inputs, only some machines' kernels.
                 assert!(len > CHUNK_LEN || !one_shot.is_empty(), "a kernel ran, len={len}");
-                let mut hashers = std::vec![Hasher::new(mode, None)];
+                let mut hashers = std::vec![Hasher::new(mode)];
                 assert!(
                     entries_run(&mut || {
                         hashers[0].update(message);
@@ -1372,7 +1339,7 @@ mod test {
                 assert_eq!(entries_run(&mut || crate::each::finalize_each(&mut hashers, &[0], &mut out)), one_shot, "finalize_each alone, len={len}");
                 #[cfg(not(target_arch = "aarch64"))]
                 if (65..=CHUNK_LEN).contains(&len) {
-                    let mut turn = Hasher::new(mode, None);
+                    let mut turn = Hasher::new(mode);
                     turn.gather_part(message, None, true);
                     if matches!(mode, Mode::Plain) {
                         assert_eq!(
@@ -1415,12 +1382,12 @@ mod test {
             crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].get())
         };
         for (len, expected) in [(0usize, 1), (1, 1), (63, 1), (64, 1), (65, 0), (1024, 0), (STAGE_LEN, 0)] {
-            let mut h = Hasher::new(Mode::Plain, None);
+            let mut h = Hasher::new(Mode::Plain);
             assert_eq!(padded(&mut h, &input[..len]), expected, "a fresh hasher, {len} bytes");
         }
         // Into a stage that holds bytes: the longer path. At the message's
         // next 16 KiB boundary the stage is empty again.
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         assert_eq!(padded(&mut h, &input[..10]), 1);
         assert_eq!(padded(&mut h, &input[10..20]), 0, "the stage holds bytes");
         assert_eq!(padded(&mut h, &input[20..STAGE_LEN]), 0);
@@ -1445,7 +1412,7 @@ mod test {
         let key = [0x51u8; 32];
         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("rows and tails")] {
-            let mut h = Hasher::new(mode, None);
+            let mut h = Hasher::new(mode);
             let (mut fed, mut rows) = (0, 0);
             // Pieces: a group; a group and a part; the rest of that group;
             // two groups and a part from the third boundary (the fourth
@@ -1470,7 +1437,7 @@ mod test {
         // the first block is the piece and zeros (`stage`), whatever was
         // there, on the path that copies (gather_part), which a first
         // update of a block or less on x86-64 does not take.
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.update(&input[..3000]);
         h.reset();
         h.gather_part(&input[..5], None, false);
@@ -1489,7 +1456,7 @@ mod test {
         let input = painted();
         let key = [0x53u8; 32];
         let mode = Mode::Keyed(&key);
-        let mut hashers = [Hasher::new(mode, None), Hasher::new(mode, None)];
+        let mut hashers = [Hasher::new(mode), Hasher::new(mode)];
         crate::throughput::update_each(&mut hashers, &[(0, &input[..700]), (1, &input[..64])]);
         crate::throughput::update_each(&mut hashers, &[(0, &input[700..2500]), (1, &input[64..65])]);
         crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].set(0));
@@ -1503,7 +1470,7 @@ mod test {
         // The same state made by hand, on every target: part of a chunk
         // in the core, or whole chunks short of a group, and bytes staged.
         for in_core in [700, 3 * CHUNK_LEN, STAGE_LEN + CHUNK_LEN] {
-            let mut h = Hasher::new(Mode::Plain, None);
+            let mut h = Hasher::new(Mode::Plain);
             h.core.update(&input[..in_core]);
             h.stage(&input[in_core..in_core + 900]);
             // The count with bytes in the core's chunk state. On AArch64
@@ -1528,7 +1495,7 @@ mod test {
     fn test_an_updates_whole_groups_skip_the_stage_and_its_end_is_staged() {
         let mut input = std::vec![0u8; 65536 + 6 * STAGE_LEN];
         crate::test::paint_test_input(&mut input);
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         let third = 65536 / 3;
         // After each update: the bytes staged, and the copies into the
         // stage the update made (one for a ragged end; two where it first
@@ -1560,7 +1527,7 @@ mod test {
     /// first byte past 2^64 - 1 on every ingress path.
     fn near_limit(remaining_bytes: u64) -> Hasher {
         assert!(remaining_bytes >= 1 && remaining_bytes <= CHUNK_LEN as u64 - 1);
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         // Chunk counter (2^54 - 1) leaves 1023 bytes in the final legal chunk.
         h.core.chunk_state.set_chunk_counter((1u64 << 54) - 1);
         let fill = (CHUNK_LEN as u64 - 1 - remaining_bytes) as usize;
@@ -1605,7 +1572,7 @@ mod test {
     #[should_panic(expected = "BLAKE3 messages contain at most 2^64 - 1 bytes")]
     fn push_group_refuses_group_past_u64_max() {
         crate::initialize();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         // Counter at the last 16-chunk boundary before 2^54: adding STAGE_LEN
         // (16 KiB) would reach 2^64 bytes exactly.
         h.core.chunk_state.set_chunk_counter((1u64 << 54) - (STAGE_LEN / CHUNK_LEN) as u64);
@@ -1616,7 +1583,7 @@ mod test {
     #[should_panic(expected = "staged bytes exceed STAGE_LEN")]
     fn stage_append_checks_capacity() {
         crate::initialize();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.stage(&[0u8; STAGE_LEN]);
         h.stage(&[0u8; 1]);
     }
@@ -1627,7 +1594,7 @@ mod test {
     #[test]
     fn test_gather_part_holds_a_whole_group() {
         let input = painted();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.update(&input[..STAGE_LEN]);
         h.update(&input[STAGE_LEN..STAGE_LEN + 100]);
         let rest = h.gather_part(&input[STAGE_LEN + 100..2 * STAGE_LEN + 50], None, true);
@@ -1640,7 +1607,7 @@ mod test {
     #[test]
     fn set_platform_for_test_updates_chunk_state_platform() {
         crate::initialize();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.set_platform_for_test(Platform::SME2);
         assert_eq!(h.platform(), Platform::SME2);
         h.set_platform_for_test(Platform::NEON);
@@ -1673,13 +1640,13 @@ mod test {
         let data = painted();
 
         // Non-panicking `update_with` succeeds and leaves `Hasher` usable.
-        let mut ok = Hasher::new(Mode::Plain, None);
+        let mut ok = Hasher::new(Mode::Plain);
         ok.update(&data[..8_192]);
         ok.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
         assert_eq!(ok.finalize(), crate::convenience::hash(&data[..3 * STAGE_LEN]));
 
         // Over-length preflight refusal in `update_with` does not poison a healthy `Hasher`.
-        let mut near_limit = Hasher::new(Mode::Plain, None);
+        let mut near_limit = Hasher::new(Mode::Plain);
         near_limit.core.chunk_state.set_chunk_counter((1u64 << 54) - 1);
         near_limit.update(&[0u8; CHUNK_LEN - 2]);
         let over_msg = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1691,7 +1658,7 @@ mod test {
         assert_eq!(near_limit.count(), u64::MAX);
 
         // 1. Poisoned via callback panic while flushing staged prefix bytes.
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.update(&data[..8_192]);
         let boom = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
             h.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("callback boom"));
@@ -1703,7 +1670,7 @@ mod test {
         assert_poison_panic("cloned finalize", || {
             let _ = cloned.finalize();
         });
-        let mut target = Hasher::new(Mode::Plain, None);
+        let mut target = Hasher::new(Mode::Plain);
         target.clone_from(&h);
         assert_poison_panic("clone_from poisoned", || {
             let _ = target.finalize();
@@ -1730,7 +1697,7 @@ mod test {
         // `update_each` and `finalize_each` must refuse the poisoned hasher while
         // preserving outputs, keeping the poisoned hasher poisoned, and leaving
         // unpoisoned sibling hashers unmarked and intact.
-        let mut good = Hasher::new(Mode::Plain, None);
+        let mut good = Hasher::new(Mode::Plain);
         good.update(b"still-good");
         let mut pair = [good, h];
         assert_poison_panic("update_each", || {
@@ -1749,13 +1716,13 @@ mod test {
         assert_eq!(one[0], *crate::convenience::hash(b"still-good").as_bytes());
 
         // `clone_from` from a healthy source replaces the poisoned state.
-        let mut fresh = Hasher::new(Mode::Plain, None);
+        let mut fresh = Hasher::new(Mode::Plain);
         fresh.update(b"healthy");
         pair[1].clone_from(&fresh);
         assert_eq!(pair[1].finalize(), crate::convenience::hash(b"healthy"));
 
         // 2. Poisoned via callback panic on direct whole-group path (empty stage on entry).
-        let mut direct = Hasher::new(Mode::Plain, None);
+        let mut direct = Hasher::new(Mode::Plain);
         let direct_boom = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
             direct.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("direct boom"));
         })));
@@ -1765,7 +1732,7 @@ mod test {
         });
 
         // 3. Poisoned via wrong-position `Cv` returned from callback.
-        let mut wrong_cv = Hasher::new(Mode::Plain, None);
+        let mut wrong_cv = Hasher::new(Mode::Plain);
         let cv_err = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
             wrong_cv.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| [Cv::at(0, 0, [0; 32]), Cv::at(0, 1, [0; 32])]);
         })));

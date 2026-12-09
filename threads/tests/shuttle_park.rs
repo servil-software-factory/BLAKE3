@@ -43,6 +43,10 @@ mod park_sync {
     }
 }
 
+#[path = "../src/aligned.rs"]
+#[allow(dead_code)]
+mod aligned;
+
 #[path = "../src/park.rs"]
 #[allow(dead_code)]
 mod park;

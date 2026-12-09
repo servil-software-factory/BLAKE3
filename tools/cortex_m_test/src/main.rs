@@ -171,7 +171,7 @@ fn run_tests() {
         let h = hash(input);
         check(h.as_bytes() == &case.hash[..32], b"hash digest mismatch\0");
 
-        let mut hasher = Hasher::new(Mode::Plain, None);
+        let mut hasher = Hasher::new(Mode::Plain);
         // Feed in irregular prime-sized slices to exercise staging & chunk boundaries.
         let mut pos = 0;
         let mut step = 17usize;
@@ -189,7 +189,7 @@ fn run_tests() {
         let kh = TreeHasher::new(Mode::Keyed(TEST_KEY)).hash(input);
         check(kh.as_bytes() == &case.keyed[..32], b"keyed_hash mismatch\0");
         let mut kh_xof = [0u8; 131];
-        let mut kh_hasher = Hasher::new(Mode::Keyed(TEST_KEY), None);
+        let mut kh_hasher = Hasher::new(Mode::Keyed(TEST_KEY));
         kh_hasher.update(input);
         kh_hasher.finalize_xof().fill(&mut kh_xof);
         check(&kh_xof == &case.keyed, b"keyed_hash XOF mismatch\0");
@@ -198,7 +198,7 @@ fn run_tests() {
         let dk = TreeHasher::new(Mode::DeriveKey(TEST_CONTEXT)).hash(input);
         check(dk.as_bytes() == &case.derive[..32], b"derive_key mismatch\0");
         let mut dk_xof = [0u8; 131];
-        let mut dk_hasher = Hasher::new(Mode::DeriveKey(TEST_CONTEXT), None);
+        let mut dk_hasher = Hasher::new(Mode::DeriveKey(TEST_CONTEXT));
         dk_hasher.update(input);
         dk_hasher.finalize_xof().fill(&mut dk_xof);
         check(&dk_xof == &case.derive, b"derive_key XOF mismatch\0");
@@ -441,7 +441,7 @@ fn run_tests() {
         let buf = unsafe { &*core::ptr::addr_of!(INPUT_BUF) };
         for &mode in &[Mode::Plain, Mode::Keyed(&keyed_key)] {
             for &total in &[1024usize, 1025, 2048, 4096, 4097, 8192] {
-                let mut hs = [Hasher::new(mode, None), Hasher::new(mode, None)];
+                let mut hs = [Hasher::new(mode), Hasher::new(mode)];
                 let split = total / 2;
                 update_each(&mut hs, &[(0, &buf[..split]), (1, &buf[..total])]);
                 update_each(&mut hs, &[(0, &buf[split..total])]);
@@ -460,7 +460,7 @@ fn run_tests() {
     // `CCR.UNALIGN_TRP = 1`, and 32-bit block-counter wraparound against
     // block-by-block seeking.
     {
-        let mut h = Hasher::new(Mode::Keyed(TEST_KEY), None);
+        let mut h = Hasher::new(Mode::Keyed(TEST_KEY));
         h.update(b"cortex-m multi-block XOF test payload for 4-lane MVE");
         let base_pos = (u64::from(u32::MAX) - 2) * 64;
         for &start_pos in &[0u64, base_pos] {

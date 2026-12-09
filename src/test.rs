@@ -613,7 +613,7 @@ pub fn test_xof_many_fn(xof_many_function: XofManyFunction) {
 fn test_xof_clone_and_empty_fill() {
     let mut golden = Golden::new("xof_clone_and_empty_fill");
     let mut whole = [0; 400];
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Plain);
     hasher.update(b"foo");
     hasher.clone().finalize_xof().fill(&mut whole);
     golden.add(&whole, || official::xof(crate::Mode::Plain, b"foo", 0, 400));
@@ -652,7 +652,7 @@ fn test_fill_computes_each_block_once() {
         call();
         crate::COUNTED.with(|c| c[crate::Counted::RootBlock as usize].get())
     };
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Plain);
     hasher.update(b"foo");
     let mut reader = hasher.finalize_xof();
     let mut buf = [0u8; 300];
@@ -673,7 +673,7 @@ fn test_xof_partial_block_cache_seeks_and_clones() {
     for platform in every_platform() {
         let key = [0x42u8; 32];
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("partial XOF block cache")] {
-            let mut hasher = crate::Hasher::new(mode, None);
+            let mut hasher = crate::Hasher::new(mode);
             hasher.set_platform_for_test(platform);
             assert_eq!(hasher.platform(), platform);
             hasher.update(b"the cached output belongs to its counter and mode");
@@ -755,7 +755,7 @@ fn test_pair_hash_many_blocks_every_platform() {
 #[test]
 fn test_xof_seek() {
     let mut out = [0; 533];
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Plain);
     hasher.update(b"foo");
     hasher.clone().finalize_xof().fill(&mut out);
     assert_eq!(hasher.clone().finalize().as_bytes(), &out[0..32]);
@@ -775,7 +775,7 @@ fn test_xof_seek() {
 #[test]
 fn test_xof_ends_at_its_last_byte() {
     crate::initialize();
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Plain);
     hasher.update(b"foo");
     let mut reader = hasher.finalize_xof();
     // The last 70 bytes: a block's end and the last, partial block.
@@ -798,28 +798,28 @@ fn test_xof_ends_at_its_last_byte() {
 #[should_panic(expected = "BLAKE3's output ends at 2^64 - 1 bytes")]
 fn test_xof_fill_past_its_end_panics() {
     crate::initialize();
-    let mut reader = crate::Hasher::new(crate::Mode::Plain, None).finalize_xof();
+    let mut reader = crate::Hasher::new(crate::Mode::Plain).finalize_xof();
     reader.set_position(u64::MAX - 5);
     reader.fill(&mut [0u8; 6]);
 }
 
 #[test]
 fn test_reset() {
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Plain);
     hasher.update(&[42; 3 * CHUNK_LEN + 7]);
     hasher.reset();
     hasher.update(&[42; CHUNK_LEN + 3]);
     assert_eq!(hasher.finalize(), crate::convenience::hash(&[42; CHUNK_LEN + 3]));
 
     let key = &[99; crate::KEY_LEN];
-    let mut keyed_hasher = crate::Hasher::new(crate::Mode::Keyed(key), None);
+    let mut keyed_hasher = crate::Hasher::new(crate::Mode::Keyed(key));
     keyed_hasher.update(&[42; 3 * CHUNK_LEN + 7]);
     keyed_hasher.reset();
     keyed_hasher.update(&[42; CHUNK_LEN + 3]);
     assert_eq!(keyed_hasher.finalize(), crate::convenience::hash_with(crate::Mode::Keyed(key), &[42; CHUNK_LEN + 3]),);
 
     let context = "BLAKE3 2020-02-12 10:20:58 reset test";
-    let mut kdf = crate::Hasher::new(crate::Mode::DeriveKey(context), None);
+    let mut kdf = crate::Hasher::new(crate::Mode::DeriveKey(context));
     kdf.update(&[42; 3 * CHUNK_LEN + 7]);
     kdf.reset();
     kdf.update(&[42; CHUNK_LEN + 3]);
@@ -829,7 +829,7 @@ fn test_reset() {
     // A reset after the stack holds values (past the stage, which keeps
     // short updates from the core): the stack empty again.
     let long = std::vec![42u8; 5 * crate::STAGE_LEN + 7];
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Plain);
     hasher.update(&long);
     hasher.reset();
     hasher.update(&long[..CHUNK_LEN + 3]);
@@ -839,7 +839,7 @@ fn test_reset() {
 #[test]
 fn test_hex_encoding_decoding() {
     let digest_str = "04e0bb39f30b1a3feb89f536c93be15055482df748674b00d26e5a75777702e9";
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Plain);
     hasher.update(b"foo");
     let digest = hasher.finalize();
     assert_eq!(digest.to_hex().as_str(), digest_str);
@@ -1058,7 +1058,7 @@ pub(crate) mod guard_pages {
                 for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
                     let want = crate::test::official::hash(mode, input);
                     assert_eq!(*crate::convenience::hash_with(mode, input).as_bytes(), want, "one call, len={len} at_end={at_end}");
-                    let mut hasher = crate::convenience::Hasher::new(mode, None);
+                    let mut hasher = crate::convenience::Hasher::new(mode);
                     hasher.update(input);
                     assert_eq!(*hasher.finalize().as_bytes(), want, "a Hasher, len={len} at_end={at_end}");
                 }
@@ -1320,14 +1320,14 @@ pub(crate) mod guard_pages {
                     let got = out_page.digests();
                     crate::throughput::hash_each(Mode::Plain, &in_blocks, got);
                     assert_eq!(got, &want[..], "hash_each_with, {count} x {len} B, at end {at_end}");
-                    let mut hashers: Vec<crate::Hasher> = (0..count).map(|_| crate::Hasher::new(crate::Mode::Plain, None)).collect();
+                    let mut hashers: Vec<crate::Hasher> = (0..count).map(|_| crate::Hasher::new(crate::Mode::Plain)).collect();
                     let pieces: Vec<(usize, &[u8])> = items.iter().copied().enumerate().collect();
                     crate::throughput::update_each(&mut hashers, &pieces);
                     for (i, h) in hashers.iter().enumerate() {
                         assert_eq!(*h.clone().finalize().as_bytes(), want[i], "update_each, {count} x {len} B, at end {at_end}");
                     }
                     if count == 1 {
-                        let mut h = crate::Hasher::new(crate::Mode::Plain, None);
+                        let mut h = crate::Hasher::new(crate::Mode::Plain);
                         for piece in items[0].chunks(1000) {
                             h.update(piece);
                         }
@@ -1346,7 +1346,7 @@ pub(crate) mod guard_pages {
         // sixteen blocks) writes no byte outside it, from aligned and
         // unaligned positions.
         let mut reference = vec![0u8; 5 * 1024 + 200];
-        let mut guarded = crate::Hasher::new(crate::Mode::Plain, None);
+        let mut guarded = crate::Hasher::new(crate::Mode::Plain);
         guarded.update(b"guarded");
         guarded.clone().finalize_xof().fill(&mut reference);
         for len in [1, 64, 1023, 1024, 1025, 1088, 2048, 3000, 4096, 5 * 1024] {
@@ -1405,7 +1405,7 @@ pub(crate) mod guard_pages {
                     region.bytes()[..len].copy_from_slice(&message);
                     let blocks = crate::throughput::Block::from_bytes(region.as_bytes()).expect("a page-end region of whole blocks starts aligned");
                     assert_eq!(*crate::throughput::hash(mode, blocks, len).as_bytes(), want, "throughput::hash, {what}");
-                    let mut hasher = crate::Hasher::new(mode, None);
+                    let mut hasher = crate::Hasher::new(mode);
                     hasher.update(flush.bytes());
                     assert_eq!(*hasher.clone().finalize().as_bytes(), want, "update, {what}");
                     let mut out_page = digests(1, !at_end);
@@ -1428,7 +1428,7 @@ fn test_hasher_gathers() {
     paint_test_input(&mut input);
     let pieces = [1, 1448, 4096, 1448, 16384, 31, 16383, 65536, 16385, 7, 1000];
     for start in 0..pieces.len() {
-        let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
+        let mut hasher = crate::Hasher::new(crate::Mode::Plain);
         let mut done = 0;
         let mut k = start;
         while done < input.len() {
@@ -1609,7 +1609,7 @@ fn test_every_view_of_a_hex_hash_is_its_characters() {
 /// its bytes and chaining values (they may be secret).
 #[test]
 fn test_debug_leaves_out_the_bytes() {
-    let mut hasher = crate::Hasher::new(crate::Mode::Keyed(&[0xab; 32]), None);
+    let mut hasher = crate::Hasher::new(crate::Mode::Keyed(&[0xab; 32]));
     hasher.update(&[0xab; 70]);
     let shown = std::format!("{hasher:?}");
     assert!(shown.starts_with("Hasher {") && shown.contains("flags: 16") && shown.contains("platform"), "{shown}");
@@ -1744,7 +1744,7 @@ mod dispatch {
         let mut inputs = [vec![0u8; 100 + crate::STAGE_LEN], vec![0xa5u8; 100 + crate::STAGE_LEN]];
         crate::test::paint_test_input(&mut inputs[0]);
         let copied = gathered(&|| {
-            let mut pair = [crate::Hasher::new(Mode::Plain, None), crate::Hasher::new(Mode::Plain, None)];
+            let mut pair = [crate::Hasher::new(Mode::Plain), crate::Hasher::new(Mode::Plain)];
             crate::throughput::update_each(&mut pair, &[(0, &inputs[0][..100]), (1, &inputs[1][..100])]);
             crate::throughput::update_each(&mut pair, &[(0, &inputs[0][100..]), (1, &inputs[1][100..])]);
             for (hasher, input) in pair.iter().zip(&inputs) {

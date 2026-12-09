@@ -26,7 +26,7 @@ fn an_outside_executor_finishes_on_a_one_thread_pool() {
         let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
         let mut run = Box::pin(async {
-            let mut m = pipe.message((), None).await;
+            let mut m = pipe.message(()).await;
             for part in data.chunks(ROOM_LEN) {
                 let mut r = pipe.room().await;
                 r.bytes_mut()[..part.len()].copy_from_slice(part);

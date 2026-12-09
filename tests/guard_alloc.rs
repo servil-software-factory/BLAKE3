@@ -60,7 +60,7 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
 
             // 1. Direct one-shot hash and streaming Hasher across split boundaries.
             assert_eq!(blake3_servil_core::convenience::hash_with(mode, &input).as_bytes(), &want, "oneshot len={len}");
-            let mut h = Hasher::new(mode, Some(len as u64));
+            let mut h = Hasher::new(mode);
             let split = len / 3;
             h.update(&input[..split]);
             h.update(&input[split..]);
@@ -97,7 +97,7 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
     }
 
     // 4. Grouped update_each / finalize_each / hash_each / Batch & Packed under guard pages.
-    let mut hashers: Vec<Hasher> = (0..35).map(|i| Hasher::new(modes[i % 3], None)).collect();
+    let mut hashers: Vec<Hasher> = (0..35).map(|i| Hasher::new(modes[i % 3])).collect();
     let payloads: Vec<Vec<u8>> = (0..35)
         .map(|i| {
             let n = lengths[i % lengths.len()];

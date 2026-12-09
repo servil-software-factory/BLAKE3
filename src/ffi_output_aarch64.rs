@@ -365,7 +365,7 @@ mod tests {
                     1 => crate::Mode::Keyed(&key),
                     _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
                 };
-                let mut h = Hasher::new(mode, None);
+                let mut h = Hasher::new(mode);
                 if len <= BLOCK_LEN && i % 2 == 0 {
                     for part in data.chunks(17) {
                         h.update(part);
@@ -408,7 +408,7 @@ mod tests {
         }
         // Exact boundary of the 8-lane NEON threshold: 7 stays scalar, 8 runs output8.
         for n in [7usize, 8] {
-            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(crate::Mode::Keyed(&[i as u8; 32]), None)).collect();
+            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(crate::Mode::Keyed(&[i as u8; 32]))).collect();
             let data: Vec<[u8; 32]> = (0..n).map(|i| [i as u8; 32]).collect();
             for (i, h) in hashers.iter_mut().enumerate() {
                 h.update(&data[i]);
@@ -432,7 +432,7 @@ mod tests {
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
             for (in_turn, updated) in [(100usize, 10usize), (10, 30), (64, 64), (0, 40)] {
                 let data: Vec<Vec<u8>> = (0..32).map(|i| (0..in_turn + updated).map(|j| (i * 29 + j * 7) as u8).collect()).collect();
-                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode, None)).collect();
+                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode)).collect();
                 for (i, d) in data.iter().enumerate() {
                     crate::each::update_each(&mut hashers, &[(i, &d[..in_turn])]);
                     hashers[i].update(&d[in_turn..]);
@@ -454,7 +454,7 @@ mod tests {
         let mut expected = Vec::new();
         for i in 0..32 {
             let data = vec![i as u8; if i == 3 || i == 20 { 4097 } else { 129 }];
-            let mut h = Hasher::new(crate::Mode::Plain, None);
+            let mut h = Hasher::new(crate::Mode::Plain);
             for piece in data.chunks(23) {
                 h.update(piece);
             }
@@ -484,7 +484,7 @@ mod tests {
             let mut hashers: Vec<_> = keys
                 .iter()
                 .map(|k| {
-                    let mut h = Hasher::new(crate::Mode::Keyed(k), None);
+                    let mut h = Hasher::new(crate::Mode::Keyed(k));
                     h.update(&payload[..half]);
                     h
                 })

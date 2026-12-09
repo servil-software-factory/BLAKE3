@@ -20,7 +20,7 @@
 //! let hash1 = blake3_servil::convenience::hash(b"foobarbaz");
 //!
 //! // Hash an input incrementally.
-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
+//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
 //! hasher.update(b"foo");
 //! hasher.update(b"bar");
 //! hasher.update(b"baz");
@@ -30,7 +30,7 @@
 //!
 //! // Extended output. OutputReader also implements Read and Seek.
 //! let mut output = [0; 1000];
-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
+//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
 //! hasher.update(b"foobarbaz");
 //! let mut output_reader = hasher.finalize_xof();
 //! output_reader.fill(&mut output);
@@ -303,6 +303,7 @@ mod action_ring_sync {
     pub use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 }
 mod action_ring;
+mod aligned;
 /// The primitives src/finish.rs runs on: the standard library's here, and
 /// Shuttle's in tests/shuttle_finish.rs, which compiles that file beside its own
 /// `finish_sync`.
@@ -576,7 +577,7 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
 /// ```compile_fail,E0425
 /// let _ = blake3_servil::__is_forked();
 /// ```
-/// ```compile_fail,E0624
+/// ```compile_fail,E0599
 /// use blake3_servil::throughput::Batch;
 /// let _ = Batch::in_place;
 /// ```
@@ -643,7 +644,7 @@ pub mod throughput {
     /// # blake3_servil::initialize_multithreaded(None);
     /// use blake3_servil::{Mode, convenience::Hasher, throughput};
     /// let input = vec![7u8; 3 << 20];
-    /// let mut hasher = Hasher::new(Mode::Plain, Some(input.len() as u64));
+    /// let mut hasher = Hasher::new(Mode::Plain);
     /// for piece in input.chunks(64 * 1024) {
     ///     throughput::update_multithreaded(&mut hasher, piece);
     /// }

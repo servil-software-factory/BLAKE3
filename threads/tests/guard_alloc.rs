@@ -34,7 +34,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
     //    split and hash subtrees under guard pages).
     let big_len: usize = 2 * 1024 * 1024 + 137;
     let big: Vec<u8> = (0..big_len).map(|i| low_byte(i.wrapping_mul(41) ^ (i >> 6))).collect();
-    let mut h = Hasher::new(Mode::Plain, Some(big.len() as u64));
+    let mut h = Hasher::new(Mode::Plain);
     update_multithreaded(&mut h, &big);
     assert_eq!(h.finalize().as_bytes(), blake3::hash(&big).as_bytes());
 
@@ -44,18 +44,18 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
 
     let owned_payload: Vec<u8> = (0..131_077usize).map(|i| low_byte(i * 17)).collect();
     let owned_want = *blake3::hash(&owned_payload).as_bytes();
-    let m1 = block_on(pipe.message(1, Some(owned_payload.len() as u64)));
+    let m1 = block_on(pipe.message(1));
     pipe.owned(m1, owned_payload);
 
     let lent_payload: Vec<u8> = (0..98_305usize).map(|i| low_byte(i * 23)).collect();
     let lent_want = *blake3::hash(&lent_payload).as_bytes();
-    let m2 = block_on(pipe.message(2, Some(lent_payload.len() as u64)));
+    let m2 = block_on(pipe.message(2));
     // Sound: `lent_payload` outlives `lent_guard`, dropped only after Event::Hashed(tag: 2).
     let lent_guard = unsafe { pipe.lent(m2, &lent_payload) };
 
     let stream_payload: Vec<u8> = (0..80_001usize).map(|i| low_byte(i * 7 + 3)).collect();
     let stream_want = *blake3::hash(&stream_payload).as_bytes();
-    let mut msg = block_on(pipe.message(3, Some(stream_payload.len() as u64)));
+    let mut msg = block_on(pipe.message(3));
     let mut off = 0;
     while off < stream_payload.len() {
         let mut room = block_on(pipe.room());
@@ -73,7 +73,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
         batch_wants.push(*blake3::hash(&item).as_bytes());
         batch.set(i, &item);
     }
-    let batch_msg = block_on(pipe.message(4, None));
+    let batch_msg = block_on(pipe.message(4));
     let digests = vec![[0u8; 32]; 37].into_boxed_slice();
     pipe.batch(batch_msg, batch, digests);
 
@@ -86,7 +86,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
         split_wants.push(*blake3::hash(&item).as_bytes());
         split_batch.set(i, &item);
     }
-    let split_msg = block_on(pipe.message(5, None));
+    let split_msg = block_on(pipe.message(5));
     let split_digests = vec![[0u8; 32]; 17].into_boxed_slice();
     pipe.batch(split_msg, split_batch, split_digests);
 
@@ -152,7 +152,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
                 *b = low_byte(tag * 13 + i * 29 + j * 7);
             }
         }
-        let msg = block_on(p64_pipe.message(tag, None));
+        let msg = block_on(p64_pipe.message(tag));
         p64_pipe.batch(msg, p, vec![[0u8; 32]; count].into_boxed_slice());
     }
     let mut p64_seen = Vec::new();

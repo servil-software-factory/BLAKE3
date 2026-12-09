@@ -281,7 +281,7 @@ fn grouped_cycles_reuse_storage_for_every_key_prefix() {
                         Mode::DeriveKey("held key-prefix regression")
                     }
                 };
-                let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i), None)).collect();
+                let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i))).collect();
                 let mut pieces = Vec::with_capacity(n);
                 let which: Vec<_> = (0..n).collect();
                 let mut outputs = vec![[0u8; 32]; n * inputs.len()];
@@ -327,7 +327,7 @@ fn prepared_multithreaded_cycles_include_the_workers() {
             2 => Mode::DeriveKey("prepared worker allocation cycles"),
             _ => Mode::Keyed(&keys[usize::from(!shared && i == 3)]),
         };
-        let mut hashers: Vec<_> = (0..4).map(|i| Hasher::new(mode(i), None)).collect();
+        let mut hashers: Vec<_> = (0..4).map(|i| Hasher::new(mode(i))).collect();
         let which = [0usize, 1, 2, 3];
         let mut outputs = vec![[0u8; 32]; 3 * 4];
         let work = counts_with_workers(|| {
@@ -374,7 +374,7 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
                 for piece_len in [4093, 4096] {
                     let mut hashers: Vec<_> = (0..n)
                         .map(|i| {
-                            let mut h = Hasher::new(mode(i), None);
+                            let mut h = Hasher::new(mode(i));
                             h.update(&input[..i % 3 * 511]);
                             h
                         })
@@ -424,7 +424,7 @@ fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
                         _ => unreachable!("the test's three modes"),
                     })
                     .collect();
-                let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode, None)).collect();
+                let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode)).collect();
                 let which: Vec<usize> = (0..n).collect();
                 let mut pieces: Vec<(usize, &[u8])> = Vec::with_capacity(n);
                 let mut out = vec![[0u8; 32]; n];
@@ -553,7 +553,7 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
             0,
             "throughput::hash of {len} B"
         );
-        let mut hasher = Hasher::new(Mode::Plain, None);
+        let mut hasher = Hasher::new(Mode::Plain);
         assert_eq!(
             allocated(|| {
                 hasher.update(&bytes[..len]);
@@ -626,7 +626,7 @@ fn pipeline_allocates_nothing_after_creation() {
         for round in 0..3 {
             // 1. Multi-room streaming message + shared short rooms + abort
             block_on(async {
-                let mut long_m = pipeline.message(100 + round, Some(stream_data.len() as u64)).await;
+                let mut long_m = pipeline.message(100 + round).await;
                 for part in stream_data.chunks(ROOM_LEN) {
                     let mut r = pipeline.room().await;
                     r.bytes_mut()[..part.len()].copy_from_slice(part);
@@ -636,7 +636,7 @@ fn pipeline_allocates_nothing_after_creation() {
 
                 let mut r = pipeline.room().await;
                 for s in 0..4 {
-                    let mut m = pipeline.message(s, None).await;
+                    let mut m = pipeline.message(s).await;
                     r.bytes_mut()[..64].fill(s as u8);
                     pipeline.commit(&mut m, &mut r, 64);
                     if s == 2 {
@@ -652,9 +652,9 @@ fn pipeline_allocates_nothing_after_creation() {
             let mut owned_idx = 0usize;
             while let Some(buf) = owned_bufs.pop() {
                 let m = match owned_idx % 3 {
-                    0 => block_on(pipeline.message(200, None)),
-                    1 => block_on(pipeline.message_with(Mode::Keyed(&custom_key), 200, None)),
-                    _ => block_on(pipeline.message_with(Mode::DeriveKeyWith(&custom_dk), 200, None)),
+                    0 => block_on(pipeline.message(200)),
+                    1 => block_on(pipeline.message_with(Mode::Keyed(&custom_key), 200)),
+                    _ => block_on(pipeline.message_with(Mode::DeriveKeyWith(&custom_dk), 200)),
                 };
                 owned_idx += 1;
                 pipeline.owned(m, buf);
@@ -662,7 +662,7 @@ fn pipeline_allocates_nothing_after_creation() {
 
             // 3. Batch moved in and recovered without reallocation
             let (b, d) = batch_holder.take().unwrap();
-            let bm = block_on(pipeline.message(300, None));
+            let bm = block_on(pipeline.message(300));
             pipeline.batch(bm, b, d);
 
             // Drain events so far, recovering owned Vecs and Batch
@@ -682,7 +682,7 @@ fn pipeline_allocates_nothing_after_creation() {
 
             // 4. Lent short + multi-piece messages
             for slice in [&lent_short[..], &lent_long[..]] {
-                let m = block_on(pipeline.message(400, None));
+                let m = block_on(pipeline.message(400));
                 let guard = unsafe { pipeline.lent(m, slice) };
                 block_on(pipeline.ready());
                 drop(guard);
@@ -740,7 +740,7 @@ fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
     let mut drop_counts = Counts::default();
     let lifecycle = counts(|| {
         let mut pipe = Pipeline::<u32, [u8; 64]>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
-        let msg = block_on(pipe.message(1, None));
+        let msg = block_on(pipe.message(1));
         let (batch, digests) = (OwnedBatch::new(64, 2), vec![[0u8; 32]; 2].into_boxed_slice());
         pipe.batch(msg, batch, digests);
         drop_counts = counts(|| drop(pipe));
@@ -759,12 +759,12 @@ fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
     let varied = counts(|| {
         for rooms in 1..=40 {
             let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms });
-            let mut m = block_on(p.message(rooms as u32, None));
+            let mut m = block_on(p.message(rooms as u32));
             let mut r = block_on(p.room());
             r.bytes_mut()[..64].fill(rooms as u8);
             p.commit(&mut m, &mut r, 64);
             p.end(m);
-            let m_lent = block_on(p.message(100 + rooms as u32, None));
+            let m_lent = block_on(p.message(100 + rooms as u32));
             // Sound: `loan_buf` outlives every guard in `surviving_lents`.
             let guard = unsafe { p.lent(m_lent, &loan_buf) };
             let mut seen = 0;

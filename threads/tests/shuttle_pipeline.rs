@@ -310,6 +310,10 @@ mod waker_sync {
     }
 }
 
+#[path = "../src/aligned.rs"]
+#[allow(dead_code)]
+mod aligned;
+
 #[path = "../src/waker.rs"]
 mod waker;
 
@@ -334,15 +338,6 @@ mod lanes {
     pub(crate) const MEMBERS: usize = 64;
     pub(crate) const TASK_LEN: usize = 64 * crate::CHUNK_LEN;
     pub(crate) const SPIN_BEFORE_SLEEP: std::time::Duration = std::time::Duration::ZERO;
-
-    #[repr(align(128))]
-    pub(crate) struct OwnLine<T>(pub(crate) T);
-    impl<T> std::ops::Deref for OwnLine<T> {
-        type Target = T;
-        fn deref(&self) -> &T {
-            &self.0
-        }
-    }
 
     #[derive(Clone, Copy)]
     pub(crate) struct Member {
@@ -683,7 +678,7 @@ fn through_rooms(pipe: &mut Pipeline<usize, ()>, messages: usize, inputs: &[Vec<
             drain(pipe, 1, want);
             outstanding -= 1;
         }
-        let mut message = block_on(pipe.message(tag, Some(bytes.len() as u64)));
+        let mut message = block_on(pipe.message(tag));
         let mut at = 0;
         while at < bytes.len() {
             let mut room = block_on(pipe.room());
@@ -736,7 +731,7 @@ fn owned_messages_complete_and_wake_the_caller() {
                     drain(&mut pipe, 1, &want);
                     outstanding -= 1;
                 }
-                let message = block_on(pipe.message(tag, None));
+                let message = block_on(pipe.message(tag));
                 pipe.owned(message, bytes.clone());
                 outstanding += 1;
             }
@@ -761,7 +756,7 @@ fn a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly() {
                 let inputs: Vec<Vec<u8>> = lens.iter().enumerate().map(|(i, &len)| input(len, round * 16 + i as u8)).collect();
                 let want: Vec<Hash> = inputs.iter().map(|b| reference(b)).collect();
                 let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
-                let m = block_on(pipe.message(0, None));
+                let m = block_on(pipe.message(0));
                 // Sound: `long_loan` outlives `guard` and the event drain below.
                 let guard = unsafe { pipe.lent(m, &long_loan) };
                 drain(&mut pipe, 1, &[long_want]);
@@ -842,7 +837,7 @@ fn a_wait_for_a_room_ends_when_another_thread_drops_one() {
         with_workers(1, || {
             let (inputs, want) = inputs_of(&[ROOM_LEN + 7]);
             let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
-            let mut message = block_on(pipe.message(0, None));
+            let mut message = block_on(pipe.message(0));
             let mut room = block_on(pipe.room());
             room.bytes_mut().copy_from_slice(&inputs[0][..ROOM_LEN]);
             pipe.commit(&mut message, &mut room, ROOM_LEN);
@@ -888,7 +883,7 @@ fn lent_messages_are_complete_when_their_events_come() {
                     take(&mut pipe, &mut guards);
                     outstanding -= 1;
                 }
-                let message = block_on(pipe.message(tag, None));
+                let message = block_on(pipe.message(tag));
                 // Sound: `inputs` outlives the Pipeline and every guard.
                 guards[tag] = Some(unsafe { pipe.lent(message, bytes) });
                 outstanding += 1;
@@ -899,8 +894,8 @@ fn lent_messages_are_complete_when_their_events_come() {
             // Exercise both orders: a completed `Lent<'static>` dropped
             // concurrently with `Pipeline::drop`, and a completed `Lent<'static>`
             // dropped on another thread strictly after `Pipeline::drop`.
-            let tail_msg_a = block_on(pipe.message(98, None));
-            let tail_msg_b = block_on(pipe.message(99, None));
+            let tail_msg_a = block_on(pipe.message(98));
+            let tail_msg_b = block_on(pipe.message(99));
             // Sound: `STATIC_LOAN` is `'static`.
             let concurrent_lent = unsafe { pipe.lent(tail_msg_a, &STATIC_LOAN) };
             let surviving_lent = unsafe { pipe.lent(tail_msg_b, &STATIC_LOAN) };
@@ -970,7 +965,7 @@ fn batches_are_whole_when_their_events_come() {
                 for i in 0..count {
                     batch.set(i, &input(message_len, (tag * 31 + i) as u8));
                 }
-                let message = block_on(pipe.message(tag, None));
+                let message = block_on(pipe.message(tag));
                 pipe.batch(message, batch, vec![[0u8; 32]; count].into_boxed_slice());
                 outstanding += 1;
             }
@@ -995,7 +990,7 @@ fn a_pipeline_with_no_pool_slot_does_its_own_work() {
             let (owned, owned_want) = inputs_of(&[100, 5 * ROOM_LEN + 3]);
             let mut owners = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
             for (tag, bytes) in owned.iter().enumerate() {
-                let message = block_on(owners.message(tag, None));
+                let message = block_on(owners.message(tag));
                 owners.owned(message, bytes.clone());
             }
             drain(&mut owners, owned.len(), &owned_want);
@@ -1010,7 +1005,7 @@ fn an_aborted_message_leaves_the_others_whole() {
         with_workers(2, || {
             let (inputs, want) = inputs_of(&[2 * ROOM_LEN, 77, ROOM_LEN + 9]);
             let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 3, rooms: 2 });
-            let mut gone = block_on(pipe.message(99, None));
+            let mut gone = block_on(pipe.message(99));
             let mut room = block_on(pipe.room());
             room.bytes_mut().fill(1);
             let all = room.bytes_mut().len();
@@ -1041,7 +1036,7 @@ fn an_aborted_message_leaves_the_others_whole() {
                     take(&mut pipe);
                     outstanding -= 1;
                 }
-                let mut message = block_on(pipe.message(tag, None));
+                let mut message = block_on(pipe.message(tag));
                 let mut at = 0;
                 while at < bytes.len() {
                     let mut room = block_on(pipe.room());
@@ -1086,10 +1081,10 @@ fn an_aborted_override_representative_does_not_race_slot_reuse() {
         with_workers(2, || {
             let mut pipe = Pipeline::<usize, ()>::new(Mode::Keyed(&key_default), Limits { messages: 2, rooms: 1 });
             let mut r = block_on(pipe.room());
-            let mut m1 = block_on(pipe.message_with(Mode::Plain, 1, Some(p1.len() as u64)));
+            let mut m1 = block_on(pipe.message_with(Mode::Plain, 1));
             r.bytes_mut()[..p1.len()].copy_from_slice(&p1);
             pipe.commit(&mut m1, &mut r, p1.len());
-            let mut m2 = block_on(pipe.message_with(Mode::Plain, 2, Some(p2.len() as u64)));
+            let mut m2 = block_on(pipe.message_with(Mode::Plain, 2));
             r.bytes_mut()[..p2.len()].copy_from_slice(&p2);
             pipe.commit(&mut m2, &mut r, p2.len());
             drop(r);
@@ -1126,7 +1121,7 @@ fn an_aborted_override_representative_does_not_race_slot_reuse() {
             // Reuse the reaped slot immediately with a distinct explicit key
             // override, overwriting `slot_trees[m1.slot]` before awaiting any
             // room or ending `m2`.
-            let mut m3 = block_on(pipe.message_with(Mode::Keyed(&key_other), 3, Some(k3.len() as u64)));
+            let mut m3 = block_on(pipe.message_with(Mode::Keyed(&key_other), 3));
             let mut r2 = block_on(pipe.room());
             r2.bytes_mut()[..k3.len()].copy_from_slice(&k3);
             pipe.commit(&mut m3, &mut r2, k3.len());

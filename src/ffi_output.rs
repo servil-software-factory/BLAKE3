@@ -453,6 +453,111 @@ unsafe fn hash_on_platform(platform: Platform, inputs: &[Input<'_>; 16], out: &m
     }
 }
 
+/// x86-64 `finalize_each` (called for `which.len() >= 2`): partition each
+/// 128-hasher window into staged plain whole chunks (`== 1024 B`, full-width
+/// `hash_many_rounded` when `>= 2`), staged plain multi-block short messages
+/// (`65..=1023 B`, on AVX2/AVX-512 batched via `hash_by_blocks` for equal
+/// prefix blocks with scalar final blocks when `>= 4` or `>= 2` with a message
+/// `> 128 B`; SSE4.1 finishes staged `< 1 KiB` messages individually), and
+/// remaining hashers (`<= 64 B` plain, keyed/derived, or multi-chunk; Linux
+/// AVX-512/AVX2 packs eligible `ffi_output::input` descriptors independently
+/// and runs `output16`/`output8` on every 4+ group). Key values never select
+/// grouping or dispatch (#404). Kept out of line in this x86-64 module so
+/// empty/singleton `each::finalize_each` keeps a small stack frame.
+#[inline(never)]
+pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
+    const FINALIZE_BATCH: usize = 128;
+    const FULL_CHUNK_BATCH: usize = 32;
+    const SHORT_PAIR_MIN_LEN: usize = 2 * BLOCK_LEN;
+    const { assert!(FINALIZE_BATCH <= u8::MAX as usize) };
+    let platform = Platform::detect();
+    let block_lanes = crate::pair::takes_platform(platform);
+    let output_width = lanes(platform);
+    #[cfg(test)]
+    let mut counted_output_turn = false;
+    for (w_chunk, o_chunk) in which.chunks(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
+        let mut full_chunks = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+        let mut short_plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+        let mut short_plain_max_len = 0usize;
+        let mut output_slots = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+        let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+        for (k, &i) in w_chunk.iter().enumerate() {
+            let k = u8::try_from(k).expect("window index < TABLE (128)");
+            if hashers[i].is_plain_single_chunk_staged() {
+                let len = hashers[i].staged_bytes().len();
+                if len == crate::CHUNK_LEN {
+                    full_chunks.push(k);
+                    continue;
+                }
+                if block_lanes && len > BLOCK_LEN {
+                    short_plain.push(k);
+                    short_plain_max_len = short_plain_max_len.max(len);
+                    continue;
+                }
+            }
+            if output_width != 0 && input(&hashers[i]).is_some() {
+                output_slots.push(k);
+                continue;
+            }
+            rest.push(k);
+        }
+        if full_chunks.len() >= 2 {
+            for part in full_chunks.as_slice().chunks(FULL_CHUNK_BATCH) {
+                let refs: crate::stack_vec::StackVec<&[u8; crate::CHUNK_LEN], FULL_CHUNK_BATCH> =
+                    part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes().try_into().unwrap()).collect();
+                let mut digests = [[0u8; OUT_LEN]; FULL_CHUNK_BATCH];
+                crate::hash_many_rounded(
+                    platform,
+                    &refs,
+                    crate::IV,
+                    0,
+                    crate::IncrementCounter::No,
+                    0,
+                    crate::CHUNK_START,
+                    crate::CHUNK_END | crate::ROOT,
+                    digests[..part.len()].as_flattened_mut(),
+                );
+                for (&k, digest) in part.iter().zip(&digests) {
+                    o_chunk[usize::from(k)] = *digest;
+                }
+            }
+        } else {
+            crate::each::finalize_indices_serial(hashers, w_chunk, full_chunks.as_slice(), o_chunk);
+        }
+        // Two 1-prefix-block messages (`65..=128 B`) cost less scalar than
+        // sorting/scattering through `hash_by_blocks`; 4+ or any >= 2-block
+        // prefix (`> 128 B`) pays for SIMD prefix batching.
+        if short_plain.len() >= 4 || (short_plain.len() >= 2 && short_plain_max_len > SHORT_PAIR_MIN_LEN) {
+            for part in short_plain.as_slice().chunks(crate::each::BY_BLOCKS_AT_ONCE) {
+                let bytes: crate::stack_vec::StackVec<&[u8], { crate::each::BY_BLOCKS_AT_ONCE }> =
+                    part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes()).collect();
+                let mut digests = [[0u8; OUT_LEN]; crate::each::BY_BLOCKS_AT_ONCE];
+                crate::each::hash_by_blocks(&bytes, crate::IV, 0, &mut digests[..part.len()], platform);
+                for (&k, digest) in part.iter().zip(&digests) {
+                    o_chunk[usize::from(k)] = *digest;
+                }
+            }
+        } else {
+            crate::each::finalize_indices_serial(hashers, w_chunk, short_plain.as_slice(), o_chunk);
+        }
+        let done = if output_slots.len() >= X86_PAD8_MIN {
+            #[cfg(test)]
+            if !counted_output_turn {
+                crate::counted(crate::Counted::OutputGroupTurn);
+                counted_output_turn = true;
+            }
+            finalize_output_slots(hashers, w_chunk, output_slots.as_slice(), o_chunk, platform)
+        } else {
+            0
+        };
+        crate::each::finalize_indices_serial(hashers, w_chunk, &output_slots.as_slice()[done..], o_chunk);
+        crate::each::finalize_indices_serial(hashers, w_chunk, rest.as_slice(), o_chunk);
+        for &i in w_chunk {
+            hashers[i].reset();
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn entry() -> *const () {
     blake3_servil_output16 as *const ()
@@ -732,7 +837,7 @@ mod tests {
                 // Keyed/derived turns wait in ChunkState; plain turns and
                 // <= 64 B updates wait in the stage. Eligible descriptors pack
                 // into `output16` when 16 remain in `rest`.
-                let mut h = Hasher::new(mode, None);
+                let mut h = Hasher::new(mode);
                 if len <= BLOCK_LEN && i % 2 == 0 {
                     for part in data.chunks(17) {
                         h.update(part);
@@ -800,7 +905,7 @@ mod tests {
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
             for (in_turn, updated) in [(100usize, 10usize), (10, 30), (64, 64), (0, 40)] {
                 let data: Vec<Vec<u8>> = (0..32).map(|i| (0..in_turn + updated).map(|j| (i * 29 + j * 7) as u8).collect()).collect();
-                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode, None)).collect();
+                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode)).collect();
                 for (i, d) in data.iter().enumerate() {
                     crate::each::update_each(&mut hashers, &[(i, &d[..in_turn])]);
                     hashers[i].update(&d[in_turn..]);
@@ -822,7 +927,7 @@ mod tests {
         let mut expected = Vec::new();
         for i in 0..32 {
             let data = vec![i as u8; if i == 3 || i == 20 { 4097 } else { 129 }];
-            let mut h = Hasher::new(crate::Mode::Plain, None);
+            let mut h = Hasher::new(crate::Mode::Plain);
             for piece in data.chunks(23) {
                 h.update(piece);
             }
@@ -853,13 +958,13 @@ mod tests {
         for i in 0..17 {
             if i == 8 {
                 let data = vec![0x77u8; 1025];
-                let mut h = Hasher::new(crate::Mode::Plain, None);
+                let mut h = Hasher::new(crate::Mode::Plain);
                 h.update(&data);
                 hashers.push(h);
                 expected.push(crate::test::official::hash(crate::Mode::Plain, &data));
             } else {
                 let data = vec![i as u8; 32];
-                hashers.push(Hasher::new(crate::Mode::Keyed(&key), None));
+                hashers.push(Hasher::new(crate::Mode::Keyed(&key)));
                 crate::each::update_each(&mut hashers, &[(i, &data)]);
                 expected.push(crate::test::official::hash(crate::Mode::Keyed(&key), &data));
             }
@@ -880,7 +985,7 @@ mod tests {
         assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].get()), u64::from(width != 0));
 
         // 256 eligible keyed hashers spanning two 128-slot windows still count one OutputGroupTurn.
-        let mut many: Vec<_> = (0..256).map(|_| Hasher::new(crate::Mode::Keyed(&key), None)).collect();
+        let mut many: Vec<_> = (0..256).map(|_| Hasher::new(crate::Mode::Keyed(&key))).collect();
         let pieces: Vec<_> = (0..256).map(|i| (i, b"short-keyed-msg".as_slice())).collect();
         crate::each::update_each(&mut many, &pieces);
         let which256: Vec<usize> = (0..256).collect();

@@ -57,7 +57,7 @@ fn official_test_vectors_match_across_rooms_owned_and_lent() {
                 }
                 match idx % 3 {
                     0 => {
-                        let mut m = pipe.message(idx, Some(len as u64)).await;
+                        let mut m = pipe.message(idx).await;
                         for part in data[..len].chunks(ROOM_LEN) {
                             let mut r = pipe.room().await;
                             r.bytes_mut()[..part.len()].copy_from_slice(part);
@@ -66,11 +66,11 @@ fn official_test_vectors_match_across_rooms_owned_and_lent() {
                         pipe.end(m);
                     }
                     1 => {
-                        let m = pipe.message(idx, Some(len as u64)).await;
+                        let m = pipe.message(idx).await;
                         pipe.owned(m, data[..len].to_vec());
                     }
                     _ => {
-                        let m = pipe.message(idx, Some(len as u64)).await;
+                        let m = pipe.message(idx).await;
                         let guard = unsafe { pipe.lent(m, &data[..len]) };
                         while verified <= idx {
                             if let Some(Event::Hashed { tag, hash, .. }) = pipe.next_event() {
@@ -120,7 +120,7 @@ fn pipelines_on_several_threads_keep_their_own_order() {
                                 got.push((tag, hash));
                             }
                         }
-                        let mut m = pipe.message(idx, Some(len as u64)).await;
+                        let mut m = pipe.message(idx).await;
                         for part in data[..len].chunks(ROOM_LEN) {
                             let mut r = pipe.room().await;
                             r.bytes_mut()[..part.len()].copy_from_slice(part);
@@ -166,7 +166,7 @@ fn run_saturation_rounds(pipe: &mut Pipeline<usize>, data: &[u8]) {
                 }
             }
             let len = lens[i % lens.len()];
-            let mut m = pipe.message(i, Some(len as u64)).await;
+            let mut m = pipe.message(i).await;
             for part in data[..len].chunks(ROOM_LEN) {
                 let mut r = pipe.room().await;
                 r.bytes_mut()[..part.len()].copy_from_slice(part);
@@ -251,7 +251,7 @@ fn external_async_waiter_wakes_a_parked_worker_for_a_lone_task() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         drive_external(async {
-            let mut m = pipe.message((), None).await;
+            let mut m = pipe.message(()).await;
             let mut r = pipe.room().await;
             r.bytes_mut()[..data.len()].copy_from_slice(&data);
             pipe.commit(&mut m, &mut r, data.len());
@@ -278,7 +278,7 @@ fn block_on_finishes_lone_tasks_and_large_batches_after_pauses() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         block_on(async {
-            let mut m = pipe.message(0usize, None).await;
+            let mut m = pipe.message(0usize).await;
             let mut r = pipe.room().await;
             r.bytes_mut()[..data.len()].copy_from_slice(&data);
             pipe.commit(&mut m, &mut r, data.len());
@@ -288,7 +288,7 @@ fn block_on_finishes_lone_tasks_and_large_batches_after_pauses() {
             let mut batch = OwnedBatch::new(64, 2048);
             batch.set(0, &[0xAB; 64]);
             let digests = vec![[0u8; 32]; 2048].into_boxed_slice();
-            let bm = pipe.message(1usize, None).await;
+            let bm = pipe.message(1usize).await;
             pipe.batch(bm, batch, digests);
 
             let mut seen = 0;
@@ -338,7 +338,7 @@ fn pipeline_completes_every_path_when_pinned_to_one_cpu() {
     let data = pattern(3 * ROOM_LEN + 111);
     let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
     block_on(async {
-        let mut m0 = pipe.message(0, None).await;
+        let mut m0 = pipe.message(0).await;
         for part in data.chunks(ROOM_LEN) {
             let mut r = pipe.room().await;
             r.bytes_mut()[..part.len()].copy_from_slice(part);
@@ -346,16 +346,16 @@ fn pipeline_completes_every_path_when_pinned_to_one_cpu() {
         }
         pipe.end(m0);
 
-        let m1 = pipe.message(1, None).await;
+        let m1 = pipe.message(1).await;
         pipe.owned(m1, data[..5000].to_vec());
 
-        let m2 = pipe.message(2, None).await;
+        let m2 = pipe.message(2).await;
         let guard = unsafe { pipe.lent(m2, &data[..2 * ROOM_LEN]) };
 
         let mut batch = OwnedBatch::new(64, 128);
         batch.set(3, &[0x42; 64]);
         let digests = vec![[0u8; 32]; 128].into_boxed_slice();
-        let m3 = pipe.message(3, None).await;
+        let m3 = pipe.message(3).await;
         pipe.batch(m3, batch, digests);
 
         let mut got = 0;

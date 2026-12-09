@@ -16,18 +16,9 @@
 
 use super::park_sync::{AtomicU64, OnceLock, Ordering, fence, thread};
 
+use super::aligned::Aligned128 as Line;
+
 const OWED_COUNT_MASK: u64 = u32::MAX as u64;
-
-/// Any value on a cache line of its own.
-#[repr(align(128))]
-pub(crate) struct Line<T>(pub(crate) T);
-
-impl<T> std::ops::Deref for Line<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
 
 pub(crate) struct Park {
     /// Workers parked: bit w of word w / 64 for worker w. A worker sets its

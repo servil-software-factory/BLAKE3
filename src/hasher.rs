@@ -1210,7 +1210,7 @@ mod test {
         let input: std::vec::Vec<u8> = (0..64 * GROUP).map(|i| (i % 251) as u8).collect();
         // 0 rows (32 KiB), 1 row (48 KiB), 2 rows (80 KiB), 6 rows (64 x 16 KiB).
         for pieces in [&[2 * GROUP][..], &[3 * GROUP], &[5 * GROUP], &[GROUP; 64]] {
-            let mut hasher = std::boxed::Box::new(crate::convenience::Hasher::new(crate::Mode::Plain, None));
+            let mut hasher = std::boxed::Box::new(crate::convenience::Hasher::new(crate::Mode::Plain));
             let mut total = 0usize;
             for &len in pieces {
                 hasher.update(&input[total..total + len]);

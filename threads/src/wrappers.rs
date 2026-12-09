@@ -119,8 +119,8 @@ pub struct Hasher(blake3_servil_core::convenience::Hasher);
 impl Hasher {
     /// Start hashing a message in `mode`, on the calling thread.
     #[inline(always)]
-    pub fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self {
-        Self(blake3_servil_core::convenience::Hasher::new(mode, length_hint))
+    pub fn new(mode: Mode<'_>) -> Self {
+        Self(blake3_servil_core::convenience::Hasher::new(mode))
     }
 
     /// Add the message's next piece, of any length, on the calling thread.

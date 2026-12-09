@@ -40,7 +40,7 @@ fn after_initialize_each_kind_of_call_hashes() {
         let message = &input[..len];
         let want = *blake3::hash(message).as_bytes();
         assert_eq!(*convenience::hash(message).as_bytes(), want, "hash, {len} bytes");
-        let mut hasher = convenience::Hasher::new(Mode::Plain, None);
+        let mut hasher = convenience::Hasher::new(Mode::Plain);
         hasher.update(&message[..len / 2]).update(&message[len / 2..]);
         assert_eq!(*hasher.finalize().as_bytes(), want, "the Hasher, {len} bytes");
     }

@@ -58,11 +58,11 @@ struct Model {
     bytes: Vec<u8>,
 }
 impl Model {
-    fn fresh(&self, hint: Option<u64>, prepared: bool) -> Hasher {
+    fn fresh(&self, _hint: Option<u64>, prepared: bool) -> Hasher {
         if let (Mode::DeriveKey(context), true) = (self.mode, prepared) {
-            Hasher::new(Mode::DeriveKeyWith(&context_key(context)), hint)
+            Hasher::new(Mode::DeriveKeyWith(&context_key(context)))
         } else {
-            Hasher::new(self.mode, hint)
+            Hasher::new(self.mode)
         }
     }
     fn official(&self) -> blake3::Hasher {
@@ -172,7 +172,7 @@ impl Walk {
                     Mode::Keyed(_) => Mode::Keyed(&[0; 32]),
                     m => m,
                 };
-                assert_eq!(format!("{:?}", self.h[i]), format!("{:?}", Hasher::new(public_mode, None)));
+                assert_eq!(format!("{:?}", self.h[i]), format!("{:?}", Hasher::new(public_mode)));
             }
             Xof => {
                 let (mut a, mut b) = ([0; 137], [0; 137]);
@@ -313,7 +313,7 @@ fn a_hasher_alone_in_its_slice_keeps_its_message() {
 #[test]
 fn reader_copies_fill_and_position_independently_to_the_end() {
     initialize();
-    let mut h = Hasher::new(mode(2), None);
+    let mut h = Hasher::new(mode(2));
     h.update(b"reader");
     let mut a = h.finalize_xof();
     let mut b = Model { mode: mode(2), bytes: b"reader".to_vec() }.official().finalize_xof();

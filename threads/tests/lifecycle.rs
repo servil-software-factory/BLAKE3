@@ -191,7 +191,7 @@ impl<'a> Walk<'a> {
             Step::Open => {
                 let tag = self.next;
                 self.next += 1;
-                let m = self.p.message(tag, (tag % 2 == 0).then_some(0)).await;
+                let m = self.p.message(tag).await;
                 self.open.push(Open { tag, m, bytes: vec![], sealed: false });
             }
             Step::Take => {
@@ -284,7 +284,7 @@ impl<'a> Walk<'a> {
 /// and one through a Room where it has one.
 async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8]) {
     let mut p = Pipeline::<usize>::new(mode, limits);
-    let m = p.message(1, None).await;
+    let m = p.message(1).await;
     // Sound: `data` outlives the Pipeline, and the guard is held until its event is taken.
     let guard = unsafe { p.lent(m, &data[..1025]) };
     p.ready().await;
@@ -293,7 +293,7 @@ async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8]) {
     drop(guard);
     {
         let mut pb = Pipeline::<usize, (), blake3_servil::throughput::Packed<32>>::new(mode, Limits { messages: 1, rooms: 0 });
-        let mb = pb.message(0, None).await;
+        let mb = pb.message(0).await;
         let mut packed = blake3_servil::throughput::Packed::<32>::new(4);
         for (i, item) in packed.iter_mut().enumerate() {
             item.fill(i as u8);
@@ -308,7 +308,7 @@ async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8]) {
         }
     }
     if limits.rooms > 0 {
-        let mut m = p.message_with(mode, 2, None).await;
+        let mut m = p.message_with(mode, 2).await;
         let mut room = p.room().await;
         room.bytes_mut()[..37].copy_from_slice(&data[..37]);
         p.commit(&mut m, &mut room, 37);
@@ -370,7 +370,7 @@ fn a_pipeline_and_its_tokens_move_to_another_thread_mid_message() {
     let data: Vec<u8> = (0..ROOM_LEN + 37).map(|j| (j % 251) as u8).collect();
     let mode = MODES[1];
     let mut p = Pipeline::<usize, Vec<u8>>::new(mode, Limits { messages: 2, rooms: 2 });
-    let (mut m, mut first, mut second) = block_on(async { (p.message(9, None).await, p.room().await, p.room().await) });
+    let (mut m, mut first, mut second) = block_on(async { (p.message(9).await, p.room().await, p.room().await) });
     first.bytes_mut().copy_from_slice(&data[..ROOM_LEN]);
     p.commit(&mut m, &mut first, ROOM_LEN);
     second.bytes_mut()[..37].copy_from_slice(&data[ROOM_LEN..]);
@@ -397,7 +397,7 @@ fn keyed_pipeline_with_owners_and_batches_mixes_owned_and_packed() {
             packed[i][j] = if j < 4 { idx[j] } else { ((i * 7 + j * 11) & 0xff) as u8 };
         }
     }
-    let (m0, m1) = block_on(async { (p.message(0, None).await, p.message(1, None).await) });
+    let (m0, m1) = block_on(async { (p.message(0).await, p.message(1).await) });
     p.owned(m0, owned_msg.clone());
     p.batch(m1, packed, vec![[0u8; 32]; 1030].into_boxed_slice());
     let mut got = 0;

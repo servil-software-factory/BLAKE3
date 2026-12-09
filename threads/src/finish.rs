@@ -32,18 +32,8 @@
 //!
 // The primitives come from the including module: the library's
 // `finish_sync` is the standard library's, the Shuttle test's is Shuttle's.
+use super::aligned::Aligned128 as Line;
 use super::finish_sync::{AtomicUsize, Mutex, Ordering, thread};
-
-/// Any value on a cache line of its own.
-#[repr(align(128))]
-pub(crate) struct Line<T>(pub(crate) T);
-
-impl<T> std::ops::Deref for Line<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
 
 /// The top bit of `state`: the caller is parked, waiting.
 pub(crate) const SLEEPING: usize = 1 << (usize::BITS - 1);

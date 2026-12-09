@@ -16,7 +16,7 @@ use crate::{Hash, IV, Mode, OutputReader};
 /// let hash = blake3_servil_core::convenience::hash(b"foo");
 /// # let hash1 = hash;
 ///
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 /// hasher.update(b"foo");
 /// let hash = hasher.finalize();
 /// # let hash2 = hash;
@@ -55,7 +55,7 @@ pub fn hash(input: &[u8]) -> Hash {
 /// use blake3_servil_core::{Mode, convenience};
 /// let key = [7u8; 32];
 /// let mac = convenience::hash_with(Mode::Keyed(&key), b"foo");
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(Mode::Keyed(&key), None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(Mode::Keyed(&key));
 /// hasher.update(b"foo");
 /// assert_eq!(mac, hasher.finalize());
 /// ```
@@ -78,7 +78,7 @@ pub fn hash_with(mode: Mode, input: &[u8]) -> Hash {
 /// assert_eq!(&out[..32], convenience::hash(b"foo").as_bytes());
 /// ```
 pub fn hash_xof(mode: Mode, input: &[u8]) -> OutputReader {
-    let mut hasher = crate::Hasher::new(mode, None);
+    let mut hasher = crate::Hasher::new(mode);
     hasher.update(input);
     hasher.finalize_xof()
 }

@@ -14,9 +14,10 @@
 //! written or read by one worker core are reused only after a full lap of
 //! the ring rather than immediately bounced to another core.
 
+use crate::aligned::Aligned128;
 use crate::lanes::places::{Kind as PlaceKind, Plan};
 use crate::lanes::sources::{ACTION_SME2, Source};
-use crate::lanes::{MEMBERS, Member, OwnLine, TASK_LEN, Task};
+use crate::lanes::{MEMBERS, Member, TASK_LEN, Task};
 use crate::throughput::{Cv, LastCv, OwnedBatch, Prepared, TreeHasher, level_of};
 use crate::{CHUNK_LEN, Hash, Mode, OUT_LEN};
 use core::future::Future;
@@ -443,10 +444,10 @@ struct PipeSlot {
     waker: WakerSlot,
     /// Per-group monotonic completion epochs (at most 256 cache-line-isolated
     /// `AtomicU64`s); short `Lent` guards borrow directly from here.
-    group_completed: Box<[OwnLine<AtomicU64>]>,
+    group_completed: Box<[Aligned128<AtomicU64>]>,
     /// Per-slot monotonic completion epochs for multi-piece (`> TASK_LEN`)
     /// `Lent` guards; `cap / MAX_SLOT_PIECES >= Limits.messages` always holds.
-    loan_completed: Box<[OwnLine<AtomicU64>]>,
+    loan_completed: Box<[Aligned128<AtomicU64>]>,
 }
 
 /// Recycled `PipeSlot` entry in `FREE_PIPE_SLOTS`, transferring the slot's
@@ -528,8 +529,8 @@ impl PipeSlot {
         let raw = Box::into_raw(Box::new(PipeSlot {
             source,
             waker: WakerSlot::new(),
-            group_completed: (0..max_groups).map(|_| OwnLine(AtomicU64::new(0))).collect(),
-            loan_completed: (0..max_slots).map(|_| OwnLine(AtomicU64::new(0))).collect(),
+            group_completed: (0..max_groups).map(|_| Aligned128(AtomicU64::new(0))).collect(),
+            loan_completed: (0..max_slots).map(|_| Aligned128(AtomicU64::new(0))).collect(),
         }));
         #[cfg(shuttle)]
         MODEL_OWNED_PIPE_SLOTS.lock().unwrap().push(OwnedPipeSlotPtr(raw));
@@ -559,13 +560,13 @@ pub(crate) struct PipeStorage {
     slot_trees: Box<[UnsafeCell<TreeHasher>]>,
     hashes: Box<[UnsafeCell<[u8; OUT_LEN]>]>,
     cvs: Box<[UnsafeCell<PieceValues>]>,
-    slot_done: Box<[OwnLine<AtomicBool>]>,
-    tasks_left: Box<[OwnLine<AtomicUsize>]>,
+    slot_done: Box<[Aligned128<AtomicBool>]>,
+    tasks_left: Box<[Aligned128<AtomicUsize>]>,
     multi: Box<[UnsafeCell<MultiDesc>]>,
     pieces: Box<[PieceNode]>,
     /// Who holds this storage: its `Pipeline` while alive (1), plus teardown
     /// reservations for surviving [`Room`]s stamped with `ROOM_CLOSING_BIT`.
-    holders: OwnLine<AtomicUsize>,
+    holders: Aligned128<AtomicUsize>,
 }
 
 // Sound: each mutable location inside `PipeStorage` has one writer at a time
@@ -625,8 +626,8 @@ impl PipeStorage {
                 .collect(),
             hashes: (0..messages).map(|_| UnsafeCell::new([0u8; OUT_LEN])).collect(),
             cvs: (0..messages).map(|_| UnsafeCell::new(PieceValues { whole: [Cv::unset(); MAX_SLOT_PIECES], last: None })).collect(),
-            slot_done: (0..messages).map(|_| OwnLine(AtomicBool::new(true))).collect(),
-            tasks_left: (0..messages).map(|_| OwnLine(AtomicUsize::new(0))).collect(),
+            slot_done: (0..messages).map(|_| Aligned128(AtomicBool::new(true))).collect(),
+            tasks_left: (0..messages).map(|_| Aligned128(AtomicUsize::new(0))).collect(),
             multi: (0..messages).map(|_| UnsafeCell::new(MultiDesc::empty())).collect(),
             pieces: (0..pieces)
                 .map(|_| PieceNode {
@@ -635,12 +636,12 @@ impl PipeStorage {
                     offset: UnsafeCell::new(0),
                     len: UnsafeCell::new(0),
                     index: UnsafeCell::new(0),
-                    out: OwnLine(UnsafeCell::new(RoomValue::Whole(Cv::unset()))),
-                    done: OwnLine(AtomicBool::new(true)),
+                    out: Aligned128(UnsafeCell::new(RoomValue::Whole(Cv::unset()))),
+                    done: Aligned128(AtomicBool::new(true)),
                     next: UnsafeCell::new(NONE),
                 })
                 .collect(),
-            holders: OwnLine(AtomicUsize::new(1)),
+            holders: Aligned128(AtomicUsize::new(1)),
         }));
         crate::pipeline_sync::register_storage!(raw);
         raw
@@ -778,8 +779,8 @@ struct PieceNode {
     offset: UnsafeCell<u32>,
     len: UnsafeCell<u32>,
     index: UnsafeCell<u64>,
-    out: OwnLine<UnsafeCell<RoomValue>>,
-    done: OwnLine<AtomicBool>,
+    out: Aligned128<UnsafeCell<RoomValue>>,
+    done: Aligned128<AtomicBool>,
     next: UnsafeCell<u32>,
 }
 
@@ -1262,7 +1263,7 @@ process_static! {
 /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
 /// block_on(async {
 ///     for client in [0u32, 1, 2] {
-///         let mut message = pipeline.message(client, None).await;
+///         let mut message = pipeline.message(client).await;
 ///         let mut room = pipeline.room().await;
 ///         match read(client, room.bytes_mut()).await {
 ///             Ok(n) => {
@@ -1681,10 +1682,6 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// Wait for a free message slot and open a [`Message`] in this pipeline's
     /// default [`Mode`].
     ///
-    /// `length_hint` is currently ignored (`None` suffices); actual message
-    /// lengths are determined by the bytes submitted via `commit` + `end`,
-    /// `lent`, `owned`, or `batch`.
-    ///
     /// # Panics
     ///
     /// If no slot is free and waiting cannot free one: as many messages
@@ -1692,17 +1689,12 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// ([`next_event`](Pipeline::next_event)). Only this task could end
     /// one or take one, and it is here.
     #[inline(always)]
-    pub fn message(&mut self, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + '_ {
-        let _ = length_hint;
+    pub fn message(&mut self, tag: T) -> impl Future<Output = Message> + '_ {
         WaitFut { pipe: self, state: MessageOpenState { tag: Some(tag), mode: DefaultOpenMode }, registered: false }
     }
 
     /// Wait for a free message slot and open a [`Message`] hashed in `mode`,
     /// overriding this pipeline's default [`Mode`] for that message alone.
-    ///
-    /// `length_hint` is currently ignored (`None` suffices); actual message
-    /// lengths are determined by the bytes submitted via `commit` + `end`,
-    /// `lent`, `owned`, or `batch`.
     ///
     /// `mode` is prepared immediately, so the returned future does not borrow
     /// `mode`'s key or context string. Short messages opened with
@@ -1714,8 +1706,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     ///
     /// Same as [`Pipeline::message`].
     #[inline(always)]
-    pub fn message_with<'p>(&'p mut self, mode: Mode<'_>, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + use<'p, T, B, P> {
-        let _ = length_hint;
+    pub fn message_with<'p>(&'p mut self, mode: Mode<'_>, tag: T) -> impl Future<Output = Message> + use<'p, T, B, P> {
         let slot_mode = if matches!(mode, Mode::Plain) { SlotMode::Plain } else { SlotMode::Custom };
         WaitFut { pipe: self, state: MessageOpenState { tag: Some(tag), mode: OverrideOpenMode(Some((TreeHasher::new(mode), slot_mode))) }, registered: false }
     }
@@ -2851,8 +2842,8 @@ fn prepare_thread() {
 ///
 /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
 /// block_on(async {
-///     let mut a = pipeline.message("A", None).await;
-///     let mut b = pipeline.message("B", None).await;
+///     let mut a = pipeline.message("A").await;
+///     let mut b = pipeline.message("B").await;
 ///     let mut room = pipeline.room().await;
 ///     room.bytes_mut()[..3].copy_from_slice(b"foo");
 ///     pipeline.commit(&mut a, &mut room, 3);
@@ -2867,7 +2858,7 @@ fn prepare_thread() {
 ///         if let Some(Event::Hashed { tag, hash, .. }) = pipeline.next_event() {
 ///             seen.push((tag, hash));
 ///             if tag == "A" {
-///                 let follow = pipeline.message("C", None).await;
+///                 let follow = pipeline.message("C").await;
 ///                 pipeline.end(follow);
 ///             }
 ///         } else {
@@ -2892,13 +2883,13 @@ fn prepare_thread() {
 ///
 /// let task = assert_send_static(async {
 ///     let mut pipeline = Pipeline::<u64, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 4 });
-///     let mut m = pipeline.message(7, None).await;
+///     let mut m = pipeline.message(7).await;
 ///     let mut room = pipeline.room().await;
 ///     let n = read(room.bytes_mut()).await;
 ///     pipeline.commit(&mut m, &mut room, n);
 ///     drop(room);
 ///     pipeline.end(m);
-///     let whole = pipeline.message(8, None).await;
+///     let whole = pipeline.message(8).await;
 ///     pipeline.owned(whole, vec![1, 2, 3]);
 ///     let mut got = 0;
 ///     while got < 2 {
@@ -2912,7 +2903,7 @@ fn prepare_thread() {
 /// ```compile_fail,E0382
 /// use blake3_servil::throughput::{Pipeline, Room};
 /// async fn bad(pipeline: &mut Pipeline<u64>, room: &mut Room) {
-///     let mut m = pipeline.message(1, None).await;
+///     let mut m = pipeline.message(1).await;
 ///     pipeline.end(m);
 ///     pipeline.commit(&mut m, room, 1);
 /// }
@@ -2923,7 +2914,7 @@ fn prepare_thread() {
 /// use blake3_servil::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
 ///     let buffer = vec![0u8; 1024];
-///     let m = pipeline.message(1, None).await;
+///     let m = pipeline.message(1).await;
 ///     let guard = unsafe { pipeline.lent(m, &buffer) };
 ///     drop(buffer);
 ///     pipeline.ready().await;
@@ -2936,7 +2927,7 @@ fn prepare_thread() {
 /// use blake3_servil::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
 ///     let mut buffer = vec![0u8; 1024];
-///     let m = pipeline.message(1, None).await;
+///     let m = pipeline.message(1).await;
 ///     let guard = unsafe { pipeline.lent(m, &buffer) };
 ///     buffer[0] = 1;
 ///     pipeline.ready().await;
@@ -2951,7 +2942,7 @@ fn prepare_thread() {
 /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
 /// block_on(async {
 ///     let buffer = vec![9u8; 1 << 20];
-///     let m = pipeline.message(1u64, None).await;
+///     let m = pipeline.message(1u64).await;
 ///     let _guard = unsafe { pipeline.lent(m, &buffer) };
 ///     pipeline.ready().await;
 /// });
@@ -2965,7 +2956,7 @@ fn prepare_thread() {
 /// ```compile_fail,E0599
 /// use blake3_servil::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
-///     let m = pipeline.message(1, None).await;
+///     let m = pipeline.message(1).await;
 ///     pipeline.owned(m, ());
 /// }
 /// ```
@@ -2975,7 +2966,7 @@ fn prepare_thread() {
 /// use blake3_servil::throughput::{Batch, Block, Pipeline};
 /// async fn bad(pipeline: &mut Pipeline<u64>, blocks: &[Block]) {
 ///     let batch = Batch::from_blocks(blocks, 64);
-///     let m = pipeline.message(1, None).await;
+///     let m = pipeline.message(1).await;
 ///     pipeline.batch(m, batch, Box::new([]));
 /// }
 /// ```
@@ -2985,7 +2976,7 @@ fn prepare_thread() {
 /// use blake3_servil::throughput::{Batch, Block, Pipeline};
 /// async fn bad(pipeline: &mut Pipeline<u64, (), Batch<'static>>, blocks: &[Block]) {
 ///     let batch = Batch::from_blocks(blocks, 64);
-///     let m = pipeline.message(1, None).await;
+///     let m = pipeline.message(1).await;
 ///     pipeline.batch(m, batch, Box::new([]));
 /// }
 /// ```
@@ -2994,7 +2985,7 @@ fn prepare_thread() {
 /// ```compile_fail,E0499
 /// use blake3_servil::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
-///     let slot = pipeline.message(1, None);
+///     let slot = pipeline.message(1);
 ///     let ev = pipeline.ready();
 ///     let _ = (slot.await, ev.await);
 /// }
@@ -3122,7 +3113,7 @@ mod test {
         let Poll::Ready(mut r) = poll_once(p.room()) else { panic!("room 1 ready") };
         assert_eq!(p.room_cursor, 0, "room_cursor wraps modulo rooms");
         drop(r_first);
-        let Poll::Ready(mut m) = poll_once(p.message(1, None)) else { panic!("msg ready") };
+        let Poll::Ready(mut m) = poll_once(p.message(1)) else { panic!("msg ready") };
         r.bytes_mut()[..ROOM_LEN].fill(0x33);
         p.commit(&mut m, &mut r, ROOM_LEN);
         drop(r);
@@ -3142,7 +3133,7 @@ mod test {
         let mut p_short = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
         for round in 0..10usize {
             let ep = p_short.next_group_epoch;
-            let Poll::Ready(ms) = poll_once(p_short.message(round, None)) else { panic!("short msg ready") };
+            let Poll::Ready(ms) = poll_once(p_short.message(round)) else { panic!("short msg ready") };
             p_short.owned(ms, vec![round as u8; 128]);
             p_short.publish_open();
             let g = round % 4;
@@ -3158,7 +3149,7 @@ mod test {
         }
 
         let mut p_multi = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
-        let Poll::Ready(mm) = poll_once(p_multi.message(99, None)) else { panic!("multi msg ready") };
+        let Poll::Ready(mm) = poll_once(p_multi.message(99)) else { panic!("multi msg ready") };
         p_multi.owned(mm, vec![0x44; MAX_SLOT_PIECES * TASK_LEN]);
         assert!(
             matches!(unsafe { (*p_multi.storage().multi[0].get()).kind }, MultiKind::Slice { piece_level, .. } if piece_level == level_of(TASK_LEN as u64))
@@ -3170,13 +3161,13 @@ mod test {
         drop(p_multi);
 
         let mut p_meta = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 4, rooms: 1 });
-        let Poll::Ready(ma) = poll_once(p_meta.message(1, None)) else { panic!() };
+        let Poll::Ready(ma) = poll_once(p_meta.message(1)) else { panic!() };
         assert_eq!(p_meta.open_messages, 1);
         p_meta.abort(ma);
         assert_eq!(p_meta.open_messages, 0);
         let _ = p_meta.next_event();
 
-        let Poll::Ready(mb) = poll_once(p_meta.message(2, None)) else { panic!() };
+        let Poll::Ready(mb) = poll_once(p_meta.message(2)) else { panic!() };
         assert_eq!(p_meta.open_messages, 1);
         p_meta.batch(mb, OwnedBatch::new(1024, 128), vec![[0u8; 32]; 128].into_boxed_slice());
         assert_eq!(p_meta.open_messages, 0);
@@ -3187,7 +3178,7 @@ mod test {
         step_until(src, &|| sd[1].load(Ordering::Acquire), "batch 128 multi");
         let _ = p_meta.try_reap_one();
 
-        let Poll::Ready(mb64) = poll_once(p_meta.message(3, None)) else { panic!() };
+        let Poll::Ready(mb64) = poll_once(p_meta.message(3)) else { panic!() };
         p_meta.batch(mb64, OwnedBatch::new(1024, 64), vec![[0u8; 32]; 64].into_boxed_slice());
         assert!(matches!(p_meta.slots[2].kind, SlotKind::WaitBatch { group: NONE, .. }));
         let src = &p_meta.storage().slot.get().source;
@@ -3198,11 +3189,11 @@ mod test {
 
         {
             let mut p_wb = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-            let Poll::Ready(m0) = poll_once(p_wb.message(0, None)) else { panic!() };
+            let Poll::Ready(m0) = poll_once(p_wb.message(0)) else { panic!() };
             p_wb.end(m0);
             p_wb.reap();
             let ep = p_wb.next_group_epoch;
-            let Poll::Ready(m1) = poll_once(p_wb.message(1, None)) else { panic!() };
+            let Poll::Ready(m1) = poll_once(p_wb.message(1)) else { panic!() };
             p_wb.batch(m1, OwnedBatch::new(64, 1), vec![[0u8; 32]; 1].into_boxed_slice());
             p_wb.publish_open();
             let src = &p_wb.storage().slot.get().source;
@@ -3211,7 +3202,7 @@ mod test {
         }
         {
             let mut p_forget = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 2, rooms: 1 });
-            let Poll::Ready(mut m0) = poll_once(p_forget.message(0, None)) else { panic!() };
+            let Poll::Ready(mut m0) = poll_once(p_forget.message(0)) else { panic!() };
             let Poll::Ready(mut r0) = poll_once(p_forget.room()) else { panic!() };
             p_forget.commit(&mut m0, &mut r0, 64);
             drop(r0);
@@ -3276,7 +3267,7 @@ mod test {
             let mut pipe: Pipeline<_> = Pipeline::new(mode, Limits { messages: 4, rooms: 3 });
             for (idx, &len) in lens.iter().enumerate() {
                 block_on(async {
-                    let mut m = pipe.message(idx, Some(len as u64)).await;
+                    let mut m = pipe.message(idx).await;
                     let mut pos = 0;
                     if len == 0 && idx % 2 == 1 {
                         let mut r = pipe.room().await;
@@ -3322,7 +3313,7 @@ mod test {
                         block_on(owned_pipe.ready());
                     }
                 }
-                let m = block_on(owned_pipe.message(idx, None));
+                let m = block_on(owned_pipe.message(idx));
                 owned_pipe.owned(m, input[..len].to_vec());
             }
             while !owned_pipe.end_queue.is_empty() || !owned_pipe.events.is_empty() {
@@ -3338,7 +3329,7 @@ mod test {
             let mut lent_pipe: Pipeline<_> = Pipeline::new(mode, Limits { messages: 2, rooms: 0 });
             for (idx, &len) in lens.iter().enumerate() {
                 let slice = &input[..len];
-                let m = block_on(lent_pipe.message(idx, None));
+                let m = block_on(lent_pipe.message(idx));
                 let guard = unsafe { lent_pipe.lent(m, slice) };
                 block_on(lent_pipe.ready());
                 drop(guard);
@@ -3365,7 +3356,7 @@ mod test {
                     block_on(pipe.ready());
                 }
             }
-            let m = block_on(pipe.message(i, None));
+            let m = block_on(pipe.message(i));
             pipe.owned(m, [i as u8; 100]);
         }
         while !pipe.end_queue.is_empty() || !pipe.events.is_empty() {
@@ -3400,7 +3391,7 @@ mod test {
                     block_on(pipe.ready());
                 }
             }
-            let mut m = block_on(pipe.message((i, msg_len), None));
+            let mut m = block_on(pipe.message((i, msg_len)));
             let pat = (i as u8).wrapping_mul(7);
             room.bytes_mut()[..msg_len].fill(pat);
             pipe.commit(&mut m, &mut room, msg_len);
@@ -3446,9 +3437,9 @@ mod test {
         let data_c = vec![0xCCu8; 2 * ROOM_LEN + 100];
 
         block_on(async {
-            let mut a = pipe.message("A", None).await;
-            let mut b = pipe.message("B", None).await;
-            let mut c = pipe.message("C", None).await;
+            let mut a = pipe.message("A").await;
+            let mut b = pipe.message("B").await;
+            let mut c = pipe.message("C").await;
 
             let mut r = pipe.room().await;
             r.bytes_mut().copy_from_slice(&data_a[..ROOM_LEN]);
@@ -3501,7 +3492,7 @@ mod test {
                 batch.set(i, &msg);
             }
             let digests = vec![[0u8; 32]; count].into_boxed_slice();
-            let m = block_on(pipe.message((tag, msg_len, count), None));
+            let m = block_on(pipe.message((tag, msg_len, count)));
             pipe.batch(m, batch, digests);
         }
 
@@ -3538,7 +3529,7 @@ mod test {
         let key = [9u8; 32];
         let mut second = Pipeline::<usize, Vec<u8>>::new(Mode::Keyed(&key), limits);
         assert_eq!(second.storage().slot.get() as *const PipeSlot, slot, "the next Pipeline reuses the PipeSlot");
-        let m = block_on(second.message(0, None));
+        let m = block_on(second.message(0));
         second.owned(m, vec![5u8; 1 << 20]);
         match drain_all(&mut second, 1).pop().unwrap() {
             Event::Hashed { hash, .. } => assert_eq!(hash, convenience::hash_with(Mode::Keyed(&key), &vec![5u8; 1 << 20]), "in its own mode"),
@@ -3551,7 +3542,7 @@ mod test {
         let mut larger = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 10, rooms: 5 });
         assert_eq!(larger.storage().slot.get() as *const PipeSlot, slot, "the PipeSlot serves different Limits in the same action tier");
         for tag in 0..10 {
-            let m = block_on(larger.message(tag, None));
+            let m = block_on(larger.message(tag));
             larger.owned(m, vec![tag as u8; 300_000]);
         }
         for event in drain_all(&mut larger, 10) {
@@ -3568,7 +3559,7 @@ mod test {
     fn event_backpressure_holds_excess_completions_in_slots_without_loss() {
         let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         for i in 0..2 {
-            let m = block_on(pipe.message(i, None));
+            let m = block_on(pipe.message(i));
             pipe.owned(m, vec![i as u8; 128]);
         }
         block_on(pipe.ready());
@@ -3580,7 +3571,7 @@ mod test {
             pipe.reap();
         }
         for i in 2..4 {
-            let m = block_on(pipe.message(i, None));
+            let m = block_on(pipe.message(i));
             pipe.owned(m, vec![i as u8; 128]);
         }
         pipe.publish_open();
@@ -3632,7 +3623,7 @@ mod test {
                 let gb = GuardedBytes::new(len, at_end);
                 let want = convenience::hash(gb.as_ref());
 
-                let m = block_on(pipe.message(len, None));
+                let m = block_on(pipe.message(len));
                 let guard = unsafe { pipe.lent(m, gb.as_ref()) };
                 block_on(pipe.ready());
                 drop(guard);
@@ -3641,7 +3632,7 @@ mod test {
                     _ => panic!("expected Hashed"),
                 }
 
-                let m = block_on(pipe.message(len, None));
+                let m = block_on(pipe.message(len));
                 pipe.owned(m, gb);
                 block_on(pipe.ready());
                 match pipe.next_event() {
@@ -3657,7 +3648,7 @@ mod test {
             let gb_batch = GuardedBytes::new(count * CHUNK_LEN, at_end);
             let blocks: &'static [crate::throughput::Block] =
                 unsafe { core::mem::transmute(crate::throughput::Block::from_bytes(gb_batch.as_ref()).expect("guard-page batch starts aligned")) };
-            let m = block_on(pipe.message(count, None));
+            let m = block_on(pipe.message(count));
             pipe.batch(m, Batch::from_blocks(blocks, CHUNK_LEN), vec![[0u8; 32]; count].into_boxed_slice());
             block_on(pipe.ready());
             match pipe.next_event() {
@@ -3798,20 +3789,20 @@ mod test {
     #[should_panic(expected = "all 1 message slots are held open")]
     fn contract_message_deadlock_all_open_panics() {
         let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let _a = block_on(pipe.message(1, None));
-        let _ = poll_once(pipe.message(2, None));
+        let _a = block_on(pipe.message(1));
+        let _ = poll_once(pipe.message(2));
     }
 
     #[test]
     #[should_panic(expected = "finished events wait to be pulled")]
     fn contract_message_deadlock_events_full_panics() {
         let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let a = block_on(pipe.message(1, None));
+        let a = block_on(pipe.message(1));
         pipe.end(a);
         block_on(pipe.ready());
-        let b = block_on(pipe.message(2, None));
+        let b = block_on(pipe.message(2));
         pipe.end(b);
-        let _ = poll_once(pipe.message(3, None));
+        let _ = poll_once(pipe.message(3));
     }
 
     /// A Room that takes empty commits never gives out its last credit:
@@ -3831,7 +3822,7 @@ mod test {
             // other two Rooms, taken and given back until the pool has
             // looked again at which are free.
             for n in 0..12u32 {
-                let mut m = pipe.message(n, None).await;
+                let mut m = pipe.message(n).await;
                 pipe.commit(&mut m, &mut room, 0);
                 pipe.end(m);
                 loop {
@@ -3880,9 +3871,9 @@ mod test {
         assert_eq!(r0.storage().holders.load(Ordering::SeqCst), 1, "live Rooms do not bump holders while Pipeline lives");
         // Submit the long loan FIRST so it occupies slot 0 (`loan_completed[0]`),
         // matching the slot used on reuse below.
-        let m_long = block_on(pipe.message(2, None));
+        let m_long = block_on(pipe.message(2));
         let lent_long = unsafe { pipe.lent(m_long, &long) };
-        let m_short = block_on(pipe.message(1, None));
+        let m_short = block_on(pipe.message(1));
         let lent_short = unsafe { pipe.lent(m_short, &short) };
         assert_eq!(r0.storage().holders.load(Ordering::SeqCst), 1, "Lent guards do not bump PipeStorage::holders");
         let _ = drain_all(&mut pipe, 2);
@@ -3908,7 +3899,7 @@ mod test {
         // strictly beyond the prior Pipeline's nonzero completed loan epoch.
         let prev_loan_done = next.pipe_slot.loan_completed[0].load(Ordering::Acquire);
         assert_ne!(prev_loan_done, 0, "prior Pipeline must have completed a long loan on slot 0");
-        let m_next_long = block_on(next.message(3, None));
+        let m_next_long = block_on(next.message(3));
         let lent_next_long = unsafe { next.lent(m_next_long, &long) };
         let _ = drain_all(&mut next, 1);
         let next_loan_done = next.pipe_slot.loan_completed[0].load(Ordering::Acquire);
@@ -3951,7 +3942,7 @@ mod test {
             let room_u32 = u32::try_from(rooms).unwrap();
             let fill = u8::try_from(rooms).unwrap();
             let mut pipe = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 4, rooms });
-            let mut m = block_on(pipe.message(room_u32, None));
+            let mut m = block_on(pipe.message(room_u32));
             let mut r = block_on(pipe.room());
             r.bytes_mut()[..64].fill(fill);
             pipe.commit(&mut m, &mut r, 64);
@@ -4056,7 +4047,7 @@ mod test {
         };
         let mut pipe = Pipeline::<usize, [u8; 32]>::new(Mode::Plain, Limits { messages: 257, rooms: 0 });
         for i in 0..257usize {
-            let m = block_on(pipe.message_with(Mode::Keyed(&key), i, None));
+            let m = block_on(pipe.message_with(Mode::Keyed(&key), i));
             pipe.owned(m, input_for(i));
         }
         let evs = drain_all(&mut pipe, 257);
@@ -4085,8 +4076,8 @@ mod test {
         let data: Vec<u8> = (0..5 * ROOM_LEN).map(|i| (i % 251) as u8).collect();
         let mut pipe = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
         block_on(async {
-            let mut a = pipe.message(0, None).await;
-            let mut b = pipe.message(1, None).await;
+            let mut a = pipe.message(0).await;
+            let mut b = pipe.message(1).await;
             let mut held = NONE;
             for part in data.chunks_exact(ROOM_LEN) {
                 let mut room = pipe.room().await;
@@ -4188,7 +4179,7 @@ mod test {
     /// A message of `p` ended and, for all `p` can see, still being
     /// hashed: its slot.
     fn message_in_flight(p: &mut Pipeline<u32>) -> usize {
-        let s = block_on(p.message(7, None)).take_for(p.id) as usize;
+        let s = block_on(p.message(7)).take_for(p.id) as usize;
         p.open_messages -= 1;
         p.slots[s].kind = SlotKind::WaitMulti { has_owner: false };
         p.storage().slot_done[s].store(false, Ordering::SeqCst);
@@ -4336,7 +4327,7 @@ mod test {
         // Now hold the single message slot in flight and cancel both message() and ready().
         let s = message_in_flight(&mut p);
         {
-            let mut fut = core::pin::pin!(p.message(9, None));
+            let mut fut = core::pin::pin!(p.message(9));
             assert!(fut.as_mut().poll(&mut cx).is_pending());
             assert_eq!(Arc::strong_count(&track), 3, "message(): track + waker + WakerSlot");
         }
@@ -4379,8 +4370,8 @@ mod test {
         let live_before = LIVE_STORAGES.load(Ordering::Relaxed);
         let mut p = Pipeline::<u32, DropOwner>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         let slot: *const PipeSlot = p.storage().slot.get();
-        let m1 = block_on(p.message(1, None));
-        let m2 = block_on(p.message(2, None));
+        let m1 = block_on(p.message(1));
+        let m2 = block_on(p.message(2));
         // Short messages stay buffered locally in open_group (not dispatched),
         // so Pipeline::drop drops them quietly without aborting.
         p.owned(m1, DropOwner { data: [1; 8], drops: Arc::clone(&drops), panic_on_drop: true });
@@ -4401,7 +4392,7 @@ mod test {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
         let msg = {
-            let mut fut = core::pin::pin!(p.message(42, None));
+            let mut fut = core::pin::pin!(p.message(42));
             let Poll::Ready(msg) = fut.as_mut().poll(&mut cx) else { panic!("first poll must succeed") };
             let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
                 let _ = fut.as_mut().poll(&mut cx);
@@ -4422,7 +4413,7 @@ mod test {
     fn moving_pipeline_with_pending_inline_owners_across_threads() {
         let mut p = Pipeline::<u32, [u8; 64]>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
         for i in 0..4u32 {
-            let m = block_on(p.message(i, None));
+            let m = block_on(p.message(i));
             p.owned(m, [i as u8 + 1; 64]);
         }
         let results = std::thread::spawn(move || {
@@ -4556,7 +4547,7 @@ mod test {
         }
         let held = Arc::new(());
         let mut p = Pipeline::<u32, Owner>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let message = block_on(p.message(7, None));
+        let message = block_on(p.message(7));
         let owner = Owner { _held: Arc::clone(&held) };
         let refused = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| p.owned(message, owner)));
         assert!(refused.is_err());
@@ -4601,7 +4592,7 @@ mod test {
     fn contract_ready_with_nothing_ended_panics() {
         let mut pipe = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         block_on(async {
-            let _open = pipe.message(1, None).await;
+            let _open = pipe.message(1).await;
             pipe.ready().await;
         });
     }
@@ -4611,7 +4602,7 @@ mod test {
     fn contract_commit_after_partial_room_panics() {
         let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 2 });
         block_on(async {
-            let mut m = pipe.message(1, None).await;
+            let mut m = pipe.message(1).await;
             let mut r = pipe.room().await;
             pipe.commit(&mut m, &mut r, 64);
             pipe.commit(&mut m, &mut r, 64);
@@ -4623,7 +4614,7 @@ mod test {
     fn contract_commit_past_room_len_panics() {
         let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
         block_on(async {
-            let mut m = pipe.message(1, None).await;
+            let mut m = pipe.message(1).await;
             let mut r = pipe.room().await;
             pipe.commit(&mut m, &mut r, ROOM_LEN + 1);
         });
@@ -4634,7 +4625,7 @@ mod test {
     fn contract_bytes_given_two_ways_panics() {
         let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
         block_on(async {
-            let mut m = pipe.message(1, None).await;
+            let mut m = pipe.message(1).await;
             let mut r = pipe.room().await;
             pipe.commit(&mut m, &mut r, 10);
             pipe.owned(m, vec![1, 2, 3]);
@@ -4646,7 +4637,7 @@ mod test {
     fn contract_foreign_message_panics() {
         let mut p1 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let mut p2 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let m1 = block_on(p1.message(1, None));
+        let m1 = block_on(p1.message(1));
         p2.end(m1);
     }
 
@@ -4655,7 +4646,7 @@ mod test {
     fn contract_foreign_room_panics() {
         let mut p1 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
         let mut p2 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
-        let mut m1 = block_on(p1.message(1, None));
+        let mut m1 = block_on(p1.message(1));
         let mut r2 = block_on(p2.room());
         p1.commit(&mut m1, &mut r2, 0);
     }
@@ -4664,7 +4655,7 @@ mod test {
     #[should_panic(expected = "Message was dropped without end, abort, owned, lent, or batch")]
     fn contract_dropped_unfinished_message_panics() {
         let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let _m = block_on(p.message(1, None));
+        let _m = block_on(p.message(1));
     }
 
     #[test]
@@ -4685,7 +4676,7 @@ mod test {
             match which.as_str() {
                 "lent" => {
                     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                    let m = block_on(p.message(1, None));
+                    let m = block_on(p.message(1));
                     let data = [1u8; 8];
                     // Buffered locally in open_group (not dispatched); dropping
                     // Lent before hashing completes must abort the process.
@@ -4695,7 +4686,7 @@ mod test {
                 }
                 "lent_after_pipeline_drop" => {
                     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                    let m = block_on(p.message(1, None));
+                    let m = block_on(p.message(1));
                     let data = [1u8; 8];
                     // Buffered locally in open_group (not dispatched); even
                     // after Pipeline::drop frees PipeStorage, Lent still reads
@@ -4744,7 +4735,7 @@ mod test {
                         }
                     }
                     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms: 1 });
-                    let mut message = block_on(p.message(1, None));
+                    let mut message = block_on(p.message(1));
                     let mut room = block_on(p.room());
                     p.commit(&mut message, &mut room, 3);
                     drop(room);
@@ -4761,7 +4752,7 @@ mod test {
                     let _held = std::io::stderr().lock();
                     let breach = || {
                         let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                        let m = block_on(p.message(1, None));
+                        let m = block_on(p.message(1));
                         let data = [1u8; 8];
                         let guard = unsafe { p.lent(m, &data) };
                         core::mem::forget(p);
@@ -4774,7 +4765,7 @@ mod test {
                 "lent_stderr_full" => {
                     crate::lanes::fill_stderr_for_test();
                     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                    let m = block_on(p.message(1, None));
+                    let m = block_on(p.message(1));
                     let data = [1u8; 8];
                     let guard = unsafe { p.lent(m, &data) };
                     core::mem::forget(p);
@@ -4789,7 +4780,7 @@ mod test {
                     err.write_all(b"EARLIER-DIAGNOSTIC-LINE\n").unwrap();
                     err.flush().unwrap();
                     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                    let m = block_on(p.message(1, None));
+                    let m = block_on(p.message(1));
                     let data = [1u8; 8];
                     let guard = unsafe { p.lent(m, &data) };
                     core::mem::forget(p);
@@ -4807,7 +4798,7 @@ mod test {
                         let _ = libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, core::ptr::null_mut());
                     }
                     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                    let m = block_on(p.message(1, None));
+                    let m = block_on(p.message(1));
                     let data = [1u8; 8];
                     let guard = unsafe { p.lent(m, &data) };
                     core::mem::forget(p);
@@ -5136,7 +5127,7 @@ mod test {
 
         let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
         block_on(async {
-            let mut m1 = pipe.message(1usize, None).await;
+            let mut m1 = pipe.message(1usize).await;
             let mut r0 = pipe.room().await;
             pipe.commit(&mut m1, &mut r0, ROOM_LEN);
             assert_eq!(r0.len(), 0);
@@ -5149,7 +5140,7 @@ mod test {
             assert_eq!(r1.len(), ROOM_LEN - 128);
             assert_eq!(r1.bytes_mut().len(), ROOM_LEN - 128);
 
-            let mut m2 = pipe.message(2usize, None).await;
+            let mut m2 = pipe.message(2usize).await;
             r1.bytes_mut()[..50].fill(0x77);
             pipe.commit(&mut m2, &mut r1, 50);
             assert_eq!(r1.bytes_mut().len(), ROOM_LEN - 192);
@@ -5170,21 +5161,21 @@ mod test {
         }
 
         let mut p1: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let m_empty = block_on(p1.message(10usize, None));
+        let m_empty = block_on(p1.message(10usize));
         p1.abort(m_empty);
         assert!(matches!(p1.next_event(), Some(Event::Aborted { tag: 10, owner: None })));
-        let m_batch = block_on(p1.message(11usize, None));
+        let m_batch = block_on(p1.message(11usize));
         p1.batch(m_batch, OwnedBatch::new(64, 2), vec![[0u8; 32]; 2].into_boxed_slice());
         block_on(p1.ready());
         assert!(matches!(p1.next_event(), Some(Event::Batch { tag: 11, .. })));
-        let m_after_batch = block_on(p1.message(12usize, None));
+        let m_after_batch = block_on(p1.message(12usize));
         p1.end(m_after_batch);
         assert!(matches!(p1.next_event(), Some(Event::Hashed { tag: 12, .. })));
 
         let mut p_flush: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 3, rooms: 1 });
         block_on(async {
-            let mut ma = p_flush.message(1usize, None).await;
-            let mut mb = p_flush.message(2usize, None).await;
+            let mut ma = p_flush.message(1usize).await;
+            let mut mb = p_flush.message(2usize).await;
             let mut r = p_flush.room().await;
             r.bytes_mut()[..CHUNK_LEN].fill(0xAA);
             p_flush.commit(&mut ma, &mut r, CHUNK_LEN);
@@ -5204,38 +5195,38 @@ mod test {
         assert!(matches!(fevs[1], Event::Aborted { tag: 2, owner: None }));
 
         let mut p_thresh = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 128, rooms: 0 });
-        let m_sub = block_on(p_thresh.message(0, None));
+        let m_sub = block_on(p_thresh.message(0));
         p_thresh.owned(m_sub, vec![1u8; TASK_LEN / 4 - 1]);
         assert!(p_thresh.open_group.is_some());
         assert!(p_thresh.front_uses_open_group());
-        let m_tip = block_on(p_thresh.message(1, None));
+        let m_tip = block_on(p_thresh.message(1));
         p_thresh.owned(m_tip, vec![2u8; 1]);
         assert!(p_thresh.open_group.is_none());
-        let m_next = block_on(p_thresh.message(2, None));
+        let m_next = block_on(p_thresh.message(2));
         p_thresh.owned(m_next, vec![3u8; 64]);
         assert!(p_thresh.open_group.is_some());
         assert!(!p_thresh.front_uses_open_group());
         let _ = drain_all(&mut p_thresh, 3);
 
         let mut p_bound = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
-        let mb1 = block_on(p_bound.message(0, None));
+        let mb1 = block_on(p_bound.message(0));
         p_bound.batch(mb1, OwnedBatch::new(1024, 63), vec![[0u8; 32]; 63].into_boxed_slice());
         assert!(p_bound.open_group.is_some());
-        let mb2 = block_on(p_bound.message(1, None));
+        let mb2 = block_on(p_bound.message(1));
         p_bound.batch(mb2, OwnedBatch::new(1024, 1), vec![[0u8; 32]; 1].into_boxed_slice());
         assert!(p_bound.open_group.is_none());
-        let mb3 = block_on(p_bound.message(2, None));
+        let mb3 = block_on(p_bound.message(2));
         p_bound.batch(mb3, OwnedBatch::new(1024, 64), vec![[0u8; 32]; 64].into_boxed_slice());
         let _ = drain_all(&mut p_bound, 3);
 
         let owner_arc: Arc<[u8]> = Arc::from([9u8; 8]);
         {
             let mut p_drop = Pipeline::<usize, Arc<[u8]>>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-            let m0 = block_on(p_drop.message(0, None));
+            let m0 = block_on(p_drop.message(0));
             p_drop.end(m0);
             block_on(p_drop.ready());
             assert_eq!(p_drop.events.len(), 1);
-            let m1 = block_on(p_drop.message(1, None));
+            let m1 = block_on(p_drop.message(1));
             p_drop.owned(m1, Arc::clone(&owner_arc));
             p_drop.publish_open();
             while p_drop.has_in_flight_work() {
@@ -5278,7 +5269,7 @@ mod test {
         let dk_b = crate::throughput::context_key(ctx_b);
 
         let ref_hash = |mode: Mode, data: &[u8]| -> [u8; 32] {
-            let mut h = blake3_servil_core::convenience::Hasher::new(mode, None);
+            let mut h = blake3_servil_core::convenience::Hasher::new(mode);
             h.update(data);
             *h.finalize().as_bytes()
         };
@@ -5302,8 +5293,8 @@ mod test {
             [None, Some(Mode::Plain), Some(Mode::Keyed(&key_a)), Some(Mode::Keyed(&key_b)), Some(Mode::DeriveKey(ctx_a)), Some(Mode::DeriveKeyWith(&dk_b))];
         for om in modes {
             let m = match om {
-                None => block_on(pipe.message(tag, None)),
-                Some(mode) => block_on(pipe.message_with(mode, tag, None)),
+                None => block_on(pipe.message(tag)),
+                Some(mode) => block_on(pipe.message_with(mode, tag)),
             };
             pipe.end(m);
             expected.push((tag, ref_hash(om.unwrap_or(Mode::Plain), &[])));
@@ -5334,8 +5325,8 @@ mod test {
             let exp = ref_hash(om.unwrap_or(Mode::Plain), &data);
             let ep_before = pipe.next_group_epoch;
             let m = match om {
-                None => block_on(pipe.message(tag, Some(len as u64))),
-                Some(mode) => block_on(pipe.message_with(mode, tag, Some(len as u64))),
+                None => block_on(pipe.message(tag)),
+                Some(mode) => block_on(pipe.message_with(mode, tag)),
             };
             pipe.owned(m, data);
             match om {
@@ -5368,17 +5359,17 @@ mod test {
         let stream_long: Vec<u8> = (0..long_len).map(|j| ((j * 23 + 5) & 0xff) as u8).collect();
         let stream_short: Vec<u8> = (0..120).map(|j| ((j * 29 + 1) & 0xff) as u8).collect();
 
-        let m_owned = block_on(pipe.message_with(Mode::Keyed(&key_a), tag, Some(long_len as u64)));
+        let m_owned = block_on(pipe.message_with(Mode::Keyed(&key_a), tag));
         expected.push((tag, ref_hash(Mode::Keyed(&key_a), &owned_long)));
         pipe.owned(m_owned, owned_long);
         tag += 1;
 
-        let m_lent = block_on(pipe.message_with(Mode::DeriveKeyWith(&dk_b), tag, Some(long_len as u64)));
+        let m_lent = block_on(pipe.message_with(Mode::DeriveKeyWith(&dk_b), tag));
         expected.push((tag, ref_hash(Mode::DeriveKeyWith(&dk_b), &lent_long)));
         let guard = unsafe { pipe.lent(m_lent, &lent_long) };
         tag += 1;
 
-        let mut m_stream = block_on(pipe.message_with(Mode::DeriveKey(ctx_a), tag, Some(long_len as u64)));
+        let mut m_stream = block_on(pipe.message_with(Mode::DeriveKey(ctx_a), tag));
         expected.push((tag, ref_hash(Mode::DeriveKey(ctx_a), &stream_long)));
         for chunk in stream_long.chunks(ROOM_LEN) {
             let mut r = block_on(pipe.room());
@@ -5388,7 +5379,7 @@ mod test {
         pipe.end(m_stream);
         tag += 1;
 
-        let mut m_short_room = block_on(pipe.message_with(Mode::Keyed(&key_b), tag, None));
+        let mut m_short_room = block_on(pipe.message_with(Mode::Keyed(&key_b), tag));
         expected.push((tag, ref_hash(Mode::Keyed(&key_b), &stream_short)));
         {
             let mut r = block_on(pipe.room());
@@ -5418,7 +5409,7 @@ mod test {
                 b.message_mut(i).fill(((i * 5 + 1) & 0xff) as u8);
             }
             let digests = vec![[0u8; 32]; count].into_boxed_slice();
-            let bm = block_on(pipe.message_with(mode, tag, None));
+            let bm = block_on(pipe.message_with(mode, tag));
             pipe.batch(bm, b, digests);
             tag += 1;
             let ev = loop {
@@ -5440,7 +5431,7 @@ mod test {
         let mut p_same = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
         let e0 = p_same.next_group_epoch;
         for i in 0..2 {
-            let m = block_on(p_same.message_with(Mode::Keyed(&key_a), i, None));
+            let m = block_on(p_same.message_with(Mode::Keyed(&key_a), i));
             p_same.owned(m, vec![i as u8; 64]);
             assert!(p_same.open_group.is_none(), "Custom message must publish immediately");
         }
@@ -5449,9 +5440,9 @@ mod test {
 
         let mut p_diff = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
         let e1 = p_diff.next_group_epoch;
-        let m0 = block_on(p_diff.message_with(Mode::Keyed(&key_a), 0, None));
+        let m0 = block_on(p_diff.message_with(Mode::Keyed(&key_a), 0));
         p_diff.owned(m0, vec![0u8; 64]);
-        let m1 = block_on(p_diff.message_with(Mode::Keyed(&key_b), 1, None));
+        let m1 = block_on(p_diff.message_with(Mode::Keyed(&key_b), 1));
         p_diff.owned(m1, vec![1u8; 64]);
         let diff_groups = p_diff.next_group_epoch - e1;
         let _ = drain_all(&mut p_diff, 2);
@@ -5461,10 +5452,10 @@ mod test {
         // 6. RPIT lifetime independence (`+ use<'p, T, B>`) and unpolled drop.
         fn open_with_local_ctx<'p>(p: &'p mut Pipeline<usize, Vec<u8>>, tag: usize) -> impl Future<Output = Message> + use<'p> {
             let local_ctx = String::from("ephemeral local derive context");
-            p.message_with(Mode::DeriveKey(&local_ctx), tag, None)
+            p.message_with(Mode::DeriveKey(&local_ctx), tag)
         }
         // Drop an unpolled message_with future without affecting pipeline state.
-        let _unpolled = pipe.message_with(Mode::Keyed(&key_a), 9999, None);
+        let _unpolled = pipe.message_with(Mode::Keyed(&key_a), 9999);
         drop(_unpolled);
         let m_local = block_on(open_with_local_ctx(&mut pipe, tag));
         pipe.owned(m_local, vec![0xAB; 64]);
@@ -5475,11 +5466,11 @@ mod test {
         //    Default -> Custom transitions must flush open groups (killing both
         //    `|| -> &&` mutants in `push_member`), plus room-pressure flush.
         let mut p_keyed = Pipeline::<usize, Vec<u8>>::new(Mode::Keyed(&key_a), Limits { messages: 8, rooms: 1 });
-        let md0 = block_on(p_keyed.message(0, None));
+        let md0 = block_on(p_keyed.message(0));
         p_keyed.owned(md0, vec![0x11; 64]);
-        let mp1 = block_on(p_keyed.message_with(Mode::Plain, 1, None));
+        let mp1 = block_on(p_keyed.message_with(Mode::Plain, 1));
         p_keyed.owned(mp1, vec![0x22; 64]);
-        let mc2 = block_on(p_keyed.message_with(Mode::Keyed(&key_b), 2, None));
+        let mc2 = block_on(p_keyed.message_with(Mode::Keyed(&key_b), 2));
         p_keyed.owned(mc2, vec![0x33; 64]);
         let got_k = collect_hashes(&mut p_keyed, 3);
         assert_eq!(got_k[0], (0, ref_hash(Mode::Keyed(&key_a), &[0x11; 64])));
@@ -5487,8 +5478,8 @@ mod test {
         assert_eq!(got_k[2], (2, ref_hash(Mode::Keyed(&key_b), &[0x33; 64])));
 
         // Room-pressure flush on Keyed-default Pipeline with explicit Plain room.
-        let mut mr0 = block_on(p_keyed.message(10, None));
-        let mut mr1 = block_on(p_keyed.message_with(Mode::Plain, 11, None));
+        let mut mr0 = block_on(p_keyed.message(10));
+        let mut mr1 = block_on(p_keyed.message_with(Mode::Plain, 11));
         {
             let mut r = block_on(p_keyed.room());
             r.bytes_mut()[..64].fill(0x44);
@@ -5520,7 +5511,7 @@ mod test {
         {
             let waker = Waker::from(Arc::clone(&wake_arc));
             let mut cx = Context::from_waker(&waker);
-            let mut fut = Box::pin(p1.message_with(Mode::Keyed(&key_a), 1, None));
+            let mut fut = Box::pin(p1.message_with(Mode::Keyed(&key_a), 1));
             assert!(fut.as_mut().poll(&mut cx).is_pending());
             drop(waker);
             assert_eq!(Arc::strong_count(&wake_arc), 2, "Pending poll must register waker");
@@ -5560,7 +5551,7 @@ mod test {
                 fill_msg(&mut batch[i], tag, i);
             }
             let digests = vec![[0u8; 32]; count].into_boxed_slice();
-            let m = block_on(p32_pipe.message_with(mode, tag, None));
+            let m = block_on(p32_pipe.message_with(mode, tag));
             let slot_idx = m.slot as usize;
             p32_pipe.batch(m, batch, digests);
             let got_pieces = if count >= 1024 { unsafe { (*p32_pipe.storage().multi[slot_idx].get()).pieces } } else { 0 };
@@ -5601,12 +5592,12 @@ mod test {
             for i in 0..1023 {
                 fill_msg(&mut b1[i], 10, i);
             }
-            let m1 = block_on(flush_pipe.message(10usize, None));
+            let m1 = block_on(flush_pipe.message(10usize));
             flush_pipe.batch(m1, b1, vec![[0u8; 32]; 1023].into_boxed_slice());
             assert!(flush_pipe.open_group.is_some(), "1023 x 32 B (< TASK_LEN work) stays buffered");
             let mut b2 = Packed::<32>::new(1);
             fill_msg(&mut b2[0], 11, 0);
-            let m2 = block_on(flush_pipe.message(11usize, None));
+            let m2 = block_on(flush_pipe.message(11usize));
             flush_pipe.batch(m2, b2, vec![[0u8; 32]; 1].into_boxed_slice());
             assert!(flush_pipe.open_group.is_none(), "1023 + 1 x 32 B reaches TASK_LEN compression work and flushes");
             let events = drain_all(&mut flush_pipe, 2);
@@ -5625,7 +5616,7 @@ mod test {
             for i in 0..count {
                 fill_msg(&mut batch[i], 4, i);
             }
-            let m = block_on(p16_pipe.message(count, None));
+            let m = block_on(p16_pipe.message(count));
             p16_pipe.batch(m, batch, vec![[0u8; 32]; count].into_boxed_slice());
             let Event::Batch { batch, digests, .. } = drain_all(&mut p16_pipe, 1).pop().unwrap() else {
                 panic!("expected Event::Batch");
@@ -5641,7 +5632,7 @@ mod test {
             for i in 0..count {
                 fill_msg(&mut batch[i], 5, i);
             }
-            let m = block_on(p48_pipe.message(count, None));
+            let m = block_on(p48_pipe.message(count));
             p48_pipe.batch(m, batch, vec![[0u8; 32]; count].into_boxed_slice());
             let Event::Batch { batch, digests, .. } = drain_all(&mut p48_pipe, 1).pop().unwrap() else {
                 panic!("expected Event::Batch");
@@ -5656,7 +5647,7 @@ mod test {
         for (i, msg) in owned_batch.messages_mut().enumerate() {
             fill_msg(msg, 6, i);
         }
-        let m = block_on(owned_pipe.message(1, None));
+        let m = block_on(owned_pipe.message(1));
         owned_pipe.batch(m, owned_batch, vec![[0u8; 32]; 1200].into_boxed_slice());
         let Event::Batch { batch, digests, .. } = drain_all(&mut owned_pipe, 1).pop().unwrap() else {
             panic!("expected Event::Batch");
@@ -5671,7 +5662,7 @@ mod test {
         // Verify Pipeline::with_owners still infers P = OwnedBatch with no batch() call,
         // and OwnedBatch works directly through with_batches.
         let mut inferred_owners: Pipeline<_, Vec<u8>> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let mo = block_on(inferred_owners.message(9usize, None));
+        let mo = block_on(inferred_owners.message(9usize));
         inferred_owners.owned(mo, vec![0x42u8; 64]);
         let Event::Hashed { tag: 9, hash, .. } = drain_all(&mut inferred_owners, 1).pop().unwrap() else {
             panic!("expected Event::Hashed");
@@ -5683,7 +5674,7 @@ mod test {
         for (i, msg) in ob.messages_mut().enumerate() {
             fill_msg(msg, 7, i);
         }
-        let mb = block_on(ob_pipe.message(7usize, None));
+        let mb = block_on(ob_pipe.message(7usize));
         ob_pipe.batch(mb, ob, vec![[0u8; 32]; 600].into_boxed_slice());
         let Event::Batch { tag: 7, batch, digests } = drain_all(&mut ob_pipe, 1).pop().unwrap() else {
             panic!("expected Event::Batch");
@@ -5721,7 +5712,7 @@ mod test {
         }
         let drops = Arc::new(AtomicUsize::new(0));
         let mut p = Pipeline::<u32, MaybePanicOwner>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let m1 = block_on(p.message(1, None));
+        let m1 = block_on(p.message(1));
         let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             p.owned(m1, MaybePanicOwner { bytes: [0xaa; 16], drops: Arc::clone(&drops), panic: true });
         }));
@@ -5732,7 +5723,7 @@ mod test {
         assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 1, owner: None })), "aborted slot must yield Event::Aborted");
 
         // Slot must be back on free_slots so a subsequent message succeeds without hanging.
-        let m2 = block_on(p.message(2, None));
+        let m2 = block_on(p.message(2));
         p.owned(m2, MaybePanicOwner { bytes: [0x55; 16], drops: Arc::clone(&drops), panic: false });
         let Event::Hashed { tag: 2, hash, owner } = drain_all(&mut p, 1).pop().unwrap() else {
             panic!("expected Event::Hashed");
@@ -5750,7 +5741,7 @@ mod test {
         let mut p = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
 
         // 1. owned after Room commit releases room and aborts slot.
-        let mut m1 = block_on(p.message(1, None));
+        let mut m1 = block_on(p.message(1));
         let mut r1 = block_on(p.room());
         r1.bytes_mut()[..8].copy_from_slice(b"12345678");
         p.commit(&mut m1, &mut r1, 8);
@@ -5763,7 +5754,7 @@ mod test {
         assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 1, owner: None })));
 
         // 2. lent after Room commit releases room and aborts slot.
-        let mut m2 = block_on(p.message(2, None));
+        let mut m2 = block_on(p.message(2));
         let mut r2 = block_on(p.room());
         r2.bytes_mut()[..4].copy_from_slice(b"abcd");
         p.commit(&mut m2, &mut r2, 4);
@@ -5776,7 +5767,7 @@ mod test {
         assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 2, owner: None })));
 
         // 3. owned after whole-room OpenRooms commit releases room and aborts slot.
-        let mut m3 = block_on(p.message(3, None));
+        let mut m3 = block_on(p.message(3));
         let mut r3 = block_on(p.room());
         r3.bytes_mut().fill(0xab);
         p.commit(&mut m3, &mut r3, ROOM_LEN);
@@ -5790,7 +5781,7 @@ mod test {
         assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 3, owner: None })));
 
         // 4. lent after OpenShortDispatched (flushed short room) aborts cleanly.
-        let mut m4 = block_on(p.message(4, None));
+        let mut m4 = block_on(p.message(4));
         let mut r4 = block_on(p.room());
         r4.bytes_mut()[..12].copy_from_slice(b"short-in-flt");
         p.commit(&mut m4, &mut r4, 12);
@@ -5805,7 +5796,7 @@ mod test {
         assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 4, owner: None })));
 
         // 5. batch with bytes given two ways (after Room commit) aborts cleanly.
-        let mut m5 = block_on(p.message(5, None));
+        let mut m5 = block_on(p.message(5));
         let mut r5 = block_on(p.room());
         r5.bytes_mut()[..4].copy_from_slice(b"room");
         p.commit(&mut m5, &mut r5, 4);
@@ -5819,7 +5810,7 @@ mod test {
         assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 5, owner: None })));
 
         // 6. batch with mismatched digest count aborts slot cleanly.
-        let m6 = block_on(p.message(6, None));
+        let m6 = block_on(p.message(6));
         let bad_batch = OwnedBatch::new(2, 64);
         let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             p.batch(m6, bad_batch, vec![[0u8; 32]; 1].into_boxed_slice());
@@ -5829,7 +5820,7 @@ mod test {
         assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 6, owner: None })));
 
         // 7. Both the single message slot and single room must now work end to end.
-        let mut m7 = block_on(p.message(7, None));
+        let mut m7 = block_on(p.message(7));
         let mut r7 = block_on(p.room());
         r7.bytes_mut()[..5].copy_from_slice(b"hello");
         p.commit(&mut m7, &mut r7, 5);
@@ -5858,7 +5849,7 @@ mod test {
             let made_after_p = PIPE_SLOTS_MADE.load(Ordering::Relaxed);
             // Prove the synchronous execution path hashes messages and recycles the slot.
             let msg = [0x5Au8; 64];
-            let m = block_on(p.message(7, None));
+            let m = block_on(p.message(7));
             // Sound: `lent` is held across `ready()` and dropped only after completion.
             let lent = unsafe { p.lent(m, &msg) };
             block_on(p.ready());
@@ -5874,7 +5865,7 @@ mod test {
             assert_eq!(p2.pipe_slot.source.actions_len(), 0, "reused one-thread PipeSlot keeps zero ticket slots");
             // Exercise a multi-piece (> TASK_LEN) loan across the recycled slot.
             let big = vec![0xA5u8; 200_000];
-            let m2 = block_on(p2.message(9, None));
+            let m2 = block_on(p2.message(9));
             // Sound: `lent2` is held across `ready()` and dropped only after completion.
             let lent2 = unsafe { p2.lent(m2, &big) };
             block_on(p2.ready());
@@ -6077,20 +6068,20 @@ mod test {
             b
         };
         let pub_before_m1 = pipe.storage().slot.get().source.published_count();
-        let m1 = block_on(pipe.message(10, None));
+        let m1 = block_on(pipe.message(10));
         let s1 = m1.slot as usize;
         pipe.batch(m1, make_batch(one_ticket_count, 0), vec![[0u8; OUT_LEN]; one_ticket_count].into_boxed_slice());
         let d1 = pipe.bufs.batch_plans[s1].as_ref().map(|p| p.in_flight);
         let p1_near = pipe.bufs.batch_plans[s1].as_ref().map(|p| p.near());
         let m1_nears = pipe.storage().slot.get().source.published_nears(pub_before_m1);
-        let m_short_b = block_on(pipe.message(11, None));
+        let m_short_b = block_on(pipe.message(11));
         let s_short = m_short_b.slot as usize;
         pipe.batch(m_short_b, make_batch(4, 3), vec![[0u8; OUT_LEN]; 4].into_boxed_slice());
-        let m_empty_b = block_on(pipe.message(12, None));
+        let m_empty_b = block_on(pipe.message(12));
         let s_empty = m_empty_b.slot as usize;
         pipe.batch(m_empty_b, OwnedBatch::new(64, 0), Box::new([]));
         let pub_before_m2 = pipe.storage().slot.get().source.published_count();
-        let m2 = block_on(pipe.message(13, None));
+        let m2 = block_on(pipe.message(13));
         let s2 = m2.slot as usize;
         pipe.batch(m2, make_batch(multi_ticket_count, 7), vec![[0u8; OUT_LEN]; multi_ticket_count].into_boxed_slice());
         let d2 = pipe.bufs.batch_plans[s2].as_ref().map(|p| p.in_flight);
@@ -6151,7 +6142,7 @@ mod test {
             let want_kind = PlaceKind::PipelineBatch as usize;
             let want_class = crate::lanes::places::test::size_class(multi_ticket_count * 64);
             let jobs_before = crate::lanes::places::test::learned_jobs();
-            let m_row = block_on(pipe.message(19, None));
+            let m_row = block_on(pipe.message(19));
             pipe.batch(m_row, make_batch(multi_ticket_count, 9), vec![[0u8; OUT_LEN]; multi_ticket_count].into_boxed_slice());
             let _ = drain_one(&mut pipe);
             let jobs_after = crate::lanes::places::test::learned_jobs();
@@ -6169,7 +6160,7 @@ mod test {
                 let mut saw_near = false;
                 for i in 0..10u32 {
                     let before = pipe.storage().slot.get().source.published_count();
-                    let m = block_on(pipe.message(20 + i + if want_multi { 100 } else { 0 }, None));
+                    let m = block_on(pipe.message(20 + i + if want_multi { 100 } else { 0 }));
                     let s = m.slot as usize;
                     pipe.batch(m, make_batch(count, i as u8), vec![[0u8; OUT_LEN]; count].into_boxed_slice());
                     let want_near = pipe.bufs.batch_plans[s].as_ref().expect("registered split plan").near();
@@ -6191,7 +6182,7 @@ mod test {
         // split non-batch owned message (128 KiB) never set batch_plans and
         // never mark their queued actions near.
         let before = pipe.storage().slot.get().source.published_count();
-        let mut m_short = block_on(pipe.message(2, Some(64)));
+        let mut m_short = block_on(pipe.message(2));
         let mut room = block_on(pipe.room());
         room.bytes_mut()[..64].fill(0x33);
         pipe.commit(&mut m_short, &mut room, 64);
@@ -6206,7 +6197,7 @@ mod test {
         assert_eq!(pipe.batches_in_flight, 0);
 
         let before = pipe.storage().slot.get().source.published_count();
-        let mut m_room = block_on(pipe.message(3, Some((ROOM_LEN * 2) as u64)));
+        let mut m_room = block_on(pipe.message(3));
         let mut r1 = block_on(pipe.room());
         r1.bytes_mut().fill(0x44);
         pipe.commit(&mut m_room, &mut r1, ROOM_LEN);
@@ -6224,7 +6215,7 @@ mod test {
         assert_eq!(pipe.batches_in_flight, 0);
 
         let before = pipe.storage().slot.get().source.published_count();
-        let m_owned = block_on(pipe.message(4, Some((TASK_LEN * 2) as u64)));
+        let m_owned = block_on(pipe.message(4));
         pipe.owned(m_owned, vec![0x66u8; TASK_LEN * 2]);
         let owned_nears = pipe.storage().slot.get().source.published_nears(before);
         let _ = drain_one(&mut pipe);
@@ -6247,7 +6238,7 @@ mod test {
         let want_keyed_long = blake3::keyed_hash(&key, &long_data);
 
         let mut p1 = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, limits);
-        let m_ab = block_on(p1.message_with(Mode::Plain, 0, Some(64)));
+        let m_ab = block_on(p1.message_with(Mode::Plain, 0));
         p1.abort(m_ab);
         let Event::Aborted { .. } = drain_all(&mut p1, 1).pop().unwrap() else { panic!("expected Aborted") };
 
@@ -6256,7 +6247,7 @@ mod test {
         let groups = p1.group_count;
         for r in 0..groups {
             let e_before = p1.next_group_epoch;
-            let m_custom = block_on(p1.message_with(Mode::Keyed(&key), r as u32, Some(short_data.len() as u64)));
+            let m_custom = block_on(p1.message_with(Mode::Keyed(&key), r as u32));
             p1.owned(m_custom, short_data.to_vec());
             assert!(p1.open_group.is_none(), "custom short message must publish immediately");
             assert_eq!(p1.next_group_epoch, e_before + 1, "custom short message must dispatch a group");
@@ -6264,7 +6255,7 @@ mod test {
             assert_eq!(hash.as_bytes(), want_keyed_short.as_bytes(), "custom short group lap {r}");
         }
         for r in 0..groups {
-            let m_plain = block_on(p1.message(100 + r as u32, Some(short_data.len() as u64)));
+            let m_plain = block_on(p1.message(100 + r as u32));
             p1.owned(m_plain, short_data.to_vec());
             let Event::Hashed { hash, .. } = drain_all(&mut p1, 1).pop().unwrap() else { panic!("expected Hashed") };
             assert_eq!(hash.as_bytes(), want_plain_short.as_bytes(), "plain short after custom group lap {r}");
@@ -6274,16 +6265,16 @@ mod test {
         // stale owner slot provenance); also verify two explicit Plain shorts share one group.
         {
             let mut pk = Pipeline::<u32, Vec<u8>>::new(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
-            let m0 = block_on(pk.message_with(Mode::Plain, 1, Some(64)));
+            let m0 = block_on(pk.message_with(Mode::Plain, 1));
             pk.owned(m0, short_data.to_vec());
             let Event::Hashed { hash, .. } = drain_all(&mut pk, 1).pop().unwrap() else { panic!("expected Hashed") };
             assert_eq!(hash.as_bytes(), want_plain_short.as_bytes());
-            let m1 = block_on(pk.message(2, Some(64)));
+            let m1 = block_on(pk.message(2));
             pk.abort(m1);
             let _ = drain_all(&mut pk, 1);
 
-            let m_def = block_on(pk.message(3, Some(64)));
-            let m_exp = block_on(pk.message_with(Mode::Plain, 4, Some(64)));
+            let m_def = block_on(pk.message(3));
+            let m_exp = block_on(pk.message_with(Mode::Plain, 4));
             pk.owned(m_def, short_data.to_vec());
             pk.owned(m_exp, short_data.to_vec());
             let evs = drain_all(&mut pk, 2);
@@ -6294,8 +6285,8 @@ mod test {
 
             // Two consecutive explicit Plain shorts share one group (one epoch advance).
             let e0 = pk.next_group_epoch;
-            let p_a = block_on(pk.message_with(Mode::Plain, 5, Some(64)));
-            let p_b = block_on(pk.message_with(Mode::Plain, 6, Some(64)));
+            let p_a = block_on(pk.message_with(Mode::Plain, 5));
+            let p_b = block_on(pk.message_with(Mode::Plain, 6));
             pk.owned(p_a, short_data.to_vec());
             pk.owned(p_b, short_data.to_vec());
             assert_eq!(pk.next_group_epoch, e0 + 1, "two explicit Plain shorts must share one group");
@@ -6312,10 +6303,10 @@ mod test {
             // slot reuse checked in the 2-slot case above).
             let mut pk4 = Pipeline::<u32, Vec<u8>>::new(Mode::Keyed(&key), Limits { messages: 4, rooms: 2 });
             let e4 = pk4.next_group_epoch;
-            let pa4 = block_on(pk4.message_with(Mode::Plain, 15, Some(64)));
-            let pb4 = block_on(pk4.message_with(Mode::Plain, 16, Some(64)));
-            let da4 = block_on(pk4.message(17, Some(64)));
-            let db4 = block_on(pk4.message(18, Some(64)));
+            let pa4 = block_on(pk4.message_with(Mode::Plain, 15));
+            let pb4 = block_on(pk4.message_with(Mode::Plain, 16));
+            let da4 = block_on(pk4.message(17));
+            let db4 = block_on(pk4.message(18));
             pk4.owned(pa4, short_data.to_vec());
             pk4.owned(pb4, short_data.to_vec());
             assert_eq!(pk4.next_group_epoch, e4 + 1, "two explicit Plain shorts must share one group");
@@ -6338,13 +6329,13 @@ mod test {
         // Exercise custom multi-piece path on every slot, then reuse every slot
         // with default-mode multi-piece messages inside the same pipeline.
         for i in 0..limits.messages {
-            let m_long_custom = block_on(p1.message_with(Mode::Keyed(&key), 900 + i as u32, Some(long_data.len() as u64)));
+            let m_long_custom = block_on(p1.message_with(Mode::Keyed(&key), 900 + i as u32));
             p1.owned(m_long_custom, long_data.clone());
             let Event::Hashed { hash, .. } = drain_all(&mut p1, 1).pop().unwrap() else { panic!("expected Hashed") };
             assert_eq!(hash.as_bytes(), want_keyed_long.as_bytes(), "custom long slot {i}");
         }
         for i in 0..limits.messages {
-            let m_long_plain = block_on(p1.message(950 + i as u32, Some(long_data.len() as u64)));
+            let m_long_plain = block_on(p1.message(950 + i as u32));
             p1.owned(m_long_plain, long_data.clone());
             let Event::Hashed { hash, .. } = drain_all(&mut p1, 1).pop().unwrap() else { panic!("expected Hashed") };
             assert_eq!(hash.as_bytes(), want_plain_long.as_bytes(), "reused slot plain long {i}");
@@ -6352,7 +6343,7 @@ mod test {
         // Leave an open override aborted before drop (unreaped); reusing
         // PipeSlot on a fresh Pipeline must leave default messages untouched by
         // prior override trees because actions carry their own override bits.
-        let m_drop = block_on(p1.message_with(Mode::Keyed(&key), 999, Some(64)));
+        let m_drop = block_on(p1.message_with(Mode::Keyed(&key), 999));
         p1.abort(m_drop);
         let slot_ptr: *const PipeSlot = p1.pipe_slot;
         drop(p1);
@@ -6360,13 +6351,13 @@ mod test {
         let mut p2 = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, limits);
         assert!(core::ptr::eq(p2.pipe_slot, slot_ptr), "expected reused PipeSlot");
         for i in 0..limits.messages * 2 {
-            let m = block_on(p2.message(i as u32, Some(short_data.len() as u64)));
+            let m = block_on(p2.message(i as u32));
             p2.owned(m, short_data.to_vec());
             let Event::Hashed { hash, .. } = drain_all(&mut p2, 1).pop().unwrap() else { panic!("expected Hashed") };
             assert_eq!(hash.as_bytes(), want_plain_short.as_bytes(), "reused pipeline short {i}");
         }
         for i in 0..limits.messages {
-            let m = block_on(p2.message(100 + i as u32, Some(long_data.len() as u64)));
+            let m = block_on(p2.message(100 + i as u32));
             p2.owned(m, long_data.clone());
             let Event::Hashed { hash, .. } = drain_all(&mut p2, 1).pop().unwrap() else { panic!("expected Hashed") };
             assert_eq!(hash.as_bytes(), want_plain_long.as_bytes(), "reused pipeline long {i}");
@@ -6427,13 +6418,13 @@ mod test {
         let initial_cap = pipe.piece_slots.capacity();
         assert_eq!(initial_cap, 8);
         assert!(pipe.piece_slots.is_empty());
-        let pad0 = block_on(pipe.message(100, None));
-        let pad1 = block_on(pipe.message(101, None));
-        let mut m2 = block_on(pipe.message(2, None));
-        let pad3 = block_on(pipe.message(103, None));
-        let mut m4 = block_on(pipe.message(4, None));
-        let pad5 = block_on(pipe.message(105, None));
-        let mut m6 = block_on(pipe.message(6, None));
+        let pad0 = block_on(pipe.message(100));
+        let pad1 = block_on(pipe.message(101));
+        let mut m2 = block_on(pipe.message(2));
+        let pad3 = block_on(pipe.message(103));
+        let mut m4 = block_on(pipe.message(4));
+        let pad5 = block_on(pipe.message(105));
+        let mut m6 = block_on(pipe.message(6));
         assert_eq!([m2.slot, m4.slot, m6.slot], [2, 4, 6]);
         let mut d2 = Vec::new();
         let mut d6 = Vec::new();
@@ -6496,12 +6487,12 @@ mod test {
         // catching both a revert to a full 0..m scan and an `idx` vs `piece_slots[idx]`
         // mix-up), then produce official `blake3::hash` digests for every message.
         let mut p2 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 64, rooms: 2 });
-        let pad0 = block_on(p2.message(200, None));
-        let mut m_untracked = block_on(p2.message(30, None));
-        let pads_mid: Vec<_> = (2..5).map(|i| block_on(p2.message(200 + i, None))).collect();
-        let mut m_a = block_on(p2.message(10, None));
-        let pad6 = block_on(p2.message(206, None));
-        let mut m_b = block_on(p2.message(20, None));
+        let pad0 = block_on(p2.message(200));
+        let mut m_untracked = block_on(p2.message(30));
+        let pads_mid: Vec<_> = (2..5).map(|i| block_on(p2.message(200 + i))).collect();
+        let mut m_a = block_on(p2.message(10));
+        let pad6 = block_on(p2.message(206));
+        let mut m_b = block_on(p2.message(20));
         assert_eq!((m_untracked.slot, m_a.slot, m_b.slot), (1, 5, 7));
 
         let mut data_u = Vec::new();

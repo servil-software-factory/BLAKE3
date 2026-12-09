@@ -59,7 +59,7 @@ fn splitting_work_across_threads_preserves_each_message() {
             let blocks: Vec<_> = batch.blocks().chunks(len.div_ceil(64)).collect();
             let items = [(blocks[0], len), (blocks[1], len - 1)];
             hash_each_multithreaded(mode, &items, &mut out);
-            let mut h = [Hasher::new(mode, None), Hasher::new(Mode::Plain, None)];
+            let mut h = [Hasher::new(mode), Hasher::new(Mode::Plain)];
             let a = &Block::bytes(blocks[0])[..len];
             let b = &Block::bytes(blocks[1])[..len - 1];
             assert_eq!(out, [expect[0], *hash_with(mode, b).as_bytes()]);
