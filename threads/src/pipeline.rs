@@ -1095,7 +1095,7 @@ fn fold_multi_cvs(tree: &TreeHasher, whole: &[Cv], last: LastCv, len: u64) -> Ha
 #[derive(Clone, Copy)]
 enum SlotKind {
     Free,
-    OpenEmpty,
+    OpenEmpty { hint_single_room: bool },
     OpenShort { room: u32, offset: u32, len: u32 },
     OpenShortDispatched { group: u32, epoch: u64 },
     OpenRooms { sealed: bool },
@@ -1682,9 +1682,12 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// Wait for a free message slot and open a [`Message`] in this pipeline's
     /// default [`Mode`].
     ///
-    /// `length_hint` is currently ignored (`None` suffices); actual message
-    /// lengths are determined by the bytes submitted via `commit` + `end`,
-    /// `lent`, `owned`, or `batch`.
+    /// `length_hint` is a scheduling hint (never part of the hash): when it
+    /// equals `Some(ROOM_LEN as u64)` (64 KiB), a single full-room `commit`
+    /// followed by `end` takes the direct one-shot group fast path (skipping
+    /// multi-room `PieceNode` bookkeeping and producer-side root merging) while
+    /// still promoting transparently to multi-room streaming if more rooms
+    /// arrive.
     ///
     /// # Panics
     ///
@@ -1694,16 +1697,18 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// one or take one, and it is here.
     #[inline(always)]
     pub fn message(&mut self, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + '_ {
-        let _ = length_hint;
-        WaitFut { pipe: self, state: MessageOpenState { tag: Some(tag), mode: DefaultOpenMode }, registered: false }
+        WaitFut {
+            pipe: self,
+            state: MessageOpenState { tag: Some(tag), mode: DefaultOpenMode, hint_single_room: length_hint == Some(ROOM_LEN as u64) },
+            registered: false,
+        }
     }
 
     /// Wait for a free message slot and open a [`Message`] hashed in `mode`,
     /// overriding this pipeline's default [`Mode`] for that message alone.
     ///
-    /// `length_hint` is currently ignored (`None` suffices); actual message
-    /// lengths are determined by the bytes submitted via `commit` + `end`,
-    /// `lent`, `owned`, or `batch`.
+    /// `length_hint` is a scheduling hint (never part of the hash), used the
+    /// same way as in [`Pipeline::message`].
     ///
     /// `mode` is prepared immediately, so the returned future does not borrow
     /// `mode`'s key or context string. Short messages opened with
@@ -1716,9 +1721,16 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// Same as [`Pipeline::message`].
     #[inline(always)]
     pub fn message_with<'p>(&'p mut self, mode: Mode<'_>, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + use<'p, T, B, P> {
-        let _ = length_hint;
         let slot_mode = if matches!(mode, Mode::Plain) { SlotMode::Plain } else { SlotMode::Custom };
-        WaitFut { pipe: self, state: MessageOpenState { tag: Some(tag), mode: OverrideOpenMode(Some((TreeHasher::new(mode), slot_mode))) }, registered: false }
+        WaitFut {
+            pipe: self,
+            state: MessageOpenState {
+                tag: Some(tag),
+                mode: OverrideOpenMode(Some((TreeHasher::new(mode), slot_mode))),
+                hint_single_room: length_hint == Some(ROOM_LEN as u64),
+            },
+            registered: false,
+        }
     }
 
     #[cfg(test)]
@@ -1890,11 +1902,13 @@ impl<T, B, P> Pipeline<T, B, P> {
         assert!(written <= room.len(), "commit wrote {written} bytes into a Room with {} left", room.len());
 
         let s = message.slot as usize;
-        if matches!(self.slots[s].kind, SlotKind::OpenEmpty) && written < ROOM_LEN {
+        if let SlotKind::OpenEmpty { hint_single_room } = self.slots[s].kind
+            && (written < ROOM_LEN || (written == ROOM_LEN && hint_single_room))
+        {
             let start_offset = room.offset;
             room.offset = u32::try_from(((start_offset as usize + written).div_ceil(64) * 64).min(ROOM_LEN)).expect("bounded by ROOM_LEN");
             room.take_credit();
-            self.slots[s].kind = SlotKind::OpenShort { room: room.index, offset: start_offset, len: u32::try_from(written).expect("written < ROOM_LEN") };
+            self.slots[s].kind = SlotKind::OpenShort { room: room.index, offset: start_offset, len: u32::try_from(written).expect("written <= ROOM_LEN") };
             return;
         }
         self.commit_multi(s, room, written);
@@ -1905,8 +1919,21 @@ impl<T, B, P> Pipeline<T, B, P> {
         let start_offset = room.offset;
         let room_idx = room.index;
 
+        // If a caller hinted `Some(ROOM_LEN)` and committed a full first room
+        // (held in `OpenShort`), then committed a second room, promote the
+        // buffered first room seamlessly into `OpenRooms` (its room credit was
+        // already taken on the first commit) before handling this commit.
+        if let SlotKind::OpenShort { room: prev_room, offset: prev_off, len: prev_len } = self.slots[s].kind
+            && prev_len as usize == ROOM_LEN
+        {
+            assert_eq!(prev_off, 0, "a full ROOM_LEN commit starts at offset 0");
+            self.room_streams[s] = RoomStream::EMPTY;
+            self.slots[s].kind = SlotKind::OpenRooms { sealed: false };
+            self.dispatch_room_piece(s, prev_room, 0, ROOM_LEN);
+        }
+
         match self.slots[s].kind {
-            SlotKind::OpenEmpty => {
+            SlotKind::OpenEmpty { .. } => {
                 // Debug-only: an `OpenEmpty` slot always starts at offset 0 and finishes a full `ROOM_LEN` fill.
                 debug_assert_eq!(written, ROOM_LEN);
                 debug_assert_eq!(start_offset, 0);
@@ -1934,6 +1961,10 @@ impl<T, B, P> Pipeline<T, B, P> {
         }
 
         room.take_credit();
+        self.dispatch_room_piece(s, room_idx, start_offset, written);
+    }
+
+    fn dispatch_room_piece(&mut self, s: usize, room_idx: u32, start_offset: u32, written: usize) {
         let rs = &mut self.room_streams[s];
         // The earlier commits all filled a whole room. A short one
         // seals the message, so there can be no commit after it.
@@ -2026,7 +2057,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(never)]
     fn end_slow(&mut self, s: usize) {
         match self.slots[s].kind {
-            SlotKind::OpenEmpty => {
+            SlotKind::OpenEmpty { .. } => {
                 let empty_hash = self.storage().tree_for(s, self.slots[s].mode != SlotMode::Default).hash(&[]);
                 // Sound: no task runs for an empty message, so the slot's hash
                 // is the owner's to write.
@@ -2060,7 +2091,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         self.open_messages -= 1;
 
         match self.slots[s].kind {
-            SlotKind::OpenEmpty => {
+            SlotKind::OpenEmpty { .. } => {
                 self.slots[s].kind = SlotKind::WaitAborted { group: NONE, epoch: 0 };
             }
             SlotKind::OpenShort { room: room_idx, .. } => {
@@ -2176,7 +2207,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(always)]
     fn require_uncommitted(&mut self, s: usize) {
         match self.slots[s].kind {
-            SlotKind::OpenEmpty => {}
+            SlotKind::OpenEmpty { .. } => {}
             SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
                 self.abort_slot(s);
                 panic!("bytes given two ways: Message already has committed room bytes")
@@ -2237,8 +2268,17 @@ impl<T, B, P> Pipeline<T, B, P> {
     fn flush_sealed_short_rooms(&mut self) {
         for s in 0..self.slots.len() {
             if let SlotKind::OpenShort { room: room_idx, offset, len } = self.slots[s].kind {
-                let (group, epoch) = self.push_short_room(s, room_idx, offset, len);
-                self.slots[s].kind = SlotKind::OpenShortDispatched { group, epoch };
+                if len as usize == ROOM_LEN {
+                    // Hinted single-room commit is still open and may receive a
+                    // second commit if the hint was low: promote to `OpenRooms`
+                    // so a worker hashes and releases the room safely.
+                    self.room_streams[s] = RoomStream::EMPTY;
+                    self.slots[s].kind = SlotKind::OpenRooms { sealed: false };
+                    self.dispatch_room_piece(s, room_idx, offset, ROOM_LEN);
+                } else {
+                    let (group, epoch) = self.push_short_room(s, room_idx, offset, len);
+                    self.slots[s].kind = SlotKind::OpenShortDispatched { group, epoch };
+                }
             }
         }
     }
@@ -2282,7 +2322,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(always)]
     fn push_member(&mut self, slot: usize, input: *const u8, len: usize, out: *mut u8, room: u32, batch: Option<(usize, usize)>) -> (u32, u64) {
         let slot_mode = self.slots[slot].mode;
-        if self.open_group.is_some() && (self.local_batch != batch || self.local_group_mode != slot_mode) {
+        if self.open_group.is_some() && (self.local_batch != batch || self.local_group_mode != slot_mode || (room != NONE && len >= ROOM_LEN)) {
             self.publish_open();
         }
         let (g, epoch) = match self.open_group {
@@ -2350,7 +2390,11 @@ impl<T, B, P> Pipeline<T, B, P> {
             *group.epoch.get() = epoch;
         }
         self.assigned_group_epoch[group_idx as usize] = epoch;
-        let arg = ActionArg::Group { group: group_idx, custom_slot }.encode();
+        let base = ActionArg::Group { group: group_idx, custom_slot }.encode();
+        // Solo full-room (`64 KiB`) groups benefit from SME2 on Apple Silicon,
+        // matching `RoomPiece`; `sme2_serve` reads and strips `ACTION_SME2`
+        // before passing `use_sme2` to `run_action`.
+        let arg = if count == 1 && self.local_bytes >= ROOM_LEN && self.bufs.local_rooms[0] != NONE { base | ACTION_SME2 } else { base };
         self.dispatch_one(arg);
     }
 
@@ -2454,7 +2498,7 @@ impl<T, B, P> Pipeline<T, B, P> {
                 let rooms_done = self.room_streams[s].head_piece == NONE;
                 rooms_done && self.group_ready(group, epoch)
             }
-            SlotKind::Free | SlotKind::OpenEmpty | SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
+            SlotKind::Free | SlotKind::OpenEmpty { .. } | SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
                 unreachable!()
             }
         };
@@ -2726,6 +2770,7 @@ impl<T, B, P, S: WaitKind<T, B, P>> Future for WaitFut<'_, T, B, P, S> {
 struct MessageOpenState<T, M: OpenSlotMode> {
     tag: Option<T>,
     mode: M,
+    hint_single_room: bool,
 }
 
 impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
@@ -2744,7 +2789,7 @@ impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
         let mode = self.mode.install(pipe.storage(), slot as usize);
         let sm = &mut pipe.slots[slot as usize];
         sm.tag = self.tag.take();
-        sm.kind = SlotKind::OpenEmpty;
+        sm.kind = SlotKind::OpenEmpty { hint_single_room: self.hint_single_room };
         sm.mode = mode;
         pipe.open_messages += 1;
         Poll::Ready(Message { pipeline_id: pipe.id, slot })
@@ -6591,5 +6636,111 @@ mod test {
             p2.abort(pad);
         }
         p2.abort(pad6);
+    }
+
+    #[test]
+    fn test_pipeline_length_hint_64k_fast_path_and_lying_hints() {
+        crate::initialize_multithreaded(None);
+        let mut p: Pipeline<u32> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
+
+        // 1. Accurate `Some(ROOM_LEN)` hint takes `OpenShort` -> `WaitSingle` (skipping PieceNode / WaitRoomMulti).
+        let data64: Vec<u8> = (0..ROOM_LEN).map(|i| (i.wrapping_mul(31) ^ (i >> 5)) as u8).collect();
+        let mut m = block_on(p.message(1, Some(ROOM_LEN as u64)));
+        let slot = m.slot as usize;
+        let mut r = block_on(p.room());
+        r.bytes_mut().copy_from_slice(&data64);
+        p.commit(&mut m, &mut r, ROOM_LEN);
+        drop(r);
+        assert!(matches!(p.slots[slot].kind, SlotKind::OpenShort { len, .. } if len as usize == ROOM_LEN));
+        p.end(m);
+        assert!(matches!(p.slots[slot].kind, SlotKind::WaitSingle { .. }));
+        let ev = loop {
+            if let Some(ev) = p.next_event() {
+                break ev;
+            }
+            block_on(p.ready());
+        };
+        let Event::Hashed { tag: 1, hash, .. } = ev else { panic!("expected Hashed(1)") };
+        assert_eq!(*hash.as_bytes(), *blake3::hash(&data64).as_bytes());
+
+        // 2. Lying `Some(ROOM_LEN)` followed by a second commit (128 KiB and 64 KiB + 123 B and 64 KiB + 0 B).
+        for tail_len in [ROOM_LEN, 123, 0] {
+            let mut full = data64.clone();
+            let tail: Vec<u8> = (0..tail_len).map(|i| (i.wrapping_mul(19) ^ 0x3c) as u8).collect();
+            full.extend_from_slice(&tail);
+            let mut m = block_on(p.message(2, Some(ROOM_LEN as u64)));
+            let mut r1 = block_on(p.room());
+            r1.bytes_mut().copy_from_slice(&data64);
+            p.commit(&mut m, &mut r1, ROOM_LEN);
+            drop(r1);
+            let mut r2 = block_on(p.room());
+            r2.bytes_mut()[..tail_len].copy_from_slice(&tail);
+            p.commit(&mut m, &mut r2, tail_len);
+            drop(r2);
+            p.end(m);
+            let ev = loop {
+                if let Some(ev) = p.next_event() {
+                    break ev;
+                }
+                block_on(p.ready());
+            };
+            let Event::Hashed { tag: 2, hash, .. } = ev else { panic!("expected Hashed(2)") };
+            assert_eq!(*hash.as_bytes(), *blake3::hash(&full).as_bytes(), "tail_len={tail_len}");
+        }
+
+        // 3. Lying `Some(ROOM_LEN)` under `rooms == 1` forces `flush_sealed_short_rooms` to promote cleanly without deadlock.
+        let mut p1: Pipeline<u32> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 1 });
+        let mut full128 = data64.clone();
+        let data64_b: Vec<u8> = (0..ROOM_LEN).map(|i| (i.wrapping_mul(41) ^ 0xaa) as u8).collect();
+        full128.extend_from_slice(&data64_b);
+        let mut m = block_on(p1.message(3, Some(ROOM_LEN as u64)));
+        let mut r1 = block_on(p1.room());
+        r1.bytes_mut().copy_from_slice(&data64);
+        p1.commit(&mut m, &mut r1, ROOM_LEN);
+        drop(r1);
+        let mut r2 = block_on(p1.room());
+        r2.bytes_mut().copy_from_slice(&data64_b);
+        p1.commit(&mut m, &mut r2, ROOM_LEN);
+        drop(r2);
+        p1.end(m);
+        let ev = loop {
+            if let Some(ev) = p1.next_event() {
+                break ev;
+            }
+            block_on(p1.ready());
+        };
+        let Event::Hashed { tag: 3, hash, .. } = ev else { panic!("expected Hashed(3)") };
+        assert_eq!(*hash.as_bytes(), *blake3::hash(&full128).as_bytes());
+
+        // 4. Abort & keyed mode with `Some(ROOM_LEN)` release room credits and match reference.
+        let mut m_ab = block_on(p1.message(4, Some(ROOM_LEN as u64)));
+        let mut r_ab = block_on(p1.room());
+        r_ab.bytes_mut().copy_from_slice(&data64);
+        p1.commit(&mut m_ab, &mut r_ab, ROOM_LEN);
+        drop(r_ab);
+        p1.abort(m_ab);
+        let ev = loop {
+            if let Some(ev) = p1.next_event() {
+                break ev;
+            }
+            block_on(p1.ready());
+        };
+        assert!(matches!(ev, Event::Aborted { tag: 4, .. }));
+
+        let key = [0x5au8; 32];
+        let mut m_k = block_on(p1.message_with(Mode::Keyed(&key), 5, Some(ROOM_LEN as u64)));
+        let mut r_k = block_on(p1.room());
+        r_k.bytes_mut().copy_from_slice(&data64);
+        p1.commit(&mut m_k, &mut r_k, ROOM_LEN);
+        drop(r_k);
+        p1.end(m_k);
+        let ev = loop {
+            if let Some(ev) = p1.next_event() {
+                break ev;
+            }
+            block_on(p1.ready());
+        };
+        let Event::Hashed { tag: 5, hash, .. } = ev else { panic!("expected Hashed(5)") };
+        assert_eq!(*hash.as_bytes(), *blake3::keyed_hash(&key, &data64).as_bytes());
     }
 }

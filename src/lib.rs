@@ -1255,6 +1255,13 @@ pub mod __private {
         crate::platform::Platform::detect().is_sme2()
     }
 
+    /// Encoded length hint carried by a `convenience::Hasher` (for
+    /// `blake3-servil`'s `Hasher::update_reader` buffer right-sizing).
+    #[inline(always)]
+    pub fn hasher_length_hint(hasher: &crate::convenience::Hasher) -> Option<u64> {
+        hasher.length_hint()
+    }
+
     /// Best-effort diagnostic to fd 2 (delegates to `self_test::fail_stop_bytes`),
     /// then `abort()` (`SIGABRT`) on Linux/macOS or a hardware trap on bare-metal.
     /// Shared with `blake3-servil` so both crates use one fail-stop implementation.
