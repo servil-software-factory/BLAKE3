@@ -156,12 +156,13 @@ def prove_tweak_chain16(so, name, lanes_per_group, groups, steps, addr8=False):
     return m.steps
 
 
-def prove_xof0(so, name, lanes_per_group, groups):
-    """Prove sequential 0 B XOF kernel equal to `lean_spec.compress` (full 64 B)
-    at counter `Concat(t_hi, base_lo + lane)` for ALL keys, flags, base_lo, t_hi."""
+def prove_xof0(so, name, lanes_per_group, groups, range0=False, trunc16=False):
+    """Prove sequential 0 B kernel equal to `lean_spec.compress` (64 B XOF when range0=False,
+    or 32 B / 16 B folded output when range0=True) at counter `Concat(t_hi, base_lo + lane)`
+    for ALL keys, flags, base_lo, t_hi."""
     n = lanes_per_group * groups
-    out_stride = 64
-    out_words = 16
+    out_stride = (16 if trunc16 else 32) if range0 else 64
+    out_words = out_stride // 4
     key = byte_symbols("key", 32)
     regions = {
         "key": Region("key", 32, False, lambda o: key[o]),
@@ -171,11 +172,12 @@ def prove_xof0(so, name, lanes_per_group, groups):
     t_hi = BitVec("t_hi", 32)
     start_ctr = Concat(t_hi, base_lo)
     flags = BitVec("flags", 8)
+    flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if (range0 and trunc16) else 0, 64)
     args = [
         start_ctr,
         BitVecVal(groups, 64),
         Ptr("key", 0),
-        ZeroExt(56, flags),
+        flags_arg,
         Ptr("out", 0),
     ]
     s = prove_x86.Setup(so, name, regions, args)
@@ -630,6 +632,19 @@ def main():
             steps = prove_xof0(so, name, lpg, groups)
             cases += 1
             print(f"PROVED {name:42s} x64 g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+    for name, lpg in (
+        ("blake3_servil_avx512_tweak_range0_x32", 32),
+        ("blake3_servil_avx512_tweak_range0", 16),
+        ("blake3_servil_avx2_tweak_range0_p9", 9),
+        ("blake3_servil_avx2_tweak_range0", 8),
+    ):
+        for trunc16 in (False, True):
+            for groups in (0, 1, 2):
+                tk = time.monotonic()
+                steps = prove_xof0(so, name, lpg, groups, range0=True, trunc16=trunc16)
+                cases += 1
+                mode = "t16" if trunc16 else "f32"
+                print(f"PROVED {name:42s} {mode} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
     if not r2_only and not r3_only:
         for name, lpg in (
             ("blake3_servil_avx512_tweak_find32_x32", 32),
@@ -667,6 +682,7 @@ def main():
     for name, lpg in (
         ("blake3_servil_avx512_tweak_seq32_x32", 32),
         ("blake3_servil_avx512_tweak_seq32", 16),
+        ("blake3_servil_avx2_tweak_seq32_p9", 9),
         ("blake3_servil_avx2_tweak_seq32", 8),
     ):
         for trunc16 in (False, True):
