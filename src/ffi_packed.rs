@@ -899,6 +899,9 @@ pub(crate) fn compress_counter_range_on<const OUT: usize>(
     const CHUNK64: usize = 128;
 
     match input.len() {
+        0 => {
+            compress_range0_on::<OUT>(start_counter, key, flags, outputs, platform);
+        }
         16 => {
             compress_range16_on::<OUT>(input, start_counter, key, flags, outputs, platform);
         }
@@ -1055,6 +1058,111 @@ pub(crate) fn xof_many_zero_on(cv: &CVWords, start_counter: u64, flags: u8, out:
 
 /// Constant-16-byte-input sequential counter-range dispatch using Round-0
 /// Cols 1–3 hoisted `tweak_range16` kernels across non-`u32`-wrapping segments.
+/// Compress zero-length (`0 B`) single-block inputs at consecutive 64-bit counters
+/// `start_counter.wrapping_add(i as u64)` into 32-byte or 16-byte folded digests
+/// using Round-0-hoisted `range0` kernels across non-`u32`-wrapping segments.
+fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
+    #[allow(unused_variables)]
+    let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | if OUT == 16 { 0x100 } else { 0 };
+    let mut offset = 0usize;
+    while offset < outputs.len() {
+        let cur_ctr = start_counter.wrapping_add(offset as u64);
+        let non_wrap = (u64::from(u32::MAX) - (cur_ctr & 0xFFFF_FFFF)) + 1;
+        let seg_len = (outputs.len() - offset).min(usize::try_from(non_wrap).unwrap_or(usize::MAX));
+        let seg_out = &mut outputs[offset..offset + seg_len];
+        let mut done = 0usize;
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            if matches!(platform, Platform::AVX512 { .. }) {
+                let g32 = (seg_len - done) / 32;
+                if g32 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx512_tweak_range0_x32 as *const ());
+                    // Sound: `Platform::AVX512` verified AVX-512F+VL; `seg_out[done..]` covers
+                    // `32 * g32` writable slots without `u32` counter wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx512_tweak_range0_x32(ctr, g32 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
+                    }
+                    done += g32 * 32;
+                }
+                let g16 = (seg_len - done) / 16;
+                if g16 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx512_tweak_range0 as *const ());
+                    // Sound: `Platform::AVX512` verified AVX-512F+VL; `seg_out[done..]` covers
+                    // `16 * g16` writable slots without `u32` counter wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx512_tweak_range0(ctr, g16 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
+                    }
+                    done += g16 * 16;
+                }
+            }
+            if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+                let g9 = (seg_len - done) / 9;
+                if g9 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_range0_p9 as *const ());
+                    // Sound: `Platform::AVX2`/`AVX512` verified AVX2; `seg_out[done..]` covers
+                    // `9 * g9` writable slots without `u32` counter wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx2_tweak_range0_p9(ctr, g9 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
+                    }
+                    done += g9 * 9;
+                }
+                let g8 = (seg_len - done) / 8;
+                if g8 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_range0 as *const ());
+                    // Sound: `Platform::AVX2`/`AVX512` verified AVX2; `seg_out[done..]` covers
+                    // `8 * g8` writable slots without `u32` counter wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx2_tweak_range0(ctr, g8 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
+                    }
+                    done += g8 * 8;
+                }
+            }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        {
+            if matches!(platform, Platform::SME2) {
+                let g16 = (seg_len - done) / 16;
+                if g16 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_range0 as *const ());
+                    // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
+                    // TPIDR2_EL0 before entering streaming mode; `seg_out[done..]` covers
+                    // `16 * g16` writable slots without `u32` counter wrap.
+                    let svl =
+                        unsafe { ffi_sme2::blake3_servil_sme2_tweak_range0(ctr, g16 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast()) };
+                    if svl == 16 {
+                        done += g16 * 16;
+                    }
+                }
+            }
+            if matches!(platform, Platform::NEON | Platform::SME2) {
+                let g11 = (seg_len - done) / 11;
+                if g11 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_tweak_range0 as *const ());
+                    // Sound: AArch64 NEON is architectural; `seg_out[done..]` covers
+                    // `11 * g11` writable slots without `u32` counter wrap.
+                    unsafe {
+                        ffi_neon::blake3_servil_neon_p11_tweak_range0(ctr, g11 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
+                    }
+                    done += g11 * 11;
+                }
+            }
+        }
+
+        for i in done..seg_len {
+            seg_out[i] = compress_one_at::<OUT>(&[], cur_ctr.wrapping_add(i as u64), key, flags, platform);
+        }
+        offset += seg_len;
+    }
+}
+
 fn compress_range16_on<const OUT: usize>(input: &[u8], start_counter: u64, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
     let block: [u8; 16] = input.try_into().expect("len == 16");
     #[allow(unused_variables)]
@@ -1625,6 +1733,24 @@ pub(crate) fn compress_many_32_seq_on<const OUT: usize>(
                 }
             }
             if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+                let g9 = (seg_len - done) / 9;
+                if g9 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_seq32_p9 as *const ());
+                    // Sound: `Platform::AVX2`/`AVX512` verified AVX2; slices cover `9 * g9` lanes
+                    // without `u32` counter wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx2_tweak_seq32_p9(
+                            seg_in[done..].as_ptr().cast(),
+                            ctr,
+                            g9 as u64,
+                            key.as_ptr(),
+                            root_flags,
+                            seg_out[done..].as_mut_ptr().cast(),
+                        );
+                    }
+                    done += g9 * 9;
+                }
                 let g8 = (seg_len - done) / 8;
                 if g8 > 0 {
                     let ctr = cur_ctr.wrapping_add(done as u64);
@@ -2316,12 +2442,18 @@ mod ffi_x86 {
         pub fn blake3_servil_avx512_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
+        pub fn blake3_servil_avx512_tweak_range0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx2_tweak_range0_p9(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+
         pub fn blake3_servil_avx512_tweak_range16_x32(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
         pub fn blake3_servil_avx512_tweak_seq32_x32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx2_tweak_seq32_p9(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
         pub fn blake3_servil_avx512_tweak_find32_x32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
@@ -2387,6 +2519,7 @@ mod ffi_sme2 {
             start_ctr: u64,
         ) -> u64;
         pub fn blake3_servil_sme2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
+        pub fn blake3_servil_sme2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
@@ -2419,6 +2552,7 @@ mod ffi_neon {
             start_ctr: u64,
         );
         pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_neon_p11_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
@@ -3256,6 +3390,73 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn compress_range0_and_seq32_p9_match_reference_across_platforms_and_wraps() {
+        crate::initialize();
+        let key = [0x5Du8; 32];
+        let mut key_words = [0u32; 8];
+        for (w, ch) in key_words.iter_mut().zip(key.chunks_exact(4)) {
+            *w = u32::from_le_bytes(ch.try_into().unwrap());
+        }
+        let mut platforms = std::vec![Platform::detect()];
+        #[cfg(target_arch = "x86_64")]
+        if let Some(p) = Platform::avx2() {
+            platforms.push(p);
+        }
+        #[cfg(target_arch = "aarch64")]
+        platforms.push(Platform::NEON);
+
+        let starts: [u64; 3] = [0, ((0x4u64) << 54) | (123u64 << 14), 0x0000_0001_FFFF_FFFBu64];
+        for platform in &platforms {
+            for start in starts {
+                for count in [0usize, 1, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 22, 31, 32, 33, 47, 48, 64, 67, 99] {
+                    let mut out32 = std::vec![[0u8; 32]; count];
+                    compress_counter_range_on::<32>(&[], start, &key_words, crate::KEYED_HASH, &mut out32, *platform);
+                    let mut out16 = std::vec![[0u8; 16]; count];
+                    compress_counter_range_on::<16>(&[], start, &key_words, crate::KEYED_HASH, &mut out16, *platform);
+                    for i in 0..count {
+                        let want = ref_compress_at(&key_words, crate::KEYED_HASH, &[], start.wrapping_add(i as u64));
+                        assert_eq!(out32[i], want, "range0_32 platform={platform:?} start={start:#x} count={count} i={i}");
+                        assert_eq!(out16[i], want[..16], "range0_16 platform={platform:?} start={start:#x} count={count} i={i}");
+                    }
+                }
+            }
+        }
+
+        // Verify `compress_many_32_sequential_on` on every platform (exercises avx2_tweak_seq32_p9
+        // for 9-lane multiples on Platform::AVX2 plus wrap boundary).
+        for platform in &platforms {
+            for start in [((0x6u64) << 54) | (7u64 << 19), 0x0000_0002_FFFF_FFF9u64] {
+                for count in [0usize, 1, 8, 9, 10, 16, 17, 18, 19, 27, 32, 36, 45] {
+                    let mut inputs = std::vec![[0u8; 32]; count];
+                    for i in 0..count {
+                        for j in 0..32 {
+                            inputs[i][j] = (i.wrapping_mul(37).wrapping_add(j.wrapping_mul(17)) ^ 0xA3) as u8;
+                        }
+                    }
+                    let mut out32 = std::vec![[0u8; 32]; count];
+                    compress_many_32_seq_on::<32>(&inputs, start, &key_words, crate::KEYED_HASH, &mut out32, *platform);
+                    let mut out16 = std::vec![[0u8; 16]; count];
+                    compress_many_32_seq_on::<16>(&inputs, start, &key_words, crate::KEYED_HASH, &mut out16, *platform);
+                    for i in 0..count {
+                        let want = ref_compress_at(&key_words, crate::KEYED_HASH, &inputs[i], start.wrapping_add(i as u64));
+                        assert_eq!(out32[i], want, "seq32_32 platform={platform:?} start={start:#x} count={count} i={i}");
+                        assert_eq!(out16[i], want[..16], "seq32_16 platform={platform:?} start={start:#x} count={count} i={i}");
+                    }
+                }
+            }
+        }
+
+        // Public TreeHasher::compress_counter_range(&[], ...) API check.
+        let th = crate::throughput::TreeHasher::new(Mode::Keyed(&key));
+        let mut pub32 = std::vec![[0u8; 32]; 64];
+        th.compress_counter_range(&[], (0x8u64) << 54, &mut pub32);
+        for (i, got) in pub32.iter().enumerate() {
+            let want = ref_compress_at(&key_words, crate::KEYED_HASH, &[], ((0x8u64) << 54) + i as u64);
+            assert_eq!(*got, want, "TreeHasher range0 i={i}");
         }
     }
 }

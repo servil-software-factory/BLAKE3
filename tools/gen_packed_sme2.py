@@ -859,10 +859,10 @@ def emit_sme2_tweak_range16(name):
     return "\n".join(L)
 
 
-def emit_sme2_xof0(name):
-    """Pure 16-lane SME2 sequential 0-byte XOF kernel (64-byte XOF blocks, zero scalar lanes ->
-    zero Apple M6 coprocessor memory-ordering drains, Round-0 Cols 1, 2, AND 3 all hoisted,
-    zero message adds, zero ZA0 traffic).
+def emit_sme2_xof0(name, range0=False):
+    """Pure 16-lane SME2 sequential 0-byte kernel (64-byte XOF blocks when range0=False, or
+    32-byte/16-byte folded outputs when range0=True; zero scalar lanes -> zero Apple M6
+    coprocessor memory-ordering drains, Round-0 Cols 1, 2, AND 3 all hoisted, zero msg adds).
     ABI: fn(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64"""
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
     e = lambda s: L.append(f"    {s}")
@@ -933,26 +933,70 @@ def emit_sme2_xof0(name):
             for _, b, c, _ in active:
                 e(f"xar z{b}.s, z{b}.s, z{c}.s, #7")
 
-    for i in range(8):
-        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
-    for i in range(8):
-        e(f"ldr w8, [x2, #{4 * i}]")
-        e("dup z18.s, w8")
-        e(f"eor z{8 + i}.d, z{8 + i}.d, z18.d")
-    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
-    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
-    e("mov za1v.s[w14, 0:3], { z8.s - z11.s }")
-    e("mov za1v.s[w15, 0:3], { z12.s - z15.s }")
-    for q, sel in enumerate(ZA_SELS):
-        e(f"mov {{ z0.s - z3.s }}, za1h.s[{sel}, 0:3]")
-        for lane in range(4):
-            off = 256 * q + 64 * lane
-            if off == 0:
-                e(f"st1w {{ z{lane}.s }}, p0, [x4]")
+    if not range0:
+        for i in range(8):
+            e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+        for i in range(8):
+            e(f"ldr w8, [x2, #{4 * i}]")
+            e("dup z18.s, w8")
+            e(f"eor z{8 + i}.d, z{8 + i}.d, z18.d")
+        e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+        e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+        e("mov za1v.s[w14, 0:3], { z8.s - z11.s }")
+        e("mov za1v.s[w15, 0:3], { z12.s - z15.s }")
+        for q, sel in enumerate(ZA_SELS):
+            e(f"mov {{ z0.s - z3.s }}, za1h.s[{sel}, 0:3]")
+            for lane in range(4):
+                off = 256 * q + 64 * lane
+                if off == 0:
+                    e(f"st1w {{ z{lane}.s }}, p0, [x4]")
+                else:
+                    e(f"add x8, x4, #{off}")
+                    e(f"st1w {{ z{lane}.s }}, p0, [x8]")
+        e("add x4, x4, #1024")
+    else:
+        for i in range(4):
+            e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+        e(f"tbnz w3, #8, L_{name}_t16")
+        for i in range(4, 8):
+            e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+        e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+        e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+        e("mov za1v.s[w14, 0:3], { z0.s - z3.s }")
+        e("mov za1v.s[w15, 0:3], { z4.s - z7.s }")
+        for q, sel in enumerate(ZA_SELS):
+            e(f"mov {{ z0.s - z3.s }}, za1h.s[{sel}, 0:3]")
+            e("ext z0.b, z0.b, z1.b, #32")
+            e("ext z2.b, z2.b, z3.b, #32")
+            off0 = 128 * q
+            if off0 == 0:
+                e("st1w { z0.s }, p0, [x4]")
             else:
-                e(f"add x8, x4, #{off}")
-                e(f"st1w {{ z{lane}.s }}, p0, [x8]")
-    e("add x4, x4, #1024")
+                e(f"add x8, x4, #{off0}")
+                e("st1w { z0.s }, p0, [x8]")
+            e(f"add x8, x4, #{off0 + 64}")
+            e("st1w { z2.s }, p0, [x8]")
+        e("add x4, x4, #512")
+        e(f"b L_{name}_next")
+
+        L.append(f"L_{name}_t16:")
+        e("zip1 z4.s, z0.s, z1.s")
+        e("zip2 z5.s, z0.s, z1.s")
+        e("zip1 z6.s, z2.s, z3.s")
+        e("zip2 z7.s, z2.s, z3.s")
+        e("zip1 z0.d, z4.d, z6.d")
+        e("zip2 z1.d, z4.d, z6.d")
+        e("zip1 z2.d, z5.d, z7.d")
+        e("zip2 z3.d, z5.d, z7.d")
+        e("st1w { z0.s }, p0, [x4]")
+        e("add x8, x4, #64")
+        e("st1w { z1.s }, p0, [x8]")
+        e("add x8, x4, #128")
+        e("st1w { z2.s }, p0, [x8]")
+        e("add x8, x4, #192")
+        e("st1w { z3.s }, p0, [x8]")
+        e("add x4, x4, #256")
+        L.append(f"L_{name}_next:")
     e("add z16.s, z16.s, z17.s")
     e("subs x1, x1, #1")
     e(f"b.ne {loop_lbl}")
@@ -1294,6 +1338,7 @@ def main():
     parts.append(emit_sme2_tweak_chain16("blake3_servil_sme2_chain24_addr8", addr8=True))
     parts.append(emit_sme2_tweak_chain16_strided("blake3_servil_sme2_tweak_chain16_strided"))
     parts.append(emit_sme2_xof0("blake3_servil_sme2_xof0"))
+    parts.append(emit_sme2_xof0("blake3_servil_sme2_tweak_range0", range0=True))
     parts.append(emit_sme2_tweak_range16("blake3_servil_sme2_tweak_range16"))
     parts.append(emit_sme2_tweak_seq32("blake3_servil_sme2_tweak_seq32"))
     parts.append(emit_sme2_tweak_find32("blake3_servil_sme2_tweak_find32"))

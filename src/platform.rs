@@ -410,15 +410,94 @@ impl Platform {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    fn compress_in_place_x86_scalar(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+        const MSG_SCHEDULE: [[usize; 16]; 7] = [
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+            [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+            [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+            [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+            [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+            [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+        ];
+        #[inline(always)]
+        fn g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(mx);
+            s[d] = (s[d] ^ s[a]).rotate_right(16);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(12);
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(my);
+            s[d] = (s[d] ^ s[a]).rotate_right(8);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(7);
+        }
+        #[inline(always)]
+        fn round(s: &mut [u32; 16], m: &[u32; 16], r: usize) {
+            let sc = MSG_SCHEDULE[r];
+            g(s, 0, 4, 8, 12, m[sc[0]], m[sc[1]]);
+            g(s, 1, 5, 9, 13, m[sc[2]], m[sc[3]]);
+            g(s, 2, 6, 10, 14, m[sc[4]], m[sc[5]]);
+            g(s, 3, 7, 11, 15, m[sc[6]], m[sc[7]]);
+            g(s, 0, 5, 10, 15, m[sc[8]], m[sc[9]]);
+            g(s, 1, 6, 11, 12, m[sc[10]], m[sc[11]]);
+            g(s, 2, 7, 8, 13, m[sc[12]], m[sc[13]]);
+            g(s, 3, 4, 9, 14, m[sc[14]], m[sc[15]]);
+        }
+        let mut m = [0u32; 16];
+        for (slot, chunk) in m.iter_mut().zip(block.chunks_exact(4)) {
+            *slot = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        let c_le = counter.to_le_bytes();
+        let mut s = [
+            cv[0],
+            cv[1],
+            cv[2],
+            cv[3],
+            cv[4],
+            cv[5],
+            cv[6],
+            cv[7],
+            crate::IV[0],
+            crate::IV[1],
+            crate::IV[2],
+            crate::IV[3],
+            u32::from_le_bytes([c_le[0], c_le[1], c_le[2], c_le[3]]),
+            u32::from_le_bytes([c_le[4], c_le[5], c_le[6], c_le[7]]),
+            u32::from(block_len),
+            u32::from(flags),
+        ];
+        round(&mut s, &m, 0);
+        round(&mut s, &m, 1);
+        round(&mut s, &m, 2);
+        round(&mut s, &m, 3);
+        round(&mut s, &m, 4);
+        round(&mut s, &m, 5);
+        round(&mut s, &m, 6);
+        for i in 0..8 {
+            cv[i] = s[i] ^ s[i + 8];
+        }
+    }
+
     #[inline(always)]
     fn compress_in_place_raw(&self, cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
         match self {
             // Sound: `Platform::SSE41`/`AVX2` is constructed only after CPUID verification.
             #[cfg(target_arch = "x86_64")]
             Platform::SSE41 | Platform::AVX2 => unsafe { crate::sse41::compress_in_place(cv, block, block_len, counter, flags) },
+            // On AMD Zen 5 (`wide_avx512()`), scalar 6-wide integer ALUs run 7 rounds in ~228 cyc
+            // vs ~364 cyc for 128-bit AVX-512 (`vprord`+`vpshufd` chain); Intel AVX-512 stays on
+            // `avx512::compress_in_place` (~190 cyc on Ice Lake).
             // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
             #[cfg(target_arch = "x86_64")]
-            Platform::AVX512 => unsafe { crate::avx512::compress_in_place(cv, block, block_len, counter, flags) },
+            Platform::AVX512 => {
+                if wide_avx512() {
+                    Self::compress_in_place_x86_scalar(cv, block, block_len, counter, flags);
+                } else {
+                    unsafe { crate::avx512::compress_in_place(cv, block, block_len, counter, flags) }
+                }
+            }
             // The scalar kernel k1 keeps the state in registers; it runs on
             // every AArch64 core, so the NEON and SME2 platforms share it.
             #[cfg(target_arch = "aarch64")]
