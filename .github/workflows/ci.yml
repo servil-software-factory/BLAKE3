@@ -19,6 +19,73 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  # Fail-closed change scope for heavy ISA emulation / model cross-check jobs:
+  # always runs full ISA coverage on main/next, when the diff against origin/next
+  # cannot be computed, or whenever core/ASM/verifier/build/CI files change.
+  scope:
+    name: change scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      core_isa: ${{ steps.classify.outputs.core_isa }}
+      threads_isa: ${{ steps.classify.outputs.threads_isa }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        fetch-depth: 0
+    - id: classify
+      run: |
+        python3 - <<'PY'
+        import os, subprocess
+
+        out_path = os.environ["GITHUB_OUTPUT"]
+        ref_name = os.environ.get("GITHUB_REF_NAME", "")
+        base_sha = os.environ.get("PR_BASE_SHA", "")
+
+        def emit(core_isa: bool, threads_isa: bool, note: str) -> None:
+            print(f"scope: core_isa={core_isa} threads_isa={threads_isa} ({note})")
+            with open(out_path, "a", encoding="utf-8") as fh:
+                fh.write(f"core_isa={'true' if core_isa else 'false'}\n")
+                fh.write(f"threads_isa={'true' if threads_isa else 'false'}\n")
+
+        if ref_name in ("main", "next"):
+            emit(True, True, f"protected branch {ref_name}")
+            raise SystemExit(0)
+
+        diff_base = base_sha
+        if not diff_base:
+            subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", "next"], check=False)
+            r = subprocess.run(["git", "merge-base", "origin/next", "HEAD"], capture_output=True, text=True)
+            diff_base = r.stdout.strip() if r.returncode == 0 else ""
+
+        if not diff_base:
+            emit(True, True, "fail-closed: could not determine diff base")
+            raise SystemExit(0)
+
+        r = subprocess.run(["git", "diff", "--name-only", f"{diff_base}..HEAD"], capture_output=True, text=True)
+        if r.returncode != 0:
+            emit(True, True, "fail-closed: git diff failed")
+            raise SystemExit(0)
+
+        paths = [p.strip() for p in r.stdout.splitlines() if p.strip()]
+        if not paths:
+            emit(True, True, "fail-closed: empty diff")
+            raise SystemExit(0)
+
+        core_prefixes = ("src/", "c/", "c2sp/", "tools/verify/", "tools/release/", ".config/")
+        core_exact = {"Cargo.toml", "Cargo.lock", "build.rs", ".github/workflows/ci.yml"}
+        core_isa = any(
+            p in core_exact
+            or p.startswith(core_prefixes)
+            or (p.startswith("tools/gen_") and p.endswith(".py"))
+            for p in paths
+        )
+        threads_isa = core_isa or any(p.startswith("threads/") for p in paths)
+        emit(core_isa, threads_isa, f"{len(paths)} changed path(s)")
+        PY
+      env:
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
   # Every crate in the tree formatted by rustfmt.toml at the root.
   rustfmt:
     runs-on: ubuntu-latest
@@ -132,11 +199,13 @@ jobs:
 
   riscv64_tier2:
     # Tier 2 (#598): RISC-V correctness under QEMU user emulation plus the
-    # bare-metal no_std build, on every PR. Correctness only, never timing:
+    # bare-metal no_std build on core/ASM/verifier/CI changes. Correctness only, never timing:
     # Tier 2 carries the same proof/test/audit bar as Tier 1 with honest
     # best-effort speed and no native timing gate. The scalar kernel is
     # pure RV64I (rotates emulated), so no extension detection is required.
     name: "RISC-V Tier 2 (QEMU rv64 + bare-metal no_std)"
+    needs: scope
+    if: needs.scope.outputs.core_isa == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -227,6 +296,8 @@ jobs:
     # Z3 formal proof of c/blake3_scalar_thumbv8m.S, and QEMU instruction-model
     # cross-check. Correctness only, never timing.
     name: "Arm Cortex-M Tier 2 (QEMU mps2-an505/mps3-an547 + Z3 proof)"
+    needs: scope
+    if: needs.scope.outputs.core_isa == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -290,6 +361,8 @@ jobs:
     # SHA-3 extension either (QEMU as a Cortex-A72, as in a Raspberry Pi 4
     # or a Graviton 2), whose detection then picks the plain NEON kernels.
     name: "AArch64 without SME2, and without SHA-3 (QEMU Cortex-A72)"
+    needs: scope
+    if: needs.scope.outputs.threads_isa == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     # Clang assembles the SME2 kernel, which this build carries as users'
@@ -332,8 +405,10 @@ jobs:
   aarch64_sme2_qemu:
     # Exercise Linux AArch64 SME2 detection, startup self-test, assembly
     # kernels (512-bit SVL), and thread-pool paths under QEMU user emulation
-    # on every PR (#412, #465). Correctness only (not timing).
+    # on core/threads/ASM changes (#412, #465). Correctness only (not timing).
     name: "AArch64 Linux SME2 (QEMU 512-bit SVL)"
+    needs: scope
+    if: needs.scope.outputs.threads_isa == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     env:
@@ -439,6 +514,8 @@ jobs:
   # unmodified redistribution.
   x86_widths:
     name: "x86-64 as ${{ matrix.cpu.name }} (Intel SDE)"
+    needs: scope
+    if: needs.scope.outputs.threads_isa == 'true'
     # Ubuntu 24.04, not the latest: 26.04's C library on GitHub's image
     # refuses a CPU without AVX2 ("CPU does not support x86-64-v3"), so
     # nothing there can run as a Nehalem.
@@ -488,6 +565,8 @@ jobs:
 
   x86_model:
     name: "the x86-64 proofs' model against the CPU"
+    needs: scope
+    if: needs.scope.outputs.core_isa == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -569,9 +648,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        # The system's CPython, and PyPy: it has no reference counts, so a file
-        # left unclosed stays unwritten, and it lacks some of CPython's os calls.
+        # The system's CPython on Linux + macOS, and PyPy on Linux (PyPy has no
+        # reference counts, so unclosed files stay unwritten; Linux covers PyPy
+        # without paying the redundant ~4 min macOS PyPy run).
         python: [python3, pypy3]
+        exclude:
+          - os: macos-latest
+            python: pypy3
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

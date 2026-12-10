@@ -40,6 +40,8 @@ class Gates(unittest.TestCase):
         run = lambda *c: [{"conclusion": x} for x in c]
         self.assertNotIn("CI", land.verdicts([], []), "no job has run: the gate is missing")
         self.assertEqual(land.verdicts([], run("success", "success"))["CI"][0], "success")
+        self.assertEqual(land.verdicts([], run("success", "skipped"))["CI"], ("success", "1 of 2 jobs green (1 skipped)"))
+        self.assertEqual(land.verdicts([], run("skipped", "skipped"))["CI"][0], "failure")
         self.assertEqual(land.verdicts([], run("success", "failure"))["CI"][0], "failure")
         self.assertEqual(land.verdicts([], run("success", None))["CI"][0], "pending")
         self.assertEqual(land.verdicts([], run("success", "cancelled"))["CI"][0], "failure")

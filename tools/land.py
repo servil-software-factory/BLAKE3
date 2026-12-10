@@ -207,8 +207,10 @@ def verdicts(statuses, jobs):
             seen.setdefault(s["context"], (s["state"], s.get("description") or ""))
     runs = [r["conclusion"] for r in jobs]
     if runs:
-        green = all(c == "success" for c in runs)
-        seen["CI"] = ("success" if green else "pending" if any(c is None for c in runs) else "failure", f"{runs.count('success')} of {len(runs)} jobs green")
+        green = any(c == "success" for c in runs) and all(c in ("success", "skipped") for c in runs)
+        skipped = runs.count("skipped")
+        summary = f"{runs.count('success')} of {len(runs)} jobs green" + (f" ({skipped} skipped)" if skipped else "")
+        seen["CI"] = ("success" if green else "pending" if any(c is None for c in runs) else "failure", summary)
     return seen
 
 
