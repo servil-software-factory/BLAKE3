@@ -245,10 +245,10 @@ def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps, addr8=False):
     return m.steps
 
 
-def prove_xof0(obj, name, is_sme2, lpg, groups):
+def prove_xof0(obj, name, is_sme2, lpg, groups, range0=False, trunc16=False):
     n = lpg * groups
-    out_stride = 64
-    out_words = 16
+    out_stride = (16 if trunc16 else 32) if range0 else 64
+    out_words = out_stride // 4
     key = byte_symbols("key", 32)
     regions = {
         "key": Region("key", 32, False, lambda o: key[o]),
@@ -262,7 +262,7 @@ def prove_xof0(obj, name, is_sme2, lpg, groups):
     m.x[0] = Concat(t_hi, base_lo)
     m.x[1] = BitVecVal(groups, 64)
     m.x[2] = Ptr("key", 0)
-    m.x[3] = ZeroExt(56, flags)
+    m.x[3] = ZeroExt(56, flags) | BitVecVal(0x100 if (range0 and trunc16) else 0, 64)
     m.x[4] = Ptr("out", 0)
     s.run_and_check_abi()
 
@@ -671,6 +671,20 @@ def main():
             steps = prove_xof0(obj, name, is_sme2, lpg, groups)
             cases += 1
             print(f"PROVED {name:42s} x64 g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+
+    for obj, name, is_sme2, lpg in (
+        (sme2_obj, "blake3_servil_sme2_tweak_range0", True, 16),
+        (neon_obj, "blake3_servil_neon_p11_tweak_range0", False, 11),
+    ):
+        if r3_only and not is_sme2:
+            continue
+        for trunc16 in (False, True):
+            for groups in (0, 1, 2):
+                tk = time.monotonic()
+                steps = prove_xof0(obj, name, is_sme2, lpg, groups, range0=True, trunc16=trunc16)
+                cases += 1
+                mode = "t16" if trunc16 else "f32"
+                print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for obj, name, is_sme2, lpg in (
         (sme2_obj, "blake3_servil_sme2_tweak_range16", True, 16),
