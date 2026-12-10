@@ -61,12 +61,12 @@ pub fn assert_slots(input: &[u8], len: usize, slot: usize, count: usize) {
 }
 
 /// Whether messages of `len` bytes at a stride of `slot` are packed: the
-/// stride is the message, one of the three supported packed widths (16, 32,
-/// or 48 bytes), so the block's remaining bytes are not in memory (`Packed`
-/// or `&[[u8; N]]`).
+/// stride is the message, one of the six sub-block supported packed widths
+/// (8, 16, 24, 32, 40, or 48 bytes), so the block's remaining bytes are not
+/// in memory (`Packed` or `&[[u8; N]]`).
 #[inline]
 pub(crate) fn packed(len: usize, slot: usize) -> bool {
-    matches!(len, 16 | 32 | 48) && slot == len
+    matches!(len, 8 | 16 | 24 | 32 | 40 | 48) && slot == len
 }
 
 /// `outputs[i] = hash(input[i * slot..][..len])` for every message, with
@@ -357,9 +357,9 @@ fn packed_rem_serial_limit(platform: Platform) -> usize {
 /// (or SSE4.1 fallback) calls `hash_packed_expand` out of line.
 #[inline(never)]
 fn hash_packed(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
-    // Packed's three lengths, in every build: a block-length message sent
+    // Packed's six sub-block lengths, in every build: a block-length message sent
     // here would hash right and slow (a mutant of `packed` did).
-    assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
+    assert!(matches!(len, 8 | 16 | 24 | 32 | 40 | 48), "packed messages are 8, 16, 24, 32, 40, or 48 bytes, not {len}");
     let done = crate::ffi_packed::hash_packed_groups(input, len, key, flags, outputs, platform);
     let rem = outputs.len() - done;
     if rem == 0 {
@@ -372,6 +372,66 @@ fn hash_packed(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut
         return;
     }
     hash_packed_expand(&input[done * len..], len, key, flags, &mut outputs[done..], platform);
+}
+
+/// Direct-load packed path writing 16-byte truncated digests (`OUT == 16`) for
+/// `len` in `{8, 16, 24, 32, 40, 48, 64}`.
+#[inline(never)]
+fn hash_packed_trunc16(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 16]], platform: Platform) {
+    assert!(matches!(len, 8 | 16 | 24 | 32 | 40 | 48 | 64), "packed messages are 8, 16, 24, 32, 40, 48, or 64 bytes, not {len}");
+    let done = crate::ffi_packed::hash_packed_groups::<16>(input, len, key, flags, outputs, platform);
+    let rem = outputs.len() - done;
+    if rem == 0 {
+        return;
+    }
+    if rem <= packed_rem_serial_limit(platform) {
+        for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
+            *dst = crate::ffi_packed::compress_one_at::<16>(msg, 0, key, flags, platform);
+        }
+        return;
+    }
+    let mut full = [[0u8; OUT_LEN]; 16];
+    let mut blocks = [crate::block::Block::ZERO; 16];
+    for (messages, digests) in input[done * len..].chunks(len * 16).zip(outputs[done..].chunks_mut(16)) {
+        let bytes = crate::block::Block::bytes_mut(&mut blocks);
+        for (i, message) in messages.chunks_exact(len).enumerate() {
+            bytes[i * BLOCK_LEN..][..len].copy_from_slice(message);
+        }
+        let n = digests.len();
+        hash_run_short(&bytes[..n * BLOCK_LEN], key, flags, &mut full[..n], platform, len);
+        for (dst, src) in digests.iter_mut().zip(&full[..n]) {
+            dst.copy_from_slice(&src[..16]);
+        }
+    }
+}
+
+/// `outputs[i] = hash(input[i * slot..][..len])[..16]` for every message on
+/// `platform`, using direct-load `trunc16` SIMD kernels for packed widths
+/// `{8, 16, 24, 32, 40, 48, 64}`.
+pub fn hash_many_trunc16_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 16]], platform: Platform) {
+    assert_slots(input, len, slot, outputs.len());
+    if outputs.len() <= 1 {
+        if let Some(first) = outputs.first_mut() {
+            crate::ran(crate::Ran::MessageAlone);
+            if len <= BLOCK_LEN {
+                *first = crate::ffi_packed::compress_one_at::<16>(&input[..len], 0, key, flags, platform);
+            } else {
+                first.copy_from_slice(&crate::hash_serial_on(&input[..len], key, flags, platform).as_bytes()[..16]);
+            }
+        }
+        return;
+    }
+    if slot == len && matches!(len, 8 | 16 | 24 | 32 | 40 | 48 | 64) {
+        return hash_packed_trunc16(input, len, key, flags, outputs, platform);
+    }
+    let mut full = [[0u8; OUT_LEN]; TABLE];
+    for (messages, digests) in input.chunks(slot * TABLE).zip(outputs.chunks_mut(TABLE)) {
+        let n = digests.len();
+        hash_many_on(messages, len, slot, key, flags, &mut full[..n], platform);
+        for (dst, src) in digests.iter_mut().zip(&full[..n]) {
+            dst.copy_from_slice(&src[..16]);
+        }
+    }
 }
 
 /// Fewest messages of 2 to 16 blocks that go to SME2 as one more group of

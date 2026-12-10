@@ -688,7 +688,7 @@ mod tests {
         let avx2_packed = crate::ffi_packed::entries_avx2();
         let avx512_packed = crate::ffi_packed::entries_avx512();
         let wide512 = crate::platform::wide_avx512();
-        for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {
+        for (idx, len) in [8usize, 16, 24, 32, 40, 48].into_iter().enumerate() {
             let p2 = avx2_packed[idx].1 as usize;
             let p512 = avx512_packed[idx].1 as usize;
             for count in [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 24, 25, 26, 27, 31] {

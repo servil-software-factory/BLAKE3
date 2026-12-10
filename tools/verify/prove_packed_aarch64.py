@@ -166,7 +166,7 @@ def setup_obj(obj, name, regions):
         aarch64.disassemble = real
 
 
-def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps):
+def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps, addr8=False):
     n = lpg * groups
     raw = byte_symbols("in_", max(n * 16, 1))
     key = byte_symbols("key", 32)
@@ -205,7 +205,8 @@ def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps):
 
     key_words = [simplify(w) for w in spec.words(key)]
     zero32 = BitVecVal(0, 32)
-    bl = BitVecVal(16, 32)
+    zero64 = BitVecVal(0, 64)
+    bl = BitVecVal(24 if addr8 else 16, 32)
     f32 = ZeroExt(24, flags)
 
     for lane in range(n):
@@ -219,17 +220,24 @@ def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps):
             if st > 0:
                 if uses_u64_add:
                     ctr_step = ctr + BitVecVal(st, 64)
+                    w_lo, w_hi = Extract(31, 0, ctr_step), Extract(63, 32, ctr_step)
                 else:
                     t_lo = t_lo + BitVecVal(1, 32)
                     t_hi = If(t_lo == BitVecVal(0, 32), t_hi + BitVecVal(1, 32), t_hi)
                     ctr_step = Concat(t_hi, t_lo)
+                    w_lo, w_hi = t_lo, t_hi
                     if lane == 0 or (is_sme2 and slot_in_grp == 16 and lane < lpg):
                         if not aarch64.unsatisfiable([], ctr_step != ctr + BitVecVal(st, 64)):
                             raise Unproved(f"{name}: carry arithmetic != ctr + {st}")
             else:
                 ctr_step = ctr
-            msg = list(state) + [zero32] * 12
-            state = spec.compress(key_words, msg, ctr_step, bl, f32)[:4]
+                w_lo, w_hi = t_lo, t_hi
+            if addr8:
+                msg = list(state) + [w_lo, w_hi] + [zero32] * 10
+                state = spec.compress(key_words, msg, zero64, bl, f32)[:4]
+            else:
+                msg = list(state) + [zero32] * 12
+                state = spec.compress(key_words, msg, ctr_step, bl, f32)[:4]
         got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
         for wi in range(4):
             if not same(got[wi], state[wi]):
@@ -585,7 +593,7 @@ def main():
     cases = 0
     if not new_only and not r3_only:
         for widths, prefix, tweak in (
-            ((16, 32, 48, 64), "blake3_servil_sme2_packed", False),
+            ((8, 16, 24, 32, 40, 48, 64), "blake3_servil_sme2_packed", False),
             ((16, 32, 64), "blake3_servil_sme2_packed_tweak", True),
         ):
             for nbytes in widths:
@@ -602,7 +610,7 @@ def main():
                             f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                         )
         for widths, prefix, tweak in (
-            ((16, 32, 48, 64), "blake3_servil_neon_p11_packed", False),
+            ((8, 16, 24, 32, 40, 48, 64), "blake3_servil_neon_p11_packed", False),
             ((16, 32, 64), "blake3_servil_neon_p11_packed_tweak", True),
         ):
             for nbytes in widths:
@@ -628,13 +636,15 @@ def main():
                 print(f"PROVED {'blake3_servil_sme2_packed_tweak64':42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     if not r3_only:
-        for obj, name, is_sme2, lpg in (
-            (sme2_obj, "blake3_servil_sme2_tweak_chain16", True, 16),
-            (neon_obj, "blake3_servil_neon_p11_tweak_chain16", False, 11),
+        for obj, name, is_sme2, lpg, addr8 in (
+            (sme2_obj, "blake3_servil_sme2_tweak_chain16", True, 16, False),
+            (neon_obj, "blake3_servil_neon_p11_tweak_chain16", False, 11, False),
+            (sme2_obj, "blake3_servil_sme2_chain24_addr8", True, 16, True),
+            (neon_obj, "blake3_servil_neon_p11_chain24_addr8", False, 11, True),
         ):
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
                 tk = time.monotonic()
-                steps = prove_tweak_chain16(obj, name, is_sme2, lpg, groups, st)
+                steps = prove_tweak_chain16(obj, name, is_sme2, lpg, groups, st, addr8=addr8)
                 cases += 1
                 print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 

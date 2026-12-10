@@ -643,6 +643,17 @@ impl TreeHasher {
         crate::many::hash_many_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
     }
 
+    /// The first 16 bytes of each message's hash in `batch` under this
+    /// `TreeHasher`'s mode, using direct-load `trunc16` SIMD kernels for
+    /// packed widths (`8`, `16`, `24`, `32`, `40`, `48`, and `64` bytes).
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Requires
+    /// one output per message.
+    pub fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]]) {
+        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+        crate::many::hash_many_trunc16_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
+    }
+
     /// Compress one single-block (`0..=64` B) message at the given 64-bit
     /// BLAKE3 counter in this `TreeHasher`'s mode (`CHUNK_START | CHUNK_END |
     /// ROOT`).
@@ -705,6 +716,20 @@ impl TreeHasher {
     /// `init.len() != out.len()` or `base_counters.len() != out.len()`.
     pub fn compress_chains_16_trunc16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]]) {
         crate::ffi_packed::compress_chains_16_on(init, base_counters, steps, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Evaluate `init.len()` independent 24-byte (`state_16 || addr_le64`)
+    /// iterated standard `t = 0` single-block hashes in this `TreeHasher`'s
+    /// mode, advancing each lane's 64-bit `addr` by `1` on each step and
+    /// writing its final 16-byte digest to `out[i]`.
+    ///
+    /// Each step is bit-for-bit identical to
+    /// `blake3::keyed_hash(key, &[state, addr.to_le_bytes()].concat())[..16]`
+    /// (for `Mode::Keyed`). Respects [`Self::on_this_core`] on Apple/AArch64
+    /// SME2 hosts. Panics if `init.len() != out.len()` or
+    /// `base_addrs.len() != out.len()`.
+    pub fn compress_chains_24_addr8_trunc16(&self, init: &[[u8; 16]], base_addrs: &[u64], steps: u32, out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_chains_24_addr8_on(init, base_addrs, steps, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
     /// Evaluate `init.len()` independent 16-byte iterated single-block

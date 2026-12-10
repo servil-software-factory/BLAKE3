@@ -108,7 +108,11 @@ def neon_transpose_quad(slots, nbytes, msg_base, nwords):
     for q in range(nwords // 4):
         for j in range(4):
             off = nbytes * slots[j] + 16 * q
-            e(f"ldr q{j}, [x30, #{off}]")
+            if off % 16 == 0:
+                e(f"ldr q{j}, [x30, #{off}]")
+            else:
+                e(f"add x6, x30, #{off}")
+                e(f"ldr q{j}, [x6]")
         e("trn1 v4.4s, v0.4s, v1.4s")
         e("trn2 v5.4s, v0.4s, v1.4s")
         e("trn1 v6.4s, v2.4s, v3.4s")
@@ -119,6 +123,18 @@ def neon_transpose_quad(slots, nbytes, msg_base, nwords):
         e("trn2 v3.2d, v5.2d, v7.2d")
         e(f"stp q0, q1, [sp, #{msg_base + 64 * q}]")
         e(f"stp q2, q3, [sp, #{msg_base + 64 * q + 32}]")
+    if nwords % 4 == 2:
+        q = nwords // 4
+        for j in range(4):
+            off = nbytes * slots[j] + 16 * q
+            e(f"ldr d{j}, [x30, #{off}]")
+        e("trn1 v4.4s, v0.4s, v1.4s")
+        e("trn2 v5.4s, v0.4s, v1.4s")
+        e("trn1 v6.4s, v2.4s, v3.4s")
+        e("trn2 v7.4s, v2.4s, v3.4s")
+        e("trn1 v0.2d, v4.2d, v6.2d")
+        e("trn1 v1.2d, v5.2d, v7.2d")
+        e(f"stp q0, q1, [sp, #{msg_base + 64 * q}]")
     return L
 
 
@@ -500,25 +516,26 @@ def neon_quad_half_step_subset(base_reg, spill_d, quads, sched, base, msg_base, 
     return out
 
 
-def emit_neon_tweak_chain16(name):
-    """11-lane (8 NEON + 3 zero-spill scalar) fused multi-step 16-byte counter-tweak chain.
-    ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64)
-    Hoists Round-0 Cols 2 & 3 once in prologue; exact 64-bit counter carry (`add.2d` NEON, `adds+cinc` scalar)."""
-    C_SC = 0       # 3 * 32 B = 96 B (slot s: +0..15 state, +16..23 t_lo/t_hi)
-    C_R0 = 96      # 64 B hoisted S0[0..15] (max off 156 <= 252!)
-    C_ROT8 = 160   # 16 B ROT8_TABLE
-    C_X19 = 176    # 96 B x19..x30
-    C_D8 = 272     # 64 B d8..d15
-    C_DSPILL = 336 # 64 B unit 1 spilled d row
-    C_MSG0 = 400   # 64 B unit 0 4-word transposed state
-    C_MSG1 = 464   # 64 B unit 1 4-word transposed state
-    C_CTRU0 = 528  # 32 B unit 0 4 x u64 counters
-    C_CTRU1 = 560  # 32 B unit 1 4 x u64 counters
-    C_R0V = 592    # 256 B hoisted S0[0..15] broadcast as 16 x 16 B vectors
-    C_GROUPS = 848 # 8 B remaining groups
-    C_STEPS = 856  # 8 B total steps per group
-    C_SREM = 864   # 8 B remaining steps in current group
-    C_FRAME = 880
+def emit_neon_tweak_chain16(name, addr8=False):
+    """11-lane (8 NEON + 3 zero-spill scalar) fused multi-step chain kernel:
+    - addr8=False: 16 B counter-tweak chain (t increments +1/step, blen=16, R0 Cols 2&3 hoisted).
+    - addr8=True:  24 B t=0 chain (x_16 || addr_8, addr increments +1/step, blen=24, R0 Col 3 hoisted)."""
+    nwords = 6 if addr8 else 4
+    C_SC = 0       # 3 * 32 B = 96 B (slot s: +0..15 state, +16..23 ctr/addr lo/hi)
+    C_R0 = 96      # 64 B hoisted S0[0..15]
+    C_ROT8 = 160   # 16 B
+    C_X19 = 176    # 96 B
+    C_D8 = 272     # 64 B
+    C_DSPILL = 336 # 64 B
+    C_MSG0 = 400   # 64 B (addr8: 96 B, m[4..5] at +64/+80)
+    C_MSG1 = 496 if addr8 else 464   # 64 B (addr8: 96 B, m[4..5] at +64/+80)
+    C_CTRU0 = 592 if addr8 else 528  # 32 B
+    C_CTRU1 = 624 if addr8 else 560  # 32 B
+    C_R0V = 656 if addr8 else 592    # 256 B
+    C_GROUPS = 912 if addr8 else 848
+    C_STEPS = 920 if addr8 else 856
+    C_SREM = 928 if addr8 else 864
+    C_FRAME = 944 if addr8 else 880
 
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
     e = lambda inst: L.append(f"    {inst}")
@@ -543,9 +560,8 @@ def emit_neon_tweak_chain16(name):
     e("lsr x6, x3, #32")
     e(f"str x6, [sp, #{C_STEPS}]")
     e("mov x25, x4")   # out
-    e("mov x29, x5")   # counters
+    e("mov x29, x5")   # counters/addrs
 
-    # Precompute ROT8_TABLE -> q31.
     lo = sum(ROT8_TABLE[i] << (8 * i) for i in range(8))
     hi = sum(ROT8_TABLE[8 + i] << (8 * i) for i in range(8))
     for reg, val in (("x6", lo), ("x7", hi)):
@@ -555,16 +571,27 @@ def emit_neon_tweak_chain16(name):
     e(f"stp x6, x7, [sp, #{C_ROT8}]")
     e(f"ldr q31, [sp, #{C_ROT8}]")
 
-    # Precompute hoisted R0 S0[0..15] (Cols 2 & 3 finished) into [sp, #C_R0] and broadcast to [sp, #C_R0V].
-    for i, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
-        e(f"ldr w6, [x26, #{off}]")
-        e(f"str w6, [sp, #{C_R0 + 4 * i}]")
-    for i in (0, 1):
-        e(f"mov w6, #{IV[i] & 0xffff}")
-        e(f"movk w6, #{IV[i] >> 16}, lsl #16")
-        e(f"str w6, [sp, #{C_R0 + 4 * (8 + i)}]")
-    e(f"stp wzr, wzr, [sp, #{C_R0 + 48}]")
-    emit_neon_scalar_col_hoist(L, 2, "x26", ["mov w8, #16"], dst_off=C_R0)
+    if not addr8:
+        for i, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
+            e(f"ldr w6, [x26, #{off}]")
+            e(f"str w6, [sp, #{C_R0 + 4 * i}]")
+        for i in (0, 1):
+            e(f"mov w6, #{IV[i] & 0xffff}")
+            e(f"movk w6, #{IV[i] >> 16}, lsl #16")
+            e(f"str w6, [sp, #{C_R0 + 4 * (8 + i)}]")
+        e(f"stp wzr, wzr, [sp, #{C_R0 + 48}]")
+        emit_neon_scalar_col_hoist(L, 2, "x26", ["mov w8, #16"], dst_off=C_R0)
+    else:
+        for i, off in ((0, 0), (1, 4), (2, 8), (4, 16), (5, 20), (6, 24)):
+            e(f"ldr w6, [x26, #{off}]")
+            e(f"str w6, [sp, #{C_R0 + 4 * i}]")
+        for i in (0, 1, 2):
+            e(f"mov w6, #{IV[i] & 0xffff}")
+            e(f"movk w6, #{IV[i] >> 16}, lsl #16")
+            e(f"str w6, [sp, #{C_R0 + 4 * (8 + i)}]")
+        e(f"stp wzr, wzr, [sp, #{C_R0 + 48}]")
+        e("mov w6, #24")
+        e(f"str w6, [sp, #{C_R0 + 56}]")
     emit_neon_scalar_col_hoist(L, 3, "x26", ["mov w8, w27"], dst_off=C_R0)
     for i in range(16):
         e(f"ldr w6, [sp, #{C_R0 + 4 * i}]")
@@ -575,16 +602,13 @@ def emit_neon_tweak_chain16(name):
     u1_slots = [7, 8, 9, 10]
 
     L.append(f"{grp_lbl}:")
-    # Load 3 scalar lanes (inputs 0..47, counters 0..23).
     for s in range(3):
         e(f"ldp x6, x7, [x30, #{16 * s}]")
         e(f"stp x6, x7, [sp, #{C_SC + 32 * s}]")
         e(f"ldp w6, w7, [x29, #{8 * s}]")
         e(f"stp w6, w7, [sp, #{C_SC + 32 * s + 16}]")
-    # Load & transpose u0/u1 inputs (4 words each) into C_MSG0/C_MSG1.
     L.extend(neon_transpose_quad(u0_slots, 16, C_MSG0, 4))
     L.extend(neon_transpose_quad(u1_slots, 16, C_MSG1, 4))
-    # Copy u0/u1 u64 counters into C_CTRU0/C_CTRU1.
     e("add x6, x29, #24")
     e("ldp q0, q1, [x6]")
     e(f"stp q0, q1, [sp, #{C_CTRU0}]")
@@ -596,28 +620,40 @@ def emit_neon_tweak_chain16(name):
     e(f"str x6, [sp, #{C_SREM}]")
 
     L.append(f"{step_lbl}:")
-    # Load hoisted S0[0..15] for u0 (v0..15) and u1 (v16..27 + C_DSPILL).
     for i in range(0, 12, 2):
         e(f"ldp q{i}, q{i + 1}, [sp, #{C_R0V + 16 * i}]")
         e(f"mov v{16 + i}.16b, v{i}.16b")
         e(f"mov v{17 + i}.16b, v{i + 1}.16b")
     e(f"ldp q14, q15, [sp, #{C_R0V + 16 * 14}]")
     e(f"stp q14, q15, [sp, #{C_DSPILL + 32}]")
-    e(f"ldp q28, q29, [sp, #{C_CTRU0}]")
-    e("uzp1 v12.4s, v28.4s, v29.4s")
-    e("uzp2 v13.4s, v28.4s, v29.4s")
-    e(f"ldp q28, q29, [sp, #{C_CTRU1}]")
-    e("uzp1 v30.4s, v28.4s, v29.4s")
-    e("uzp2 v29.4s, v28.4s, v29.4s")
-    e(f"stp q30, q29, [sp, #{C_DSPILL}]")
+    if not addr8:
+        e(f"ldp q28, q29, [sp, #{C_CTRU0}]")
+        e("uzp1 v12.4s, v28.4s, v29.4s")
+        e("uzp2 v13.4s, v28.4s, v29.4s")
+        e(f"ldp q28, q29, [sp, #{C_CTRU1}]")
+        e("uzp1 v30.4s, v28.4s, v29.4s")
+        e("uzp2 v29.4s, v28.4s, v29.4s")
+        e(f"stp q30, q29, [sp, #{C_DSPILL}]")
+    else:
+        e("movi v12.4s, #0")
+        e("movi v13.4s, #0")
+        e(f"stp q12, q13, [sp, #{C_DSPILL}]")
+        e(f"ldp q28, q29, [sp, #{C_CTRU0}]")
+        e("uzp1 v30.4s, v28.4s, v29.4s")
+        e("uzp2 v29.4s, v28.4s, v29.4s")
+        e(f"stp q30, q29, [sp, #{C_MSG0 + 64}]")
+        e(f"ldp q28, q29, [sp, #{C_CTRU1}]")
+        e("uzp1 v30.4s, v28.4s, v29.4s")
+        e("uzp2 v29.4s, v28.4s, v29.4s")
+        e(f"stp q30, q29, [sp, #{C_MSG1 + 64}]")
 
     neon_stream = []
     for r in range(7):
         sched = SCHEDULE[r]
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:2] if (r == 0 and base == 0) else quads
-            neon_stream.extend(neon_quad_half_step_subset(0, False, active, sched, base, C_MSG0, 4, dspill_off=C_DSPILL))
-            neon_stream.extend(neon_quad_half_step_subset(16, True, active, sched, base, C_MSG1, 4, dspill_off=C_DSPILL))
+            active = (quads[:3] if addr8 else quads[:2]) if (r == 0 and base == 0) else quads
+            neon_stream.extend(neon_quad_half_step_subset(0, False, active, sched, base, C_MSG0, nwords, dspill_off=C_DSPILL))
+            neon_stream.extend(neon_quad_half_step_subset(16, True, active, sched, base, C_MSG1, nwords, dspill_off=C_DSPILL))
 
     scalar_stream = []
     st = SC_REGS
@@ -625,16 +661,17 @@ def emit_neon_tweak_chain16(name):
         boff = C_SC + 32 * slot
         for i in range(0, 16, 2):
             scalar_stream.append(f"    ldp {st[i]}, {st[i + 1]}, [sp, #{C_R0 + 4 * i}]")
-        scalar_stream.append(f"    ldp {st[12]}, {st[13]}, [sp, #{boff + 16}]")
+        if not addr8:
+            scalar_stream.append(f"    ldp {st[12]}, {st[13]}, [sp, #{boff + 16}]")
         for r in range(7):
             sched = SCHEDULE[r]
             for quads, base in ((COLS, 0), (DIAGS, 8)):
-                active = quads[:2] if (r == 0 and base == 0) else quads
+                active = (quads[:3] if addr8 else quads[:2]) if (r == 0 and base == 0) else quads
                 for half, (r1, r2) in ((0, (16, 12)), (1, (8, 7))):
                     for (ai, bi, ci, di), q in zip(active, range(len(active))):
                         a, b, c, d = st[ai], st[bi], st[ci], st[di]
                         word = sched[base + 2 * q + half]
-                        if word < 4:
+                        if word < nwords:
                             scalar_stream.append(f"    ldr w23, [sp, #{boff + 4 * word}]")
                             scalar_stream.append(f"    add {a}, {a}, w23")
                         scalar_stream.append(f"    add {a}, {a}, {b}")
@@ -1738,11 +1775,12 @@ def main():
         "// Generated by tools/gen_packed_neon.py; direct-load NEON 8+3 Packed<16/32/48/64>, PackedTweak<16/32/64>, xof0, and tweak_{chain16,chain16_strided,range16,seq32,find32} contracts in its header.",
         ".text",
     ]
-    for n in (16, 32, 48, 64):
+    for n in (8, 16, 24, 32, 40, 48, 64):
         parts.append(emit_kernel(f"blake3_servil_neon_p11_packed{n}", n))
     for n in (16, 32, 64):
         parts.append(emit_kernel(f"blake3_servil_neon_p11_packed_tweak{n}", n, tweak=True))
     parts.append(emit_neon_tweak_chain16("blake3_servil_neon_p11_tweak_chain16"))
+    parts.append(emit_neon_tweak_chain16("blake3_servil_neon_p11_chain24_addr8", addr8=True))
     parts.append(emit_neon_tweak_chain16_strided("blake3_servil_neon_p11_tweak_chain16_strided"))
     parts.append(emit_neon_xof0("blake3_servil_neon_p11_xof0"))
     parts.append(emit_neon_tweak_range16("blake3_servil_neon_p11_tweak_range16"))

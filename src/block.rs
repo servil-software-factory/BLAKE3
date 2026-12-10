@@ -253,10 +253,10 @@ impl<'a> Part<'a> {
     /// message) of a single validated [`Prepared`] batch obeying
     /// [`crate::__private::PreparedSealed`]'s layout contract (block-padded
     /// whole `BLOCK_LEN` slots with zero trailing padding when `message_len > 0`,
-    /// or tightly packed 16/32/48-byte slots).
+    /// or tightly packed 8/16/24/32/40/48-byte slots).
     #[inline]
     pub(crate) unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
-        let valid_layout = (slot == blocks_per(message_len) * BLOCK_LEN) || (slot == message_len && matches!(message_len, 16 | 32 | 48));
+        let valid_layout = (slot == blocks_per(message_len) * BLOCK_LEN) || (slot == message_len && matches!(message_len, 8 | 16 | 24 | 32 | 40 | 48));
         assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");
         Part { bytes, message_len, slot }
     }
@@ -323,7 +323,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48, 64);
+impl_prepared_slice!(8, 16, 24, 32, 40, 48, 64);
 
 #[cfg(test)]
 mod test {

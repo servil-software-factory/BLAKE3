@@ -170,7 +170,8 @@ pub struct Packed<const N: usize> {
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 64, "Packed holds messages of 16, 32, 48, or 64 bytes");
+    const FITS: () =
+        assert!(N == 8 || N == 16 || N == 24 || N == 32 || N == 40 || N == 48 || N == 64, "Packed holds messages of 8, 16, 24, 32, 40, 48, or 64 bytes");
 
     /// `count` messages of zeros, resident from the making.
     ///

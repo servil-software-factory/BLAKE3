@@ -85,10 +85,10 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False, tweak
     return m.steps
 
 
-def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
-    """Prove fused multi-step 16 B counter-tweak chain kernel (trunc16) equal to
-    `steps` sequential applications of `lean_spec.compress` with 64-bit `ctr + s`
-    (exact across u32::MAX wraparound for ALL symbolic 64-bit counters!)."""
+def prove_tweak_chain16(so, name, lanes_per_group, groups, steps, addr8=False):
+    """Prove fused multi-step chain kernel (trunc16) equal to `steps` sequential
+    applications of `lean_spec.compress` with exact 64-bit carry across u32::MAX
+    for ALL symbolic 64-bit counters/addrs!"""
     n = lanes_per_group * groups
     raw = byte_symbols("in_", max(n * 16, 1))
     key = byte_symbols("key", 32)
@@ -123,7 +123,8 @@ def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
 
     key_words = [simplify(w) for w in spec.words(key)]
     zero32 = BitVecVal(0, 32)
-    bl = BitVecVal(16, 32)
+    zero64 = BitVecVal(0, 64)
+    bl = BitVecVal(24 if addr8 else 16, 32)
     f32 = ZeroExt(24, flags)
 
     for lane in range(n):
@@ -139,13 +140,15 @@ def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
                     t_hi = t_hi - If(t_lo == BitVecVal(0, 32), BitVecVal(0xFFFFFFFF, 32), BitVecVal(0, 32))
                 else:
                     t_hi = If(simplify(t_lo == BitVecVal(0, 32)), t_hi + BitVecVal(1, 32), t_hi)
-                # Formally prove via Z3 SAT that our branchless 32-bit carry step
-                # equals exact 64-bit `ctr + st` for ALL 64-bit counters (incl. u32 wrap).
                 if lane == 0:
                     if not aarch64.unsatisfiable([], Concat(t_hi, t_lo) != ctr + BitVecVal(st, 64)):
                         raise Unproved(f"{name}: carry arithmetic != ctr + {st}")
-            msg = list(state) + [zero32] * 12
-            state = spec.compress(key_words, msg, Concat(t_hi, t_lo), bl, f32)[:4]
+            if addr8:
+                msg = list(state) + [t_lo, t_hi] + [zero32] * 10
+                state = spec.compress(key_words, msg, zero64, bl, f32)[:4]
+            else:
+                msg = list(state) + [zero32] * 12
+                state = spec.compress(key_words, msg, Concat(t_hi, t_lo), bl, f32)[:4]
         got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
         for wi in range(4):
             if not same(got[wi], state[wi]):
@@ -583,9 +586,9 @@ def main():
     cases = 0
     if not only_new and not r2_only and not r3_only:
         specs = [
-            ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64), False),
-            ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64), False),
-            ("blake3_servil_avx2_packed", 8, "", (16, 32, 48), False),
+            ("blake3_servil_avx512_packed", 32, "_x32", (8, 16, 24, 32, 40, 48, 64), False),
+            ("blake3_servil_avx512_packed", 16, "", (8, 16, 24, 32, 40, 48, 64), False),
+            ("blake3_servil_avx2_packed", 8, "", (8, 16, 24, 32, 40, 48), False),
             ("blake3_servil_avx512_packed_tweak", 32, "_x32", (16, 32, 64), True),
             ("blake3_servil_avx512_packed_tweak", 16, "", (16, 32, 64), True),
             ("blake3_servil_avx2_packed_tweak", 8, "", (16, 32, 64), True),
@@ -604,14 +607,17 @@ def main():
                             f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
                         )
     if not r2_only and not r3_only:
-        for name, lpg in (
-            ("blake3_servil_avx512_tweak_chain16_x32", 32),
-            ("blake3_servil_avx512_tweak_chain16", 16),
-            ("blake3_servil_avx2_tweak_chain16", 8),
+        for name, lpg, addr8 in (
+            ("blake3_servil_avx512_tweak_chain16_x32", 32, False),
+            ("blake3_servil_avx512_tweak_chain16", 16, False),
+            ("blake3_servil_avx2_tweak_chain16", 8, False),
+            ("blake3_servil_avx512_chain24_addr8_x32", 32, True),
+            ("blake3_servil_avx512_chain24_addr8", 16, True),
+            ("blake3_servil_avx2_chain24_addr8", 8, True),
         ):
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
                 tk = time.monotonic()
-                steps = prove_tweak_chain16(so, name, lpg, groups, st)
+                steps = prove_tweak_chain16(so, name, lpg, groups, st, addr8=addr8)
                 cases += 1
                 print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
     for name, lpg in (

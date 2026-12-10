@@ -181,13 +181,13 @@ def emit_kernel(name, nbytes, tweak=False):
     e("and w8, w2, #0xff")
     e("dup z15.s, w8")
 
-    if nwords >= 4:
+    if nwords >= 1:
         e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
-    if nwords >= 8:
+    if nwords >= 5:
         e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
-    if nwords >= 12:
+    if nwords >= 9:
         e("mov { z24.s - z27.s }, za0v.s[w14, 0:3]")
-    if nwords >= 16:
+    if nwords >= 13:
         e("mov { z28.s - z31.s }, za0v.s[w15, 0:3]")
 
     if nbytes > 0:
@@ -380,12 +380,11 @@ def emit_scalar_col_hoist(L, col, key_reg, d_init_insns, mx_insn=None, my_insn=N
         e(f"dup z{dst_z_base + col + 12}.s, w10")
 
 
-def emit_sme2_tweak_chain16(name):
-    """Pure 16-lane SME2 fused multi-step 16-byte counter-tweak chain (zero scalar lanes ->
-    zero Apple M6 coprocessor memory-ordering drains and 3x fewer instructions than hybrid).
-    ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64) -> u64
-    Returns 16 when work ran (or groups==0/steps==0); != 16 if declined.
-    Hoists Round-0 Cols 2 & 3 once in prologue; exact branchless 64-bit counter carry across u32::MAX."""
+def emit_sme2_tweak_chain16(name, addr8=False):
+    """Pure 16-lane SME2 fused multi-step chain kernel:
+    - addr8=False: 16 B counter-tweak chain (t increments +1/step, blen=16, R0 Cols 2&3 hoisted).
+    - addr8=True:  24 B t=0 chain (x_16 || addr_8, addr increments +1/step, blen=24, R0 Col 3 hoisted)."""
+    nwords = 6 if addr8 else 4
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
     e = lambda s: L.append(f"    {s}")
 
@@ -407,17 +406,28 @@ def emit_sme2_tweak_chain16(name):
     e("mov w14, #8")
     e("mov w15, #12")
 
-    # Build hoisted S0[0..15] (Cols 2 & 3 finished) directly in z0..z15 -> ZA3/ZA2.
-    for zi, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
-        e(f"ldr w8, [x2, #{off}]")
-        e(f"dup z{zi}.s, w8")
-    for i in (0, 1):
-        e(f"mov w8, #{IV[i] & 0xffff}")
-        e(f"movk w8, #{IV[i] >> 16}, lsl #16")
-        e(f"dup z{8 + i}.s, w8")
-    e("mov z12.s, #0")
-    e("mov z13.s, #0")
-    emit_scalar_col_hoist(L, 2, "x2", ["mov w10, #16"], dst_z_base=0)
+    if not addr8:
+        for zi, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
+            e(f"ldr w8, [x2, #{off}]")
+            e(f"dup z{zi}.s, w8")
+        for i in (0, 1):
+            e(f"mov w8, #{IV[i] & 0xffff}")
+            e(f"movk w8, #{IV[i] >> 16}, lsl #16")
+            e(f"dup z{8 + i}.s, w8")
+        e("mov z12.s, #0")
+        e("mov z13.s, #0")
+        emit_scalar_col_hoist(L, 2, "x2", ["mov w10, #16"], dst_z_base=0)
+    else:
+        for zi, off in ((0, 0), (1, 4), (2, 8), (4, 16), (5, 20), (6, 24)):
+            e(f"ldr w8, [x2, #{off}]")
+            e(f"dup z{zi}.s, w8")
+        for i in (0, 1, 2):
+            e(f"mov w8, #{IV[i] & 0xffff}")
+            e(f"movk w8, #{IV[i] >> 16}, lsl #16")
+            e(f"dup z{8 + i}.s, w8")
+        e("mov z12.s, #0")
+        e("mov z13.s, #0")
+        e("mov z14.s, #24")
     emit_scalar_col_hoist(L, 3, "x2", ["and w10, w3, #0xff"], dst_z_base=0)
     e("mov za3h.s[w12, 0:3], { z0.s - z3.s }")
     e("mov za3h.s[w13, 0:3], { z4.s - z7.s }")
@@ -432,7 +442,6 @@ def emit_sme2_tweak_chain16(name):
     step_lbl = f"L_{name}_step"
     L.append(f"{grp_lbl}:")
 
-    # Load 16 inputs (256 B) via 4 full-line ld1w + 8 uzp -> z16..z19 (ZERO ZA0 traffic!).
     e("ld1w { z0.s }, p0/z, [x0]")
     e("add x8, x0, #64")
     e("ld1w { z1.s }, p0/z, [x8]")
@@ -450,7 +459,6 @@ def emit_sme2_tweak_chain16(name):
     e("uzp1 z17.s, z5.s, z7.s")
     e("uzp2 z19.s, z5.s, z7.s")
 
-    # Load 16 u64 counters (128 B) -> z20 (t_lo), z21 (t_hi).
     e("ld1w { z0.s }, p0/z, [x5]")
     e("add x8, x5, #64")
     e("ld1w { z1.s }, p0/z, [x8]")
@@ -464,18 +472,19 @@ def emit_sme2_tweak_chain16(name):
     e("mov { z4.s - z7.s }, za3h.s[w13, 0:3]")
     e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
     e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
-    e("mov z12.d, z20.d")
-    e("mov z13.d, z21.d")
+    if not addr8:
+        e("mov z12.d, z20.d")
+        e("mov z13.d, z21.d")
     for r in range(7):
         sched = SCHEDULE[r]
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:2] if (r == 0 and base == 0) else quads
+            active = (quads[:3] if addr8 else quads[:2]) if (r == 0 and base == 0) else quads
             cols = [(ai, bi, ci, di, sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2))]
             for a, b, _, _, _, _ in cols:
                 e(f"add z{a}.s, z{a}.s, z{b}.s")
             for a, _, _, _, mx, _ in cols:
-                if mx < 4:
+                if mx < nwords:
                     e(f"add z{a}.s, z{a}.s, z{16 + mx}.s")
             for a, _, _, d, _, _ in cols:
                 e(f"xar z{d}.s, z{d}.s, z{a}.s, #16")
@@ -486,7 +495,7 @@ def emit_sme2_tweak_chain16(name):
             for a, b, _, _, _, _ in cols:
                 e(f"add z{a}.s, z{a}.s, z{b}.s")
             for a, _, _, _, _, my in cols:
-                if my < 4:
+                if my < nwords:
                     e(f"add z{a}.s, z{a}.s, z{16 + my}.s")
             for a, _, _, d, _, _ in cols:
                 e(f"xar z{d}.s, z{d}.s, z{a}.s, #8")
@@ -1277,11 +1286,12 @@ def main():
         "// Generated by tools/gen_packed_sme2.py; direct-load SME2 Packed<16/32/48/64>, PackedTweak<16/32/64>, xof0, and tweak_{chain16,chain16_strided,range16,seq32,find32} contracts in its header.",
         ".arch armv9-a+sme2\n.text",
     ]
-    for n in (16, 32, 48, 64):
+    for n in (8, 16, 24, 32, 40, 48, 64):
         parts.append(emit_kernel(f"blake3_servil_sme2_packed{n}", n))
     for n in (16, 32, 64):
         parts.append(emit_kernel(f"blake3_servil_sme2_packed_tweak{n}", n, tweak=True))
     parts.append(emit_sme2_tweak_chain16("blake3_servil_sme2_tweak_chain16"))
+    parts.append(emit_sme2_tweak_chain16("blake3_servil_sme2_chain24_addr8", addr8=True))
     parts.append(emit_sme2_tweak_chain16_strided("blake3_servil_sme2_tweak_chain16_strided"))
     parts.append(emit_sme2_xof0("blake3_servil_sme2_xof0"))
     parts.append(emit_sme2_tweak_range16("blake3_servil_sme2_tweak_range16"))
