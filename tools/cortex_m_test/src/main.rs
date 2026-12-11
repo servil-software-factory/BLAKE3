@@ -451,6 +451,67 @@ fn run_tests() {
                 check(&outs[0] == exp.as_bytes() && &outs[1] == exp.as_bytes(), b"update_each STAGE_LEN mismatch\0");
             }
         }
+        // Verify empty-input `range0` (4-lane MVE on M55), `compress_merkle_path_trunc16`,
+        // and `compress_merkle_paths_trunc16` (4-lane MVE on M55) against `compress_at`.
+        let mut r0 = [[0u8; 32]; 11];
+        keyed_tree.compress_counter_range(&[], (0x4u64) << 54, &mut r0);
+        for i in 0..11 {
+            let exp = keyed_tree.compress_at(&[], ((0x4u64) << 54) + i as u64);
+            check(&r0[i] == exp.as_bytes(), b"range0 MVE mismatch\0");
+        }
+        let mleaf = [0x33u8; 16];
+        let mauth = [[0x55u8; 16]; 4];
+        let mroot = keyed_tree.compress_merkle_path_trunc16(&mleaf, &mauth, 5, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14);
+        let mut mref = mleaf;
+        let mut midx = 5u32;
+        for h in 0..4usize {
+            let mut pair = [0u8; 32];
+            if (midx & 1) == 0 {
+                pair[..16].copy_from_slice(&mref);
+                pair[16..].copy_from_slice(&mauth[h]);
+            } else {
+                pair[..16].copy_from_slice(&mauth[h]);
+                pair[16..].copy_from_slice(&mref);
+            }
+            midx >>= 1;
+            let ctr = (((0xBu64) << 54) | (1u64 << 14)) + (h as u64) * (1u64 << 14) + u64::from(midx);
+            mref.copy_from_slice(&keyed_tree.compress_at(&pair, ctr).as_bytes()[..16]);
+        }
+        check(mroot == mref, b"merkle_path mismatch\0");
+
+        let mut mrecs = [[0u8; 16]; 7 * 5];
+        for (s, slot) in mrecs.iter_mut().enumerate() {
+            for (j, b) in slot.iter_mut().enumerate() {
+                *b = ((s * 31 + j * 13) & 0xff) as u8;
+            }
+        }
+        let midxs = [0u32, 1, 2, 3, 5, 9, 14];
+        let lctrs = [
+            ((0x5u64) << 54) | 0,
+            ((0x5u64) << 54) | 1,
+            ((0x5u64) << 54) | 2,
+            ((0x5u64) << 54) | 3,
+            ((0x5u64) << 54) | 5,
+            ((0x5u64) << 54) | 9,
+            ((0x5u64) << 54) | 14,
+        ];
+        let nbases = [
+            ((0x6u64) << 54) | (0 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (1 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (2 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (3 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (4 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (5 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (6 << 15) | (1 << 11),
+        ];
+        let mut mouts = [[0u8; 16]; 7];
+        keyed_tree.compress_merkle_paths_trunc16(&mrecs, 5, 4, &midxs, Some(&lctrs), &nbases, 1u64 << 11, &mut mouts);
+        for i in 0..7 {
+            let mut l16 = [0u8; 16];
+            l16.copy_from_slice(&keyed_tree.compress_at(&mrecs[i * 5], lctrs[i]).as_bytes()[..16]);
+            let exp = keyed_tree.compress_merkle_path_trunc16(&l16, &mrecs[i * 5 + 1..i * 5 + 5], midxs[i], nbases[i], 1u64 << 11);
+            check(mouts[i] == exp, b"merkle_paths MVE mismatch\0");
+        }
     }
 
     puts(b"  [ok] TreeHasher batch, counter-tweak, chains16, range, find\n\0");
