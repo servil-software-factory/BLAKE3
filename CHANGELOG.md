@@ -1,4 +1,74 @@
-# blake3-servil 0.17.0+dev, against blake3-servil 0.16.0
+# blake3-servil 0.17.0+dev, against blake3-servil 0.17.0
+
+What changed since `0.17.0`, each item with its issue or commit. Every
+figure names its machine.
+
+## Added
+
+- **Z3-proved SME2 Merkle-16, SME2 sep-hybrid `h18`/`h19`, and fused Merkle-path Verify walkers (`b7a00d35`, `93c7b764`):**
+  - Added single-path (`compress_merkle_path_trunc16`) and 16-lane multi-path
+    (`compress_merkle_paths_trunc16`) fused Merkle-climb primitives across
+    AVX-512 (zero-spill `zmm16..zmm23` `avx512_tweak_merkle16`, stack frame
+    trimmed from `1,472 B` to `960 B`), AVX2, SSE4.1, AArch64 SME2
+    (`sme2_tweak_merkle16`, single `smstart`/`smstop` across the full climb),
+    AArch64 NEON, and Arm Cortex-M55 Helium MVE.
+  - Added Z3-proved AArch64 SME2 + NEON separate-region hybrid kernels
+    (`h18`/`h19`, `16` SME2 lanes + `2` or `3` NEON scalar/vector lanes with
+    zero cross-region interleaving) for counter-tweak `0`/`16`/`32`/`64`-byte
+    compression (`sme2_packed_tweak64_h19` dispatched at `g19 >= 4`),
+    `tweak_range0`, and `tweak_seq32`, plus 4-lane Cortex-M55 Helium MVE
+    `tweak_range0`.
+  - Every generated kernel is proved byte-for-byte against Lean's BLAKE3
+    specification in Z3 (`585/585` packed & counter-tweak cases: `347/347`
+    x86-64 + `238/238` AArch64) alongside hardware instruction-model
+    cross-checks (`384/384` x86-64, `89/89` AArch64) and QEMU Cortex-M33/M55
+    and RISC-V checks.
+- **Z3-proved standard `t = 0` `Packed<8/24/40>`, `hash_many_trunc16`, and `chain24_addr8` SIMD kernels (`#659` `acf02334`):**
+  - Extended `Packed<N>` and packed batch hashing with 8-, 24-, and 40-byte
+    block lanes, 16-byte truncated batch digests (`hash_many_trunc16`), and
+    24-byte + 8-byte-address chain primitives across x86-64, AArch64, RISC-V
+    RVV, and Cortex-M.
+- **Z3-proved `xof0` and 8-lane AVX2 / 4-lane Cortex-M55 Helium MVE `xof_many` kernels (`1e7b5635`, `bb080a9a`):**
+  - Added multi-lane zero-input XOF compression across x86-64 (AVX-512/AVX2),
+    AArch64 (SME2/NEON), and Cortex-M55 Helium MVE.
+- **Deterministic zero-Rust SUPERCOP exporter (`70f96906`) and deterministic Step-9 release publisher (`tools/release_publish.py`):**
+  - `tools/supercop_export.py` exports reproducible, zero-Rust SUPERCOP C
+    bundles directly from proved repository assembly.
+  - `tools/release_publish.py` automates Step 9 of `CONTRIBUTING.md`
+    (verifying `tools/release-check.py`, `git-bolt` digest-bound tag
+    integrity, `dist/` SHA-256/BLAKE3 inventory, CHANGELOG hygiene,
+    topological 3-crate `cargo publish --locked --no-verify`, `--published`
+    byte-for-byte crates.io verification, and immutable GitHub Release
+    publication).
+
+## Faster
+
+- **AVX2 9-lane (`p9`) counter-tweak hybrids & Zen 5 scalar `compress_in_place` (`bb080a9a`, `06050b98`, `b7a00d35`):**
+  - Added Z3-proved 9-lane (`8 AVX2 + 1 GPR`) `packed_tweak`, `range0`,
+    `seq32`, and strided `chain16` kernels for non-AVX-512 x86-64 CPUs.
+  - Kept AMD Zen 5 single-block `compress_in_place` on scalar GPR (faster
+    than SSE4.1 on Zen 5, while retaining SSE4.1 on Zen 3 and Ice Lake) and
+    trimmed `avx512_tweak_merkle16` register spills completely (`93c7b764`).
+- **Streaming and Pipeline throughput (`618dd498`):**
+  - `Hasher::update_reader` now sizes its progressive read buffer using
+    `length_hint`, added AArch64 software prefetching, and added a 64 KiB
+    single-room fast path in `Pipeline`.
+- **77× faster x86 packed Z3 proof harness (`93c7b764`):**
+  - Parallelized `tools/verify/prove_packed_x86.py` across CPU cores via
+    `ProcessPoolExecutor`, proving all `347/347` x86-64 packed & counter-tweak
+    cases in `47 s` on our 32-core `x86-workhorse` (down from `61 min`).
+
+## Simplified
+
+- **Core simplicity pass & retirement of pre-0x63 BLINCS APIs (`49e7f5f7`, `c05be17b`):**
+  - Removed retired pre-0x63 BLINCS kernels, generators, and proofs, and
+    unified packed dispatch, `Aligned128`, workspace lints, FFI cohesion, and
+    progressive `update_reader` (net `-4,100+` lines removed).
+- **Leaner CI (`9958e9c5`):**
+  - Dropped the redundant macOS PyPy job and path-scoped heavy ISA emulation
+    jobs to core/assembly/threads/CI changes.
+
+# blake3-servil 0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33, against blake3-servil 0.16.0
 
 What changed since `0.16.0`, each item with its issue or commit. Every
 figure names its machine.
