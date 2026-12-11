@@ -968,7 +968,7 @@ impl PipeStorage {
         let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
         let tree = self.tree_for_worker(slot, custom, use_sme2);
         let value = if index == 0 {
-            RoomValue::First(tree.subtree_halves(ROOM_LEVEL, index, bytes))
+            RoomValue::First(blake3_servil_core::__private::tree_subtree_halves(&tree, ROOM_LEVEL, index, bytes))
         } else if len == ROOM_LEN {
             RoomValue::Whole(tree.subtree_cv(ROOM_LEVEL, index, bytes))
         } else {
@@ -1372,7 +1372,7 @@ struct PipelineBufs {
 // bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
 // is unsafe for that reason.
 // `P: Prepared + 'static`: prepared batches passed to [`Pipeline::batch`]
-// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<48>`, `Packed<64>`)
+// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<64>`)
 // must likewise outlive any forgotten pipeline.
 impl<T, B: 'static, P: Prepared + 'static> Pipeline<T, B, P> {
     /// Create a pipeline in `mode` with fixed memory `limits`.
@@ -5676,7 +5676,7 @@ mod test {
             }
         }
 
-        // 3. Packed<16> and Packed<48> (small + multi-piece) and owned Vec<[u8; 32]>.
+        // 3. Packed<16> and Packed<64> (small + multi-piece) and owned Vec<[u8; 32]>.
         let mut p16_pipe = Pipeline::<usize, (), Packed<16>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         for &count in &[17usize, 2051] {
             let mut batch = Packed::<16>::new(count);
@@ -5693,15 +5693,15 @@ mod test {
             }
         }
 
-        let mut p48_pipe = Pipeline::<usize, (), Packed<48>>::new(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
+        let mut p64_pipe = Pipeline::<usize, (), Packed<64>>::new(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
         for &count in &[19usize, 1500] {
-            let mut batch = Packed::<48>::new(count);
+            let mut batch = Packed::<64>::new(count);
             for i in 0..count {
                 fill_msg(&mut batch[i], 5, i);
             }
-            let m = block_on(p48_pipe.message(count, None));
-            p48_pipe.batch(m, batch, vec![[0u8; 32]; count].into_boxed_slice());
-            let Event::Batch { batch, digests, .. } = drain_all(&mut p48_pipe, 1).pop().unwrap() else {
+            let m = block_on(p64_pipe.message(count, None));
+            p64_pipe.batch(m, batch, vec![[0u8; 32]; count].into_boxed_slice());
+            let Event::Batch { batch, digests, .. } = drain_all(&mut p64_pipe, 1).pop().unwrap() else {
                 panic!("expected Event::Batch");
             };
             for i in 0..count {

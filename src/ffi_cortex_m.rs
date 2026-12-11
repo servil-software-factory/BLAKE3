@@ -196,7 +196,7 @@ fn compress4_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, roo
     compress4_short_mve_at(msg4, block_len, [0; 4], key, root_flags)
 }
 
-/// Hash contiguous packed messages (`len` in `{16, 32, 48, 64}`, `OUT` in
+/// Hash contiguous packed messages (`len` in `{16, 32, 64}`, `OUT` in
 /// `{16, 32}`) in 4-lane Helium MVE quads (+ 3-message padded tail).
 #[cfg(blake3_cortex_m_mve)]
 pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT]]) -> usize {
