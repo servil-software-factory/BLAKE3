@@ -412,7 +412,7 @@ impl Platform {
 
     #[cfg(target_arch = "x86_64")]
     #[inline(never)]
-    fn compress_in_place_x86_scalar(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+    fn compress_in_place_x86_scalar_le32(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
         const MSG_SCHEDULE: [[usize; 16]; 7] = [
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
@@ -464,45 +464,31 @@ impl Platform {
             u32::from(block_len),
             u32::from(flags),
         ];
-        if block_len <= 32 {
-            let m = [
-                u32::from_le_bytes([block[0], block[1], block[2], block[3]]),
-                u32::from_le_bytes([block[4], block[5], block[6], block[7]]),
-                u32::from_le_bytes([block[8], block[9], block[10], block[11]]),
-                u32::from_le_bytes([block[12], block[13], block[14], block[15]]),
-                u32::from_le_bytes([block[16], block[17], block[18], block[19]]),
-                u32::from_le_bytes([block[20], block[21], block[22], block[23]]),
-                u32::from_le_bytes([block[24], block[25], block[26], block[27]]),
-                u32::from_le_bytes([block[28], block[29], block[30], block[31]]),
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ];
-            round(&mut s, &m, 0);
-            round(&mut s, &m, 1);
-            round(&mut s, &m, 2);
-            round(&mut s, &m, 3);
-            round(&mut s, &m, 4);
-            round(&mut s, &m, 5);
-            round(&mut s, &m, 6);
-        } else {
-            let mut m = [0u32; 16];
-            for (slot, chunk) in m.iter_mut().zip(block.chunks_exact(4)) {
-                *slot = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            }
-            round(&mut s, &m, 0);
-            round(&mut s, &m, 1);
-            round(&mut s, &m, 2);
-            round(&mut s, &m, 3);
-            round(&mut s, &m, 4);
-            round(&mut s, &m, 5);
-            round(&mut s, &m, 6);
-        }
+        let m = [
+            u32::from_le_bytes([block[0], block[1], block[2], block[3]]),
+            u32::from_le_bytes([block[4], block[5], block[6], block[7]]),
+            u32::from_le_bytes([block[8], block[9], block[10], block[11]]),
+            u32::from_le_bytes([block[12], block[13], block[14], block[15]]),
+            u32::from_le_bytes([block[16], block[17], block[18], block[19]]),
+            u32::from_le_bytes([block[20], block[21], block[22], block[23]]),
+            u32::from_le_bytes([block[24], block[25], block[26], block[27]]),
+            u32::from_le_bytes([block[28], block[29], block[30], block[31]]),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        round(&mut s, &m, 0);
+        round(&mut s, &m, 1);
+        round(&mut s, &m, 2);
+        round(&mut s, &m, 3);
+        round(&mut s, &m, 4);
+        round(&mut s, &m, 5);
+        round(&mut s, &m, 6);
         for i in 0..8 {
             cv[i] = s[i] ^ s[i + 8];
         }
@@ -514,14 +500,15 @@ impl Platform {
             // Sound: `Platform::SSE41`/`AVX2` is constructed only after CPUID verification.
             #[cfg(target_arch = "x86_64")]
             Platform::SSE41 | Platform::AVX2 => unsafe { crate::sse41::compress_in_place(cv, block, block_len, counter, flags) },
-            // On AMD Zen 5 (`wide_avx512()`), scalar 6-wide integer ALUs run 7 rounds in ~228 cyc
-            // vs ~364 cyc for 128-bit AVX-512 (`vprord`+`vpshufd` chain); Intel AVX-512 stays on
-            // `avx512::compress_in_place` (~190 cyc on Ice Lake).
+            // On AMD Zen 5 (`wide_avx512()`), zero-tail `block_len <= 32` compressions stay
+            // register-resident on 6-wide integer ALUs without spilling, while `block_len > 32`
+            // (full-block chunk tails such as 3839 B / 4470 B) stays on `avx512::compress_in_place`
+            // to avoid GPR spills (+11.0% on Zen 5 OneMessage 3839 B when routed to scalar).
             // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
             #[cfg(target_arch = "x86_64")]
             Platform::AVX512 => {
-                if wide_avx512() {
-                    Self::compress_in_place_x86_scalar(cv, block, block_len, counter, flags);
+                if wide_avx512() && block_len <= 32 {
+                    Self::compress_in_place_x86_scalar_le32(cv, block, block_len, counter, flags);
                 } else {
                     unsafe { crate::avx512::compress_in_place(cv, block, block_len, counter, flags) }
                 }

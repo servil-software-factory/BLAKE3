@@ -46,9 +46,12 @@ figure names its machine.
 - **AVX2 9-lane (`p9`) counter-tweak hybrids & Zen 5 scalar `compress_in_place` (`bb080a9a`, `06050b98`, `b7a00d35`):**
   - Added Z3-proved 9-lane (`8 AVX2 + 1 GPR`) `packed_tweak`, `range0`,
     `seq32`, and strided `chain16` kernels for non-AVX-512 x86-64 CPUs.
-  - Kept AMD Zen 5 single-block `compress_in_place` on scalar GPR (faster
-    than SSE4.1 on Zen 5, while retaining SSE4.1 on Zen 3 and Ice Lake) and
-    trimmed `avx512_tweak_merkle16` register spills completely (`93c7b764`).
+  - Kept AMD Zen 5 single-block `compress_in_place` (`block_len <= 32`) on
+    register-resident scalar GPR while keeping `block_len > 32` full-block
+    chunk tails on `avx512::compress_in_place` (avoiding `+11.0%` Zen 5
+    `OneMessage` `3839 B` regression while keeping SSE4.1 on Zen 3 and Ice
+    Lake) and trimmed `avx512_tweak_merkle16` register spills completely
+    (`93c7b764`).
 - **Streaming and Pipeline throughput (`618dd498`):**
   - `Hasher::update_reader` now sizes its progressive read buffer using
     `length_hint`, added AArch64 software prefetching, and added a 64 KiB
