@@ -280,100 +280,6 @@ def prove_compress_rvv(obj, name, vlen, vl, timeout_ms=120_000):
     return len(code)
 
 
-def prove_chain32_rvv(obj, name, vlen, vl, steps, timeout_ms=120_000):
-    entry, code = _load_rvv_symbol(obj, name)
-    vlmax = vlen // 32
-    fail_expected = (vl == 0) or (vl > vlmax)
-
-    if fail_expected or steps == 0:
-        regions = {
-            "key": Region("key", 32, False, None),
-            "msg": Region("msg", 8 * ROW_STRIDE, False, None),
-            "stack": Region("stack", STACK, True, None),
-            "return": Region("return", 0, False, None),
-        }
-        m = Machine(code, regions, vlen=vlen)
-        saved, sp0 = _init_abi_state(m)
-        m.x["a0"] = Ptr("key", 0)
-        m.x["a1"] = Ptr("msg", 0)
-        m.x["a2"] = BitVec("rflags", 64)
-        m.x["a3"] = BitVecVal(vl, 64)
-        # Upper 32 bits of a4 carry symbolic garbage to prove u32 masking.
-        m.x["a4"] = (BitVec("steps_hi", 32) << 32) if steps == 0 else BitVecVal(steps, 64)
-        if steps == 0:
-            from z3 import Concat
-            m.x["a4"] = Concat(BitVec("steps_hi", 32), BitVecVal(0, 32))
-        riscv64.run(m, entry)
-        _check_abi_preserved(m, saved, sp0, timeout_ms=timeout_ms)
-        want_ret = 0 if fail_expected else vl
-        if not same(m.x["a0"], BitVecVal(want_ret, 64), timeout_ms=timeout_ms):
-            raise Unproved(f"{name}: expected return {want_ret} for vl={vl} steps={steps}, got {m.x['a0']}")
-        for rname in ("key", "msg"):
-            if regions[rname].bytes:
-                raise Unproved(f"{name}: wrote {rname} on no-op/fail-closed path (vl={vl}, steps={steps})")
-        return len(code)
-
-    from z3 import Concat
-    key_bytes = [BitVec(f"key_{b}", 8) for b in range(32)]
-    key_words = spec.words(key_bytes)
-    msg_bytes = [[BitVec(f"cmsg_{l}_{b}", 8) for b in range(32)] for l in range(vl)]
-    rflags = BitVec("rflags", 8)
-    rflags_arg = Concat(BitVec("rflags_hi", 56), rflags)
-    steps_arg = Concat(BitVec("steps_hi", 32), BitVecVal(steps, 32))
-
-    def msg_init(o):
-        row, col = divmod(o, ROW_STRIDE)
-        lane, b = divmod(col, 4)
-        if lane >= vl:
-            raise Unproved(f"read of inactive chain msg lane {lane} (vl={vl})")
-        return msg_bytes[lane][4 * row + b]
-
-    regions = {
-        "key": Region("key", 32, False, lambda o: key_bytes[o]),
-        "msg": Region("msg", 8 * ROW_STRIDE, True, msg_init),
-        "stack": Region("stack", STACK, True, None),
-        "return": Region("return", 0, False, None),
-    }
-    m = Machine(code, regions, vlen=vlen)
-    saved, sp0 = _init_abi_state(m)
-    m.x["a0"] = Ptr("key", 0)
-    m.x["a1"] = Ptr("msg", 0)
-    m.x["a2"] = rflags_arg
-    m.x["a3"] = BitVecVal(vl, 64)
-    m.x["a4"] = steps_arg
-    riscv64.run(m, entry)
-    _check_abi_preserved(m, saved, sp0, timeout_ms=timeout_ms)
-    if not same(m.x["a0"], BitVecVal(vl, 64), timeout_ms=timeout_ms):
-        raise Unproved(f"{name}: expected return {vl}, got {m.x['a0']}")
-
-    # Explicit write-set postconditions: read-only `key` untouched, and `msg` writes
-    # cover strictly rows 4..8, active lanes 0..vl (rows 0..4 and inactive lanes untouched).
-    if regions["key"].bytes:
-        raise Unproved(f"{name}: read-only region key was modified")
-    want_msg_offsets = {row * ROW_STRIDE + b for row in range(4, 8) for b in range(4 * vl)}
-    if set(regions["msg"].bytes.keys()) != want_msg_offsets:
-        raise Unproved(f"{name}: msg written byte set differs from exact rows 4..8 active lanes 0..{vl}")
-
-    zero32 = BitVecVal(0, 32)
-    zero64 = BitVecVal(0, 64)
-    blen32 = BitVecVal(32, 32)
-    flags32 = ZeroExt(24, rflags)
-    for l in range(vl):
-        mw = list(spec.words(msg_bytes[l]))
-        step_w = mw[3]
-        state_w = mw[4:8]
-        for _ in range(steps):
-            blk = [mw[0], mw[1], mw[2], step_w, state_w[0], state_w[1], state_w[2], state_w[3]] + [zero32] * 8
-            out_w = spec.compress(key_words, blk, zero64, blen32, flags32)
-            state_w = out_w[:4]
-            step_w = step_w + BitVecVal(1, 32)
-        for i in range(4):
-            got = _read_u32_le(regions["msg"], (4 + i) * ROW_STRIDE + 4 * l)
-            if not same(got, state_w[i], timeout_ms=timeout_ms):
-                raise Unproved(f"{name}: vlen={vlen} vl={vl} steps={steps} lane={l} word={i} differs from spec")
-    return len(code)
-
-
 def main():
     t0 = time.time()
     obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
@@ -391,27 +297,6 @@ def main():
         for vlen, vl in cases:
             n_k = prove_compress_rvv(rvv_obj, name, vlen, vl)
         print(f"prove_riscv: {name} proved ({n_k} instructions, {len(cases)} vlen/vl cases, {time.time() - ts:.1f}s)")
-
-    for name in ("blake3_servil_chain32_rvv_zve32x", "blake3_servil_chain32_rvv_zvkb"):
-        ts = time.time()
-        cases = [
-            (128, 0, 1),
-            (128, 5, 1),
-            (128, 4, 0),
-            (128, 3, 1),
-            (128, 4, 1),
-            (128, 4, 2),
-            (128, 4, 3),
-            (256, 0, 1),
-            (256, 9, 1),
-            (256, 8, 0),
-            (256, 5, 1),
-            (256, 8, 1),
-            (256, 8, 2),
-        ]
-        for vlen, vl, steps in cases:
-            n_k = prove_chain32_rvv(rvv_obj, name, vlen, vl, steps)
-        print(f"prove_riscv: {name} proved ({n_k} instructions, {len(cases)} vlen/vl/steps cases, {time.time() - ts:.1f}s)")
 
 
 if __name__ == "__main__":

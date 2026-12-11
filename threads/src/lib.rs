@@ -303,6 +303,7 @@ mod action_ring_sync {
     pub use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 }
 mod action_ring;
+mod aligned;
 /// The primitives src/finish.rs runs on: the standard library's here, and
 /// Shuttle's in tests/shuttle_finish.rs, which compiles that file beside its own
 /// `finish_sync`.
@@ -576,7 +577,7 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
 /// ```compile_fail,E0425
 /// let _ = blake3_servil::__is_forked();
 /// ```
-/// ```compile_fail,E0624
+/// ```compile_fail,E0599
 /// use blake3_servil::throughput::Batch;
 /// let _ = Batch::in_place;
 /// ```
@@ -608,10 +609,7 @@ pub mod throughput {
     pub use crate::block::{Batch, Block, OwnedBatch, Packed, Part, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
     pub use crate::wrappers::TreeHasher;
-    pub use blake3_servil_core::throughput::{
-        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_varlen_32_trunc16, hash_counter_range,
-        hash_counter_range_trunc16, hash_each, hash_many, hash_many_trunc16, hash_merkle_path_16, hash_pairs_16_trunc16, left_len, level_of,
-    };
+    pub use blake3_servil_core::throughput::{Cv, LastCv, context_key, hash, hash_each, hash_many, left_len, level_of};
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
 

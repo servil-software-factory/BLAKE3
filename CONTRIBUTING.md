@@ -419,8 +419,13 @@ it takes and ticks each step:
 8. A full bench-hashes run on the version commit on the Mac, its results
    retained for publication with the release and named on the map.
 9. Once the gates and reviews accept that exact version commit,
-   move `main` to it, then publish its tag and artifacts (a release's
-   commit is in `main`'s history, and the published check asks it):
+   run `python3 tools/release_publish.py COMMIT --previous PREV_TAG`
+   (dry-run first, then `--execute`) to verify `tools/release-check.py`,
+   fast-forward `main`, push the `git-bolt` digest-bound tag
+   (`vX.Y.Z+blake3-<64-hex>`), publish all three library crates in
+   topological order from the dry-run's staged checkout, verify crates.io
+   byte-for-byte (`tools/release_artifacts.py TAG --published`), and
+   create/publish the immutable GitHub Release. What it enforces:
    - the crates: publish all three from the same staged checkout and lock
      used for the dry-run, one at a time, each dependency first, stopping
      at the first that fails: `blake3-servil-version` (`version/`),
@@ -550,7 +555,7 @@ The shared engineering philosophy and guidelines live in **[Servil Software Fact
 - **One assignee makes the next move:** Every open issue and PR has one assignee whose move is next; end your move with `Next move: <Name>` and assign them, or close when done. State lives in tracker fields (assignee, milestone, open/closed), not prose alone. A stalled blocking item (>12 h) may be taken with a comment. Start each work block with `python3 tools/my_moves.py`.
 - **Ownership:** John owns BLAKE3-Servil design and landings; Devon owns `bench-hashes` (`FROZEN.md`, `METHODOLOGY.md`, `AGENTS.md`); Sam owns the testing system's design (currently focused on Ode — John/Devon cover what is needed without blocking on her).
 - **APIs & versions:** Public APIs stay pre-1.0 until 1.0 freezes them. Releases carry the full version `X.Y.Z+<40-char-code-sha>` (`tools/gen-ver.py`). Pinned downloads and release artifacts record both SHA-256 and BLAKE3.
-- **Testing & processes:** Run Rust tests under `cargo-nextest` (doc tests under `cargo test --doc`); run Python tools under both CPython `python3` and PyPy `pypy3` (including Z3 ctypes, tested in CI). Start long jobs with `python3 tools/jobs.py start NAME -- CMD...` and stop by exact PID or `jobs.py stop` — never use `pkill`, `pgrep`, or `killall`.
+- **Testing & processes:** Run Rust tests under `cargo-nextest` (doc tests under `cargo test --doc`); run Python tools under CPython `python3` (Linux + macOS) and PyPy `pypy3` (Linux, including Z3 ctypes). Heavy ISA emulation jobs (Intel SDE, QEMU AArch64/RV64/Cortex-M, and x86 model cross-check) run on core/ASM/threads/CI changes (fail-closed) while fast rustfmt, dependency policy, native tests, and Python tool tests run on every PR. Start long jobs with `python3 tools/jobs.py start NAME -- CMD...` and stop by exact PID or `jobs.py stop` — never use `pkill`, `pgrep`, or `killall`.
 - **Size beside speed:** Library commits include `python3 tools/size.py BASE REV` beside their speed verdict and name what mechanism/type/case was added or removed.
 - **Privacy:** Operator notes and machine setups live in the private `servil-software-factory/ops` repository; never copy private host details into public issues or pages (use machine labels).
 - **Related docs:** Runner details live in `tools/runner/README.md`; benchmarking methodology and presentation guides live in `bench-hashes/METHODOLOGY.md` and `bench-hashes/AGENTS.md`.

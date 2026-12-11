@@ -412,7 +412,7 @@ SECTIONS {
 HARNESS_MVE_C = """\
 #include <stdint.h>
 
-extern void blake3_servil_compress4_mve(
+extern void MVE_KERNEL(
     uint32_t *cv4,
     const uint32_t *msg4,
     const uint32_t *meta4);
@@ -475,7 +475,7 @@ static uint32_t call_mve_checked(
         "ldmia r3, {r4-r11}\\n"          /* 4th arg: saved_r -> seed r4..r11 */
         "push.w {r3, r12}\\n"            /* +8 -> 108 bytes */
         "sub.w sp, sp, #4\\n"            /* +4 -> 112 bytes (8-byte AAPCS aligned!) */
-        "bl blake3_servil_compress4_mve\\n"
+        "bl MVE_KERNEL_SYM\\n"
         "add.w sp, sp, #4\\n"
         "pop.w {r3, r12}\\n"
         /* Check r4..r11 against saved_r into r0. */
@@ -511,16 +511,17 @@ static uint32_t call_mve_checked(
 
 __attribute__((noinline, used))
 void run_mve_tests(void) {
-    uint32_t cv4[32];
+    uint32_t cv4[MVE_OUT_WORDS];
     for (uint32_t i = 0; i < NUM_MVE_CASES; i++) {
         const struct MveCase *tc = &MVE_CASES[i];
         for (int w = 0; w < 32; w++) cv4[w] = tc->cv4[w];
+        for (int w = 32; w < MVE_OUT_WORDS; w++) cv4[w] = 0u;
         uint32_t abi_err = call_mve_checked(cv4, tc->msg4, tc->meta4, tc->saved_r, tc->saved_q);
         put_str("MVE ");
         put_hex32(i);
         put_str(" ");
         put_hex32(abi_err);
-        for (int w = 0; w < 32; w++) {
+        for (int w = 0; w < MVE_OUT_WORDS; w++) {
             put_str(" ");
             put_hex32(cv4[w]);
         }
@@ -568,12 +569,14 @@ def make_mve_cases(n):
     return cases
 
 
-def run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q):
-    cv4_b = b"".join(struct.pack("<I", w) for w in cv4)
+def run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q, out_words=8):
+    out_u32 = 4 * out_words
+    out_b = 16 * out_words
+    cv4_b = b"".join(struct.pack("<I", w) for w in cv4) + b"\x00" * (out_b - 128)
     msg4_b = b"".join(struct.pack("<I", w) for w in msg4)
     meta4_b = b"".join(struct.pack("<I", w) for w in meta4)
     regions = {
-        "cv4": Region("cv4", 128, True, lambda o: BitVecVal(cv4_b[o], 8), align=4),
+        "cv4": Region("cv4", out_b, True, lambda o: BitVecVal(cv4_b[o], 8), align=4),
         "msg4": Region("msg4", 256, False, lambda o: BitVecVal(msg4_b[o], 8), align=4),
         "meta4": Region("meta4", 64, False, lambda o: BitVecVal(meta4_b[o], 8), align=4),
         "stack": Region("stack", 4096, True, None, align=8),
@@ -588,25 +591,26 @@ def run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q):
     m.r["r1"] = Ptr("msg4", 0)
     m.r["r2"] = Ptr("meta4", 0)
     thumb.run(m, entry)
-    out_bytes = bytes(simplify(regions["cv4"].read_byte(o)).as_long() for o in range(128))
-    out_words = list(struct.unpack("<32I", out_bytes))
+    out_bytes = bytes(simplify(regions["cv4"].read_byte(o)).as_long() for o in range(out_b))
+    out_words_res = list(struct.unpack(f"<{out_u32}I", out_bytes))
     if [simplify(m.r[f"r{4 + i}"]).as_long() for i in range(8)] != saved_r:
         raise AssertionError("MVE model r4..r11 clobbered")
     for q in range(4):
         got_q = [simplify(v).as_long() for v in m.qreg(f"q{4 + q}")]
         if got_q != saved_q[4 * q:4 * q + 4]:
             raise AssertionError(f"MVE model q{4 + q} clobbered")
-    return out_words
+    return out_words_res
 
 
-def check_mve(qemu, n):
+def check_mve(qemu, n, name="blake3_servil_compress4_mve", out_words=8):
     cases = make_mve_cases(n)
+    out_u32 = 4 * out_words
     src_asm = os.path.join(ROOT_DIR, "c", "blake3_mve_thumbv8m.S")
     obj_asm = thumb.assemble(src_asm, mcpu="cortex-m55")
     syms = thumb.symbols(obj_asm)
-    entry = syms["blake3_servil_compress4_mve"]
-    stop = syms["blake3_servil_compress4_mve_end"]
-    code = thumb.disassemble(obj_asm, entry, stop, mcpu="cortex-m55", section=".text.blake3_servil_compress4_mve")
+    entry = syms[name]
+    stop = syms[f"{name}_end"]
+    code = thumb.disassemble(obj_asm, entry, stop, mcpu="cortex-m55", section=f".text.{name}")
 
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "mve_cases.h"), "w") as f:
@@ -627,7 +631,13 @@ def check_mve(qemu, n):
     ld_path = os.path.join(d, "m55.ld")
     elf_path = os.path.join(d, "mve_harness.elf")
     with open(c_path, "w") as f:
-        f.write(HARNESS_MVE_C)
+        c_src = (
+            HARNESS_MVE_C
+            .replace("MVE_KERNEL_SYM", name)
+            .replace("MVE_KERNEL", name)
+            .replace("MVE_OUT_WORDS", str(out_u32))
+        )
+        f.write(c_src)
     with open(ld_path, "w") as f:
         f.write(LINKER_SCRIPT_M55)
 
@@ -668,498 +678,22 @@ def check_mve(qemu, n):
         abi_err = int(parts[2], 16)
         if abi_err != 0:
             raise AssertionError(f"MVE case {idx}: QEMU reported callee-saved GPR/Q clobber mask {abi_err:#x}")
-        qemu_words = [int(w, 16) for w in parts[3:35]]
+        qemu_words = [int(w, 16) for w in parts[3:3 + out_u32]]
         cv4, msg4, meta4, saved_r, saved_q = cases[idx]
-        mod_words = run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q)
+        mod_words = run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q, out_words=out_words)
         if qemu_words != mod_words:
-            raise AssertionError(f"MVE case {idx} mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
+            raise AssertionError(f"MVE {name} case {idx} mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
         seen_indices.add(idx)
 
     if seen_indices != set(range(len(cases))):
         raise AssertionError(f"expected MVE cases 0..{len(cases) - 1}, parsed {len(seen_indices)} distinct (stderr={proc.stderr!r})")
-    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random 4-lane MVE cases ({4 * len(seen_indices)} compressions, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
-
-
-HARNESS_CHAIN_C = """\
-#include <stdint.h>
-
-extern void blake3_servil_chain32_trunc16_thumbv8m(
-    const uint32_t key[8],
-    uint32_t msg8[8],
-    uint32_t root_flags,
-    uint32_t steps);
-
-struct ChainCase {
-    uint32_t key[8];
-    uint32_t msg[8];
-    uint32_t root_flags;
-    uint32_t steps;
-    uint32_t saved[8];
-};
-
-#include "chain_cases.h"
-
-static inline uint32_t semihost(uint32_t op, uint32_t arg) {
-    register uint32_t r0 __asm__("r0") = op;
-    register uint32_t r1 __asm__("r1") = arg;
-    __asm__ volatile("bkpt #0xab" : "+r"(r0) : "r"(r1) : "memory");
-    return r0;
-}
-
-static void put_str(const char *s) {
-    (void)semihost(0x04, (uint32_t)(uintptr_t)s);
-}
-
-static void put_hex32(uint32_t v) {
-    static const char HEX[16] = "0123456789abcdef";
-    char buf[9];
-    for (int i = 0; i < 8; i++) {
-        buf[i] = HEX[(v >> (28 - 4 * i)) & 0xf];
-    }
-    buf[8] = '\\0';
-    put_str(buf);
-}
-
-static void exit_qemu(uint32_t code) {
-    uint32_t blk[2] = { 0x20026u, code };
-    (void)semihost(0x20, (uint32_t)(uintptr_t)blk);
-    for (;;) { __asm__ volatile("wfi"); }
-}
-
-__attribute__((naked))
-static uint32_t call_chain32_checked(
-    const uint32_t *key,
-    uint32_t *msg8,
-    uint32_t root_flags,
-    uint32_t steps,
-    const uint32_t *saved_in)
-{
-    __asm__ volatile(
-        "push.w {r4-r11, lr}\\n"
-        "ldr.w r12, [sp, #36]\\n"
-        "ldmia r12, {r4-r11}\\n"
-        "push.w {r12}\\n"
-        "bl blake3_servil_chain32_trunc16_thumbv8m\\n"
-        "pop.w {r12}\\n"
-        "movs r0, #0\\n"
-        "ldr.w r1, [r12, #0]\\n  eor.w r1, r1, r4\\n  orr.w r0, r0, r1\\n"
-        "ldr.w r1, [r12, #4]\\n  eor.w r1, r1, r5\\n  orr.w r0, r0, r1\\n"
-        "ldr.w r1, [r12, #8]\\n  eor.w r1, r1, r6\\n  orr.w r0, r0, r1\\n"
-        "ldr.w r1, [r12, #12]\\n eor.w r1, r1, r7\\n  orr.w r0, r0, r1\\n"
-        "ldr.w r1, [r12, #16]\\n eor.w r1, r1, r8\\n  orr.w r0, r0, r1\\n"
-        "ldr.w r1, [r12, #20]\\n eor.w r1, r1, r9\\n  orr.w r0, r0, r1\\n"
-        "ldr.w r1, [r12, #24]\\n eor.w r1, r1, r10\\n orr.w r0, r0, r1\\n"
-        "ldr.w r1, [r12, #28]\\n eor.w r1, r1, r11\\n orr.w r0, r0, r1\\n"
-        "pop.w {r4-r11, pc}\\n"
-    );
-}
-
-void _start(void) {
-    volatile uint32_t *ccr = (volatile uint32_t *)0xE000ED14u;
-    *ccr |= (1u << 3);
-    __asm__ volatile("dsb\\nisb" ::: "memory");
-
-    uint32_t msg32[8];
-    for (uint32_t i = 0; i < NUM_CHAIN_CASES; i++) {
-        const struct ChainCase *tc = &CHAIN_CASES[i];
-        for (int w = 0; w < 8; w++) msg32[w] = tc->msg[w];
-        uint32_t abi_err = call_chain32_checked(tc->key, msg32, tc->root_flags, tc->steps, tc->saved);
-        put_str("CHAIN ");
-        put_hex32(i);
-        put_str(" ");
-        put_hex32(abi_err);
-        for (int w = 0; w < 8; w++) {
-            put_str(" ");
-            put_hex32(msg32[w]);
-        }
-        put_str("\\n");
-    }
-    exit_qemu(0);
-}
-"""
-
-
-def run_chain_model(code, entry, active_words, key, msg, root_flags, steps, saved):
-    key_b = b"".join(struct.pack("<I", w) for w in key)
-    msg_b = b"".join(struct.pack("<I", w) for w in msg[:active_words])
-    nbytes = 4 * active_words
-    regions = {
-        "key": Region("key", 32, False, lambda o: BitVecVal(key_b[o], 8), align=4),
-        "msg": Region("msg", nbytes, True, lambda o: BitVecVal(msg_b[o], 8), align=4),
-        "stack": Region("stack", 4096, True, None, align=8),
-        "return": Region("return", 0, False, None, align=4),
-    }
-    m = Machine(code, regions, allow_mve=False)
-    for i in range(8):
-        m.r[f"r{4 + i}"] = BitVecVal(saved[i], 32)
-    m.r["r0"] = Ptr("key", 0)
-    m.r["r1"] = Ptr("msg", 0)
-    m.r["r2"] = BitVecVal(root_flags, 32)
-    m.r["r3"] = BitVecVal(steps, 32)
-    thumb.run(m, entry, limit=max(25000, steps * 1000))
-    out_bytes = bytes(simplify(regions["msg"].read_byte(o)).as_long() for o in range(nbytes))
-    out_words = list(struct.unpack(f"<{active_words}I", out_bytes))
-    saved_after = [simplify(m.r[f"r{4 + i}"]).as_long() for i in range(8)]
-    if saved_after != saved:
-        raise AssertionError(f"chain model r4..r11 clobbered: {saved_after} != {saved}")
-    return out_words
-
-
-def check_chains(qemu):
-    """Cross-check chain32_trunc16 (subs/bne loop & step wrap)
-    against QEMU cortex-m33 under CCR.UNALIGN_TRP = 1."""
-    rng = random.Random(0x620_C8A1)
-    step_counts = [1, 2, 3, 4, 8, 16, 255]
-    cases = []
-    for i, steps in enumerate(step_counts):
-        key = [rng.getrandbits(32) for _ in range(8)]
-        msg = [rng.getrandbits(32) for _ in range(8)]
-        if i % 2 == 1:
-            msg[3] = 0xFFFFFFFE  # force u32::MAX wraparound inside the loop
-        root_flags = 0x0B if i % 3 == 0 else (0x1B if i % 3 == 1 else 0x4B)
-        saved = [rng.getrandbits(32) for _ in range(8)]
-        cases.append((key, msg, root_flags, steps, saved))
-
-    src_asm = os.path.join(ROOT_DIR, "c", "blake3_chain_thumbv8m.S")
-    obj_asm = thumb.assemble(src_asm)
-    syms = thumb.symbols(obj_asm)
-    e32, s32 = syms["blake3_servil_chain32_trunc16_thumbv8m"], syms["blake3_servil_chain32_trunc16_thumbv8m_end"]
-    c32 = thumb.disassemble(obj_asm, e32, s32, section=".text.blake3_servil_chain32_trunc16_thumbv8m")
-
-    d = tempfile.mkdtemp()
-    with open(os.path.join(d, "chain_cases.h"), "w") as f:
-        f.write(f"#define NUM_CHAIN_CASES {len(cases)}u\n")
-        f.write("static const struct ChainCase CHAIN_CASES[NUM_CHAIN_CASES] = {\n")
-        for key, msg, root_flags, steps, saved in cases:
-            f.write("  {\n")
-            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in key) + " },\n")
-            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in msg) + " },\n")
-            f.write(f"    0x{root_flags:08x}u, {steps}u,\n")
-            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in saved) + " },\n")
-            f.write("  },\n")
-        f.write("};\n")
-
-    c_path = os.path.join(d, "chain_harness.c")
-    o_path = os.path.join(d, "chain_harness.o")
-    ld_path = os.path.join(d, "link.ld")
-    elf_path = os.path.join(d, "chain_harness.elf")
-    with open(c_path, "w") as f:
-        f.write(HARNESS_CHAIN_C)
-    with open(ld_path, "w") as f:
-        f.write(LINKER_SCRIPT)
-
-    clang = thumb._clang()
-    subprocess.run(
-        [clang, "--target=thumbv8m.main-none-eabi", "-mcpu=cortex-m33", "-O2", "-ffreestanding", "-nostdlib", "-c", c_path, "-o", o_path],
-        check=True,
-    )
-    lld_bin, lld_pre = _lld()
-    subprocess.run([lld_bin, *lld_pre, "-T", ld_path, o_path, obj_asm, "-o", elf_path], check=True)
-
-    proc = subprocess.run(
-        [
-            qemu, "-machine", "mps2-an505", "-cpu", "cortex-m33",
-            "-nographic", "-monitor", "none", "-serial", "none",
-            "-semihosting-config", "enable=on,target=native",
-            "-kernel", elf_path,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=True,
-    )
-
-    seen = set()
-    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
-        if not line.startswith("CHAIN "):
-            continue
-        parts = line.split()
-        idx = int(parts[1], 16)
-        if not (0 <= idx < len(cases)) or idx in seen:
-            raise AssertionError(f"unexpected or duplicate QEMU chain case index {idx}")
-        abi_err = int(parts[2], 16)
-        if abi_err != 0:
-            raise AssertionError(f"chain case {idx}: QEMU reported callee-saved clobber mask {abi_err:#x}")
-        qemu_32 = [int(w, 16) for w in parts[3:11]]
-        key, msg, root_flags, steps, saved = cases[idx]
-        mod_32 = run_chain_model(c32, e32, 8, key, msg, root_flags, steps, saved)
-        if qemu_32 != mod_32:
-            raise AssertionError(f"chain32 case {idx} (steps={steps}) mismatch:\n  QEMU : {qemu_32}\n  model: {mod_32}")
-        seen.add(idx)
-
-    if seen != set(range(len(cases))):
-        raise AssertionError(f"expected chain cases 0..{len(cases) - 1}, parsed {len(seen)} (stderr={proc.stderr!r})")
-    print(f"cross_check_thumb: {len(seen)}/{len(cases)} chain32 cases (steps={step_counts}, u32 wrap, UNALIGN_TRP=1, ABI check) match QEMU cortex-m33 bit-for-bit")
-
-
-HARNESS_MVE_CHAIN_C = """\
-#include <stdint.h>
-
-extern void blake3_servil_chain32_trunc16_mve(
-    const uint32_t key[8],
-    uint32_t msg4[32],
-    uint32_t root_flags,
-    uint32_t steps);
-
-struct MveChainCase {
-    uint32_t key[8];
-    uint32_t msg4[32];
-    uint32_t root_flags;
-    uint32_t steps;
-    uint32_t saved_r[8];
-    uint32_t saved_q[16];
-};
-
-#include "mve_chain_cases.h"
-
-static inline uint32_t semihost(uint32_t op, uint32_t arg) {
-    register uint32_t r0 __asm__("r0") = op;
-    register uint32_t r1 __asm__("r1") = arg;
-    __asm__ volatile("bkpt #0xab" : "+r"(r0) : "r"(r1) : "memory");
-    return r0;
-}
-
-static void put_str(const char *s) { (void)semihost(0x04, (uint32_t)(uintptr_t)s); }
-
-static void put_hex32(uint32_t v) {
-    static const char HEX[16] = "0123456789abcdef";
-    char buf[9];
-    for (int i = 0; i < 8; i++) buf[i] = HEX[(v >> (28 - 4 * i)) & 0xf];
-    buf[8] = '\\0';
-    put_str(buf);
-}
-
-static void exit_qemu(uint32_t code) {
-    uint32_t blk[2] = { 0x20026u, code };
-    (void)semihost(0x20, (uint32_t)(uintptr_t)blk);
-    for (;;) { __asm__ volatile("wfi"); }
-}
-
-__attribute__((naked))
-static uint32_t call_mve_chain_checked(
-    void (*fn)(const uint32_t *, uint32_t *, uint32_t, uint32_t),
-    const uint32_t *key,
-    uint32_t *msg4,
-    uint32_t root_flags,
-    uint32_t steps,
-    const uint32_t *saved_r,
-    const uint32_t *saved_q)
-{
-    __asm__ volatile(
-        "push.w {r4-r11, lr}\\n"         /* 36 B -> stack args at sp+36 (steps), sp+40 (saved_r), sp+44 (saved_q) */
-        "vpush {d8-d15}\\n"              /* 64 B -> stack args at sp+100 (steps), sp+104 (saved_r), sp+108 (saved_q) */
-        "sub.w sp, sp, #12\\n"           /* 36+64+12 = 112 B (8-byte aligned) -> args at sp+112, sp+116, sp+120 */
-        "str.w r0, [sp, #0]\\n"          /* save fn */
-        "mov r0, r1\\n"                  /* key */
-        "mov r1, r2\\n"                  /* msg4 */
-        "mov r2, r3\\n"                  /* root_flags */
-        "ldr.w r3, [sp, #112]\\n"        /* steps */
-        "ldr.w r12, [sp, #116]\\n"       /* saved_r */
-        "ldmia r12, {r4-r11}\\n"
-        "ldr.w r12, [sp, #120]\\n"       /* saved_q */
-        "vldrw.u32 q4, [r12, #0]\\n"
-        "vldrw.u32 q5, [r12, #16]\\n"
-        "vldrw.u32 q6, [r12, #32]\\n"
-        "vldrw.u32 q7, [r12, #48]\\n"
-        "ldr.w r12, [sp, #0]\\n"         /* fn */
-        "blx r12\\n"
-        "ldr.w r12, [sp, #116]\\n"       /* saved_r */
-        "movs r0, #0\\n"
-        "ldr.w r1, [r12, #0];  cmp r4, r1;  it ne; orrne r0, r0, #1\\n"
-        "ldr.w r1, [r12, #4];  cmp r5, r1;  it ne; orrne r0, r0, #2\\n"
-        "ldr.w r1, [r12, #8];  cmp r6, r1;  it ne; orrne r0, r0, #4\\n"
-        "ldr.w r1, [r12, #12]; cmp r7, r1;  it ne; orrne r0, r0, #8\\n"
-        "ldr.w r1, [r12, #16]; cmp r8, r1;  it ne; orrne r0, r0, #16\\n"
-        "ldr.w r1, [r12, #20]; cmp r9, r1;  it ne; orrne r0, r0, #32\\n"
-        "ldr.w r1, [r12, #24]; cmp r10, r1; it ne; orrne r0, r0, #64\\n"
-        "ldr.w r1, [r12, #28]; cmp r11, r1; it ne; orrne r0, r0, #128\\n"
-        "sub.w sp, sp, #64\\n"
-        "vstrw.32 q4, [sp, #0]\\n"
-        "vstrw.32 q5, [sp, #16]\\n"
-        "vstrw.32 q6, [sp, #32]\\n"
-        "vstrw.32 q7, [sp, #48]\\n"
-        "ldr.w r12, [sp, #184]\\n"       /* saved_q = 120 + 64 */
-        "movs r3, #0\\n"
-        "1:\\n"
-        "ldr.w r1, [sp, r3]\\n"
-        "ldr.w r2, [r12, r3]\\n"
-        "cmp r1, r2\\n"
-        "it ne\\n"
-        "orrne r0, r0, #256\\n"
-        "adds r3, r3, #4\\n"
-        "cmp r3, #64\\n"
-        "bne 1b\\n"
-        "add.w sp, sp, #76\\n"
-        "vpop {d8-d15}\\n"
-        "pop.w {r4-r11, pc}\\n"
-    );
-}
-
-__attribute__((noinline, used))
-void run_mve_chain_tests(void) {
-    for (uint32_t i = 0; i < NUM_MVE_CHAIN_CASES; i++) {
-        const struct MveChainCase *tc = &MVE_CHAIN_CASES[i];
-        uint32_t msg32[32];
-        for (int j = 0; j < 32; j++) msg32[j] = tc->msg4[j];
-        uint32_t e1 = call_mve_chain_checked(blake3_servil_chain32_trunc16_mve, tc->key, msg32, tc->root_flags, tc->steps, tc->saved_r, tc->saved_q);
-        put_str("MVECHAIN ");
-        put_hex32(i);
-        put_str(" ");
-        put_hex32(e1);
-        for (int j = 0; j < 32; j++) { put_str(" "); put_hex32(msg32[j]); }
-        put_str("\\n");
-    }
-    exit_qemu(0);
-}
-
-/* Naked reset entry: enable CP10+CP11 (FPU/MVE) and CCR.UNALIGN_TRP BEFORE any
- * compiler-generated prologue can emit VFP/MVE instructions. */
-__attribute__((naked))
-void _start(void) {
-    __asm__ volatile(
-        "ldr r0, =0xE000ED88\\n"
-        "ldr r1, [r0]\\n"
-        "orr r1, r1, #(0xF << 20)\\n"
-        "str r1, [r0]\\n"
-        "ldr r0, =0xE000ED14\\n"
-        "ldr r1, [r0]\\n"
-        "orr r1, r1, #(1 << 3)\\n"
-        "str r1, [r0]\\n"
-        "dsb\\n"
-        "isb\\n"
-        "b run_mve_chain_tests\\n"
-    );
-}
-"""
-
-
-def run_mve_chain_model(code, entry, active_words, key, msg4, root_flags, steps, saved_r, saved_q):
-    key_bytes = b"".join(struct.pack("<I", w) for w in key)
-    nwords = 4 * active_words
-    msg_bytes = b"".join(struct.pack("<I", w) for w in msg4[:nwords])
-    regions = {
-        "key": Region("key", 32, False, lambda o, kb=key_bytes: BitVecVal(kb[o], 8), align=4),
-        "msg4": Region("msg4", 4 * nwords, True, lambda o, mb=msg_bytes: BitVecVal(mb[o], 8), align=4),
-        "stack": Region("stack", 4096, True, None, align=8),
-        "return": Region("return", 0, False, None, align=4),
-    }
-    m = Machine(code, regions, allow_mve=True)
-    for i in range(8):
-        m.r[f"r{4 + i}"] = BitVecVal(saved_r[i], 32)
-    for qi in range(4, 8):
-        m.set_q(f"q{qi}", [BitVecVal(saved_q[4 * (qi - 4) + l], 32) for l in range(4)])
-    m.r["r0"] = Ptr("key", 0)
-    m.r["r1"] = Ptr("msg4", 0)
-    m.r["r2"] = BitVecVal(root_flags, 32)
-    m.r["r3"] = BitVecVal(steps, 32)
-    thumb.run(m, entry, limit=max(40000, steps * 2000))
-    out_bytes = bytes(simplify(regions["msg4"].read_byte(o)).as_long() for o in range(4 * nwords))
-    out_words = list(struct.unpack(f"<{nwords}I", out_bytes))
-    saved_r_after = [simplify(m.r[f"r{4 + i}"]).as_long() for i in range(8)]
-    if saved_r_after != saved_r:
-        raise AssertionError(f"MVE chain model r4..r11 clobbered: {saved_r_after} != {saved_r}")
-    for qi in range(4, 8):
-        got_q = [simplify(v).as_long() for v in m.qreg(f"q{qi}")]
-        want_q = saved_q[4 * (qi - 4) : 4 * (qi - 4) + 4]
-        if got_q != want_q:
-            raise AssertionError(f"MVE chain model q{qi} clobbered: {got_q} != {want_q}")
-    return out_words
-
-
-def check_mve_chains(qemu):
-    """Cross-check 4-lane MVE chain32_trunc16_mve
-    (Round-0 hoisting, zero-word pruning, step wraparound, ABI check) against
-    live QEMU cortex-m55 under CCR.UNALIGN_TRP = 1."""
-    rng = random.Random(0x607_417E)
-    step_counts = [1, 2, 3, 4, 8, 16]
-    cases = []
-    for i, steps in enumerate(step_counts):
-        key = [rng.getrandbits(32) for _ in range(8)]
-        msg4 = [rng.getrandbits(32) for _ in range(32)]
-        if i % 2 == 1:
-            msg4[12:16] = [0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFD, 0x00000000]
-        root_flags = 0x0B if i % 3 == 0 else (0x1B if i % 3 == 1 else 0x4B)
-        saved_r = [rng.getrandbits(32) for _ in range(8)]
-        saved_q = [rng.getrandbits(32) for _ in range(16)]
-        cases.append((key, msg4, root_flags, steps, saved_r, saved_q))
-
-    src_asm = os.path.join(ROOT_DIR, "c", "blake3_mve_thumbv8m.S")
-    obj_asm = thumb.assemble(src_asm, mcpu="cortex-m55")
-    syms = thumb.symbols(obj_asm)
-    e32, s32 = syms["blake3_servil_chain32_trunc16_mve"], syms["blake3_servil_chain32_trunc16_mve_end"]
-    c32 = thumb.disassemble(obj_asm, e32, s32, mcpu="cortex-m55", section=".text.blake3_servil_chain32_trunc16_mve")
-
-    d = tempfile.mkdtemp()
-    with open(os.path.join(d, "mve_chain_cases.h"), "w") as f:
-        f.write(f"#define NUM_MVE_CHAIN_CASES {len(cases)}u\n")
-        f.write("static const struct MveChainCase MVE_CHAIN_CASES[NUM_MVE_CHAIN_CASES] = {\n")
-        for key, msg4, root_flags, steps, saved_r, saved_q in cases:
-            f.write("  {\n")
-            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in key) + " },\n")
-            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in msg4) + " },\n")
-            f.write(f"    0x{root_flags:08x}u, {steps}u,\n")
-            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in saved_r) + " },\n")
-            f.write("    { " + ", ".join(f"0x{w:08x}u" for w in saved_q) + " },\n")
-            f.write("  },\n")
-        f.write("};\n")
-
-    c_path = os.path.join(d, "mve_chain_harness.c")
-    o_path = os.path.join(d, "mve_chain_harness.o")
-    ld_path = os.path.join(d, "m55.ld")
-    elf_path = os.path.join(d, "mve_chain_harness.elf")
-    with open(c_path, "w") as f:
-        f.write(HARNESS_MVE_CHAIN_C)
-    with open(ld_path, "w") as f:
-        f.write(LINKER_SCRIPT_M55)
-
-    clang = thumb._clang()
-    subprocess.run(
-        [clang, "--target=thumbv8m.main-none-eabihf", "-mcpu=cortex-m55", "-O2", "-ffreestanding", "-nostdlib", "-c", c_path, "-o", o_path],
-        check=True,
-    )
-    lld_bin, lld_pre = _lld()
-    subprocess.run([lld_bin, *lld_pre, "-T", ld_path, o_path, obj_asm, "-o", elf_path], check=True)
-
-    proc = subprocess.run(
-        [
-            qemu, "-machine", "mps3-an547", "-cpu", "cortex-m55",
-            "-nographic", "-monitor", "none", "-serial", "none",
-            "-semihosting-config", "enable=on,target=native",
-            "-kernel", elf_path,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=True,
-    )
-
-    seen = set()
-    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
-        if not line.startswith("MVECHAIN "):
-            continue
-        parts = line.split()
-        idx = int(parts[1], 16)
-        if not (0 <= idx < len(cases)) or idx in seen:
-            raise AssertionError(f"unexpected or duplicate QEMU MVE chain case index {idx}")
-        abi_err = int(parts[2], 16)
-        if abi_err != 0:
-            raise AssertionError(f"MVE chain case {idx}: QEMU reported callee-saved clobber mask {abi_err:#x}")
-        qemu_32 = [int(w, 16) for w in parts[3:35]]
-        key, msg4, root_flags, steps, saved_r, saved_q = cases[idx]
-        mod_32 = run_mve_chain_model(c32, e32, 8, key, msg4, root_flags, steps, saved_r, saved_q)
-        if qemu_32 != mod_32:
-            raise AssertionError(f"MVE chain32 case {idx} (steps={steps}) mismatch:\n  QEMU : {qemu_32}\n  model: {mod_32}")
-        seen.add(idx)
-
-    if seen != set(range(len(cases))):
-        raise AssertionError(f"expected MVE chain cases 0..{len(cases) - 1}, parsed {len(seen)} (stderr={proc.stderr!r})")
-    print(f"cross_check_thumb: {len(seen)}/{len(cases)} 4-lane MVE chain32 cases (steps={step_counts}, u32 wrap, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
+    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random 4-lane {name} cases ({4 * len(seen_indices)} compressions, out={out_words}w, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
 
 
 if __name__ == "__main__":
     main()
     qemu = _qemu()
     if qemu:
-        check_chains(qemu)
-        check_mve(qemu, int(sys.argv[1]) if len(sys.argv) > 1 else 40)
-        check_mve_chains(qemu)
+        n_mve = int(sys.argv[1]) if len(sys.argv) > 1 else 40
+        check_mve(qemu, n_mve, "blake3_servil_compress4_mve", out_words=8)
+        check_mve(qemu, n_mve, "blake3_servil_compress4_xof_mve", out_words=16)

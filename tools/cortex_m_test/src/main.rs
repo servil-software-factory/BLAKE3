@@ -5,10 +5,10 @@
 //!   - `initialize()` 6-case startup self-test;
 //!   - all 35 official BLAKE3 test vectors (0 B..102,400 B) across plain hash,
 //!     keyed_hash, derive_key, incremental Hasher, and 131-byte XOF output;
-//!   - TreeHasher batch APIs (`hash_many`, `hash_many_trunc16`,
-//!     `hash_pairs_16_trunc16`, `hash_chains_32_trunc16`,
-//!     `hash_chains_varlen_32_trunc16`, `hash_counter_range`,
-//!     `hash_counter_range_trunc16`, `find_counter_range`);
+//!   - TreeHasher batch APIs (`hash_many`, `compress_at`,
+//!     `compress_many_at_trunc16`, `compress_chains_16_trunc16`,
+//!     `compress_counter_range`, `compress_counter_range_trunc16`,
+//!     `find_counter_range_at`);
 //!   - unaligned input slices (+1, +2, +3) with `CCR.UNALIGN_TRP = 1` enabled
 //!     around direct `blake3_servil_compress16_thumbv8m` calls;
 //!   - constant-time `Hash::eq` (`ct::eq_32`) across equal & single-bit-flipped digests.
@@ -152,20 +152,6 @@ fn check(cond: bool, msg: &[u8]) {
     }
 }
 
-fn chain_ref<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: u32) -> [u8; OUT] {
-    let mut cur = *init;
-    let mut step_w = u32::from_le_bytes([cur[12], cur[13], cur[14], cur[15]]);
-    for _ in 0..steps {
-        cur[12..16].copy_from_slice(&step_w.to_le_bytes());
-        let d = hash(&cur);
-        cur[16..IN].copy_from_slice(&d.as_bytes()[..OUT]);
-        step_w = step_w.wrapping_add(1);
-    }
-    let mut out = [0u8; OUT];
-    out.copy_from_slice(&cur[16..IN]);
-    out
-}
-
 fn run_tests() {
     puts(b"CORTEX_M_TEST: start\n\0");
 
@@ -261,15 +247,6 @@ fn run_tests() {
                 let h_unaligned = unalign_tree.hash(&tmp[off..off + len]);
                 check(h_aligned == h_unaligned, b"Rust unaligned hash mismatch\0");
             }
-            // Exercise in-loop chain32 kernel on unaligned inputs under UNALIGN_TRP=1.
-            let mut c32_ref = [0u8; 32];
-            c32_ref.copy_from_slice(&aligned_bytes[..32]);
-            let mut c32_out = [[0u8; 16]; 1];
-            let mut c32_u_in = [0u8; 40];
-            c32_u_in[off..off + 32].copy_from_slice(&c32_ref);
-            let c32_u_slot: &[u8; 32] = c32_u_in[off..off + 32].try_into().unwrap();
-            unalign_tree.hash_chains_32_trunc16(core::slice::from_ref(c32_u_slot), 3, &mut c32_out);
-            check(c32_out[0] == chain_ref::<32, 16>(&c32_ref, 3), b"unaligned chain32 mismatch\0");
         }
 
         write_volatile(ccr, old_ccr);
@@ -325,7 +302,7 @@ fn run_tests() {
         puts(b"  [ok] compress4_mve (4-lane Helium MVE) verified under CCR.UNALIGN_TRP=1\n\0");
     }
 
-    // 4. TreeHasher batch, trunc16, pairs16, chains, varlen chains, counter-range, find.
+    // 4. TreeHasher batch + counter-tweaked BLINCS-0x63 primitives.
     let tree = TreeHasher::new(Mode::Plain);
     let mut packed48 = [[0u8; 48]; 19];
     for (i, slot) in packed48.iter_mut().enumerate() {
@@ -334,13 +311,10 @@ fn run_tests() {
         }
     }
     let mut out32 = [[0u8; 32]; 19];
-    let mut out16 = [[0u8; 16]; 19];
     tree.hash_many(&packed48[..], &mut out32);
-    tree.hash_many_trunc16(&packed48[..], &mut out16);
     for i in 0..19 {
         let expect = hash(&packed48[i]);
         check(&out32[i] == expect.as_bytes(), b"hash_many mismatch\0");
-        check(&out16[i] == &expect.as_bytes()[..16], b"hash_many_trunc16 mismatch\0");
     }
 
     let mut packed64 = [[0u8; 64]; 19];
@@ -350,108 +324,49 @@ fn run_tests() {
         }
     }
     tree.hash_many(&packed64[..], &mut out32);
-    tree.hash_many_trunc16(&packed64[..], &mut out16);
     for i in 0..19 {
         let expect = hash(&packed64[i]);
         check(&out32[i] == expect.as_bytes(), b"packed64 hash_many mismatch\0");
-        check(&out16[i] == &expect.as_bytes()[..16], b"packed64 hash_many_trunc16 mismatch\0");
     }
 
-    // pairs16_trunc16 (in-place and disjoint, with u32 wraparound)
-    let prefix = *b"cortex-m-p16";
-    let mut children = [[0u8; 16]; 26];
-    for (i, c) in children.iter_mut().enumerate() {
-        for (j, b) in c.iter_mut().enumerate() {
-            *b = ((i * 19 + j * 7 + 3) & 0xff) as u8;
-        }
-    }
-    let mut pair_out = [[0u8; 16]; 13];
-    tree.hash_pairs_16_trunc16(&prefix, u32::MAX - 4, &children, &mut pair_out);
-    for i in 0..13 {
-        let mut msg = [0u8; 48];
-        msg[..12].copy_from_slice(&prefix);
-        msg[12..16].copy_from_slice(&(u32::MAX - 4).wrapping_add(i as u32).to_le_bytes());
-        msg[16..32].copy_from_slice(&children[2 * i]);
-        msg[32..48].copy_from_slice(&children[2 * i + 1]);
-        check(&pair_out[i] == &hash(&msg).as_bytes()[..16], b"pairs16 mismatch\0");
-    }
-
-    // chains + varlen chains (covers MVE 4-lane quads, padded 3-chain tails, 1..=2 scalar tails, and LPT-quad varlen)
-    let mut fixed32_in = [[0u8; 32]; 9];
-    for i in 0..9 {
-        fixed32_in[i][0] = (i + 1) as u8;
-        fixed32_in[i][12..16].copy_from_slice(&(0xFFFF_FFFEu32.wrapping_add(i as u32)).to_le_bytes());
-        fixed32_in[i][16] = (i * 19 + 3) as u8;
-        fixed32_in[i][31] = (i * 7 + 5) as u8;
-    }
-    let mut fixed32_out = [[0u8; 16]; 9];
-    for &n in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
-        for &st in &[0u32, 1, 4] {
-            tree.hash_chains_32_trunc16(&fixed32_in[..n], st, &mut fixed32_out[..n]);
-            for i in 0..n {
-                check(fixed32_out[i] == chain_ref::<32, 16>(&fixed32_in[i], st), b"fixed chain32 mismatch\0");
+    // Counter-tweaked BLINCS-0x63 primitives (compress_at, compress_many_at_trunc16,
+    // compress_chains_16_trunc16, compress_counter_range_trunc16, find_counter_range_at).
+    {
+        let mut in16 = [[0u8; 16]; 9];
+        let mut ctrs = [0u64; 9];
+        for i in 0..9 {
+            for j in 0..16 {
+                in16[i][j] = ((i * 19 + j * 7 + 3) & 0xff) as u8;
             }
+            ctrs[i] = 0x0001_0000_FFFF_FFFCu64.wrapping_add(i as u64);
         }
-    }
-    let var_steps = [0u32, 7, 1, 5, 2, 5, 0, 9, 4];
-    tree.hash_chains_varlen_32_trunc16(&fixed32_in, &var_steps, &mut fixed32_out);
-    for i in 0..9 {
-        check(fixed32_out[i] == chain_ref::<32, 16>(&fixed32_in[i], var_steps[i]), b"varlen chain32 mismatch\0");
-    }
-    // Exercise mid-stream wave flush (`66 > WAVE_CAP = 64`) in varlen MVE dispatch.
-    let mut wave_in = [[0u8; 32]; 66];
-    let mut wave_steps = [0u32; 66];
-    for i in 0..66 {
-        wave_in[i][0] = (i as u8).wrapping_mul(13);
-        wave_in[i][12..16].copy_from_slice(&(i as u32).to_le_bytes());
-        wave_in[i][16] = (i as u8).wrapping_mul(29);
-        wave_steps[i] = ((i % 4) + 1) as u32;
-    }
-    let mut wave_out = [[0u8; 16]; 66];
-    tree.hash_chains_varlen_32_trunc16(&wave_in, &wave_steps, &mut wave_out);
-    for i in 0..66 {
-        check(wave_out[i] == chain_ref::<32, 16>(&wave_in[i], wave_steps[i]), b"wave66 varlen chain32 mismatch\0");
-    }
-
-    // counter range + find
-    let mut tmpl = [0x42u8; 36];
-    let mut cr_out = [[0u8; 16]; 9];
-    tree.hash_counter_range_trunc16(&tmpl, 4, 100, &mut cr_out);
-    for i in 0..9 {
-        tmpl[16..20].copy_from_slice(&(100u32 + i as u32).to_le_bytes());
-        check(&cr_out[i] == &hash(&tmpl).as_bytes()[..16], b"counter_range mismatch\0");
-    }
-    let mut found = [(0u32, [0u8; 32]); 4];
-    let n_found = tree.find_counter_range(&tmpl, 4, 0, 256, 0x0f, 0x05, &mut found);
-    check(n_found > 0, b"find_counter_range expected >= 1 hit\0");
-    for &(ctr, digest) in &found[..n_found] {
-        let w0 = u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]);
-        check((w0 & 0x0f) == 0x05, b"find predicate mismatch\0");
-        tmpl[16..20].copy_from_slice(&ctr.to_le_bytes());
-        check(&digest == hash(&tmpl).as_bytes(), b"find digest mismatch\0");
-    }
-
-    // merkle path 16/20/24
-    let mp_pfx = [0x5bu8, 0x09, 0x01, 0xee, 1, 2, 3, 4, 5, 6, 7, 8];
-    let mp_sibs16 = [[0x21u8; 16], [0x32u8; 16], [0x43u8; 16]];
-    let mp_got16 = tree.hash_merkle_path_16(&mp_pfx, 0, 5, &[0x11u8; 16], &mp_sibs16);
-    let mut mp_cur16 = [0x11u8; 16];
-    let mut mp_msg48 = [0u8; 48];
-    mp_msg48[..12].copy_from_slice(&mp_pfx);
-    for h in 0..3usize {
-        mp_msg48[3] = h as u8;
-        mp_msg48[12..16].copy_from_slice(&(5u32 >> (h + 1)).to_le_bytes());
-        if ((5usize >> h) & 1) == 0 {
-            mp_msg48[16..32].copy_from_slice(&mp_cur16);
-            mp_msg48[32..48].copy_from_slice(&mp_sibs16[h]);
-        } else {
-            mp_msg48[16..32].copy_from_slice(&mp_sibs16[h]);
-            mp_msg48[32..48].copy_from_slice(&mp_cur16);
+        let mut t16_out = [[0u8; 16]; 9];
+        tree.compress_many_at_trunc16(&in16, &ctrs, &mut t16_out);
+        for i in 0..9 {
+            check(t16_out[i] == tree.compress_at(&in16[i], ctrs[i]).as_bytes()[..16], b"compress_many_at_trunc16 mismatch\0");
         }
-        mp_cur16.copy_from_slice(&hash(&mp_msg48).as_bytes()[..16]);
+        let mut ch_out = [[0u8; 16]; 9];
+        tree.compress_chains_16_trunc16(&in16, &ctrs, 3, &mut ch_out);
+        for i in 0..9 {
+            let mut cur = in16[i];
+            for s in 0..3u64 {
+                let next = tree.compress_at(&cur, ctrs[i].wrapping_add(s));
+                cur.copy_from_slice(&next.as_bytes()[..16]);
+            }
+            check(ch_out[i] == cur, b"compress_chains_16_trunc16 mismatch\0");
+        }
+        let mut rng_out = [[0u8; 16]; 9];
+        tree.compress_counter_range_trunc16(&in16[0], ctrs[0], &mut rng_out);
+        for i in 0..9 {
+            check(rng_out[i] == tree.compress_at(&in16[0], ctrs[0].wrapping_add(i as u64)).as_bytes()[..16], b"compress_counter_range_trunc16 mismatch\0");
+        }
+        let hit = tree.find_counter_range_at(&in16[0], 0, 256, 0x0f, 0);
+        check(hit.is_some(), b"find_counter_range_at expected >= 1 hit\0");
+        let off = hit.unwrap();
+        let d = tree.compress_at(&in16[0], u64::from(off));
+        let w0 = u32::from_le_bytes([d.as_bytes()[0], d.as_bytes()[1], d.as_bytes()[2], d.as_bytes()[3]]);
+        check((w0 & 0x0f) == 0, b"find_counter_range_at predicate mismatch\0");
     }
-    check(mp_got16 == mp_cur16, b"merkle_path_16 mismatch\0");
-    check(tree.hash_merkle_path_16(&mp_pfx, 0, 5, &[0x11u8; 16], &[]) == [0x11u8; 16], b"merkle_path_16 empty mismatch\0");
 
     // Compact Cortex-M Hasher size bound (`<= 4 KiB` scalar M33, `<= 7 KiB` M55 MVE,
     // also compile-time asserted in `src/incremental.rs`) and MVE 4-lane / 3-padded /
@@ -469,32 +384,9 @@ fn run_tests() {
         let mut batch_blocks = [Block::ZERO; 9];
         let mut b36_out = [[0u8; 32]; 9];
         let mut b37_out = [[0u8; 32]; 7];
-        let mut cr32_out = [[0u8; 32]; 9];
-        let mut cr16_out = [[0u8; 16]; 9];
-        let mut tmpl16 = [0u8; 16];
-        for (j, b) in tmpl16.iter_mut().enumerate() {
-            *b = ((j * 17 + 9) & 0xff) as u8;
-        }
-        let mut tmpl48 = [0u8; 48];
-        for (j, b) in tmpl48.iter_mut().enumerate() {
-            *b = ((j * 23 + 3) & 0xff) as u8;
-        }
-        let mut tmpl64 = [0u8; 64];
-        for (j, b) in tmpl64.iter_mut().enumerate() {
-            *b = ((j * 31 + 7) & 0xff) as u8;
-        }
         let keyed_key = [0xA5u8; 32];
         let keyed_tree = TreeHasher::new(Mode::Keyed(&keyed_key)).on_this_core();
         for &n in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
-            tree.hash_pairs_16_trunc16(&prefix, u32::MAX - 2, &children[..2 * n], &mut pair_out[..n]);
-            for i in 0..n {
-                let mut msg = [0u8; 48];
-                msg[..12].copy_from_slice(&prefix);
-                msg[12..16].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
-                msg[16..32].copy_from_slice(&children[2 * i]);
-                msg[32..48].copy_from_slice(&children[2 * i + 1]);
-                check(&pair_out[i] == &hash(&msg).as_bytes()[..16], b"pairs16 sweep mismatch\0");
-            }
             let batch = Batch::from_blocks_with(&mut batch_blocks[..n], 36, |i, dst| {
                 for (j, b) in dst.iter_mut().enumerate() {
                     *b = ((i * 29 + j * 5 + 1) & 0xff) as u8;
@@ -507,38 +399,6 @@ fn run_tests() {
                     *b = ((i * 29 + j * 5 + 1) & 0xff) as u8;
                 }
                 check(&b36_out[i] == hash(&exp_in).as_bytes(), b"batch36 sweep mismatch\0");
-            }
-            tree.hash_counter_range(&tmpl, 4, u32::MAX - 2, &mut cr32_out[..n]);
-            tree.hash_counter_range_trunc16(&tmpl, 4, u32::MAX - 2, &mut cr16_out[..n]);
-            for i in 0..n {
-                let mut t = tmpl;
-                t[16..20].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
-                let exp = hash(&t);
-                check(&cr32_out[i] == exp.as_bytes(), b"counter32 sweep mismatch\0");
-                check(&cr16_out[i] == &exp.as_bytes()[..16], b"counter16 sweep mismatch\0");
-            }
-            // Exercise zero-word-pruned w4 (16 B), w12 (48 B), and full w16 (64 B) paths
-            // on both Thumb-2 & MVE.
-            tree.hash_counter_range(&tmpl16, 3, u32::MAX - 2, &mut cr32_out[..n]);
-            tree.hash_counter_range_trunc16(&tmpl16, 3, u32::MAX - 2, &mut cr16_out[..n]);
-            for i in 0..n {
-                let mut t = tmpl16;
-                t[12..16].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
-                let exp = hash(&t);
-                check(&cr32_out[i] == exp.as_bytes(), b"counter32 w4 mismatch\0");
-                check(&cr16_out[i] == &exp.as_bytes()[..16], b"counter16 w4 mismatch\0");
-            }
-            keyed_tree.hash_counter_range(&tmpl48, 11, 50, &mut cr32_out[..n]);
-            for i in 0..n {
-                let mut t48 = tmpl48;
-                t48[44..48].copy_from_slice(&(50u32 + i as u32).to_le_bytes());
-                check(&cr32_out[i] == hash_with(Mode::Keyed(&keyed_key), &t48).as_bytes(), b"counter32 w12 mismatch\0");
-            }
-            keyed_tree.hash_counter_range(&tmpl64, 15, 50, &mut cr32_out[..n]);
-            for i in 0..n {
-                let mut t64 = tmpl64;
-                t64[60..64].copy_from_slice(&(50u32 + i as u32).to_le_bytes());
-                check(&cr32_out[i] == hash_with(Mode::Keyed(&keyed_key), &t64).as_bytes(), b"counter32 w16 mismatch\0");
             }
         }
         // Non-word-aligned one-block Batch length (37 B) + Keyed mode.
@@ -556,25 +416,14 @@ fn run_tests() {
             check(&b37_out[i] == hash_with(Mode::Keyed(&keyed_key), &exp_in).as_bytes(), b"keyed batch37 mismatch\0");
         }
         // Misaligned (+1 byte, guaranteed addr % 4 == 1 via Align4) inputs AND outputs under active
-        // CCR.UNALIGN_TRP=1 across packed, pairs, one-block Batch, and counter-range MVE paths.
+        // CCR.UNALIGN_TRP=1 across packed and one-block Batch MVE paths.
         let (unaligned_slice, _) = raw_unaligned.0[1..].as_chunks::<48>();
         let mut raw_out = Align4([0u8; 32 * 7 + 1]);
-        let (u_out, _) = raw_out.0[1..1 + 16 * 7].as_chunks_mut::<16>();
+        let (u_out, _) = raw_out.0[1..1 + 32 * 7].as_chunks_mut::<32>();
         check((unaligned_slice.as_ptr() as usize) & 3 == 1 && (u_out.as_ptr() as usize) & 3 == 1, b"alignment check\0");
-        tree.hash_many_trunc16(unaligned_slice, u_out);
+        tree.hash_many(unaligned_slice, u_out);
         for i in 0..7 {
-            check(&u_out[i] == &hash(&unaligned_slice[i]).as_bytes()[..16], b"unaligned packed48 mismatch\0");
-        }
-        let (unaligned_ch16, _) = raw_unaligned.0[1..1 + 16 * 14].as_chunks::<16>();
-        let (up_out, _) = raw_out.0[1..1 + 16 * 7].as_chunks_mut::<16>();
-        tree.hash_pairs_16_trunc16(&prefix, 5, unaligned_ch16, up_out);
-        for i in 0..7 {
-            let mut msg = [0u8; 48];
-            msg[..12].copy_from_slice(&prefix);
-            msg[12..16].copy_from_slice(&(5u32 + i as u32).to_le_bytes());
-            msg[16..32].copy_from_slice(&unaligned_ch16[2 * i]);
-            msg[32..48].copy_from_slice(&unaligned_ch16[2 * i + 1]);
-            check(&up_out[i] == &hash(&msg).as_bytes()[..16], b"unaligned pairs16 mismatch\0");
+            check(&u_out[i] == hash(&unaligned_slice[i]).as_bytes(), b"unaligned packed48 mismatch\0");
         }
         let (ub_out, _) = raw_out.0[1..1 + 32 * 7].as_chunks_mut::<32>();
         keyed_tree.hash_many(&batch37, ub_out);
@@ -584,13 +433,6 @@ fn run_tests() {
                 *b = ((i * 41 + j * 7 + 3) & 0xff) as u8;
             }
             check(&ub_out[i] == hash_with(Mode::Keyed(&keyed_key), &exp_in).as_bytes(), b"unaligned batch37 out mismatch\0");
-        }
-        let (uc_out, _) = raw_out.0[1..1 + 32 * 7].as_chunks_mut::<32>();
-        tree.hash_counter_range(&tmpl, 4, 17, uc_out);
-        for i in 0..7 {
-            let mut t = tmpl;
-            t[16..20].copy_from_slice(&(17u32 + i as u32).to_le_bytes());
-            check(&uc_out[i] == hash(&t).as_bytes(), b"unaligned counter32 out mismatch\0");
         }
 
         // Incremental `each` (`update_each` / `finalize_each` -> `hash_held`) at exact
@@ -609,11 +451,101 @@ fn run_tests() {
                 check(&outs[0] == exp.as_bytes() && &outs[1] == exp.as_bytes(), b"update_each STAGE_LEN mismatch\0");
             }
         }
+        // Verify empty-input `range0` (4-lane MVE on M55), `compress_merkle_path_trunc16`,
+        // and `compress_merkle_paths_trunc16` (4-lane MVE on M55) against `compress_at`.
+        let mut r0 = [[0u8; 32]; 11];
+        keyed_tree.compress_counter_range(&[], (0x4u64) << 54, &mut r0);
+        for i in 0..11 {
+            let exp = keyed_tree.compress_at(&[], ((0x4u64) << 54) + i as u64);
+            check(&r0[i] == exp.as_bytes(), b"range0 MVE mismatch\0");
+        }
+        let mleaf = [0x33u8; 16];
+        let mauth = [[0x55u8; 16]; 4];
+        let mroot = keyed_tree.compress_merkle_path_trunc16(&mleaf, &mauth, 5, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14);
+        let mut mref = mleaf;
+        let mut midx = 5u32;
+        for h in 0..4usize {
+            let mut pair = [0u8; 32];
+            if (midx & 1) == 0 {
+                pair[..16].copy_from_slice(&mref);
+                pair[16..].copy_from_slice(&mauth[h]);
+            } else {
+                pair[..16].copy_from_slice(&mauth[h]);
+                pair[16..].copy_from_slice(&mref);
+            }
+            midx >>= 1;
+            let ctr = (((0xBu64) << 54) | (1u64 << 14)) + (h as u64) * (1u64 << 14) + u64::from(midx);
+            mref.copy_from_slice(&keyed_tree.compress_at(&pair, ctr).as_bytes()[..16]);
+        }
+        check(mroot == mref, b"merkle_path mismatch\0");
+
+        let mut mrecs = [[0u8; 16]; 7 * 5];
+        for (s, slot) in mrecs.iter_mut().enumerate() {
+            for (j, b) in slot.iter_mut().enumerate() {
+                *b = ((s * 31 + j * 13) & 0xff) as u8;
+            }
+        }
+        let midxs = [0u32, 1, 2, 3, 5, 9, 14];
+        let lctrs = [
+            ((0x5u64) << 54) | 0,
+            ((0x5u64) << 54) | 1,
+            ((0x5u64) << 54) | 2,
+            ((0x5u64) << 54) | 3,
+            ((0x5u64) << 54) | 5,
+            ((0x5u64) << 54) | 9,
+            ((0x5u64) << 54) | 14,
+        ];
+        let nbases = [
+            ((0x6u64) << 54) | (0 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (1 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (2 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (3 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (4 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (5 << 15) | (1 << 11),
+            ((0x6u64) << 54) | (6 << 15) | (1 << 11),
+        ];
+        let mut mouts = [[0u8; 16]; 7];
+        keyed_tree.compress_merkle_paths_trunc16(&mrecs, 5, 4, &midxs, Some(&lctrs), &nbases, 1u64 << 11, &mut mouts);
+        for i in 0..7 {
+            let mut l16 = [0u8; 16];
+            l16.copy_from_slice(&keyed_tree.compress_at(&mrecs[i * 5], lctrs[i]).as_bytes()[..16]);
+            let exp = keyed_tree.compress_merkle_path_trunc16(&l16, &mrecs[i * 5 + 1..i * 5 + 5], midxs[i], nbases[i], 1u64 << 11);
+            check(mouts[i] == exp, b"merkle_paths MVE mismatch\0");
+        }
     }
 
-    puts(b"  [ok] TreeHasher batch, trunc16, pairs16, chains, merkle-path, counter-range, find\n\0");
+    puts(b"  [ok] TreeHasher batch, counter-tweak, chains16, range, find\n\0");
 
-    // 5. Constant-time Hash::eq (ct::eq_32)
+    // 5. Multi-block XOF (`OutputReader::fill` -> 4-lane Helium MVE `xof_many` on M55):
+    // verifies 1..=16 block fills, unaligned output slices (+1/+2/+3) under
+    // `CCR.UNALIGN_TRP = 1`, and 32-bit block-counter wraparound against
+    // block-by-block seeking.
+    {
+        let mut h = Hasher::new(Mode::Keyed(TEST_KEY), None);
+        h.update(b"cortex-m multi-block XOF test payload for 4-lane MVE");
+        let base_pos = (u64::from(u32::MAX) - 2) * 64;
+        for &start_pos in &[0u64, base_pos] {
+            let mut single = [0u8; 16 * 64];
+            for blk in 0..16usize {
+                let mut r1 = h.finalize_xof();
+                r1.set_position(start_pos + (blk as u64) * 64);
+                r1.fill(&mut single[blk * 64..(blk + 1) * 64]);
+            }
+            for &nblocks in &[1usize, 2, 3, 4, 5, 7, 8, 9, 16] {
+                let mut raw = [0u8; 16 * 64 + 4];
+                for align in 0..4usize {
+                    let dst = &mut raw[align..align + nblocks * 64];
+                    let mut r = h.finalize_xof();
+                    r.set_position(start_pos);
+                    r.fill(dst);
+                    check(dst == &single[..nblocks * 64], b"multi-block XOF fill mismatch\0");
+                }
+            }
+        }
+    }
+    puts(b"  [ok] multi-block XOF (1..16 blocks, unaligned +1..+3, u32 counter wrap)\n\0");
+
+    // 6. Constant-time Hash::eq (ct::eq_32)
     let h1 = hash(b"cortex-m constant-time equality test");
     let h2 = Hash::from_bytes(*h1.as_bytes());
     check(h1 == h2, b"Hash::eq equal failed\0");

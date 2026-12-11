@@ -26,29 +26,6 @@ fn every_platform_constructor_before_initialize_panics() {
     assert_panic_contains("thread_support::Sme2Turn::acquire", "initialize()", || {
         let _ = Sme2Turn::acquire();
     });
-    // Empty counter ranges must validate bounds first, then enforce initialize()
-    // on both the free function and `TreeHasher::hash_counter_range`.
-    assert_panic_contains("empty hash_counter_range (invalid template)", "fit in one block", || {
-        blake3_servil_core::throughput::hash_counter_range(blake3_servil_core::Mode::Plain, &[0u8; 65], 0, 0, &mut []);
-    });
-    assert_panic_contains("empty hash_counter_range (invalid word)", "out of bounds", || {
-        blake3_servil_core::throughput::hash_counter_range(blake3_servil_core::Mode::Plain, &[0u8; 4], 1, 0, &mut []);
-    });
-    assert_panic_contains("empty hash_counter_range (valid)", "initialize()", || {
-        blake3_servil_core::throughput::hash_counter_range(blake3_servil_core::Mode::Plain, &[0u8; 4], 0, 0, &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::hash_counter_range (invalid template)", "fit in one block", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        tree.hash_counter_range(&[0u8; 65], 0, 0, &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::hash_counter_range (invalid word)", "out of bounds", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        tree.hash_counter_range(&[0u8; 4], 1, 0, &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::hash_counter_range (valid)", "initialize()", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        tree.hash_counter_range(&[0u8; 4], 0, 0, &mut []);
-    });
     // `TreeHasher::hash` must enforce initialize() on both its <= 64 B fast
     // path and its multi-block path (with or without `on_this_core()`).
     assert_panic_contains("TreeHasher::hash (<= 64 B)", "initialize()", || {
@@ -67,49 +44,21 @@ fn every_platform_constructor_before_initialize_panics() {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain).on_this_core();
         let _ = tree.hash(&[0u8; 65]);
     });
-    // Chain APIs must validate lengths first, then enforce initialize() even on empty inputs.
-    assert_panic_contains("empty hash_chains_32_trunc16 (mismatched)", "one 16-byte output", || {
-        blake3_servil_core::throughput::hash_chains_32_trunc16(blake3_servil_core::Mode::Plain, &[[0u8; 32]], 0, &mut []);
-    });
-    assert_panic_contains("empty hash_chains_32_trunc16 (valid)", "initialize()", || {
-        blake3_servil_core::throughput::hash_chains_32_trunc16(blake3_servil_core::Mode::Plain, &[], 0, &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::hash_chains_32_trunc16 (valid)", "initialize()", || {
+    // Counter-tweaked BLINCS-0x63 TreeHasher methods must enforce initialize() even on empty slices.
+    assert_panic_contains("empty TreeHasher::compress_many_at_trunc16", "initialize()", || {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        tree.hash_chains_32_trunc16(&[], 0, &mut []);
+        tree.compress_many_at_trunc16::<16>(&[], &[], &mut []);
     });
-    assert_panic_contains("empty hash_chains_varlen_32_trunc16 (mismatched)", "one step count", || {
-        blake3_servil_core::throughput::hash_chains_varlen_32_trunc16(blake3_servil_core::Mode::Plain, &[[0u8; 32]], &[], &mut [[0u8; 16]]);
-    });
-    assert_panic_contains("empty hash_chains_varlen_32_trunc16 (valid)", "initialize()", || {
-        blake3_servil_core::throughput::hash_chains_varlen_32_trunc16(blake3_servil_core::Mode::Plain, &[], &[], &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::hash_chains_varlen_32_trunc16 (valid)", "initialize()", || {
+    assert_panic_contains("empty TreeHasher::compress_chains_16_strided_trunc16", "initialize()", || {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        tree.hash_chains_varlen_32_trunc16(&[], &[], &mut []);
+        tree.compress_chains_16_strided_trunc16(&[], 0, 1, 0, &mut []);
     });
-    assert_panic_contains("empty hash_counter_range_trunc16 (valid)", "initialize()", || {
-        blake3_servil_core::throughput::hash_counter_range_trunc16(blake3_servil_core::Mode::Plain, &[0u8; 4], 0, 0, &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::hash_counter_range_trunc16 (valid)", "initialize()", || {
+    assert_panic_contains("empty TreeHasher::compress_counter_range_trunc16", "initialize()", || {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        tree.hash_counter_range_trunc16(&[0u8; 4], 0, 0, &mut []);
+        tree.compress_counter_range_trunc16(&[0u8; 16], 0, &mut []);
     });
-    assert_panic_contains("empty find_counter_range (invalid template)", "fit in one block", || {
-        let _ = blake3_servil_core::throughput::find_counter_range(blake3_servil_core::Mode::Plain, &[0u8; 65], 0, 0, 0, 0, 0, &mut []);
-    });
-    assert_panic_contains("empty find_counter_range (valid)", "initialize()", || {
-        let _ = blake3_servil_core::throughput::find_counter_range(blake3_servil_core::Mode::Plain, &[0u8; 4], 0, 0, 0, 0, 0, &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::find_counter_range (valid)", "initialize()", || {
+    assert_panic_contains("empty TreeHasher::find_counter_range_at", "initialize()", || {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        let _ = tree.find_counter_range(&[0u8; 4], 0, 0, 0, 0, 0, &mut []);
-    });
-    assert_panic_contains("empty hash_merkle_path_16 (valid)", "initialize()", || {
-        let _ = blake3_servil_core::throughput::hash_merkle_path_16(blake3_servil_core::Mode::Plain, &[0u8; 12], 0, 0, &[0u8; 16], &[]);
-    });
-    assert_panic_contains("empty TreeHasher::hash_merkle_path_16 (valid)", "initialize()", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        let _ = tree.hash_merkle_path_16(&[0u8; 12], 0, 0, &[0u8; 16], &[]);
+        let _ = tree.find_counter_range_at(&[0u8; 32], 0, 0, 0, 0);
     });
 }

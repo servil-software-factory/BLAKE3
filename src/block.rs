@@ -146,9 +146,9 @@ impl<'a> Batch<'a> {
         Batch { blocks, message_len }
     }
 
-    /// For the crate's own tests and `blake3-servil`'s tests: `blocks` as a
-    /// batch of `message_len`-byte messages in place, checking trailing zero
-    /// padding. Exposed cross-crate only through `crate::__private::batch_in_place`.
+    /// For the crate's own tests: `blocks` as a batch of `message_len`-byte
+    /// messages in place, checking trailing zero padding.
+    #[cfg(test)]
     pub(crate) fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
         let slot = batch_slot_bytes(blocks.len(), message_len);
         assert!(
@@ -253,10 +253,10 @@ impl<'a> Part<'a> {
     /// message) of a single validated [`Prepared`] batch obeying
     /// [`crate::__private::PreparedSealed`]'s layout contract (block-padded
     /// whole `BLOCK_LEN` slots with zero trailing padding when `message_len > 0`,
-    /// or tightly packed 16/32/48-byte slots).
+    /// or tightly packed 8/16/24/32/40/48-byte slots).
     #[inline]
     pub(crate) unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
-        let valid_layout = (slot == blocks_per(message_len) * BLOCK_LEN) || (slot == message_len && matches!(message_len, 16 | 32 | 48));
+        let valid_layout = (slot == blocks_per(message_len) * BLOCK_LEN) || (slot == message_len && matches!(message_len, 8 | 16 | 24 | 32 | 40 | 48));
         assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");
         Part { bytes, message_len, slot }
     }
@@ -323,7 +323,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48, 64);
+impl_prepared_slice!(8, 16, 24, 32, 40, 48, 64);
 
 #[cfg(test)]
 mod test {
@@ -428,13 +428,10 @@ mod test {
 
                 let s64: Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(11); 64]).collect();
                 let mut out64 = vec![[0u8; 32]; count];
-                let mut out64_t16 = vec![[0u8; 16]; count];
                 hash_many(mode, s64.as_slice(), &mut out64);
-                crate::throughput::hash_many_trunc16(mode, s64.as_slice(), &mut out64_t16);
                 for (i, m) in s64.iter().enumerate() {
                     let want = *crate::convenience::hash_with(mode, m).as_bytes();
                     assert_eq!(out64[i], want);
-                    assert_eq!(out64_t16[i], want[..16]);
                 }
             }
         }
@@ -448,13 +445,10 @@ mod test {
         assert!(rem.is_empty());
         assert_eq!((chunks.as_ptr() as usize) & 1, 1);
         let mut out = vec![[0u8; 32]; count];
-        let mut out_t16 = vec![[0u8; 16]; count];
         hash_many(Mode::Plain, chunks, &mut out);
-        crate::throughput::hash_many_trunc16(Mode::Plain, chunks, &mut out_t16);
         for i in 0..count {
             let want = *crate::convenience::hash(&chunks[i]).as_bytes();
             assert_eq!(out[i], want);
-            assert_eq!(out_t16[i], want[..16]);
         }
     }
 }

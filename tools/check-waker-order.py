@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 PROBE = """
 #![allow(dead_code, unused_imports)]
+mod aligned;
 mod waker_sync {
     pub use core::cell::UnsafeCell;
     pub use core::sync::atomic::{AtomicUsize, Ordering, fence};
@@ -720,7 +721,7 @@ def verify_function(fenced_obj, unfenced_obj, function, announce):
 
 def main():
     src = Path(__file__).resolve().parents[1] / "threads/src"
-    sources = {name: (src / name).read_text() for name in ("waker.rs", "park.rs")}
+    sources = {name: (src / name).read_text() for name in ("aligned.rs", "waker.rs", "park.rs")}
     # Reuse the actual SME2 announcement; compile only this prelude, not
     # the hardware-dependent worker loop (which needs the Apple SDK).
     lanes = (src / "lanes.rs").read_text()

@@ -155,14 +155,24 @@ impl Hasher {
 
     /// As [`Hasher::update`], reading from any [`std::io::Read`] stream.
     ///
-    /// Uses an 8 KiB stack buffer for small streams and promotes to a 1 MiB
-    /// heap buffer once 8 KiB are filled so large streams hash whole 1 MiB
-    /// subtrees. Every byte read is hashed before returning an error.
+    /// When `length_hint` was supplied to [`Hasher::new`], sizes the read
+    /// buffer directly for the hinted length (zero-allocation 8 KiB stack
+    /// buffer under 8 KiB, exact page-rounded heap buffer from 8 KiB upward,
+    /// capped at 64 KiB on non-AArch64 and 1 MiB on AArch64 for SME2, growing
+    /// up to that cap if the stream exceeds a low hint). Without a hint,
+    /// starts on the 8 KiB stack buffer and promotes progressively (`64 KiB`,
+    /// up to `1 MiB` on AArch64). Every byte read is hashed before returning
+    /// an error.
     pub fn update_reader(&mut self, reader: impl std::io::Read) -> std::io::Result<&mut Self> {
         // Trigger poison check before touching the reader, matching `update`.
         self.0.update(&[]);
         crate::io::copy_wide(reader, self)?;
         Ok(self)
+    }
+
+    #[inline(always)]
+    pub(crate) fn length_hint(&self) -> Option<u64> {
+        blake3_servil_core::__private::hasher_length_hint(&self.0)
     }
 
     #[inline]

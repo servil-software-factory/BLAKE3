@@ -310,6 +310,10 @@ mod waker_sync {
     }
 }
 
+#[path = "../src/aligned.rs"]
+#[allow(dead_code)]
+mod aligned;
+
 #[path = "../src/waker.rs"]
 mod waker;
 
@@ -334,15 +338,6 @@ mod lanes {
     pub(crate) const MEMBERS: usize = 64;
     pub(crate) const TASK_LEN: usize = 64 * crate::CHUNK_LEN;
     pub(crate) const SPIN_BEFORE_SLEEP: std::time::Duration = std::time::Duration::ZERO;
-
-    #[repr(align(128))]
-    pub(crate) struct OwnLine<T>(pub(crate) T);
-    impl<T> std::ops::Deref for OwnLine<T> {
-        type Target = T;
-        fn deref(&self) -> &T {
-            &self.0
-        }
-    }
 
     #[derive(Clone, Copy)]
     pub(crate) struct Member {

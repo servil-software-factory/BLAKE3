@@ -655,16 +655,7 @@ enum Work<'a> {
     Each { items: &'a [(&'a [crate::throughput::Block], usize)], tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
 }
 
-/// Any value on a cache line of its own.
-#[repr(align(128))]
-pub(crate) struct OwnLine<T>(pub(crate) T);
-
-impl<T> std::ops::Deref for OwnLine<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
+use crate::aligned::Aligned128;
 
 impl Job<'_> {
     /// Hash piece `index` into its slot. The caller has taken `index`
@@ -881,11 +872,12 @@ fn hash_mt(input: &[u8], mode: crate::Mode) -> Hash {
 /// plain messages of `message_len` bytes in their whole blocks.
 #[cfg(test)]
 fn hash_many_mt(input: &[u8], message_len: usize, outputs: &mut [[u8; crate::OUT_LEN]]) {
-    crate::throughput::hash_many_multithreaded(
-        crate::Mode::Plain,
-        &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(input), message_len),
-        outputs,
-    );
+    let mut blocks = crate::test::blocks(input);
+    let slot = crate::slot_len(message_len);
+    let batch = crate::throughput::Batch::from_blocks_with(&mut blocks, message_len, |i, dst| {
+        dst.copy_from_slice(&input[i * slot..][..message_len]);
+    });
+    crate::throughput::hash_many_multithreaded(crate::Mode::Plain, &batch, outputs);
 }
 
 /// [`cut_with_prefix`] with no prefix (the tests').
@@ -3300,7 +3292,7 @@ pub(crate) mod sources {
     static REGISTERED: [AtomicPtr<Source>; SLOTS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; SLOTS];
     static ACTIVE: AtomicU64 = AtomicU64::new(0);
     /// Pipelines open: workers spin a while for more work only when some are.
-    static OPEN: OwnLine<AtomicUsize> = OwnLine(AtomicUsize::new(0));
+    static OPEN: Aligned128<AtomicUsize> = Aligned128(AtomicUsize::new(0));
 
     /// Bit 63 of an action's `arg`: whether the SME2 thread runs it under
     /// the SME2 turn (a subtree of 16 KiB or more) rather than on NEON.
@@ -3310,7 +3302,7 @@ pub(crate) mod sources {
 
     #[repr(align(128))]
     pub(crate) struct Source {
-        claimed: OwnLine<AtomicUsize>,
+        claimed: Aligned128<AtomicUsize>,
         /// A pipeline's actions (`with_actions`), publication `p`'s at
         /// `p % len`; empty for a caller's jobs.
         actions: Box<[Action]>,
@@ -3348,7 +3340,7 @@ pub(crate) mod sources {
         /// A source for a calling thread's one-shot jobs.
         pub(crate) fn new() -> Source {
             Source {
-                claimed: OwnLine(AtomicUsize::new(0)),
+                claimed: Aligned128(AtomicUsize::new(0)),
                 actions: Box::new([]),
                 action_run: None,
                 job: AtomicPtr::new(core::ptr::null_mut()),
@@ -5540,11 +5532,11 @@ mod test {
             }
             let input = &owned[..];
             let mut want = vec![[0u8; crate::OUT_LEN]; count];
-            crate::throughput::hash_many(
-                crate::Mode::Plain,
-                &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(input), message_len),
-                &mut want,
-            );
+            let mut want_blocks = crate::test::blocks(input);
+            let want_batch = crate::throughput::Batch::from_blocks_with(&mut want_blocks, message_len, |i, dst| {
+                dst.copy_from_slice(&input[i * slot..][..message_len]);
+            });
+            crate::throughput::hash_many(crate::Mode::Plain, &want_batch, &mut want);
             for (i, digest) in want.iter().enumerate().take(200) {
                 assert_eq!(*digest, *crate::convenience::hash(&input[i * slot..][..message_len]).as_bytes(), "message {i}");
             }
@@ -5563,11 +5555,7 @@ mod test {
         crate::test::paint_test_input(&mut buffer);
         let count = buffer.len() / crate::BLOCK_LEN;
         let mut want = vec![[0u8; crate::OUT_LEN]; count];
-        crate::throughput::hash_many(
-            crate::Mode::Plain,
-            &blake3_servil_core::__private::batch_in_place(&crate::test::blocks(&buffer), crate::BLOCK_LEN),
-            &mut want,
-        );
+        crate::throughput::hash_many(crate::Mode::Plain, &crate::throughput::Batch::from_blocks(&crate::test::blocks(&buffer), crate::BLOCK_LEN), &mut want);
         let tree_want = crate::convenience::hash(&buffer);
         let (want, buffer) = (&want[..], &buffer[..]);
         let barrier = std::sync::Barrier::new(16);

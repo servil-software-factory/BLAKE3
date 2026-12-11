@@ -591,28 +591,20 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     for (item, digest) in longs.iter().zip(&digests).take(5) {
         assert_eq!(*digest, *blake3::hash(&Block::bytes(item.0)[..item.1]).as_bytes());
     }
-    // Variable-length hash chains > 128 nonzero chains also allocate nothing.
-    let chain_in = vec![[0x3au8; 32]; 200];
-    let chain_steps: Vec<u32> = (0..200).map(|i| (i as u32 % 7) + 1).collect();
-    let mut chain_out = vec![[0u8; 16]; 200];
-    assert_eq!(
-        counts(|| throughput::hash_chains_varlen_32_trunc16(Mode::Plain, &chain_in, &chain_steps, &mut chain_out)),
-        Counts::default(),
-        "200 variable-length chains allocate nothing"
-    );
-    let mp_pfx = [0x5bu8; 12];
-    let mp_key = [0x7eu8; 32];
-    let mp_tree = throughput::TreeHasher::new(Mode::Keyed(&mp_key)).on_this_core();
-    let mp_sibs16 = [[0x22u8; 16]; 14];
+    // Counter-tweaked BLINCS-0x63 primitives allocate nothing across Plain, Keyed, and TreeHasher.
+    let t_key = [0x7eu8; 32];
+    let t_tree = throughput::TreeHasher::new(Mode::Keyed(&t_key)).on_this_core();
+    let chain_in = vec![[0x3au8; 16]; 64];
+    let mut chain_out = vec![[0u8; 16]; 64];
+    let mut rng_out = vec![[0u8; 16]; 64];
     assert_eq!(
         counts(|| {
-            std::hint::black_box(throughput::hash_merkle_path_16(Mode::Plain, &mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
-            std::hint::black_box(throughput::hash_merkle_path_16(Mode::Keyed(&mp_key), &mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
-            std::hint::black_box(throughput::hash_merkle_path_16(Mode::DeriveKey("alloc merkle"), &mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
-            std::hint::black_box(mp_tree.hash_merkle_path_16(&mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
+            t_tree.compress_chains_16_strided_trunc16(&chain_in, 100, 16, 4, &mut chain_out);
+            t_tree.compress_counter_range_trunc16(&[0x11u8; 16], 100, &mut rng_out);
+            std::hint::black_box(t_tree.find_counter_range_at(&[0x22u8; 32], 0, 128, 0x0f, 0));
         }),
         Counts::default(),
-        "Merkle path climbs allocate nothing across Plain, Keyed, DeriveKey, and TreeHasher"
+        "counter-tweaked chains, range, and find allocate nothing"
     );
 }
 

@@ -170,7 +170,8 @@ pub struct Packed<const N: usize> {
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 64, "Packed holds messages of 16, 32, 48, or 64 bytes");
+    const FITS: () =
+        assert!(N == 8 || N == 16 || N == 24 || N == 32 || N == 40 || N == 48 || N == 64, "Packed holds messages of 8, 16, 24, 32, 40, 48, or 64 bytes");
 
     /// `count` messages of zeros, resident from the making.
     ///
@@ -376,13 +377,10 @@ mod test {
                     }
                 }
                 let mut out32 = vec![[0u8; 32]; count];
-                let mut out16 = vec![[0u8; 16]; count];
                 hash_many(mode, &packed, &mut out32);
-                crate::throughput::hash_many_trunc16(mode, &packed, &mut out16);
                 for (i, slot) in packed.iter().enumerate() {
                     let want = *crate::convenience::hash_with(mode, slot).as_bytes();
                     assert_eq!(out32[i], want, "Packed<64> full32 count={count} i={i}");
-                    assert_eq!(out16[i], want[..16], "Packed<64> trunc16 count={count} i={i}");
                 }
             }
         }
@@ -475,12 +473,12 @@ mod test {
 
         let mut cloned = batch.clone();
         cloned.set(0, &[0xABu8; 100]);
-        let (mut orig_t16, mut clone_t16) = ([[0u8; 16]; 6], [[0u8; 16]; 6]);
-        crate::throughput::hash_many_trunc16(Mode::Plain, &batch, &mut orig_t16);
-        crate::throughput::TreeHasher::new(Mode::Plain).hash_many_trunc16(&cloned, &mut clone_t16);
-        assert_ne!(orig_t16[0], clone_t16[0]);
-        assert_eq!(orig_t16[2], crate::convenience::hash(&[0x99u8; 100]).as_bytes()[..16]);
-        assert_eq!(clone_t16[0], crate::convenience::hash(&[0xABu8; 100]).as_bytes()[..16]);
+        let (mut orig_out, mut clone_out) = ([[0u8; 32]; 6], [[0u8; 32]; 6]);
+        hash_many(Mode::Plain, &batch, &mut orig_out);
+        crate::throughput::TreeHasher::new(Mode::Plain).hash_many(&cloned, &mut clone_out);
+        assert_ne!(orig_out[0], clone_out[0]);
+        assert_eq!(orig_out[2], *crate::convenience::hash(&[0x99u8; 100]).as_bytes());
+        assert_eq!(clone_out[0], *crate::convenience::hash(&[0xABu8; 100]).as_bytes());
         let mut tree_out = [[0u8; 32]; 6];
         crate::throughput::TreeHasher::new(Mode::Plain).hash_many(&batch, &mut tree_out);
         assert_eq!(tree_out, out_core);

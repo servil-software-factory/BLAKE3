@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Generate c/blake3_rvv_riscv64.S: RISC-V Tier 2 RVV 1.0 (Zve32x + optional
-Zvkb) multi-lane BLAKE3 compression and fused 32-byte hash-chain kernels (#631).
+Zvkb) multi-lane BLAKE3 compression kernels (#631).
 
 Pure 32-bit integer vectors (Zve32x, SEW=32, LMUL=1, zero floating-point
 vector instructions) — vector-length agnostic across VLEN >= 128 (4 lanes at
 VLEN=128, 8 lanes at VLEN=256, up to 16 lanes at VLEN>=512).
 
-Five functions (all zero-stack, zero-callee-saved, concrete instructions only,
+Three functions (all zero-stack, zero-callee-saved, concrete instructions only,
 no assembler-dependent `li` pseudo-op):
 
 1. size_t blake3_servil_rvv_vlenb(void);
@@ -21,17 +21,6 @@ no assembler-dependent `li` pseudo-op):
    is 16 rows (read-only), `meta_soa` is 4 rows (`[ctr_lo, ctr_hi, blen, flags]`,
    read-only). Fail-closed: if `vl == 0` or `vl > VLEN/32`, returns 0 without
    accessing memory; otherwise updates `cv_soa[0..8][0..vl]` and returns `vl`.
-
-4. size_t blake3_servil_chain32_rvv_zve32x(
-       const uint32_t key[8], uint32_t *msg_soa,
-       uint32_t root_flags, size_t vl, uint32_t steps);
-5. size_t blake3_servil_chain32_rvv_zvkb(...);
-   Advances `vl` independent 32-byte BLINCS hash chains (`[prefix12 || step ||
-   state16]`, 8 rows x 64-byte stride in `msg_soa`) for `steps` iterations
-   entirely in vector registers (`m8..m15 == 0` pruned at codegen time), writing
-   each lane's final 16-byte state back to `msg_soa[4..8][0..vl]`. Fail-closed:
-   returns 0 without accessing memory if `vl == 0` or `vl > VLEN/32`; returns
-   `vl` on success (touching no memory if `steps == 0`).
 """
 
 PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
@@ -192,112 +181,10 @@ def emit_compress(out, zvkb):
     out.append("")
 
 
-def emit_chain32(out, zvkb):
-    suffix = "zvkb" if zvkb else "zve32x"
-    name = f"blake3_servil_chain32_rvv_{suffix}"
-    arch = "+zve32x, +zvkb" if zvkb else "+zve32x"
-    step_lbl = f".L_{name}_step"
-    after_lbl = f".L_{name}_after"
-    vl_ok_lbl = f".L_{name}_vl_ok"
-    run_lbl = f".L_{name}_run"
-    fail_lbl = f".L_{name}_fail"
-
-    out.append(".option push")
-    out.append(".option norvc")
-    out.append(".option norelax")
-    out.append(f".option arch, {arch}")
-    out.append(f".global {name}")
-    out.append(f".global _{name}")
-    out.append(f".global {name}_end")
-    out.append(f".global _{name}_end")
-    out.append(f"{name}:")
-    out.append(f"_{name}:")
-    # Fail-closed VLA guard placed locally (< 16 B): require 1 <= a3 <= VLMAX.
-    out.append("        vsetvli t0, a3, e32, m1, ta, ma")
-    out.append(f"        beq t0, zero, {fail_lbl}")
-    out.append(f"        beq t0, a3, {vl_ok_lbl}")
-    out.append(f"{fail_lbl}:")
-    out.append("        addi a0, zero, 0")
-    out.append("        ret")
-    out.append(f"{vl_ok_lbl}:")
-    # Zero-extend 32-bit steps argument (RV64 ABI hygiene).
-    out.append("        slli a4, a4, 32")
-    out.append("        srli a4, a4, 32")
-    out.append(f"        bne a4, zero, {run_lbl}")
-    out.append("        addi a0, t0, 0")
-    out.append("        ret")
-    out.append(f"{run_lbl}:")
-    # Load 8 active message rows msg_soa[0..8] -> v16..v23.
-    out.append("        addi t1, a1, 0")
-    for i in range(8):
-        out.append(f"        vle32.v v{16 + i}, (t1)")
-        if i < 7:
-            out.append(f"        addi t1, t1, {ROW_STRIDE}")
-    # Load and splat key[0..7] -> v24..v30; key[7] -> v31 (Zvkb) or t2 (Zve32x).
-    for i in range(7):
-        out.append(f"        lw t2, {4 * i}(a0)")
-        out.append(f"        vmv.v.x v{24 + i}, t2")
-    out.append("        lw t2, 28(a0)")
-    if zvkb:
-        out.append("        vmv.v.x v31, t2")
-    # Preload IV[0..4] in t3..t6, block_len=32 in a5, flags in a6.
-    for reg, iv_val in zip(("t3", "t4", "t5", "t6"), IV):
-        emit_const32(out, reg, iv_val)
-    out.append("        addi a5, zero, 32")
-    out.append("        andi a6, a2, 0xff")
-
-    out.append(f"{step_lbl}:")
-    for i in range(7):
-        out.append(f"        vmv.v.v v{i}, v{24 + i}")
-    if zvkb:
-        out.append("        vmv.v.v v7, v31")
-    else:
-        out.append("        vmv.v.x v7, t2")
-    out.append("        vmv.v.x v8, t3")
-    out.append("        vmv.v.x v9, t4")
-    out.append("        vmv.v.x v10, t5")
-    out.append("        vmv.v.x v11, t6")
-    out.append("        vmv.v.x v12, zero")
-    out.append("        vmv.v.x v13, zero")
-    out.append("        vmv.v.x v14, a5")
-    out.append("        vmv.v.x v15, a6")
-    # Seven rounds with m8..m15 == 0 pruned at codegen time.
-    sched = schedules()
-    for r in range(7):
-        s = sched[r]
-        for (a, b, c, d), (mx, my) in zip(COLS, [(s[0], s[1]), (s[2], s[3]), (s[4], s[5]), (s[6], s[7])]):
-            emit_g(out, a, b, c, d, mx, my, zvkb=zvkb, active_words=8)
-        for (a, b, c, d), (mx, my) in zip(DIAGS, [(s[8], s[9]), (s[10], s[11]), (s[12], s[13]), (s[14], s[15])]):
-            emit_g(out, a, b, c, d, mx, my, zvkb=zvkb, active_words=8)
-    # Write next 16-byte state into v20..v23 and wrap-increment step counter v19.
-    for i in range(4):
-        out.append(f"        vxor.vv v{20 + i}, v{i}, v{8 + i}")
-    out.append("        vadd.vi v19, v19, 1")
-    out.append("        addi a4, a4, -1")
-    # Local short exit + unconditional JAL back-edge (immune to +/-4 KiB branch
-    # range relaxation across assembler versions).
-    out.append(f"        beq a4, zero, {after_lbl}")
-    out.append(f"        jal zero, {step_lbl}")
-
-    out.append(f"{after_lbl}:")
-    # Store final 16-byte state back to msg_soa[4..8].
-    out.append(f"        addi t1, a1, {4 * ROW_STRIDE}")
-    for i in range(4):
-        out.append(f"        vse32.v v{20 + i}, (t1)")
-        if i < 3:
-            out.append(f"        addi t1, t1, {ROW_STRIDE}")
-    out.append("        addi a0, t0, 0")
-    out.append("        ret")
-    out.append(f"{name}_end:")
-    out.append(f"_{name}_end:")
-    out.append(".option pop")
-    out.append("")
-
-
 def main():
     out = [
         "// RISC-V Tier 2 RVV 1.0 (Zve32x + optional Zvkb) multi-lane BLAKE3",
-        "// compression and fused 32-byte hash-chain kernels (#631).",
+        "// compression kernels (#631).",
         "// Generated by tools/gen_riscv_rvv.py; edit the generator, not this file.",
         "",
         ".text",
@@ -306,8 +193,6 @@ def main():
     emit_vlenb(out)
     emit_compress(out, zvkb=False)
     emit_compress(out, zvkb=True)
-    emit_chain32(out, zvkb=False)
-    emit_chain32(out, zvkb=True)
     print("\n".join(out))
 
 

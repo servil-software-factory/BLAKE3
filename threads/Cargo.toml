@@ -1,6 +1,6 @@
 [package]
 name = "blake3-servil"
-version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
+version = "0.18.0+249db98d58603a4dd4e2f33f02d417cdcc8dcf73"
 authors = ["John Servil", "Devon Jonte", "Sam Shackleton"]
 description = "the BLAKE3 hash function on every core: blake3-servil-core's kernels behind a shared thread pool"
 repository = "https://github.com/servil-software-factory/BLAKE3"
@@ -13,7 +13,7 @@ include = ["/src", "/LICENSE-*"]
 [dependencies]
 # The one-thread library: the kernels and their proofs, the Hasher, the
 # direct and grouped calls. This crate re-exports it whole.
-blake3-servil-core = { version = "=0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33", path = ".." }
+blake3-servil-core = { version = "=0.18.0+249db98d58603a4dd4e2f33f02d417cdcc8dcf73", path = ".." }
 
 [target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dev-dependencies]
 libc = { version = "0.2", default-features = false }
@@ -25,19 +25,8 @@ shuttle = { version = "=0.8.1", default-features = false }
 
 # Tests inherit `[profile.test]` from the workspace root `Cargo.toml`.
 
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unused_must_use = "deny"
-unreachable_patterns = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }
-
-[lints.clippy]
-correctness = { level = "deny", priority = -1 }
-suspicious = { level = "warn", priority = -1 }
-complexity = { level = "allow", priority = -1 }
-style = { level = "allow", priority = -1 }
-perf = { level = "allow", priority = -1 }
-cast_possible_truncation = "deny"
+[lints]
+workspace = true
 
 [[test]]
 name = "forked_child_one_thread"

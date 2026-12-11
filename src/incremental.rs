@@ -5,20 +5,45 @@
 use super::*;
 use crate::throughput::{Cv, TreeHasher};
 
-/// One-byte operational state of a [`Hasher`], occupying the same byte as
-/// the former `finishing: bool` flag so `Hasher`'s size and layout stay
-/// unchanged.
+/// One-byte operational state and page-quantized length hint of a [`Hasher`],
+/// occupying the exact same byte as the former `HasherState` enum so `Hasher`'s
+/// 3-field layout and AArch64 RVO in `Hasher::new` stay unchanged:
+/// - `0`: ready, no hint (`None` or `< 8 KiB`, stack buffer path)
+/// - `1..=252`: ready, hinted heap buffer of `code * 4096` bytes (`8..=1008 KiB`)
+/// - `253`: ready, hinted heap buffer saturated at `1 MiB`
+/// - `254`: `Finishing` (set during `finalize_each`)
+/// - `255`: `Poisoned` (set if `update_with` unwinds)
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HasherState {
-    Ready,
-    /// Set while one `finalize_each` call finishes this hasher, so that
-    /// the call sees an index it is given twice (`each::finalize_each`).
-    Finishing,
-    /// Set if [`Hasher::update_with`] unwinds (for example, a panicked
-    /// callback or rejection of returned `Cv` positions), making later
-    /// hashing operations fail-stop instead of silently hashing truncated
-    /// bytes (#465).
-    Poisoned,
+#[repr(transparent)]
+struct HasherState(u8);
+
+impl HasherState {
+    const READY_NONE: Self = Self(0);
+    const HINT_1MIB: Self = Self(253);
+    const FINISHING: Self = Self(254);
+    const POISONED: Self = Self(255);
+
+    #[inline(always)]
+    fn from_hint(hint: Option<u64>) -> Self {
+        match hint {
+            None => Self::READY_NONE,
+            Some(n) if n < 8 * 1024 => Self::READY_NONE,
+            Some(n) => {
+                // Page-rounded `(n + 1)` in 4 KiB pages, saturated to `HINT_1MIB` (1 MiB).
+                let pages = (n / 4096).saturating_add(1);
+                if pages >= u64::from(Self::HINT_1MIB.0) { Self::HINT_1MIB } else { Self(u8::try_from(pages).expect("bounded by HINT_1MIB")) }
+            }
+        }
+    }
+
+    #[inline(always)]
+    const fn hint_buffer_cap(self) -> Option<usize> {
+        match self.0 {
+            0 | 254 | 255 => None,
+            253 => Some(1 << 20),
+            pages => Some((pages as usize) * 4096),
+        }
+    }
 }
 
 #[cold]
@@ -32,7 +57,7 @@ struct PoisonOnUnwind<'a>(&'a mut HasherCore, &'a mut HasherState);
 impl Drop for PoisonOnUnwind<'_> {
     #[cold]
     fn drop(&mut self) {
-        *self.1 = HasherState::Poisoned;
+        *self.1 = HasherState::POISONED;
         self.0.chunk_state.saturate_count();
     }
 }
@@ -394,8 +419,14 @@ fn kernels_on<'a>(domain: &'a Domain, chunk_state: &ChunkState, platform: Platfo
 }
 
 impl Hasher {
+    #[cfg(not(target_arch = "arm"))]
     #[inline(always)]
     pub(crate) fn from_core(core: HasherCore) -> Self {
+        Self::from_core_state(core, HasherState::READY_NONE)
+    }
+
+    #[inline(always)]
+    fn from_core_state(core: HasherCore, state: HasherState) -> Self {
         // One literal, with nothing written after it: a Hasher made in a
         // local and then written to (its first block zeroed) was copied
         // to its caller, 16 KiB of it, once the core held the stack's rows
@@ -405,14 +436,21 @@ impl Hasher {
         // (one more byte in the stack cost 13 ns; the stack aligned to 64
         // bytes, 68 ns), and no test of ours can see it: after any change
         // to these types, time `new` on x86-64 and on AArch64.
-        Self { core, stage: stage::Stage::new(), state: HasherState::Ready }
+        Self { core, stage: stage::Stage::new(), state }
+    }
+
+    /// Return the page-quantized heap buffer capacity for `length_hint >= 8 KiB`
+    /// (`12 KiB..=1 MiB`), or `None` when unhinted or `< 8 KiB`.
+    #[inline(always)]
+    pub(crate) fn length_hint(&self) -> Option<u64> {
+        self.state.hint_buffer_cap().map(|cap| cap as u64)
     }
 
     /// Fail-stop if an earlier [`Hasher::update_with`] call unwound and left
     /// this hasher's staged/core state incomplete (#465).
     #[inline(always)]
     fn assert_not_poisoned(&self) {
-        if self.state == HasherState::Poisoned {
+        if self.state == HasherState::POISONED {
             panic_poisoned();
         }
     }
@@ -457,12 +495,12 @@ impl Hasher {
     #[inline(always)]
     pub(crate) fn mark_finishing(&mut self) -> bool {
         self.assert_not_poisoned();
-        core::mem::replace(&mut self.state, HasherState::Finishing) == HasherState::Finishing
+        core::mem::replace(&mut self.state, HasherState::FINISHING) == HasherState::FINISHING
     }
 
     #[inline(always)]
     pub(crate) fn clear_finishing(&mut self) {
-        self.state = HasherState::Ready;
+        self.state = HasherState::READY_NONE;
     }
 
     #[cfg(test)]
@@ -537,7 +575,7 @@ impl Hasher {
             // group boundaries (#404). Non-consuming mid-chunk `finalize()` on a
             // staged plain first chunk rehashes that prefix fresh.
             #[cfg(target_arch = "x86_64")]
-            if crate::ffi_partial::first_chunk_to_core(self.stage.is_empty(), hold, self.core.domain.is_plain(), self.core.count(), input.len()) {
+            if self.stage.is_empty() && hold && !self.core.domain.is_plain() && self.core.count() + input.len() as u64 <= CHUNK_LEN as u64 {
                 self.core.update_pooled(input, pooled);
                 return &[];
             }
@@ -690,13 +728,14 @@ impl Hasher {
     /// `length_hint` is the message's likely length in bytes, where the
     /// program knows one (a file's size, a protocol's length field), or
     /// `None`: a scheduling hint, never part of the hash, so the digest is
-    /// the same whatever it says and however many bytes then arrive. The
-    /// Hasher does not use it today; keeping it in the constructor avoids a
-    /// breaking signature change when scheduling uses it later.
+    /// the same whatever it says and however many bytes then arrive. Used by
+    /// `blake3-servil`'s `Hasher::update_reader` to right-size its read buffer
+    /// (avoiding both oversized 1 MiB allocations on medium files and extra
+    /// small-buffer reads/copies on large files) and on AArch64 to prefetch
+    /// the right kernel on the first update.
     #[inline]
     pub fn new(mode: Mode, length_hint: Option<u64>) -> Self {
-        let _ = length_hint;
-        Self::from_core(HasherCore::new_internal(Domain::from_mode(mode)))
+        Self::from_core_state(HasherCore::new_internal(Domain::from_mode(mode)), HasherState::from_hint(length_hint))
     }
 
     /// The `Hasher` back in its initial state, its mode kept: what
@@ -704,7 +743,7 @@ impl Hasher {
     pub(crate) fn reset(&mut self) {
         self.core.reset();
         self.stage.clear();
-        self.state = HasherState::Ready;
+        self.state = HasherState::READY_NONE;
     }
 
     /// Add the message's next piece, of any length, on the calling thread.
@@ -750,8 +789,11 @@ impl Hasher {
         // hashes it with the one-shot call's kernels; from 16 KiB it goes
         // to the core now.
         #[cfg(target_arch = "aarch64")]
-        if self.count() == 0 && (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&input.len()) {
-            prefetch_cold(input.len(), self.core.chunk_state.platform(), input.len() >= STAGE_LEN);
+        if self.count() == 0 {
+            let eff_len = self.state.hint_buffer_cap().map_or(input.len(), |h| h.max(input.len()));
+            if (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&eff_len) {
+                prefetch_cold(eff_len, self.core.chunk_state.platform(), eff_len >= STAGE_LEN);
+            }
         }
         self.gather(input, None)
     }
@@ -1773,5 +1815,31 @@ mod test {
         assert_poison_panic("wrong-cv finalize", || {
             let _ = wrong_cv.finalize();
         });
+    }
+
+    #[test]
+    fn length_hint_preserves_size_and_digests_across_clone_and_reset() {
+        // Tail-padding placement keeps `Hasher` compact (no size growth on 64-bit).
+        #[cfg(target_pointer_width = "64")]
+        assert!(core::mem::size_of::<Hasher>() <= 26_624, "Hasher grew to {} bytes", core::mem::size_of::<Hasher>());
+
+        let data: Vec<u8> = (0usize..70_000).map(|i| (i.wrapping_mul(29) ^ (i >> 6)) as u8).collect();
+        let expected = crate::convenience::hash(&data);
+        for hint in [None, Some(0), Some(64), Some(8192), Some(65_536), Some(u64::from(u32::MAX)), Some(u64::MAX)] {
+            let mut h = Hasher::new(Mode::Plain, hint);
+            h.update(&data[..1234]);
+            let mut c = h.clone();
+            c.update(&data[1234..]);
+            assert_eq!(c.finalize(), expected, "clone hint={hint:?}");
+
+            let mut dst = Hasher::new(Mode::Plain, None);
+            dst.clone_from(&h);
+            dst.update(&data[1234..]);
+            assert_eq!(dst.finalize(), expected, "clone_from hint={hint:?}");
+
+            h.reset();
+            h.update(&data);
+            assert_eq!(h.finalize(), expected, "reset hint={hint:?}");
+        }
     }
 }

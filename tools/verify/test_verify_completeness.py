@@ -78,7 +78,7 @@ class VerifyCompletenessTests(unittest.TestCase):
             "thumb": ("cross_check_thumb.py", "test_thumb.py"),
         }
         # Fail closed if a brand-new prove_<family>.py appears outside known families.
-        known_tokens = {"aarch64", "x86", "riscv", "thumb", "hybrid", "sme2", "block", "output", "output8", "packed", "pairs", "counter", "chain"}
+        known_tokens = {"aarch64", "x86", "riscv", "thumb", "hybrid", "sme2", "block", "output", "output8", "packed"}
         for drv in VERIFY.glob("prove_*.py"):
             stem = drv.stem.removeprefix("prove_")
             head = stem.split("_")[0]
@@ -105,7 +105,6 @@ class VerifyCompletenessTests(unittest.TestCase):
             "tools/verify/prove_thumb.py",
             "tools/verify/cross_check_thumb.py",
             "tools/gen_thumb_scalar.py | cmp - c/blake3_scalar_thumbv8m.S",
-            "tools/gen_chain_thumb.py | cmp - c/blake3_chain_thumbv8m.S",
             "tools/gen_mve.py | cmp - c/blake3_mve_thumbv8m.S",
         ):
             self.assertIn(required, self.ci, f"{required!r} must run in .github/workflows/ci.yml")

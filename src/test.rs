@@ -529,6 +529,32 @@ fn test_xof_groups_sweep_on_this_cpu() {
     });
 }
 
+/// Direct causal witness for `avx2::xof_many` (`blake3_servil_xof_many_avx2`):
+/// fails to compile on `BASE` (where `avx2::xof_many` did not exist) and
+/// verifies exact 64-bit counter wraparound + 0..=17 block tails on `HEAD`.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn test_avx2_xof_many_api() {
+    if !crate::platform::avx2_detected() {
+        return;
+    }
+    test_xof_many_fn(crate::avx2::xof_many);
+    let cv = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff00, 0x0123_4567, 0x89ab_cdef, 0xfedc_ba98, 0x7654_3210];
+    let mut block = [0u8; BLOCK_LEN];
+    paint_test_input(&mut block);
+    for counter in [0u64, u64::from(u32::MAX) - 3, u64::MAX - 3] {
+        for blocks in 0..=17usize {
+            let mut got = std::vec![0u8; blocks * BLOCK_LEN];
+            // Sound: `avx2_detected()` checked above.
+            unsafe { crate::avx2::xof_many(&cv, &block, 37, counter, crate::ROOT | crate::KEYED_HASH, &mut got) };
+            for i in 0..blocks {
+                let want = official::compress_xof(&cv, &block, 37, counter.wrapping_add(i as u64), crate::ROOT | crate::KEYED_HASH);
+                assert_eq!(&got[i * BLOCK_LEN..(i + 1) * BLOCK_LEN], &want);
+            }
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 type XofManyFunction = unsafe fn(cv: &crate::CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8, out: &mut [u8]);
 

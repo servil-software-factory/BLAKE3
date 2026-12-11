@@ -20,12 +20,8 @@ Commands:
     python3 tools/verify/prove_output.py                # 16 independent AVX-512 CV/root outputs; four fault controls
     python3 tools/verify/prove_output8.py               # 8 independent AVX2 CV/root outputs; four fault controls
     python3 tools/verify/prove_output_aarch64.py        # independent NEON (8+3) & SME2 (16-lane) CV/root outputs + induction (23 cases)
-    python3 tools/verify/prove_packed_x86.py            # direct-load Packed<16/32/48> kernels on AVX2/AVX-512
-    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed<16/32/48> kernels on NEON/SME2 (18 cases)
-    python3 tools/verify/prove_counter_x86.py           # zero-word-pruned counter-range (32 B/16 B) & early-exit find on AVX2/AVX-512
-    python3 tools/verify/prove_counter_aarch64.py       # zero-word-pruned counter-range (32 B/16 B) & early-exit find on NEON/SME2
-    python3 tools/verify/prove_chain_x86.py             # fused multi-step 32 B hash-chain kernels on AVX2/AVX-512
-    python3 tools/verify/prove_chain_aarch64.py         # fused multi-step 32 B hash-chain kernels on NEON/SME2 (26 cases)
+    python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2 xof_many kernels on AVX2/AVX-512
+    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, and xof0 kernels on NEON/SME2
     python3 tools/verify/cross_check_x86.py             # the x86-64 model against the CPU (needs an x86-64 CPU; AVX-512 forms need one with AVX-512)
     sh tools/verify/long-proofs.sh [COMMIT]             # all proof drivers above, the Arm CPU cross-check and the controls together (Isla and the x86 CPU check apart); posts the commit's "long proofs" status, from an earlier run when the proofs' inputs (c/, c2sp/, tools/verify/, the checked generators, and the executing driver's contents) are the same
 
@@ -111,11 +107,10 @@ inputs, pointers are (region, offset) pairs. The run checks:
   public parameters stops the proof. Input bytes and keys stay secret in
   these checks. Some induction harnesses also declare counters and counter
   steps public, so their trace claim includes that assumption. The
-  early-exit `find_counter_range` proofs (`prove_counter_{x86,aarch64}.py`)
+  early-exit `find_counter_range_at` proofs (`prove_packed_{x86,aarch64}.py`)
   install an explicit `decide_hook` that proves the exact data-dependent
   exit-branch predicate matches the BLAKE3 specification before choosing
-  the miss/hit path, matching `find_counter_range`'s documented public
-  early-exit timing contract.
+  the miss/hit path.
 - **The calling convention**: callee-saved registers (x19-x29, d8-d15),
   macOS's reserved x18 and sp come back unchanged, and the kernel returns
   through x30.
