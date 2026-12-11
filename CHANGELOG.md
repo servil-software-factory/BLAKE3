@@ -1,4 +1,4 @@
-# blake3-servil 0.17.0+dev, against blake3-servil 0.17.0
+# blake3-servil 0.18.0+249db98d58603a4dd4e2f33f02d417cdcc8dcf73, against blake3-servil 0.17.0
 
 What changed since `0.17.0`, each item with its issue or commit. Every
 figure names its machine.
