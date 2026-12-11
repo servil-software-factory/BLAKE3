@@ -1238,6 +1238,25 @@ pub mod __private {
         tree.subtree_cv_under(turn, level, index, input)
     }
 
+    /// Internal subtree-halves helper for `blake3-servil` (`Pipeline` and
+    /// `update_multithreaded`; not part of the public `TreeHasher` API).
+    #[inline]
+    pub fn tree_subtree_halves(tree: &crate::throughput::TreeHasher, level: u32, index: u64, input: &[u8]) -> [crate::throughput::Cv; 2] {
+        tree.subtree_halves(level, index, input)
+    }
+
+    /// Internal subtree-callback update seam for `blake3-servil::throughput::update_multithreaded`
+    /// (not part of the public `Hasher` API).
+    #[inline]
+    pub fn hasher_update_with<'h>(
+        hasher: &'h mut crate::convenience::Hasher,
+        input: &[u8],
+        min_len: usize,
+        halves: &dyn Fn(&crate::throughput::TreeHasher, u32, u64, &[u8]) -> [crate::throughput::Cv; 2],
+    ) -> &'h mut crate::convenience::Hasher {
+        hasher.update_with(input, min_len, halves)
+    }
+
     /// Try the whole-block lanes with separate readable inputs.
     #[inline]
     pub fn tree_try_hash_group<'a>(

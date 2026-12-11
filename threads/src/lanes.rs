@@ -410,7 +410,10 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
 /// MIN_SPLIT_LEN), over the machine's threads. The Hasher checks the
 /// returned places before its stack takes the values.
 pub(crate) fn subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &[u8]) -> [ChainingValue; 2] {
-    let Some((pool, _caller)) = spare_pool() else { return tree.clone().on_this_core().subtree_halves(level, index, input) };
+    let Some((pool, _caller)) = spare_pool() else {
+        let own = tree.clone().on_this_core();
+        return blake3_servil_core::__private::tree_subtree_halves(&own, level, index, input);
+    };
     tree_cvs(pool, input, tree, index << level, |pieces, cvs, last, own| {
         let (left, right) = merge_to_children(pieces, cvs, last, own);
         // This job ends at the end of a whole subtree. The last value
@@ -680,7 +683,11 @@ impl Job<'_> {
                 let level = level_of(piece.len as u64);
                 let place = chunk >> level;
                 assert!(place << level == chunk, "a piece of {} bytes at chunk {chunk}", piece.len);
-                let cv = if own { own_tree.subtree_cv_under(own_turn, level, place, bytes) } else { tree.subtree_cv(level, place, bytes) };
+                let cv = if own {
+                    blake3_servil_core::__private::tree_subtree_cv_under(&own_tree, own_turn, level, place, bytes)
+                } else {
+                    tree.subtree_cv(level, place, bytes)
+                };
                 // Sound: slot `index` is this piece's alone.
                 unsafe { *cvs.add(index) = cv };
             }
@@ -4302,7 +4309,7 @@ impl Task {
             // Sound: each member has its own output, kept until completion.
             unsafe { members[i].out.cast::<[u8; crate::OUT_LEN]>().write(digest) };
         };
-        if members.len() >= 2 && tree.try_hash_group(members.len(), input, output) {
+        if members.len() >= 2 && blake3_servil_core::__private::tree_try_hash_group(tree, members.len(), input, output) {
             crate::ran(crate::Ran::EqualMembers);
             return;
         }

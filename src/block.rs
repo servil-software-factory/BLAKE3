@@ -253,10 +253,10 @@ impl<'a> Part<'a> {
     /// message) of a single validated [`Prepared`] batch obeying
     /// [`crate::__private::PreparedSealed`]'s layout contract (block-padded
     /// whole `BLOCK_LEN` slots with zero trailing padding when `message_len > 0`,
-    /// or tightly packed 8/16/24/32/40/48-byte slots).
+    /// or tightly packed 16/32-byte slots).
     #[inline]
     pub(crate) unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
-        let valid_layout = (slot == blocks_per(message_len) * BLOCK_LEN) || (slot == message_len && matches!(message_len, 8 | 16 | 24 | 32 | 40 | 48));
+        let valid_layout = (slot == blocks_per(message_len) * BLOCK_LEN) || (slot == message_len && matches!(message_len, 16 | 32));
         assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");
         Part { bytes, message_len, slot }
     }
@@ -323,7 +323,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(8, 16, 24, 32, 40, 48, 64);
+impl_prepared_slice!(16, 32, 64);
 
 #[cfg(test)]
 mod test {
@@ -417,13 +417,6 @@ mod test {
                 hash_many(mode, s32.as_slice(), &mut out32);
                 for (i, m) in s32.iter().enumerate() {
                     assert_eq!(out32[i], *crate::convenience::hash_with(mode, m).as_bytes());
-                }
-
-                let s48: Vec<[u8; 48]> = (0..count).map(|i| [(i as u8).wrapping_mul(7); 48]).collect();
-                let mut out48 = vec![[0u8; 32]; count];
-                hash_many(mode, s48.as_slice(), &mut out48);
-                for (i, m) in s48.iter().enumerate() {
-                    assert_eq!(out48[i], *crate::convenience::hash_with(mode, m).as_bytes());
                 }
 
                 let s64: Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(11); 64]).collect();
