@@ -744,6 +744,70 @@ impl TreeHasher {
         crate::ffi_packed::compress_chains_16_strided_on(init, start_counter, lane_stride, steps, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
+    /// Walk a single binary Merkle authentication path of `auth_path.len()`
+    /// 16-byte siblings starting from `leaf` at `leaf_index`, returning the
+    /// final 16-byte root.
+    ///
+    /// At each level `h` (`0..auth_path.len()`):
+    /// - `pair = if (idx & 1) == 0 { node || auth_path[h] } else { auth_path[h] || node }`
+    /// - `idx >>= 1`
+    /// - `ctr = base_counter.wrapping_add((h as u64).wrapping_mul(level_stride)).wrapping_add(u64::from(idx))`
+    /// - `node = compress(key, pair, 32, ctr, flags | CHUNK_START | CHUNK_END | ROOT)[..16]`
+    ///
+    /// Respects [`Self::on_this_core`].
+    pub fn compress_merkle_path_trunc16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16] {
+        crate::ffi_packed::compress_merkle_path_on(
+            leaf,
+            auth_path,
+            leaf_index,
+            base_counter,
+            level_stride,
+            self.domain.key(),
+            self.domain.flags(),
+            self.platform(),
+        )
+    }
+
+    /// Walk `out.len()` parallel binary Merkle paths of uniform height `height`
+    /// stored at fixed `record_stride`-slot (`16 * record_stride` bytes)
+    /// intervals inside `records`, writing the final 16-byte roots to `out`.
+    ///
+    /// Each path `i` starts at `records[i * record_stride]` (hashed at
+    /// `leaf_counters[i]` with `block_len = 16` when `leaf_counters` is `Some`,
+    /// else used directly as the height-0 node), then folds siblings
+    /// `records[i * record_stride + 1 + h]` for `h` in `0..height` ordered by
+    /// `(indices[i] >> h) & 1` with counter
+    /// `node_base_counters[i].wrapping_add((h as u64).wrapping_mul(level_stride)).wrapping_add(u64::from(indices[i] >> (h + 1)))`.
+    ///
+    /// Respects [`Self::on_this_core`]. Panics on mismatched slice lengths or
+    /// insufficient `records` capacity.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compress_merkle_paths_trunc16(
+        &self,
+        records: &[[u8; 16]],
+        record_stride: usize,
+        height: usize,
+        indices: &[u32],
+        leaf_counters: Option<&[u64]>,
+        node_base_counters: &[u64],
+        level_stride: u64,
+        out: &mut [[u8; 16]],
+    ) {
+        crate::ffi_packed::compress_merkle_paths_on(
+            records,
+            record_stride,
+            height,
+            indices,
+            leaf_counters,
+            node_base_counters,
+            level_stride,
+            self.domain.key(),
+            self.domain.flags(),
+            out,
+            self.platform(),
+        );
+    }
+
     /// Find the smallest offset `i < count` where compressing single-block
     /// `input` (`0..=64` bytes) at 64-bit counter
     /// `start_counter.wrapping_add(i as u64)` produces output words `(w0, w1)`

@@ -579,6 +579,118 @@ def prove_avx2_xof_many_controls():
         raise AssertionError(f"control {fname} unexpectedly passed prove_avx2_xof_many!")
 
 
+def prove_tweak_merkle(so, name, lpg, groups, height, with_leaf):
+    n = lpg * groups
+    stride_slots = max(1 + height, 3)
+    stride_bytes = stride_slots * 16
+    rec_bytes = max(n * stride_bytes, 1)
+    recs = byte_symbols("rec_", rec_bytes)
+    key = byte_symbols("key", 32)
+    idx_vals = [(i * 5 + 3) & 0x7FF for i in range(max(n, 1))]
+    idx_bytes = [BitVecVal((v >> (8 * k)) & 0xFF, 8) for v in idx_vals for k in range(4)]
+    lctr_raw = byte_symbols("lc_", max(8 * n, 1)) if with_leaf else None
+    nctr_vals = [(0x6 << 54) | (i << 15) | (1 << 11) for i in range(max(n, 1))]
+    nctr_bytes = [BitVecVal((v >> (8 * k)) & 0xFF, 8) for v in nctr_vals for k in range(8)]
+    level_stride = 1 << 11
+    flags = BitVec("flags", 8)
+
+    args_words = [
+        Ptr("records", 0), Ptr("indices", 0),
+        Ptr("lctrs", 0) if with_leaf else BitVecVal(0, 64),
+        Ptr("nctrs", 0), Ptr("key", 0), Ptr("out", 0),
+        BitVecVal(stride_bytes, 64), BitVecVal(height, 64), BitVecVal(level_stride, 64), ZeroExt(56, flags),
+    ]
+    regions = {
+        "args": Region("args", 80, True, None),
+        "records": Region("records", rec_bytes, False, lambda o: recs[o]),
+        "indices": Region("indices", max(4 * n, 1), False, lambda o: idx_bytes[o]),
+        "nctrs": Region("nctrs", max(8 * n, 1), False, lambda o: nctr_bytes[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(16 * n, 1), True, None),
+    }
+    if with_leaf:
+        regions["lctrs"] = Region("lctrs", max(8 * n, 1), False, lambda o: lctr_raw[o])
+
+    s = prove_x86.Setup(so, name, regions, [Ptr("args", 0), BitVecVal(groups, 64)])
+    for wi, w in enumerate(args_words):
+        s.m.store(Ptr("args", 8 * wi), w, 8)
+    s.m.regions["args"].writable = False
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: groups=0 wrote output bytes")
+        return m.steps
+    if any(i not in out.bytes for i in range(16 * n)):
+        raise Unproved(f"{name}: output not wholly written")
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero32 = BitVecVal(0, 32)
+    f32 = ZeroExt(24, flags)
+    for lane in range(n):
+        base = lane * stride_bytes
+        cur = spec.words(recs[base:base + 16])
+        if with_leaf:
+            lctr = Concat(*reversed(lctr_raw[8 * lane:8 * (lane + 1)]))
+            cur = spec.compress(key_words, list(cur) + [zero32] * 12, lctr, BitVecVal(16, 32), f32)[:4]
+        idx = idx_vals[lane]
+        for h in range(height):
+            sib = spec.words(recs[base + (1 + h) * 16:base + (2 + h) * 16])
+            mask = BitVecVal(0xFFFFFFFF if (idx & 1) else 0, 32)
+            left = [c ^ ((c ^ sb) & mask) for c, sb in zip(cur, sib)]
+            right = [sb ^ ((c ^ sb) & mask) for c, sb in zip(cur, sib)]
+            idx >>= 1
+            ctr = BitVecVal(nctr_vals[lane] + h * level_stride + idx, 64)
+            cur = spec.compress(key_words, left + right + [zero32] * 8, ctr, BitVecVal(32, 32), f32)[:4]
+        got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
+        for wi in range(4):
+            if not same(got[wi], cur[wi]):
+                raise Unproved(f"{name}: lane {lane} word {wi} differs!")
+    return m.steps
+
+
+def prove_sse41_merkle_path(so, height, idx_val):
+    leaf = byte_symbols("leaf", 16)
+    auth = byte_symbols("auth", max(16 * height, 1))
+    key = byte_symbols("key", 32)
+    base_ctr = (0xB << 54) | (1 << 14)
+    level_stride = 1 << 14
+    flags = BitVec("flags", 8)
+    args_words = [
+        Ptr("leaf", 0), Ptr("auth", 0), Ptr("key", 0),
+        BitVecVal(height, 64), BitVecVal(base_ctr, 64), BitVecVal(level_stride, 64),
+        BitVecVal(idx_val, 64), ZeroExt(56, flags),
+    ]
+    regions = {
+        "args": Region("args", 64, True, None),
+        "leaf": Region("leaf", 16, True, lambda o: leaf[o]),
+        "auth": Region("auth", max(16 * height, 1), False, lambda o: auth[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+    }
+    s = prove_x86.Setup(so, "blake3_servil_sse41_merkle_path", regions, [Ptr("args", 0)])
+    for wi, w in enumerate(args_words):
+        s.m.store(Ptr("args", 8 * wi), w, 8)
+    s.m.regions["args"].writable = False
+    m = s.run()
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero32, f32 = BitVecVal(0, 32), ZeroExt(24, flags)
+    cur = list(spec.words(leaf))
+    idx = idx_val
+    for h in range(height):
+        sib = list(spec.words(auth[16 * h:16 * (h + 1)]))
+        mask = BitVecVal(0xFFFFFFFF if (idx & 1) else 0, 32)
+        left = [c ^ ((c ^ sb) & mask) for c, sb in zip(cur, sib)]
+        right = [sb ^ ((c ^ sb) & mask) for c, sb in zip(cur, sib)]
+        idx >>= 1
+        ctr = BitVecVal(base_ctr + h * level_stride + idx, 64)
+        cur = spec.compress(key_words, left + right + [zero32] * 8, ctr, BitVecVal(32, 32), f32)[:4]
+    got = spec.words([m.regions["leaf"].bytes.get(j, leaf[j]) for j in range(16)])
+    for wi in range(4):
+        if not same(got[wi], cur[wi]):
+            raise Unproved(f"blake3_servil_sse41_merkle_path: h={height} idx={idx_val} w{wi} differs!")
+    return m.steps
+
+
 def main():
     t0 = time.monotonic()
     so = assemble_so()
@@ -593,6 +705,7 @@ def main():
             ("blake3_servil_avx2_packed", 8, "", (8, 16, 24, 32, 40, 48), False),
             ("blake3_servil_avx512_packed_tweak", 32, "_x32", (16, 32, 64), True),
             ("blake3_servil_avx512_packed_tweak", 16, "", (16, 32, 64), True),
+            ("blake3_servil_avx2_packed_tweak", 9, "_p9", (16, 32, 64), True),
             ("blake3_servil_avx2_packed_tweak", 8, "", (16, 32, 64), True),
         ]
         for prefix, lpg, suffix, widths, tweak in specs:
@@ -700,6 +813,25 @@ def main():
         tk = time.monotonic()
         prove_avx2_xof_many_controls()
         print(f"CONTROLS blake3_servil_xof_many_avx2 (2/2 planted faults rejected) in {time.monotonic() - tk:.2f}s")
+    # Prove branchless swap lemma unconditionally via Z3 before Merkle batch/path proofs.
+    _c, _s = BitVec("_swap_c", 32), BitVec("_swap_s", 32)
+    for _b in (0, 1):
+        _m = BitVecVal(0xFFFFFFFF if _b else 0, 32)
+        if not aarch64.unsatisfiable([], (_c ^ ((_c ^ _s) & _m)) != (_s if _b else _c)):
+            raise Unproved("swap lemma left failed")
+        if not aarch64.unsatisfiable([], (_s ^ ((_c ^ _s) & _m)) != (_c if _b else _s)):
+            raise Unproved("swap lemma right failed")
+    for name, lpg in (("blake3_servil_avx512_tweak_merkle16", 16), ("blake3_servil_avx2_tweak_merkle8", 8)):
+        for groups, height, with_leaf in ((0, 2, True), (1, 0, False), (1, 1, True), (1, 2, False), (2, 2, True)):
+            tk = time.monotonic()
+            steps = prove_tweak_merkle(so, name, lpg, groups, height, with_leaf)
+            cases += 1
+            print(f"PROVED {name:48s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+    for height, idx_val in ((0, 0), (1, 0), (1, 1), (2, 2), (2, 5)):
+        tk = time.monotonic()
+        steps = prove_sse41_merkle_path(so, height, idx_val)
+        cases += 1
+        print(f"PROVED {'blake3_servil_sse41_merkle_path':48s} h={height} idx={idx_val} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
     print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
     sys.stdout.flush()
     os._exit(0)

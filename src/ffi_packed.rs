@@ -183,6 +183,17 @@ fn avx512_packed_tweak_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
+fn avx2_packed_tweak_p9_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64) {
+    match len {
+        16 => ffi_x86::blake3_servil_avx2_packed_tweak16_p9,
+        32 => ffi_x86::blake3_servil_avx2_packed_tweak32_p9,
+        64 => ffi_x86::blake3_servil_avx2_packed_tweak64_p9,
+        _ => unreachable!("asserted tweak len in {{16, 32, 64}}"),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
 fn avx2_packed_tweak_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64) {
     match len {
         16 => ffi_x86::blake3_servil_avx2_packed_tweak16,
@@ -770,84 +781,104 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
     platform: Platform,
     wide: bool,
 ) -> usize {
-    run_packed_x86::<OUT, true>(
-        outputs,
-        platform,
-        wide,
-        true,
-        |outputs, start, groups| {
-            let kernel = avx512_packed_tweak_x32_kernel(len);
+    let mut pre_done = 0usize;
+    if matches!(platform, Platform::AVX2) {
+        let g9 = avx2_p9_groups(outputs.len());
+        if g9 > 0 {
+            let kernel = avx2_packed_tweak_p9_kernel(len);
             crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`.
+            // Sound: `Platform::AVX2` verified AVX2; slices cover `9 * g9` lanes.
             unsafe {
-                kernel(
-                    input[start * len..].as_ptr(),
-                    groups as u64,
-                    key.as_ptr(),
-                    root_flags,
-                    outputs[start..].as_mut_ptr().cast(),
-                    counters[start..].as_ptr(),
-                );
+                kernel(input.as_ptr(), g9 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
             }
-        },
-        |outputs| {
-            let kernel = avx512_packed_tweak_x32_kernel(len);
-            match len {
-                16 => x86_packed_tweak_tail::<16, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
-                32 => x86_packed_tweak_tail::<32, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
-                64 => x86_packed_tweak_tail::<64, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
-                _ => unreachable!("asserted len in {{16, 32, 64}}"),
+            pre_done = g9 * 9;
+            if pre_done == outputs.len() {
+                return pre_done;
             }
-        },
-        |outputs, start, groups| {
-            let kernel = avx512_packed_tweak_kernel(len);
-            crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `16 * groups` lanes from `start`.
-            unsafe {
-                kernel(
-                    input[start * len..].as_ptr(),
-                    groups as u64,
-                    key.as_ptr(),
-                    root_flags,
-                    outputs[start..].as_mut_ptr().cast(),
-                    counters[start..].as_ptr(),
-                );
-            }
-        },
-        |outputs| {
-            let kernel = avx512_packed_tweak_kernel(len);
-            match len {
-                16 => x86_packed_tweak_tail::<16, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
-                32 => x86_packed_tweak_tail::<32, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
-                64 => x86_packed_tweak_tail::<64, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
-                _ => unreachable!("asserted len in {{16, 32, 64}}"),
-            }
-        },
-        |outputs, start, groups| {
-            let kernel = avx2_packed_tweak_kernel(len);
-            crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; slices cover `8 * groups` lanes from `start`.
-            unsafe {
-                kernel(
-                    input[start * len..].as_ptr(),
-                    groups as u64,
-                    key.as_ptr(),
-                    root_flags,
-                    outputs[start..].as_mut_ptr().cast(),
-                    counters[start..].as_ptr(),
-                );
-            }
-        },
-        |outputs| {
-            let kernel = avx2_packed_tweak_kernel(len);
-            match len {
-                16 => x86_packed_tweak_tail::<16, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
-                32 => x86_packed_tweak_tail::<32, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
-                64 => x86_packed_tweak_tail::<64, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
-                _ => unreachable!("asserted len in {{16, 32, 64}}"),
-            }
-        },
-    )
+        }
+    }
+    let input = &input[pre_done * len..];
+    let counters = &counters[pre_done..];
+    let outputs = &mut outputs[pre_done..];
+    pre_done
+        + run_packed_x86::<OUT, true>(
+            outputs,
+            platform,
+            wide,
+            true,
+            |outputs, start, groups| {
+                let kernel = avx512_packed_tweak_x32_kernel(len);
+                crate::ran_kernel(kernel as *const ());
+                // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`.
+                unsafe {
+                    kernel(
+                        input[start * len..].as_ptr(),
+                        groups as u64,
+                        key.as_ptr(),
+                        root_flags,
+                        outputs[start..].as_mut_ptr().cast(),
+                        counters[start..].as_ptr(),
+                    );
+                }
+            },
+            |outputs| {
+                let kernel = avx512_packed_tweak_x32_kernel(len);
+                match len {
+                    16 => x86_packed_tweak_tail::<16, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                    32 => x86_packed_tweak_tail::<32, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                    64 => x86_packed_tweak_tail::<64, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
+                }
+            },
+            |outputs, start, groups| {
+                let kernel = avx512_packed_tweak_kernel(len);
+                crate::ran_kernel(kernel as *const ());
+                // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `16 * groups` lanes from `start`.
+                unsafe {
+                    kernel(
+                        input[start * len..].as_ptr(),
+                        groups as u64,
+                        key.as_ptr(),
+                        root_flags,
+                        outputs[start..].as_mut_ptr().cast(),
+                        counters[start..].as_ptr(),
+                    );
+                }
+            },
+            |outputs| {
+                let kernel = avx512_packed_tweak_kernel(len);
+                match len {
+                    16 => x86_packed_tweak_tail::<16, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
+                    32 => x86_packed_tweak_tail::<32, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
+                    64 => x86_packed_tweak_tail::<64, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
+                }
+            },
+            |outputs, start, groups| {
+                let kernel = avx2_packed_tweak_kernel(len);
+                crate::ran_kernel(kernel as *const ());
+                // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; slices cover `8 * groups` lanes from `start`.
+                unsafe {
+                    kernel(
+                        input[start * len..].as_ptr(),
+                        groups as u64,
+                        key.as_ptr(),
+                        root_flags,
+                        outputs[start..].as_mut_ptr().cast(),
+                        counters[start..].as_ptr(),
+                    );
+                }
+            },
+            |outputs| {
+                let kernel = avx2_packed_tweak_kernel(len);
+                match len {
+                    16 => x86_packed_tweak_tail::<16, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
+                    32 => x86_packed_tweak_tail::<32, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
+                    64 => x86_packed_tweak_tail::<64, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
+                }
+            },
+        )
 }
 
 /// Compress `inputs.len()` fixed-width (`N` in `{16, 32, 64}`) single-block
@@ -1156,6 +1187,20 @@ fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags
         #[cfg(target_arch = "aarch64")]
         {
             if matches!(platform, Platform::SME2) {
+                let g18 = (seg_len - done) / 18;
+                if g18 >= 4 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_range0_h18 as *const ());
+                    // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
+                    // TPIDR2_EL0 before entering streaming mode; `seg_out[done..]` covers
+                    // `18 * g18` writable slots without `u32` counter wrap.
+                    let svl = unsafe {
+                        ffi_sme2::blake3_servil_sme2_tweak_range0_h18(ctr, g18 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast())
+                    };
+                    if svl == 16 {
+                        done += g18 * 18;
+                    }
+                }
                 let g16 = (seg_len - done) / 16;
                 if g16 > 0 {
                     let ctr = cur_ctr.wrapping_add(done as u64);
@@ -1192,6 +1237,23 @@ fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags
                     }
                     done = seg_len;
                 }
+            }
+        }
+
+        #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+        {
+            let mut ctrs = [0u64; 16];
+            let mve_flags = flags | CHUNK_START | CHUNK_END | ROOT;
+            while seg_len - done >= 3 {
+                let take = (seg_len - done).min(16);
+                for (i, slot) in ctrs[..take].iter_mut().enumerate() {
+                    *slot = cur_ctr.wrapping_add((done + i) as u64);
+                }
+                let got = crate::cortex_m::hash_packed_tweak_mve::<OUT>(&[], 0, &ctrs[..take], key, mve_flags, &mut seg_out[done..done + take]);
+                if got == 0 {
+                    break;
+                }
+                done += got;
             }
         }
 
@@ -1630,6 +1692,27 @@ pub(crate) fn compress_chains_16_strided_on(
         #[cfg(target_arch = "aarch64")]
         {
             if matches!(platform, Platform::SME2) {
+                let g18 = (seg_len - done) / 18;
+                if g18 >= 4 {
+                    let ctr = cur_ctr.wrapping_add((done as u64).wrapping_mul(u64::from(lane_stride)));
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_chain16_strided_h18 as *const ());
+                    // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
+                    // TPIDR2_EL0 before entering streaming mode; slices cover `18 * g18` lanes
+                    // inside `[0..seg_len)` without `u32` wrap.
+                    let svl = unsafe {
+                        ffi_sme2::blake3_servil_sme2_tweak_chain16_strided_h18(
+                            seg_in[done..].as_ptr().cast(),
+                            g18 as u64,
+                            key.as_ptr(),
+                            flags_steps_stride,
+                            seg_out[done..].as_mut_ptr().cast(),
+                            ctr,
+                        )
+                    };
+                    if svl == 16 {
+                        done += g18 * 18;
+                    }
+                }
                 let g16 = (seg_len - done) / 16;
                 if g16 > 0 {
                     let ctr = cur_ctr.wrapping_add((done as u64).wrapping_mul(u64::from(lane_stride)));
@@ -1814,6 +1897,27 @@ pub(crate) fn compress_many_32_seq_on<const OUT: usize>(
         #[cfg(target_arch = "aarch64")]
         {
             if matches!(platform, Platform::SME2) {
+                let g19 = (seg_len - done) / 19;
+                if g19 >= 4 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_seq32_h19 as *const ());
+                    // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
+                    // TPIDR2_EL0 before entering streaming mode; slices cover `19 * g19` lanes
+                    // without `u32` counter wrap.
+                    let svl = unsafe {
+                        ffi_sme2::blake3_servil_sme2_tweak_seq32_h19(
+                            seg_in[done..].as_ptr().cast(),
+                            ctr,
+                            g19 as u64,
+                            key.as_ptr(),
+                            root_flags,
+                            seg_out[done..].as_mut_ptr().cast(),
+                        )
+                    };
+                    if svl == 16 {
+                        done += g19 * 19;
+                    }
+                }
                 let g16 = (seg_len - done) / 16;
                 if g16 > 0 {
                     let ctr = cur_ctr.wrapping_add(done as u64);
@@ -2442,6 +2546,9 @@ mod ffi_x86 {
         pub fn blake3_servil_avx2_packed_tweak16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx2_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx2_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
+        pub fn blake3_servil_avx2_packed_tweak16_p9(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
+        pub fn blake3_servil_avx2_packed_tweak32_p9(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
+        pub fn blake3_servil_avx2_packed_tweak64_p9(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
 
         pub fn blake3_servil_avx512_tweak_chain16_x32(input: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_tweak_chain16(input: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64);
@@ -2498,6 +2605,10 @@ mod ffi_x86 {
         pub fn blake3_servil_avx512_tweak_find32_x32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
         pub fn blake3_servil_avx512_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
         pub fn blake3_servil_avx2_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
+
+        pub fn blake3_servil_avx512_tweak_merkle16(args: *const super::MerkleBatchArgs, groups: u64);
+        pub fn blake3_servil_avx2_tweak_merkle8(args: *const super::MerkleBatchArgs, groups: u64);
+        pub fn blake3_servil_sse41_merkle_path(args: *const super::MerklePathArgs);
     }
 }
 
@@ -2557,10 +2668,20 @@ mod ffi_sme2 {
             out: *mut u8,
             start_ctr: u64,
         ) -> u64;
+        pub fn blake3_servil_sme2_tweak_chain16_strided_h18(
+            input: *const u8,
+            groups: u64,
+            key: *const u32,
+            flags_steps_stride: u64,
+            out: *mut u8,
+            start_ctr: u64,
+        ) -> u64;
         pub fn blake3_servil_sme2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
+        pub fn blake3_servil_sme2_tweak_range0_h18(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
+        pub fn blake3_servil_sme2_tweak_seq32_h19(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
     }
 }
@@ -2595,6 +2716,445 @@ mod ffi_neon {
         pub fn blake3_servil_neon_p11_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
+        pub fn blake3_servil_aarch64_merkle_path(
+            leaf_out: *mut u8,
+            auth_path: *const u8,
+            height: u64,
+            leaf_index: u32,
+            base_ctr: u64,
+            level_stride: u64,
+            key: *const u32,
+            flags: u32,
+        );
+        pub fn blake3_servil_neon_tweak_merkle8(args: *const super::MerkleBatchArgs, groups: u64);
+    }
+}
+
+/// Argument block shared by x86-64 (`avx512_tweak_merkle16`, `avx2_tweak_merkle8`)
+/// and AArch64 (`neon_tweak_merkle8`) fused Merkle forest kernels.
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+#[repr(C)]
+struct MerkleBatchArgs {
+    records: *const u8,
+    indices: *const u32,
+    leaf_counters: *const u64,
+    node_base_ctrs: *const u64,
+    key: *const u32,
+    out: *mut u8,
+    record_stride_bytes: u64,
+    height: u64,
+    level_stride: u64,
+    flags: u64,
+}
+
+/// Argument block for `blake3_servil_sse41_merkle_path` (1-lane SSE4.1 auth-path walker).
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+struct MerklePathArgs {
+    leaf_out: *mut u8,
+    auth_path: *const u8,
+    key: *const u32,
+    height: u64,
+    base_ctr: u64,
+    level_stride: u64,
+    leaf_index: u64,
+    flags: u64,
+}
+
+/// Return `true` iff every lane in `[0..count)` stays within a single `u32` low-counter
+/// half across all `height` levels (so `t_hi` stays constant inside SIMD Merkle kernels).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline]
+fn merkle_batch_no_u32_wrap(node_base_ctrs: &[u64], indices: &[u32], height: usize, level_stride: u64) -> bool {
+    if height == 0 {
+        return true;
+    }
+    let Some(max_level_off) = u64::try_from(height - 1).ok().and_then(|h| h.checked_mul(level_stride)) else {
+        return false;
+    };
+    if level_stride > u64::from(u32::MAX) || max_level_off > u64::from(u32::MAX) {
+        return false;
+    }
+    for (&base, &idx) in node_base_ctrs.iter().zip(indices.iter()) {
+        let base_lo = base & u64::from(u32::MAX);
+        let max_idx_shift = u64::from(idx >> 1);
+        if base_lo + max_level_off + max_idx_shift > u64::from(u32::MAX) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Fused scalar 32-byte Merkle path walker for wide-ALU x86-64 hosts (Zen 5):
+/// keeps `key` and the running 16-byte `node` in registers across all `h` levels
+/// with zero `Block` zeroing, zero per-level FFI, and `m[8..15] == 0` pruned.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn compress_merkle_path_x86_scalar(
+    leaf: &[u8; 16],
+    auth_path: &[[u8; 16]],
+    leaf_index: u32,
+    base_counter: u64,
+    level_stride: u64,
+    key: &CVWords,
+    root_flags: u32,
+) -> [u8; 16] {
+    #[inline(always)]
+    fn g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) {
+        s[a] = s[a].wrapping_add(s[b]).wrapping_add(x);
+        s[d] = (s[d] ^ s[a]).rotate_right(16);
+        s[c] = s[c].wrapping_add(s[d]);
+        s[b] = (s[b] ^ s[c]).rotate_right(12);
+        s[a] = s[a].wrapping_add(s[b]).wrapping_add(y);
+        s[d] = (s[d] ^ s[a]).rotate_right(8);
+        s[c] = s[c].wrapping_add(s[d]);
+        s[b] = (s[b] ^ s[c]).rotate_right(7);
+    }
+    #[inline(always)]
+    fn round32(s: &mut [u32; 16], m: &[u32; 8], r: usize) {
+        const P: [[u8; 16]; 7] = [
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+            [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+            [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+            [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+            [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+            [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+        ];
+        let p = P[r];
+        let mw = |k: u8| if k < 8 { m[usize::from(k)] } else { 0 };
+        g(s, 0, 4, 8, 12, mw(p[0]), mw(p[1]));
+        g(s, 1, 5, 9, 13, mw(p[2]), mw(p[3]));
+        g(s, 2, 6, 10, 14, mw(p[4]), mw(p[5]));
+        g(s, 3, 7, 11, 15, mw(p[6]), mw(p[7]));
+        g(s, 0, 5, 10, 15, mw(p[8]), mw(p[9]));
+        g(s, 1, 6, 11, 12, mw(p[10]), mw(p[11]));
+        g(s, 2, 7, 8, 13, mw(p[12]), mw(p[13]));
+        g(s, 3, 4, 9, 14, mw(p[14]), mw(p[15]));
+    }
+    let mut node = [
+        u32::from_le_bytes([leaf[0], leaf[1], leaf[2], leaf[3]]),
+        u32::from_le_bytes([leaf[4], leaf[5], leaf[6], leaf[7]]),
+        u32::from_le_bytes([leaf[8], leaf[9], leaf[10], leaf[11]]),
+        u32::from_le_bytes([leaf[12], leaf[13], leaf[14], leaf[15]]),
+    ];
+    let mut idx = leaf_index;
+    let mut level_base = base_counter;
+    for sib_bytes in auth_path {
+        let sib = [
+            u32::from_le_bytes([sib_bytes[0], sib_bytes[1], sib_bytes[2], sib_bytes[3]]),
+            u32::from_le_bytes([sib_bytes[4], sib_bytes[5], sib_bytes[6], sib_bytes[7]]),
+            u32::from_le_bytes([sib_bytes[8], sib_bytes[9], sib_bytes[10], sib_bytes[11]]),
+            u32::from_le_bytes([sib_bytes[12], sib_bytes[13], sib_bytes[14], sib_bytes[15]]),
+        ];
+        let m = if (idx & 1) == 0 {
+            [node[0], node[1], node[2], node[3], sib[0], sib[1], sib[2], sib[3]]
+        } else {
+            [sib[0], sib[1], sib[2], sib[3], node[0], node[1], node[2], node[3]]
+        };
+        idx >>= 1;
+        let ctr = level_base.wrapping_add(u64::from(idx));
+        level_base = level_base.wrapping_add(level_stride);
+        let mut s = [
+            key[0],
+            key[1],
+            key[2],
+            key[3],
+            key[4],
+            key[5],
+            key[6],
+            key[7],
+            crate::IV[0],
+            crate::IV[1],
+            crate::IV[2],
+            crate::IV[3],
+            u32::try_from(ctr & u64::from(u32::MAX)).expect("masked to u32"),
+            u32::try_from(ctr >> 32).expect("shifted to u32"),
+            32,
+            root_flags,
+        ];
+        round32(&mut s, &m, 0);
+        round32(&mut s, &m, 1);
+        round32(&mut s, &m, 2);
+        round32(&mut s, &m, 3);
+        round32(&mut s, &m, 4);
+        round32(&mut s, &m, 5);
+        round32(&mut s, &m, 6);
+        node = [s[0] ^ s[8], s[1] ^ s[9], s[2] ^ s[10], s[3] ^ s[11]];
+    }
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&node[0].to_le_bytes());
+    out[4..8].copy_from_slice(&node[1].to_le_bytes());
+    out[8..12].copy_from_slice(&node[2].to_le_bytes());
+    out[12..16].copy_from_slice(&node[3].to_le_bytes());
+    out
+}
+
+/// Walk a single binary Merkle authentication path of `auth_path.len()` 16-byte siblings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compress_merkle_path_on(
+    leaf: &[u8; 16],
+    auth_path: &[[u8; 16]],
+    leaf_index: u32,
+    base_counter: u64,
+    level_stride: u64,
+    key: &CVWords,
+    flags: u8,
+    platform: Platform,
+) -> [u8; 16] {
+    if auth_path.is_empty() {
+        return *leaf;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        if matches!(platform, Platform::AVX512) && crate::platform::wide_avx512() {
+            crate::ran_kernel(compress_merkle_path_x86_scalar as *const ());
+            return compress_merkle_path_x86_scalar(leaf, auth_path, leaf_index, base_counter, level_stride, key, root_flags);
+        }
+        if matches!(platform, Platform::SSE41 | Platform::AVX2 | Platform::AVX512) {
+            let mut node = *leaf;
+            let args = MerklePathArgs {
+                leaf_out: node.as_mut_ptr(),
+                auth_path: auth_path.as_ptr().cast(),
+                key: key.as_ptr(),
+                height: auth_path.len() as u64,
+                base_ctr: base_counter,
+                level_stride,
+                leaf_index: u64::from(leaf_index),
+                flags: u64::from(root_flags),
+            };
+            crate::ran_kernel(ffi_x86::blake3_servil_sse41_merkle_path as *const ());
+            // Sound: `Platform::SSE41`/`AVX2`/`AVX512` guarantees SSE4.1; `args` points to
+            // valid `node` (16 B writable), `auth_path` (`height * 16` B readable), and `key` (32 B).
+            unsafe {
+                ffi_x86::blake3_servil_sse41_merkle_path(&raw const args);
+            }
+            return node;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if matches!(platform, Platform::NEON | Platform::SME2) {
+            let mut node = *leaf;
+            let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+            crate::ran_kernel(ffi_neon::blake3_servil_aarch64_merkle_path as *const ());
+            // Sound: AArch64 integer kernel runs on every AArch64 core; `node` is 16 writable bytes,
+            // `auth_path` holds `auth_path.len() * 16` readable bytes, and `key` holds 8 `u32` words.
+            unsafe {
+                ffi_neon::blake3_servil_aarch64_merkle_path(
+                    node.as_mut_ptr(),
+                    auth_path.as_ptr().cast(),
+                    auth_path.len() as u64,
+                    leaf_index,
+                    base_counter,
+                    level_stride,
+                    key.as_ptr(),
+                    root_flags,
+                );
+            }
+            return node;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let mut node = *leaf;
+        let mut idx = leaf_index;
+        let mut level_base = base_counter;
+        let mut pair = [0u8; 32];
+        for sib in auth_path {
+            if (idx & 1) == 0 {
+                pair[..16].copy_from_slice(&node);
+                pair[16..].copy_from_slice(sib);
+            } else {
+                pair[..16].copy_from_slice(sib);
+                pair[16..].copy_from_slice(&node);
+            }
+            idx >>= 1;
+            let ctr = level_base.wrapping_add(u64::from(idx));
+            level_base = level_base.wrapping_add(level_stride);
+            node = compress_one_at::<16>(&pair, ctr, key, flags, platform);
+        }
+        node
+    }
+}
+
+/// Walk `out.len()` parallel binary Merkle paths stored at fixed `record_stride` slots in `records`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compress_merkle_paths_on(
+    records: &[[u8; 16]],
+    record_stride: usize,
+    height: usize,
+    indices: &[u32],
+    leaf_counters: Option<&[u64]>,
+    node_base_counters: &[u64],
+    level_stride: u64,
+    key: &CVWords,
+    flags: u8,
+    out: &mut [[u8; 16]],
+    platform: Platform,
+) {
+    let n = out.len();
+    assert_eq!(indices.len(), n, "indices length must match out length");
+    assert_eq!(node_base_counters.len(), n, "node_base_counters length must match out length");
+    if let Some(lc) = leaf_counters {
+        assert_eq!(lc.len(), n, "leaf_counters length must match out length");
+    }
+    if n == 0 {
+        return;
+    }
+    let min_stride = height.checked_add(1).expect("merkle height overflow");
+    assert!(record_stride >= min_stride, "record_stride {record_stride} must be >= height + 1 ({min_stride})");
+    let needed = (n - 1).checked_mul(record_stride).and_then(|v| v.checked_add(min_stride)).expect("records slice length overflow");
+    assert!(records.len() >= needed, "records length {} < required {}", records.len(), needed);
+
+    #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64", all(target_arch = "arm", blake3_cortex_m_mve))), allow(unused_mut))]
+    let mut done = 0usize;
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let root_flags = u64::from(flags | CHUNK_START | CHUNK_END | ROOT);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let stride_bytes = u64::try_from(record_stride.checked_mul(16).expect("stride bytes overflow")).expect("stride fits u64");
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if matches!(platform, Platform::AVX512) {
+            while n - done >= 16 {
+                let mut g = 0usize;
+                while done + (g + 1) * 16 <= n
+                    && merkle_batch_no_u32_wrap(
+                        &node_base_counters[done + g * 16..done + (g + 1) * 16],
+                        &indices[done + g * 16..done + (g + 1) * 16],
+                        height,
+                        level_stride,
+                    )
+                {
+                    g += 1;
+                }
+                if g == 0 {
+                    break;
+                }
+                let args = MerkleBatchArgs {
+                    records: records[done * record_stride..].as_ptr().cast(),
+                    indices: indices[done..].as_ptr(),
+                    leaf_counters: leaf_counters.map_or(core::ptr::null(), |lc| lc[done..].as_ptr()),
+                    node_base_ctrs: node_base_counters[done..].as_ptr(),
+                    key: key.as_ptr(),
+                    out: out[done..].as_mut_ptr().cast(),
+                    record_stride_bytes: stride_bytes,
+                    height: height as u64,
+                    level_stride,
+                    flags: root_flags,
+                };
+                crate::ran_kernel(ffi_x86::blake3_servil_avx512_tweak_merkle16 as *const ());
+                // Sound: `Platform::AVX512` verified AVX-512F+VL; all slices cover `16 * g` lanes
+                // and `merkle_batch_no_u32_wrap` verified no `u32` counter wrap across `height`.
+                unsafe {
+                    ffi_x86::blake3_servil_avx512_tweak_merkle16(&raw const args, g as u64);
+                }
+                done += g * 16;
+            }
+        }
+        if matches!(platform, Platform::AVX2 | Platform::AVX512) {
+            while n - done >= 8 {
+                let mut g = 0usize;
+                while done + (g + 1) * 8 <= n
+                    && merkle_batch_no_u32_wrap(
+                        &node_base_counters[done + g * 8..done + (g + 1) * 8],
+                        &indices[done + g * 8..done + (g + 1) * 8],
+                        height,
+                        level_stride,
+                    )
+                {
+                    g += 1;
+                }
+                if g == 0 {
+                    break;
+                }
+                let args = MerkleBatchArgs {
+                    records: records[done * record_stride..].as_ptr().cast(),
+                    indices: indices[done..].as_ptr(),
+                    leaf_counters: leaf_counters.map_or(core::ptr::null(), |lc| lc[done..].as_ptr()),
+                    node_base_ctrs: node_base_counters[done..].as_ptr(),
+                    key: key.as_ptr(),
+                    out: out[done..].as_mut_ptr().cast(),
+                    record_stride_bytes: stride_bytes,
+                    height: height as u64,
+                    level_stride,
+                    flags: root_flags,
+                };
+                crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_merkle8 as *const ());
+                // Sound: `Platform::AVX2`/`AVX512` verified AVX2; all slices cover `8 * g` lanes
+                // and `merkle_batch_no_u32_wrap` verified no `u32` counter wrap across `height`.
+                unsafe {
+                    ffi_x86::blake3_servil_avx2_tweak_merkle8(&raw const args, g as u64);
+                }
+                done += g * 8;
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        if matches!(platform, Platform::NEON | Platform::SME2) {
+            while n - done >= 8 {
+                let mut g = 0usize;
+                while done + (g + 1) * 8 <= n
+                    && merkle_batch_no_u32_wrap(
+                        &node_base_counters[done + g * 8..done + (g + 1) * 8],
+                        &indices[done + g * 8..done + (g + 1) * 8],
+                        height,
+                        level_stride,
+                    )
+                {
+                    g += 1;
+                }
+                if g == 0 {
+                    break;
+                }
+                let args = MerkleBatchArgs {
+                    records: records[done * record_stride..].as_ptr().cast(),
+                    indices: indices[done..].as_ptr(),
+                    leaf_counters: leaf_counters.map_or(core::ptr::null(), |lc| lc[done..].as_ptr()),
+                    node_base_ctrs: node_base_counters[done..].as_ptr(),
+                    key: key.as_ptr(),
+                    out: out[done..].as_mut_ptr().cast(),
+                    record_stride_bytes: stride_bytes,
+                    height: height as u64,
+                    level_stride,
+                    flags: root_flags,
+                };
+                crate::ran_kernel(ffi_neon::blake3_servil_neon_tweak_merkle8 as *const ());
+                // Sound: AArch64 NEON is architectural; all slices cover `8 * g` lanes
+                // and `merkle_batch_no_u32_wrap` verified no `u32` counter wrap across `height`.
+                unsafe {
+                    ffi_neon::blake3_servil_neon_tweak_merkle8(&raw const args, g as u64);
+                }
+                done += g * 8;
+            }
+        }
+    }
+
+    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+    {
+        done += crate::cortex_m::compress_merkle_paths_mve(
+            records,
+            record_stride,
+            height,
+            indices,
+            leaf_counters,
+            node_base_counters,
+            level_stride,
+            key,
+            flags | CHUNK_START | CHUNK_END | ROOT,
+            out,
+        );
+    }
+
+    for i in done..n {
+        let base = i * record_stride;
+        let leaf = if let Some(lc) = leaf_counters { compress_one_at::<16>(&records[base], lc[i], key, flags, platform) } else { records[base] };
+        out[i] = compress_merkle_path_on(&leaf, &records[base + 1..base + 1 + height], indices[i], node_base_counters[i], level_stride, key, flags, platform);
     }
 }
 
@@ -3528,6 +4088,197 @@ mod tests {
         for (i, got) in pub32.iter().enumerate() {
             let want = ref_compress_at(&key_words, crate::KEYED_HASH, &[], ((0x8u64) << 54) + i as u64);
             assert_eq!(*got, want, "TreeHasher range0 i={i}");
+        }
+    }
+
+    #[test]
+    fn merkle_path_and_paths_match_reference_across_platforms_and_wrap() {
+        crate::initialize();
+        let key = [0x5Du8; 32];
+        let mut key_words = [0u32; 8];
+        for (w, ch) in key_words.iter_mut().zip(key.chunks_exact(4)) {
+            *w = u32::from_le_bytes(ch.try_into().unwrap());
+        }
+        let ref_path = |leaf: &[u8; 16], auth: &[[u8; 16]], idx_in: u32, base_ctr: u64, level_stride: u64| -> [u8; 16] {
+            let mut cur = *leaf;
+            let mut idx = idx_in;
+            let mut lbase = base_ctr;
+            let mut pair = [0u8; 32];
+            for sib in auth {
+                if (idx & 1) == 0 {
+                    pair[..16].copy_from_slice(&cur);
+                    pair[16..].copy_from_slice(sib);
+                } else {
+                    pair[..16].copy_from_slice(sib);
+                    pair[16..].copy_from_slice(&cur);
+                }
+                idx >>= 1;
+                let ctr = lbase.wrapping_add(u64::from(idx));
+                lbase = lbase.wrapping_add(level_stride);
+                let full = ref_compress_at(&key_words, crate::KEYED_HASH, &pair, ctr);
+                cur.copy_from_slice(&full[..16]);
+            }
+            cur
+        };
+
+        let mut platforms = std::vec![Platform::detect()];
+        #[cfg(target_arch = "x86_64")]
+        {
+            if let Some(p) = Platform::avx2() {
+                platforms.push(p);
+            }
+            if let Some(p) = Platform::sse41() {
+                platforms.push(p);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            platforms.push(Platform::NEON);
+        }
+
+        // 1. Single-path compress_merkle_path_on across all platforms, heights 0..14, and u32 wrap.
+        for platform in &platforms {
+            for height in [0usize, 1, 2, 8, 14] {
+                let leaf = [0x33u8; 16];
+                let mut auth = std::vec![[0u8; 16]; height];
+                for (h, slot) in auth.iter_mut().enumerate() {
+                    for (j, b) in slot.iter_mut().enumerate() {
+                        *b = (h.wrapping_mul(41).wrapping_add(j.wrapping_mul(19)) ^ 0x7E) as u8;
+                    }
+                }
+                for (base_ctr, stride) in [(((0xBu64) << 54) | (1u64 << 14), 1u64 << 14), (0x0000_0001_FFFF_FFE0u64, 16u64)] {
+                    for idx in [0u32, 1, 5, 0x2AAA, 0x3FFF] {
+                        let got = compress_merkle_path_on(&leaf, &auth, idx, base_ctr, stride, &key_words, crate::KEYED_HASH, *platform);
+                        let want = ref_path(&leaf, &auth, idx, base_ctr, stride);
+                        assert_eq!(got, want, "merkle_path platform={platform:?} h={height} idx={idx} base={base_ctr:#x}");
+                    }
+                }
+            }
+        }
+
+        // 2. Batched compress_merkle_paths_on across counts, heights, strides, with/without leaf hash, and u32 wrap.
+        for platform in &platforms {
+            for count in [0usize, 1, 4, 7, 8, 9, 15, 16, 17, 24, 32] {
+                for height in [0usize, 1, 2, 11] {
+                    let record_stride = height + 2;
+                    let mut records = std::vec![[0u8; 16]; count * record_stride];
+                    for (s, slot) in records.iter_mut().enumerate() {
+                        for (j, b) in slot.iter_mut().enumerate() {
+                            *b = (s.wrapping_mul(29).wrapping_add(j.wrapping_mul(13)) ^ 0xC3) as u8;
+                        }
+                    }
+                    let indices: std::vec::Vec<u32> = (0..count).map(|i| ((i as u32).wrapping_mul(137).wrapping_add(5)) & 0x7FF).collect();
+                    let leaf_ctrs: std::vec::Vec<u64> = (0..count).map(|i| ((0x5u64) << 54) | ((i as u64) << 11) | u64::from(indices[i])).collect();
+                    for wrap in [false, true] {
+                        let level_stride = 1u64 << 11;
+                        let node_bases: std::vec::Vec<u64> = (0..count)
+                            .map(|i| {
+                                if wrap && i == count.saturating_sub(1) {
+                                    0x0000_0003_FFFF_F000u64
+                                } else {
+                                    ((0x6u64) << 54) | ((i as u64) << 15) | (1u64 << 11)
+                                }
+                            })
+                            .collect();
+                        for with_leaf in [false, true] {
+                            let lc = if with_leaf { Some(leaf_ctrs.as_slice()) } else { None };
+                            let mut out = std::vec![[0u8; 16]; count];
+                            compress_merkle_paths_on(
+                                &records,
+                                record_stride,
+                                height,
+                                &indices,
+                                lc,
+                                &node_bases,
+                                level_stride,
+                                &key_words,
+                                crate::KEYED_HASH,
+                                &mut out,
+                                *platform,
+                            );
+                            for i in 0..count {
+                                let base = i * record_stride;
+                                let leaf = if with_leaf {
+                                    let f = ref_compress_at(&key_words, crate::KEYED_HASH, &records[base], leaf_ctrs[i]);
+                                    f[..16].try_into().unwrap()
+                                } else {
+                                    records[base]
+                                };
+                                let want = ref_path(&leaf, &records[base + 1..base + 1 + height], indices[i], node_bases[i], level_stride);
+                                assert_eq!(out[i], want, "merkle_paths platform={platform:?} n={count} h={height} leaf={with_leaf} wrap={wrap} i={i}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Public TreeHasher APIs + causal witness (zero CompressInPlace on 16-lane FORS & 14-level HT on SIMD hosts).
+        let th = crate::throughput::TreeHasher::new(Mode::Keyed(&key)).on_this_core();
+        let leaf = [0xABu8; 16];
+        let auth = [[0xCDu8; 16]; 14];
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let before_p = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+        let root = th.compress_merkle_path_trunc16(&leaf, &auth, 0x1234, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14);
+        assert_eq!(root, ref_path(&leaf, &auth, 0x1234, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14));
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let after_p = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+            assert_eq!(after_p - before_p, 0, "fused merkle_path fell back to CompressInPlace");
+        }
+
+        let records = [[0x42u8; 16]; 16 * 12];
+        let indices = [0u32, 1, 2, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 1365, 682, 2047, 1024];
+        let leaf_ctrs: [u64; 16] = core::array::from_fn(|i| ((0x5u64) << 54) | ((i as u64) << 11) | u64::from(indices[i]));
+        let node_bases: [u64; 16] = core::array::from_fn(|i| ((0x6u64) << 54) | ((i as u64) << 15) | (1u64 << 11));
+        let mut out16 = [[0u8; 16]; 16];
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let before_b = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+        th.compress_merkle_paths_trunc16(&records, 12, 11, &indices, Some(&leaf_ctrs), &node_bases, 1u64 << 11, &mut out16);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let after_b = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+            let det = Platform::detect();
+            #[cfg(target_arch = "x86_64")]
+            let has_batch_merkle = matches!(det, Platform::AVX512 | Platform::AVX2);
+            #[cfg(target_arch = "aarch64")]
+            let has_batch_merkle = matches!(det, Platform::SME2 | Platform::NEON);
+            if has_batch_merkle {
+                assert_eq!(after_b - before_b, 0, "16-lane FORS merkle_paths fell back to CompressInPlace on {det:?}");
+            }
+        }
+        for i in 0..16 {
+            let f = ref_compress_at(&key_words, crate::KEYED_HASH, &records[i * 12], leaf_ctrs[i]);
+            let want = ref_path(f[..16].try_into().unwrap(), &records[i * 12 + 1..i * 12 + 12], indices[i], node_bases[i], 1u64 << 11);
+            assert_eq!(out16[i], want, "TreeHasher FORS 16x11 i={i}");
+        }
+
+        // 4. Exercise >= 76-lane batches (triggers Apple SME2 sep-hybrid h18/h19 & AVX2 p9+p8 Frobenius).
+        for count in [72usize, 76, 95, 113, 144] {
+            let mut r0_out = std::vec![[0u8; 32]; count];
+            let th_bulk = crate::throughput::TreeHasher::new(Mode::Keyed(&key));
+            th_bulk.compress_counter_range(&[], (0x8u64) << 54, &mut r0_out);
+            for (i, got) in r0_out.iter().enumerate() {
+                assert_eq!(*got, ref_compress_at(&key_words, crate::KEYED_HASH, &[], ((0x8u64) << 54) + i as u64));
+            }
+            let in16: std::vec::Vec<[u8; 16]> = (0..count).map(|i| [(i as u8).wrapping_mul(17); 16]).collect();
+            let mut ch_out = std::vec![[0u8; 16]; count];
+            th_bulk.compress_chains_16_strided_trunc16(&in16, (0x9u64) << 54, 4, 4, &mut ch_out);
+            for i in 0..count {
+                let mut st = in16[i];
+                for s in 0..4u64 {
+                    let f = ref_compress_at(&key_words, crate::KEYED_HASH, &st, ((0x9u64) << 54) + (i as u64) * 4 + s);
+                    st.copy_from_slice(&f[..16]);
+                }
+                assert_eq!(ch_out[i], st, "strided h18 count={count} i={i}");
+            }
+            let in32: std::vec::Vec<[u8; 32]> = (0..count).map(|i| [(i as u8).wrapping_mul(23); 32]).collect();
+            let mut s32_out = std::vec![[0u8; 16]; count];
+            th_bulk.compress_many_32_sequential_trunc16(&in32, (0x6u64) << 54, &mut s32_out);
+            for i in 0..count {
+                let f = ref_compress_at(&key_words, crate::KEYED_HASH, &in32[i], ((0x6u64) << 54) + i as u64);
+                assert_eq!(s32_out[i], f[..16], "seq32 h19 count={count} i={i}");
+            }
         }
     }
 }

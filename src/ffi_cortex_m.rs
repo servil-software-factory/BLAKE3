@@ -328,6 +328,82 @@ pub(crate) fn compress_chains_16_mve(init: &[[u8; 16]], base_counters: &[u64], s
     done
 }
 
+/// Walk parallel binary Merkle paths in 4-lane Helium MVE quads (+ 3-lane padded tail),
+/// keeping all 4 running 16-byte nodes in `cur4` across optional leaf hashing and all
+/// `height` Merkle levels.
+#[cfg(blake3_cortex_m_mve)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compress_merkle_paths_mve(
+    records: &[[u8; 16]],
+    record_stride: usize,
+    height: usize,
+    indices: &[u32],
+    leaf_counters: Option<&[u64]>,
+    node_base_counters: &[u64],
+    level_stride: u64,
+    key: &CVWords,
+    root_flags: u8,
+    out: &mut [[u8; 16]],
+) -> usize {
+    let mut msg4 = [[0u32; 4]; 16];
+    let mut cur4 = [[0u32; 4]; 4];
+    let mut done = 0usize;
+    if out.len() >= 3 && (height > 0 || leaf_counters.is_some()) {
+        crate::ran_kernel(compress_merkle_paths_mve as *const ());
+    }
+    while out.len() - done >= 3 {
+        let take = (out.len() - done).min(4);
+        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        for lane in 0..4 {
+            let base = records[idxs[lane] * record_stride].as_ptr();
+            for w in 0..4 {
+                // Sound: `records[...]` is `[u8; 16]` and `w * 4 + 4 <= 16`.
+                cur4[w][lane] = unsafe { read_le_u32_unalign(base.add(w * 4)) };
+            }
+        }
+        if let Some(lc) = leaf_counters {
+            msg4[..4].copy_from_slice(&cur4);
+            let c4 = [lc[idxs[0]], lc[idxs[1]], lc[idxs[2]], lc[idxs[3]]];
+            let cv4 = compress4_short_mve_at(&msg4, 16, c4, key, root_flags);
+            cur4.copy_from_slice(&cv4[..4]);
+        }
+        let mut idx4 = [indices[idxs[0]], indices[idxs[1]], indices[idxs[2]], indices[idxs[3]]];
+        let mut base4 = [node_base_counters[idxs[0]], node_base_counters[idxs[1]], node_base_counters[idxs[2]], node_base_counters[idxs[3]]];
+        for h in 0..height {
+            let mut c4 = [0u64; 4];
+            for lane in 0..4 {
+                let sib_ptr = records[idxs[lane] * record_stride + 1 + h].as_ptr();
+                let bit = idx4[lane] & 1;
+                idx4[lane] >>= 1;
+                c4[lane] = base4[lane].wrapping_add(u64::from(idx4[lane]));
+                base4[lane] = base4[lane].wrapping_add(level_stride);
+                for w in 0..4 {
+                    // Sound: sibling is `[u8; 16]` and `w * 4 + 4 <= 16`.
+                    let sib_w = unsafe { read_le_u32_unalign(sib_ptr.add(w * 4)) };
+                    if bit == 0 {
+                        msg4[w][lane] = cur4[w][lane];
+                        msg4[4 + w][lane] = sib_w;
+                    } else {
+                        msg4[w][lane] = sib_w;
+                        msg4[4 + w][lane] = cur4[w][lane];
+                    }
+                }
+            }
+            let cv4 = compress4_short_mve_at(&msg4, 32, c4, key, root_flags);
+            cur4.copy_from_slice(&cv4[..4]);
+        }
+        for lane in 0..take {
+            let dst = out[done + lane].as_mut_ptr();
+            for w in 0..4 {
+                // Sound: `out[done + lane]` is `[u8; 16]` and `w * 4 + 4 <= 16`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cur4[w][lane]) };
+            }
+        }
+        done += take;
+    }
+    done
+}
+
 /// Hash single-block (`1..=64 B`) 64-byte slots (`Batch`) in 4-lane Helium MVE
 /// quads (+ 3-message padded tail), accelerating `36 B`/`40 B` `FORS_LEAF` and
 /// general short `hash_many` batches on Cortex-M55/M85.
