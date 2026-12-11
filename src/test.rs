@@ -1404,7 +1404,7 @@ pub(crate) mod guard_pages {
                     let mut region = filled(len.div_ceil(64).max(1) * 64, at_end);
                     region.bytes()[..len].copy_from_slice(&message);
                     let blocks = crate::throughput::Block::from_bytes(region.as_bytes()).expect("a page-end region of whole blocks starts aligned");
-                    assert_eq!(*crate::throughput::hash(mode, blocks, len).as_bytes(), want, "throughput::hash, {what}");
+                    assert_eq!(*crate::throughput::hash_blocks(mode, blocks, len).as_bytes(), want, "throughput::hash_blocks, {what}");
                     let mut hasher = crate::Hasher::new(mode, None);
                     hasher.update(flush.bytes());
                     assert_eq!(*hasher.clone().finalize().as_bytes(), want, "update, {what}");
@@ -2018,7 +2018,7 @@ mod prefetch_counts {
     }
 
     /// The public calls take their paths: convenience::hash and hash_with
-    /// the cold one, throughput::hash the warm one.
+    /// the cold one, throughput::hash_blocks the warm one.
     #[test]
     fn test_convenience_prefetches_and_performance_does_not() {
         let on_neon = matches!(Platform::detect(), Platform::NEON);
@@ -2034,8 +2034,8 @@ mod prefetch_counts {
         assert!(!taken().0.is_empty(), "convenience::hash prefetches");
         std::hint::black_box(crate::convenience::hash_with(crate::Mode::Keyed(&[3; 32]), &crate::throughput::Block::bytes(&blocks)[..len]));
         assert!(!taken().0.is_empty(), "convenience::hash_with prefetches (Sam, #253)");
-        std::hint::black_box(crate::throughput::hash(crate::Mode::Plain, &blocks, len));
-        assert_eq!(taken().0, [], "throughput::hash prefetches nothing");
+        std::hint::black_box(crate::throughput::hash_blocks(crate::Mode::Plain, &blocks, len));
+        assert_eq!(taken().0, [], "throughput::hash_blocks prefetches nothing");
     }
 
     /// A fresh Hasher's first update and its finalize (the Hasher-per-message

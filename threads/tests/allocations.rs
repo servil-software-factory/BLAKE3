@@ -548,10 +548,10 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
         );
         assert_eq!(
             allocated(|| {
-                std::hint::black_box(throughput::hash(Mode::Plain, &input, len));
+                std::hint::black_box(throughput::hash_blocks(Mode::Plain, &input, len));
             }),
             0,
-            "throughput::hash of {len} B"
+            "throughput::hash_blocks of {len} B"
         );
         let mut hasher = Hasher::new(Mode::Plain, None);
         assert_eq!(

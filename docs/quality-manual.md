@@ -223,7 +223,7 @@ not authenticate a binary.
   positions. `test_every_call_inside_guard_pages` takes every other
   public call that reads a caller's bytes or writes into a caller's
   places, in each mode, from 0 bytes to 1 MiB + 5: `hash_with`,
-  `hash_xof`, `throughput::hash`, the Hasher's `update` and
+  `hash_xof`, `throughput::hash_blocks`, the Hasher's `update` and
   `finalize_each`; the key and the context string sit against pages
   too. The crate with the pool does the same for its calls
   (`test_every_multithreaded_call_inside_guard_pages`:
@@ -231,7 +231,7 @@ not authenticate a binary.
   (`capi/tests/guard_pages.rs`), with the hasher's state in guarded
   memory as well. Custom guard-page global allocators (`tests/guard_alloc.rs`,
   `threads/tests/guard_alloc.rs`) back every heap allocation with trailing
-  inaccessible pages during full test runs. A byte planted past an input (in `throughput::hash`)
+  inaccessible pages during full test runs. A byte planted past an input (in `throughput::hash_blocks`)
   or past an output (in `b3_hasher_finalize_xof`) crashes them. They found
   bug 8 below as a crash.
 - **On the Mac**: every suite in debug builds (overflow checks and

@@ -75,7 +75,7 @@
 //! | Your data | Call |
 //! |---|---|
 //! | One message in memory (now and then) | [`convenience::hash`] (or [`convenience::hash_with`]) |
-//! | One message in memory, repeated call after call | [`throughput::hash`] (on aligned [`Block`](throughput::Block)s), or [`throughput::TreeHasher::hash`] directly on caller-owned `&[u8]` slices without copying into aligned blocks |
+//! | One message in memory, repeated call after call | [`throughput::hash_blocks`] (on aligned [`Block`](throughput::Block)s), or [`throughput::TreeHasher::hash`] directly on caller-owned `&[u8]` slices without copying into aligned blocks |
 //! | One message arriving in pieces | [`convenience::Hasher`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many`] over a [`throughput::Batch`] |
 //! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many`] over `&[[u8; N]]` (direct loads on AVX2 for 16/32 B, and on AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or [`throughput::Batch::from_blocks_with`] (`blake3-servil` also provides owning `Packed<N>` and `OwnedBatch::new`) |
@@ -134,7 +134,7 @@
 //! - **A [`Hasher`] is 26 KiB**; place it statically or box it in an outer
 //!   crate where stack size matters.
 //! - **Every call uses bounded stack buffers only**: [`convenience::hash`],
-//!   [`throughput::hash`], [`throughput::hash_many`], [`throughput::hash_each`],
+//!   [`throughput::hash_blocks`], [`throughput::hash_many`], [`throughput::hash_each`],
 //!   [`throughput::update_each`], [`throughput::finalize_each`],
 //!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].

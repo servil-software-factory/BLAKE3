@@ -34,12 +34,18 @@ use crate::{CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, Mode, OUT_LEN};
 /// Tuned for call after call: for a hash now and then amid other work,
 /// [`convenience::hash`](crate::convenience::hash) is the faster call.
 ///
+/// # Panics
+///
+/// Panics if `len` exceeds the number of bytes in `input`.
+///
+/// # Example
+///
 /// ```
 /// # blake3_servil_core::initialize();
 /// use blake3_servil_core::{Mode, convenience, throughput::{self, Batch, Block}};
 /// let mut storage = [Block::ZERO; 2];
 /// let message = Batch::from_blocks_with(&mut storage, 100, |_, m| m.fill(7));
-/// assert_eq!(throughput::hash(Mode::Plain, message.blocks(), 100), convenience::hash(&[7u8; 100]));
+/// assert_eq!(throughput::hash_blocks(Mode::Plain, message.blocks(), 100), convenience::hash(&[7u8; 100]));
 /// ```
 // Inlined, so a constant mode folds to its constants (as
 // convenience::hash is: no mode stored for the call to read). Always:
@@ -47,14 +53,14 @@ use crate::{CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, Mode, OUT_LEN};
 // left a call (64 B there 5 to 7% slower, a Ryzen 9700X, instructions
 // level within the half percent the check reports).
 #[inline(always)]
-pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
+pub fn hash_blocks(mode: Mode, input: &[Block], len: usize) -> Hash {
     let mut room = core::mem::MaybeUninit::uninit();
     let (key, flags) = mode.key(&mut room);
     crate::hash_serial(&Block::bytes(input)[..len], key, flags)
 }
 
 /// The hashes of a [`Batch`]'s messages, in `mode`, on the calling thread:
-/// `out[i]` becomes the [`hash`] of message `i`, one digest a message. This
+/// `out[i]` becomes the hash of message `i`, one digest a message. This
 /// is the shape of a Merkle tree's layer: leaves of one size, or nodes of
 /// two 32-byte children, which the layer below writes straight into the
 /// next layer's batch (`Batch::digests_mut`).
@@ -78,9 +84,9 @@ pub fn hash(mode: Mode, input: &[Block], len: usize) -> Hash {
 /// ```
 ///
 /// **Speed**: short messages hash several at a time, so a batch beats a
-/// loop of [`hash`]: on an Apple M4 Max, 64-byte messages take about 10 to
-/// 20 ns each in batches of 16 or more, against about 50 for one [`hash`]
-/// each. Messages longer than 15 KiB cost what [`hash`] costs. For the
+/// loop of [`hash_blocks`]: on an Apple M4 Max, 64-byte messages take about 10 to
+/// 20 ns each in batches of 16 or more, against about 50 for one [`hash_blocks`]
+/// each. Messages longer than 15 KiB cost what [`hash_blocks`] costs. For the
 /// same hashes over several cores, the crate `blake3-servil` has
 /// `hash_many_multithreaded`.
 ///
@@ -409,7 +415,7 @@ impl From<Cv> for LastCv {
 /// A message of more than one chunk (1024 bytes) is a binary tree: its left
 /// subtree holds the largest power of two of chunks below its count
 /// ([`left_len`]), its right subtree the rest, and so on down. A message
-/// of one chunk or less is its root alone: [`hash`] or
+/// of one chunk or less is its root alone: [`hash_blocks`] or
 /// [`convenience::hash_with`](crate::convenience::hash_with).
 ///
 /// **A tree that is not BLAKE3's has no way through these calls.** Every
@@ -595,7 +601,7 @@ impl TreeHasher {
     ///
     /// Unlike [`convenience::hash_with`](crate::convenience::hash_with),
     /// this runs the hot throughput path (no cold-call code prefetch), and
-    /// unlike [`hash`], it takes any `&[u8]` slice directly without the
+    /// unlike [`hash_blocks`], it takes any `&[u8]` slice directly without the
     /// caller copying it into aligned [`Block`]s (partial trailing blocks
     /// are still padded on the stack internally) — making it the direct
     /// single-threaded call for repeated back-to-back hashing of

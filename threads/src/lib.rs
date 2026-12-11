@@ -148,7 +148,7 @@
 //!   CPUs, where the first flat-walk tree of 32 KiB or more on each thread
 //!   lazily allocates one reusable 64 KiB thread-local scratch block; during
 //!   thread-local teardown after that block is destroyed, it falls back to
-//!   stack scratch): [`convenience::hash`], [`throughput::hash`],
+//!   stack scratch): [`convenience::hash`], [`throughput::hash_blocks`],
 //!   [`throughput::hash_many`], [`throughput::hash_each`],
 //!   [`Hasher::update`](convenience::Hasher::update)
 //!   and [`Hasher::finalize`](convenience::Hasher::finalize), and
@@ -645,7 +645,7 @@ pub mod __private {
 pub mod throughput {
     pub use crate::block::{Batch, Block, OwnedBatch, Packed, Part, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
-    pub use blake3_servil_core::throughput::{Cv, LastCv, TreeHasher, context_key, hash, hash_each, hash_many, left_len, level_of};
+    pub use blake3_servil_core::throughput::{Cv, LastCv, TreeHasher, context_key, hash_blocks, hash_each, hash_many, left_len, level_of};
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
 
@@ -733,8 +733,8 @@ pub mod throughput {
         crate::lanes::hash_many_in(kind, key, ctx_key, context, batch.part(0..out.len()), out);
     }
 
-    /// [`hash`], eligible to use other CPU cores above the split threshold:
-    /// always the same [`Hash`](struct@Hash) as single-threaded `hash`. For a
+    /// [`hash_blocks`], eligible to use other CPU cores above the split threshold:
+    /// always the same [`Hash`](struct@Hash) as single-threaded `hash_blocks`. For a
     /// message whose bytes are not in blocks (a mapped file, say),
     /// [`update_multithreaded`] into a [`Hasher`] takes any slice, at the same
     /// speed on the i7-12700K from 512 KiB to 1 GiB (about 1% slower at 1 MiB).
@@ -749,7 +749,7 @@ pub mod throughput {
     ///
     /// **Speed**, on an Apple M4 Max (16 cores): below 512 KiB (an
     /// implementation heuristic, not a frozen contract) it hashes on the
-    /// calling thread, at [`hash`]'s speed; from 512 KiB it is eligible to
+    /// calling thread, at [`hash_blocks`]'s speed; from 512 KiB it is eligible to
     /// use available worker threads too: about 14 GB/s at 1 MiB, 21 GB/s
     /// at 4 MiB, and 26 to 29 GB/s from 16 MiB, 2 to 5 times
     /// [`hash`](crate::convenience::hash). Idle workers park between calls
@@ -770,8 +770,10 @@ pub mod throughput {
     /// and needs its single-threaded speed steady can keep that thread on the
     /// performance cores (`sched_setaffinity` on Linux).
     ///
-    /// The program calls [`initialize_multithreaded`](crate::initialize_multithreaded) first; a call before it
-    /// panics.
+    /// # Panics
+    ///
+    /// Panics if called before [`initialize_multithreaded`](crate::initialize_multithreaded)
+    /// or if `len` exceeds the number of bytes in `input`.
     // Inlined, so a constant mode folds to its constants (as
     // convenience::hash is: no mode stored for the call to read).
     #[inline]
@@ -780,7 +782,7 @@ pub mod throughput {
         // The short path first and inline, so a small input costs what
         // hash costs; everything the pool needs is behind the call after.
         if len < crate::lanes::MIN_SPLIT_LEN {
-            return hash(mode, input, len);
+            return hash_blocks(mode, input, len);
         }
         let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
         crate::lanes::hash_in(kind, key, ctx_key, context, &Block::bytes(input)[..len])

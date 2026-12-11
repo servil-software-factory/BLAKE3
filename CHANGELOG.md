@@ -41,6 +41,10 @@ figure names its machine.
 
 ## Removed / Breaking (pre-1.0 API pruning for `0.19.0`)
 
+- Renamed `throughput::hash` to `throughput::hash_blocks` in both crates.
+  It takes aligned blocks and a byte length. For a byte slice, continue to
+  use `convenience::hash` or `TreeHasher::hash`.
+
 - **Retired unused packed widths and obsolete protocol primitives (internal empty-input XOF acceleration retained):**
   - Removed `Packed<8>`, `Packed<24>`, `Packed<40>`, and `Packed<48>` (plus
     `Prepared` impls for `&[[u8; 8/24/40/48]]`) — `Packed<16>`, `Packed<32>`,

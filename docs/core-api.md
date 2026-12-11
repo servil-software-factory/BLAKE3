@@ -141,7 +141,7 @@ The throughput API, for power users.
   The hash of each message, of any lengths, on the calling thread.
 - `fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])])`  
   Feed each piece to its hasher.
-- `fn hash(mode: Mode<'_>, input: &[Block], len: usize) -> Hash`  
+- `fn hash_blocks(mode: Mode<'_>, input: &[Block], len: usize) -> Hash`  
   The hash in `mode` of the message of `len` bytes that starts `input`.
 - `fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 32]])`  
   The hashes of a `Batch`'s messages, in `mode`, on the calling thread.
