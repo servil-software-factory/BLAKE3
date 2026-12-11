@@ -251,24 +251,16 @@ unsafe fn compress_short_rvv(
     cv_soa
 }
 
-/// Hash contiguous packed messages (`len` in `{16, 32, 48, 64}`, `OUT` in
-/// `{16, 32}`) in `lanes`-wide RVV batches (+ `2..lanes` VLA tail).
+/// Hash contiguous 16-, 32-, or 64-byte messages in `lanes`-wide RVV
+/// batches (+ `2..lanes` VLA tail), writing full digests.
 ///
 /// # Safety
 /// Caller verified `Zve32x`(+`Zvkb`) and `VLEN >= 128`.
-pub(crate) unsafe fn hash_packed_rvv<const OUT: usize>(
-    input: &[u8],
-    len: usize,
-    key: &CVWords,
-    root_flags: u8,
-    outputs: &mut [[u8; OUT]],
-    zvkb: bool,
-) -> usize {
-    if OUT > OUT_LEN || OUT % 4 != 0 || len == 0 || len % 4 != 0 || len > BLOCK_LEN {
+pub(crate) unsafe fn hash_packed_rvv(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]], zvkb: bool) -> usize {
+    if len == 0 || len % 4 != 0 || len > BLOCK_LEN {
         return 0;
     }
     let in_words = len / 4;
-    let out_words = OUT / 4;
     let len_u32 = u32::try_from(len).expect("packed len <= 64");
     let lanes = rvv_lanes();
     let mut msg_soa = [[0u32; MAX_RVV_LANES]; 16];
@@ -286,7 +278,7 @@ pub(crate) unsafe fn hash_packed_rvv<const OUT: usize>(
         let cv_soa = unsafe { compress_short_rvv(&msg_soa, len_u32, key, root_flags, vl, zvkb) };
         for l in 0..vl {
             let dst = &mut outputs[done + l];
-            for w in 0..out_words {
+            for w in 0..OUT_LEN / 4 {
                 dst[w * 4..w * 4 + 4].copy_from_slice(&cv_soa[w][l].to_le_bytes());
             }
         }
@@ -425,18 +417,18 @@ mod tests {
             if has_zvkb { asm::blake3_servil_compress_rvv_zvkb as *const () as usize } else { asm::blake3_servil_compress_rvv_zve32x as *const () as usize };
         assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&expect_compress)), "RVV compress kernel did not run for {detected:?}");
 
-        let packed_in: std::vec::Vec<u8> = (0..19 * 48).map(|i| ((i * 13 + 9) & 0xff) as u8).collect();
-        let mut pk_scalar = std::vec![[0u8; 16]; 19];
-        let mut pk_rvv = std::vec![[0u8; 16]; 19];
+        let packed_in: std::vec::Vec<u8> = (0..19 * 16).map(|i| ((i * 13 + 9) & 0xff) as u8).collect();
+        let mut pk_scalar = std::vec![[0u8; OUT_LEN]; 19];
+        let mut pk_rvv = std::vec![[0u8; OUT_LEN]; 19];
         for (i, slot) in pk_scalar.iter_mut().enumerate() {
-            let h = crate::hash_serial_on(&packed_in[i * 48..(i + 1) * 48], &IV, 0, crate::platform::Platform::RISCV);
-            slot.copy_from_slice(&h.as_bytes()[..16]);
+            let h = crate::hash_serial_on(&packed_in[i * 16..(i + 1) * 16], &IV, 0, crate::platform::Platform::RISCV);
+            *slot = *h.as_bytes();
         }
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-        let done_pk = crate::ffi_packed::hash_packed_groups(&packed_in, 48, &IV, 0, &mut pk_rvv, detected);
+        let done_pk = crate::ffi_packed::hash_packed_groups(&packed_in, 16, &IV, 0, &mut pk_rvv, detected);
         assert_eq!(done_pk, 19);
         assert_eq!(pk_rvv, pk_scalar);
-        assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&expect_compress)), "RVV packed(48->16) did not dispatch {detected:?}");
+        assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&expect_compress)), "RVV packed(16->32) did not dispatch {detected:?}");
 
         let packed32_in: std::vec::Vec<u8> = (0..17 * 32).map(|i| ((i * 23 + 5) & 0xff) as u8).collect();
         let mut pk32_rvv = std::vec![[0u8; 32]; 17];

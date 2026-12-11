@@ -123,7 +123,6 @@ A message's hash, fed in pieces.
 ```rust
 fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self
 fn update(&mut self, input: &[u8]) -> &mut Self
-fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self
 fn finalize(&self) -> Hash
 fn finalize_xof(&self) -> OutputReader
 ```
@@ -238,27 +237,21 @@ fn new(mode: Mode<'_>) -> Self
 fn on_this_core(self) -> Self
 fn hash(&self, input: &[u8]) -> Hash
 fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
-fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]])
 fn compress_at(&self, input: &[u8], counter: u64) -> Hash
 fn compress_many_at_trunc16<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 16]])
 fn compress_many_32_sequential_trunc16(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 16]])
 fn compress_counter_range(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 32]])
-fn compress_counter_range_trunc16(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 16]])
 fn compress_chains_16_trunc16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
-fn compress_chains_24_addr8_trunc16(&self, init: &[[u8; 16]], base_addrs: &[u64], steps: u32, out: &mut [[u8; 16]])
 fn compress_chains_16_strided_trunc16(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
 fn compress_merkle_path_trunc16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16]
 fn compress_merkle_paths_trunc16(&self, records: &[[u8; 16]], record_stride: usize, height: usize, indices: &[u32], leaf_counters: Option<&[u64]>, node_base_counters: &[u64], level_stride: u64, out: &mut [[u8; 16]])
-fn find_counter_range_at(&self, input: &[u8], start_counter: u64, count: u32, word0_mask: u32, word1_mask: u32) -> Option<u32>
 fn hash_each(&self, items: &[(&[Block], usize)], out: &mut [[u8; 32]])
 fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
-fn subtree_halves(&self, level: u32, index: u64, input: &[u8]) -> [Cv; 2]
 fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv
 fn parent_cv(&self, left: &Cv, right: &Cv) -> Cv
 fn last_parent_cv(&self, left: &Cv, right: &LastCv) -> LastCv
 fn parent_cvs(&self, children: &[Cv], out: &mut [Cv])
 fn root_hash(&self, left: &Cv, right: &LastCv, len: u64) -> Hash
-fn root_output(&self, left: &Cv, right: &LastCv, len: u64) -> OutputReader
 ```
 
 Implements: `Clone`.

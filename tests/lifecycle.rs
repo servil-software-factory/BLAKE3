@@ -35,7 +35,7 @@ impl SplitMix64 {
 }
 
 // WALKED
-// Hasher::new Hasher::update Hasher::update_with Hasher::finalize Hasher::finalize_xof
+// Hasher::new Hasher::update Hasher::finalize Hasher::finalize_xof
 // Hasher::Clone Hasher::Debug
 // throughput::update_each throughput::finalize_each
 // OutputReader::fill OutputReader::position OutputReader::set_position OutputReader::Clone OutputReader::Debug
@@ -117,7 +117,7 @@ impl Walk {
                 self.h[i].update(bytes);
             }
             With => {
-                self.h[i].update_with(bytes, 16384, &TreeHasher::subtree_halves);
+                blake3_servil_core::__private::hasher_update_with(&mut self.h[i], bytes, 16384, &blake3_servil_core::__private::tree_subtree_halves);
             }
             Clone | CloneFrom => {
                 if matches!(op, Clone) {

@@ -681,7 +681,7 @@ impl Platform {
                     } else {
                         0
                     };
-                    counter += (done / BLOCK_LEN) as u64;
+                    counter = counter.wrapping_add((done / BLOCK_LEN) as u64);
                     &mut out[done..]
                 };
                 // Then four or eight at a time on NEON (AArch64): CPUs

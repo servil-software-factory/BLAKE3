@@ -53,12 +53,8 @@ fn every_platform_constructor_before_initialize_panics() {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
         tree.compress_chains_16_strided_trunc16(&[], 0, 1, 0, &mut []);
     });
-    assert_panic_contains("empty TreeHasher::compress_counter_range_trunc16", "initialize()", || {
+    assert_panic_contains("empty TreeHasher::compress_counter_range", "initialize()", || {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        tree.compress_counter_range_trunc16(&[0u8; 16], 0, &mut []);
-    });
-    assert_panic_contains("empty TreeHasher::find_counter_range_at", "initialize()", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        let _ = tree.find_counter_range_at(&[0u8; 32], 0, 0, 0, 0);
+        tree.compress_counter_range(&[0u8; 16], 0, &mut []);
     });
 }
