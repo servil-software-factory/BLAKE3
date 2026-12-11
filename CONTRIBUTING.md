@@ -419,8 +419,13 @@ it takes and ticks each step:
 8. A full bench-hashes run on the version commit on the Mac, its results
    retained for publication with the release and named on the map.
 9. Once the gates and reviews accept that exact version commit,
-   move `main` to it, then publish its tag and artifacts (a release's
-   commit is in `main`'s history, and the published check asks it):
+   run `python3 tools/release_publish.py COMMIT --previous PREV_TAG`
+   (dry-run first, then `--execute`) to verify `tools/release-check.py`,
+   fast-forward `main`, push the `git-bolt` digest-bound tag
+   (`vX.Y.Z+blake3-<64-hex>`), publish all three library crates in
+   topological order from the dry-run's staged checkout, verify crates.io
+   byte-for-byte (`tools/release_artifacts.py TAG --published`), and
+   create/publish the immutable GitHub Release. What it enforces:
    - the crates: publish all three from the same staged checkout and lock
      used for the dry-run, one at a time, each dependency first, stopping
      at the first that fails: `blake3-servil-version` (`version/`),
