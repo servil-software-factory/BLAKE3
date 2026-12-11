@@ -77,11 +77,10 @@ impl Drop for PoisonOnUnwind<'_> {
 ///
 /// # After a panic
 ///
-/// Each call says what it refuses, and a callback of the caller's may
-/// panic too. If [`update_with`](Hasher::update_with) unwinds after passing
-/// length preflight — including a panic in its `halves` callback or rejection
-/// of the returned chaining values' positions — this `Hasher` is poisoned:
-/// later hashing operations (`update`, `update_with`, `finalize`,
+/// Each call says what it refuses, and a callback used by a multithreaded
+/// update may panic too. If an internal pooled update unwinds after passing
+/// length preflight, this `Hasher` is poisoned:
+/// later hashing operations (`update`, `finalize`,
 /// `finalize_xof`, `update_each`, `finalize_each`) panic instead of silently
 /// hashing a truncated message, and `finalize_each` refuses rather than
 /// resetting it. `Clone` and `clone_from` propagate the poisoned state
@@ -751,8 +750,8 @@ impl Hasher {
     /// # Panics
     ///
     /// Panics if the cumulative input length would exceed BLAKE3's maximum
-    /// message length of `2^64 - 1` bytes (this limit applies equally through
-    /// [`update_with`](Hasher::update_with) and grouped updates).
+    /// message length of `2^64 - 1` bytes (this limit applies equally across
+    /// grouped and multithreaded updates).
     ///
     /// **Speed**: pieces of any size hash at nearly the speed of whole
     /// buffers: short pieces are copied into the `Hasher` until it holds
@@ -814,7 +813,7 @@ impl Hasher {
     /// panic in `halves` or rejection of returned chaining value positions),
     /// this `Hasher` is poisoned: later hashing operations panic rather than
     /// silently hashing truncated bytes ([after a panic](Hasher#after-a-panic)).
-    pub fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self {
+    pub(crate) fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self {
         self.gather(input, Some(&Pool { min_len, halves }))
     }
 

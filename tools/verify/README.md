@@ -20,8 +20,8 @@ Commands:
     python3 tools/verify/prove_output.py                # 16 independent AVX-512 CV/root outputs; four fault controls
     python3 tools/verify/prove_output8.py               # 8 independent AVX2 CV/root outputs; four fault controls
     python3 tools/verify/prove_output_aarch64.py        # independent NEON (8+3) & SME2 (16-lane) CV/root outputs + induction (23 cases)
-    python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2 xof_many kernels on AVX2/AVX-512
-    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, and xof0 kernels on NEON/SME2
+    python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, and AVX2 xof_many kernels on AVX2/AVX-512
+    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed and counter-tweak kernels on NEON/SME2
     python3 tools/verify/cross_check_x86.py             # the x86-64 model against the CPU (needs an x86-64 CPU; AVX-512 forms need one with AVX-512)
     sh tools/verify/long-proofs.sh [COMMIT]             # all proof drivers above, the Arm CPU cross-check and the controls together (Isla and the x86 CPU check apart); posts the commit's "long proofs" status, from an earlier run when the proofs' inputs (c/, c2sp/, tools/verify/, the checked generators, and the executing driver's contents) are the same
 
@@ -106,11 +106,7 @@ inputs, pointers are (region, offset) pairs. The run checks:
   table index that depends on symbols outside the harness's declared
   public parameters stops the proof. Input bytes and keys stay secret in
   these checks. Some induction harnesses also declare counters and counter
-  steps public, so their trace claim includes that assumption. The
-  early-exit `find_counter_range_at` proofs (`prove_packed_{x86,aarch64}.py`)
-  install an explicit `decide_hook` that proves the exact data-dependent
-  exit-branch predicate matches the BLAKE3 specification before choosing
-  the miss/hit path.
+  steps public, so their trace claim includes that assumption.
 - **The calling convention**: callee-saved registers (x19-x29, d8-d15),
   macOS's reserved x18 and sp come back unchanged, and the kernel returns
   through x30.

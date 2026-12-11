@@ -178,7 +178,9 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
     }
     tree.compress_chains_16_trunc16(&in16, &ctrs, 3, &mut out16);
     tree.compress_chains_16_strided_trunc16(&in16, 100, 16, 3, &mut out16);
-    tree.compress_counter_range_trunc16(&in16[0], 0x0001_0000_FFFF_FFF8, &mut out16);
-    let hit = tree.find_counter_range_at(&in32[0], 0, 256, 0x0f, 0);
-    assert!(hit.is_some());
+    let mut out32 = vec![[0u8; 32]; 35];
+    tree.compress_counter_range(&in16[0], 0x0001_0000_FFFF_FFF8, &mut out32);
+    for i in 0..35 {
+        assert_eq!(out32[i], *tree.compress_at(&in16[0], 0x0001_0000_FFFF_FFF8 + u64::try_from(i).unwrap()).as_bytes(), "range16 {i}");
+    }
 }

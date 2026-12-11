@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Formally prove c/blake3_packed_sme2_aarch64.S and c/blake3_packed_neon_aarch64.S
-(all eight direct-load AArch64 Packed<16/32/48/64> kernels: four 16-lane SME2
-and four 11-lane (8+3) NEON) equal to BLAKE3's Lean spec for ALL inputs, keys,
+(all six direct-load AArch64 Packed<16/32/64> kernels: three 16-lane SME2
+and three 11-lane (8+3) NEON) equal to BLAKE3's Lean spec for ALL inputs, keys,
 and flags across groups in {0, 1, 2} under AAPCS64.
 """
 import os
@@ -166,7 +166,7 @@ def setup_obj(obj, name, regions):
         aarch64.disassemble = real
 
 
-def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps, addr8=False):
+def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps):
     n = lpg * groups
     raw = byte_symbols("in_", max(n * 16, 1))
     key = byte_symbols("key", 32)
@@ -205,8 +205,7 @@ def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps, addr8=False):
 
     key_words = [simplify(w) for w in spec.words(key)]
     zero32 = BitVecVal(0, 32)
-    zero64 = BitVecVal(0, 64)
-    bl = BitVecVal(24 if addr8 else 16, 32)
+    bl = BitVecVal(16, 32)
     f32 = ZeroExt(24, flags)
 
     for lane in range(n):
@@ -220,24 +219,17 @@ def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps, addr8=False):
             if st > 0:
                 if uses_u64_add:
                     ctr_step = ctr + BitVecVal(st, 64)
-                    w_lo, w_hi = Extract(31, 0, ctr_step), Extract(63, 32, ctr_step)
                 else:
                     t_lo = t_lo + BitVecVal(1, 32)
                     t_hi = If(t_lo == BitVecVal(0, 32), t_hi + BitVecVal(1, 32), t_hi)
                     ctr_step = Concat(t_hi, t_lo)
-                    w_lo, w_hi = t_lo, t_hi
                     if lane == 0 or (is_sme2 and slot_in_grp == 16 and lane < lpg):
                         if not aarch64.unsatisfiable([], ctr_step != ctr + BitVecVal(st, 64)):
                             raise Unproved(f"{name}: carry arithmetic != ctr + {st}")
             else:
                 ctr_step = ctr
-                w_lo, w_hi = t_lo, t_hi
-            if addr8:
-                msg = list(state) + [w_lo, w_hi] + [zero32] * 10
-                state = spec.compress(key_words, msg, zero64, bl, f32)[:4]
-            else:
-                msg = list(state) + [zero32] * 12
-                state = spec.compress(key_words, msg, ctr_step, bl, f32)[:4]
+            msg = list(state) + [zero32] * 12
+            state = spec.compress(key_words, msg, ctr_step, bl, f32)[:4]
         got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
         for wi in range(4):
             if not same(got[wi], state[wi]):
@@ -245,9 +237,9 @@ def prove_tweak_chain16(obj, name, is_sme2, lpg, groups, steps, addr8=False):
     return m.steps
 
 
-def prove_xof0(obj, name, is_sme2, lpg, groups, range0=False, trunc16=False):
+def prove_range0(obj, name, is_sme2, lpg, groups, trunc16=False):
     n = lpg * groups
-    out_stride = (16 if trunc16 else 32) if range0 else 64
+    out_stride = 16 if trunc16 else 32
     out_words = out_stride // 4
     key = byte_symbols("key", 32)
     regions = {
@@ -262,7 +254,7 @@ def prove_xof0(obj, name, is_sme2, lpg, groups, range0=False, trunc16=False):
     m.x[0] = Concat(t_hi, base_lo)
     m.x[1] = BitVecVal(groups, 64)
     m.x[2] = Ptr("key", 0)
-    m.x[3] = ZeroExt(56, flags) | BitVecVal(0x100 if (range0 and trunc16) else 0, 64)
+    m.x[3] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     m.x[4] = Ptr("out", 0)
     s.run_and_check_abi()
 
@@ -471,116 +463,6 @@ def prove_tweak_seq32(obj, name, is_sme2, lpg, groups, trunc16=False):
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
                 raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
-    return m.steps
-
-
-def prove_tweak_find32(obj, name, is_sme2, lpg, groups, hit_spec=None):
-    """Prove early-exit tweak_find32 on 20-lane (16+4) SME2 or 11-lane NEON.
-    hit_spec: None (all miss), or (hit_group, 'sme'|'sc'|'neon')."""
-    raw_in = byte_symbols("in_", 32)
-    key = byte_symbols("key", 32)
-    regions = {
-        "in32": Region("in32", 32, False, lambda o: raw_in[o]),
-        "key": Region("key", 32, False, lambda o: key[o]),
-    }
-    s = setup_obj(obj, name, regions)
-    base_lo = BitVec("base_lo", 32)
-    t_hi = BitVec("t_hi", 32)
-    flags = BitVec("flags", 8)
-    mask0 = BitVec("mask0", 32)
-    mask1 = BitVec("mask1", 32)
-    m = s.m
-    m.x[0] = Ptr("in32", 0)
-    m.x[1] = Concat(t_hi, base_lo)
-    m.x[2] = Ptr("key", 0)
-    m.x[3] = ZeroExt(56, flags)
-    m.x[4] = Concat(mask1, mask0)
-    m.x[5] = BitVecVal(groups, 64)
-
-    key_words = [simplify(w) for w in spec.words(key)]
-    msg = [simplify(w) for w in spec.words(raw_in)] + [BitVecVal(0, 32)] * 8
-    bl = BitVecVal(32, 32)
-    f32 = ZeroExt(24, flags)
-
-    def spec_diff(lane_idx):
-        ctr = Concat(t_hi, base_lo + BitVecVal(lane_idx, 32))
-        d = spec.compress(key_words, msg, ctr, bl, f32)
-        return (d[0] & mask0) | (d[1] & mask1)
-
-    state = {"g": 0, "phase": 0, "hit_diffs": None}
-
-    def hook(m, c):
-        g = state["g"]
-        gbase = lpg * g
-        if is_sme2:
-            diffs = [m.v[0][i] for i in range(16)]
-            for i in range(16):
-                if not same(diffs[i], spec_diff(gbase + i)):
-                    raise Unproved(f"{name} g={g}: SME2 lane {i} diff != spec")
-            sv = [BitVec(f"sv{i}", 32) for i in range(16)]
-            sub = [(diffs[i], sv[i]) for i in range(16)]
-            want_any = Or(*[sv[i] == BitVecVal(0, 32) for i in range(16)])
-            if not aarch64.unsatisfiable([], substitute(c, *sub) != want_any):
-                raise Unproved(f"{name} g={g}: SME2 b.ne cond != Or(lane==0)")
-            if hit_spec == (g, "sme"):
-                state["hit_diffs"] = diffs
-                return True
-            state["g"] += 1
-            return False
-        else:
-            sp_off = m.reg("sp").offset
-            diffs = []
-            for i in range(11):
-                d_i = m.load(Ptr("stack", sp_off + 4 * i), 4)
-                diffs.append(d_i)
-                if not same(d_i, spec_diff(gbase + i)):
-                    raise Unproved(f"{name} g={g}: lane {i} diff != spec")
-            sv = [BitVec(f"sv{i}", 32) for i in range(11)]
-            sub = [(diffs[i], sv[i]) for i in range(11)]
-            want_mask = BitVecVal(0, 64)
-            for i in range(11):
-                want_mask = want_mask | (If(sv[i] == BitVecVal(0, 32), BitVecVal(1, 64), BitVecVal(0, 64)) << i)
-            if not aarch64.unsatisfiable([], substitute(m.x[10], *sub) != want_mask):
-                raise Unproved(f"{name} g={g}: x10 != 11-bit hit mask")
-            if not aarch64.unsatisfiable([], substitute(c, *sub) != (want_mask == BitVecVal(0, 64))):
-                raise Unproved(f"{name} g={g}: cbnz x10 cond != (hit_mask == 0)")
-            if hit_spec == (g, "neon"):
-                state["hit_diffs"] = diffs
-                return False
-            state["g"] += 1
-            return True
-
-    m.decide_hook = hook
-    s.run_and_check_abi()
-
-    if is_sme2 and (m.streaming or m.za is not None):
-        raise Unproved(f"{name}: SME streaming/ZA left enabled")
-
-    ret = m.x[0]
-    if groups == 0:
-        if not same(ret, BitVecVal(0, 64)):
-            raise Unproved(f"{name} g=0: expected 0, got {ret}")
-        return m.steps
-
-    if hit_spec is None:
-        if state["g"] != groups:
-            raise Unproved(f"{name}: expected {groups} groups, ran {state['g']}")
-        want_ret = BitVecVal(groups << lpg, 64)
-        if not same(ret, want_ret):
-            raise Unproved(f"{name} miss: expected {want_ret}, got {ret}")
-    else:
-        hg = hit_spec[0]
-        if state["g"] != hg:
-            raise Unproved(f"{name}: expected early exit at g={hg}, got {state['g']}")
-        diffs = state["hit_diffs"]
-        sv = [BitVec(f"rv{i}", 32) for i in range(lpg)]
-        sub = [(diffs[i], sv[i]) for i in range(lpg)]
-        want_mask = BitVecVal(0, 64)
-        for i in range(lpg):
-            want_mask = want_mask | (If(sv[i] == BitVecVal(0, 32), BitVecVal(1, 64), BitVecVal(0, 64)) << i)
-        want_ret = want_mask | BitVecVal(hg << lpg, 64)
-        if not aarch64.unsatisfiable([], substitute(ret, *sub) != want_ret):
-            raise Unproved(f"{name} hit={hit_spec}: ret != (hg << {lpg}) | hit_mask")
     return m.steps
 
 
@@ -970,7 +852,7 @@ def main():
     cases = 0
     if not new_only and not r3_only:
         for widths, prefix, tweak in (
-            ((8, 16, 24, 32, 40, 48, 64), "blake3_servil_sme2_packed", False),
+            ((16, 32, 64), "blake3_servil_sme2_packed", False),
             ((16, 32, 64), "blake3_servil_sme2_packed_tweak", True),
         ):
             for nbytes in widths:
@@ -987,7 +869,7 @@ def main():
                             f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                         )
         for widths, prefix, tweak in (
-            ((8, 16, 24, 32, 40, 48, 64), "blake3_servil_neon_p11_packed", False),
+            ((16, 32, 64), "blake3_servil_neon_p11_packed", False),
             ((16, 32, 64), "blake3_servil_neon_p11_packed_tweak", True),
         ):
             for nbytes in widths:
@@ -1013,15 +895,13 @@ def main():
                 print(f"PROVED {'blake3_servil_sme2_packed_tweak64':42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     if not r3_only:
-        for obj, name, is_sme2, lpg, addr8 in (
-            (sme2_obj, "blake3_servil_sme2_tweak_chain16", True, 16, False),
-            (neon_obj, "blake3_servil_neon_p11_tweak_chain16", False, 11, False),
-            (sme2_obj, "blake3_servil_sme2_chain24_addr8", True, 16, True),
-            (neon_obj, "blake3_servil_neon_p11_chain24_addr8", False, 11, True),
+        for obj, name, is_sme2, lpg in (
+            (sme2_obj, "blake3_servil_sme2_tweak_chain16", True, 16),
+            (neon_obj, "blake3_servil_neon_p11_tweak_chain16", False, 11),
         ):
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
                 tk = time.monotonic()
-                steps = prove_tweak_chain16(obj, name, is_sme2, lpg, groups, st, addr8=addr8)
+                steps = prove_tweak_chain16(obj, name, is_sme2, lpg, groups, st)
                 cases += 1
                 print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
@@ -1038,18 +918,6 @@ def main():
             print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for obj, name, is_sme2, lpg in (
-        (sme2_obj, "blake3_servil_sme2_xof0", True, 16),
-        (neon_obj, "blake3_servil_neon_p11_xof0", False, 11),
-    ):
-        if r3_only and not is_sme2:
-            continue
-        for groups in (0, 1, 2):
-            tk = time.monotonic()
-            steps = prove_xof0(obj, name, is_sme2, lpg, groups)
-            cases += 1
-            print(f"PROVED {name:42s} x64 g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
-
-    for obj, name, is_sme2, lpg in (
         (sme2_obj, "blake3_servil_sme2_tweak_range0", True, 16),
         (neon_obj, "blake3_servil_neon_p11_tweak_range0", False, 11),
     ):
@@ -1058,7 +926,7 @@ def main():
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_xof0(obj, name, is_sme2, lpg, groups, range0=True, trunc16=trunc16)
+                steps = prove_range0(obj, name, is_sme2, lpg, groups, trunc16=trunc16)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
@@ -1088,20 +956,6 @@ def main():
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
-
-    for obj, name, is_sme2, lpg, hspecs in (
-        (sme2_obj, "blake3_servil_sme2_tweak_find32", True, 16,
-         [(0, None), (2, None), (2, (0, "sme")), (2, (1, "sme"))]),
-        (neon_obj, "blake3_servil_neon_p11_tweak_find32", False, 11,
-         [(0, None), (2, None), (2, (0, "neon")), (2, (1, "neon"))]),
-    ):
-        if r3_only and not is_sme2:
-            continue
-        for groups, hs in hspecs:
-            tk = time.monotonic()
-            steps = prove_tweak_find32(obj, name, is_sme2, lpg, groups, hs)
-            cases += 1
-            print(f"PROVED {name:42s} g={groups} hit={str(hs):12s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for groups, st in ((0, 3), (1, 0), (1, 1), (1, 2), (2, 2)):
         tk = time.monotonic()

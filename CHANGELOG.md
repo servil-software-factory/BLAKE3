@@ -19,18 +19,13 @@ figure names its machine.
     `tweak_range0`, and `tweak_seq32`, plus 4-lane Cortex-M55 Helium MVE
     `tweak_range0`.
   - Every generated kernel is proved byte-for-byte against Lean's BLAKE3
-    specification in Z3 (`585/585` packed & counter-tweak cases: `347/347`
-    x86-64 + `238/238` AArch64) alongside hardware instruction-model
-    cross-checks (`384/384` x86-64, `89/89` AArch64) and QEMU Cortex-M33/M55
-    and RISC-V checks.
-- **Z3-proved standard `t = 0` `Packed<8/24/40>`, `hash_many_trunc16`, and `chain24_addr8` SIMD kernels (`#659` `acf02334`):**
-  - Extended `Packed<N>` and packed batch hashing with 8-, 24-, and 40-byte
-    block lanes, 16-byte truncated batch digests (`hash_many_trunc16`), and
-    24-byte + 8-byte-address chain primitives across x86-64, AArch64, RISC-V
-    RVV, and Cortex-M.
-- **Z3-proved `xof0` and 8-lane AVX2 / 4-lane Cortex-M55 Helium MVE `xof_many` kernels (`1e7b5635`, `bb080a9a`):**
-  - Added multi-lane zero-input XOF compression across x86-64 (AVX-512/AVX2),
-    AArch64 (SME2/NEON), and Cortex-M55 Helium MVE.
+    specification in Z3 alongside hardware instruction-model cross-checks
+    (`384/384` x86-64, `89/89` AArch64) and QEMU Cortex-M33/M55 and RISC-V
+    checks.
+- **Z3-proved 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `xof_many` kernels (`1e7b5635`, `bb080a9a`):**
+  - Added 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `OutputReader::fill`
+    kernels for contiguous multi-block XOF output (`3.58×` faster 4 KiB
+    `OutputReader::fill` on Zen 3).
 - **Deterministic zero-Rust SUPERCOP exporter (`70f96906`) and deterministic Step-9 release publisher (`tools/release_publish.py`):**
   - `tools/supercop_export.py` exports reproducible, zero-Rust SUPERCOP C
     bundles directly from proved repository assembly.
@@ -40,10 +35,26 @@ figure names its machine.
     `dist/` SHA-256/BLAKE3 inventory, CHANGELOG hygiene, topological 3-crate
     `cargo publish --locked --no-verify`, immutable GitHub Release publication,
     and post-publish `--published --rebuilt` byte-for-byte verification).
-  - Note: `0.18.0` on crates.io was yanked before GitHub Release publication
-    because its staged checkout omitted `.cargo_vcs_info.json` (source bytes
-    identical); `0.18.1` replaces `0.18.0` with byte-identical crates.io and
-    GitHub Release archives plus the `#660` Intel Ice Lake fix.
+  - The staged checkout for `0.18.0` omitted `.cargo_vcs_info.json` from
+    the crates.io archives. The release checks stopped publication of the
+    GitHub Release. The publisher now checks this metadata before upload.
+
+## Removed / Breaking (pre-1.0 API pruning for `0.19.0`)
+
+- **Retired unused packed widths and obsolete protocol primitives (~66k lines of dead generated assembly and unused public API removed):**
+  - Removed `Packed<8>`, `Packed<24>`, `Packed<40>`, and `Packed<48>` (plus
+    `Prepared` impls for `&[[u8; 8/24/40/48]]`) — `Packed<16>`, `Packed<32>`,
+    and `Packed<64>` remain.
+  - Removed `TreeHasher::hash_many_trunc16`,
+    `TreeHasher::compress_chains_24_addr8_trunc16`,
+    `TreeHasher::find_counter_range_at`,
+    `TreeHasher::compress_counter_range_trunc16`, and
+    `TreeHasher::root_output`, along with internal `xof0` kernels.
+  - Collapsed the duplicate `blake3_servil::throughput::TreeHasher` wrapper
+    type directly onto `pub use blake3_servil_core::throughput::TreeHasher;`.
+  - Moved internal cross-crate hooks `Hasher::update_with` and
+    `TreeHasher::subtree_halves` out of the public API into `#[doc(hidden)]`
+    internal support.
 
 ## Faster
 

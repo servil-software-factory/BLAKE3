@@ -638,9 +638,8 @@ mod tests {
     /// Short one-block batches (1 to 63 bytes) and multi-block short-last
     /// batches (65 to 1023 bytes) on Linux x86-64 take `output16` / `output8`
     /// for whole groups and padded tails (`4..=8` on `output8`, `9..=16` on
-    /// `output16`), while `1..=3` remainders stay serial. Packed `16/32/48`-byte
-    /// remainders of `10..=15` on AVX-512 bypass `avx2_packed` to finish in one
-    /// padded `output16` call.
+    /// `output16`), while `1..=3` remainders stay serial. Packed 16- and 32-byte
+    /// messages use the direct-load kernels instead.
     #[test]
     fn packed_groups_take_the_independent_kernel() {
         use crate::block::Prepared;
@@ -681,14 +680,14 @@ mod tests {
                 }
             }
         }
-        // Verify Packed<16/32/48> remainder dispatch on AVX-512 vs AVX2:
+        // Verify Packed<16/32> remainder dispatch on AVX-512 vs AVX2:
         // direct-load packed kernels handle exact groups and padded/overlapping
         // tails down to `3` messages (never expanding into `output16`/`output8`),
         // while `1..=2` remainders stay serial.
         let avx2_packed = crate::ffi_packed::entries_avx2();
         let avx512_packed = crate::ffi_packed::entries_avx512();
         let wide512 = crate::platform::wide_avx512();
-        for (idx, len) in [8usize, 16, 24, 32, 40, 48].into_iter().enumerate() {
+        for (idx, len) in [16usize, 32].into_iter().enumerate() {
             let p2 = avx2_packed[idx].1 as usize;
             let p512 = avx512_packed[idx].1 as usize;
             for count in [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 24, 25, 26, 27, 31] {

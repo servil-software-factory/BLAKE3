@@ -84,7 +84,7 @@
 //! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] (on aligned [`Block`](throughput::Block)s), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) directly on caller-owned `&[u8]` slices without copying into aligned blocks (use [`throughput::update_multithreaded`] for large unaligned slices across cores) |
 //! | One message arriving in pieces | [`convenience::Hasher`], or for speed [`throughput::update_multithreaded`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many_multithreaded`] over a [`throughput::Batch`] |
-//! | Many 16-, 32-, 48-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX-512, AVX2 [16/32/48 B], NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::OwnedBatch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
+//! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX-512, AVX2 [16/32 B], NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::OwnedBatch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
 //! | Many messages of different lengths, in memory | [`throughput::hash_each_multithreaded`] |
 //! | Many messages arriving at once (a server's uploads) | [`throughput::Pipeline`] (`owned` for zero-copy caller-owned buffers such as `Vec<u8>` or `bytes::Bytes`, `room`/`commit` for streaming); on one thread, or holding each message's running state, [`throughput::update_each`] |
 //! | Continuous stream of messages or batches (single or mixed [`Mode`]s) | [`throughput::Pipeline`] (`message` for the pipeline's default mode, `message_with` for a per-message [`Mode`]) |
@@ -589,6 +589,43 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
 /// use blake3_servil::throughput::TreeHasher;
 /// let _ = TreeHasher::try_hash_group;
 /// ```
+///
+/// Retired 0.19.0 public API items must no longer compile:
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let mut out = [[0u8; 16]; 1];
+/// th.hash_many_trunc16(&[[0u8; 32]; 1][..], &mut out);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let mut out = [[0u8; 16]; 1];
+/// th.compress_chains_24_addr8_trunc16(&[[0u8; 16]], &[0], 1, &mut out);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let _ = th.find_counter_range_at(&[0u8; 32], 0, 1, 0, 0);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let mut out = [[0u8; 16]; 1];
+/// th.compress_counter_range_trunc16(&[0u8; 16], 0, &mut out);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::throughput::TreeHasher;
+/// let _ = TreeHasher::root_output;
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let _ = TreeHasher::new(Mode::Plain).subtree_halves(1, 0, &[0; 2048]);
+/// ```
+/// ```compile_fail,E0599
+/// use blake3_servil::convenience::Hasher;
+/// let _ = Hasher::update_with;
+/// ```
 #[doc(hidden)]
 pub mod __private {
     /// Whether every worker of the multithreaded calls' pool is parked (false
@@ -608,8 +645,7 @@ pub mod __private {
 pub mod throughput {
     pub use crate::block::{Batch, Block, OwnedBatch, Packed, Part, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
-    pub use crate::wrappers::TreeHasher;
-    pub use blake3_servil_core::throughput::{Cv, LastCv, context_key, hash, hash_each, hash_many, left_len, level_of};
+    pub use blake3_servil_core::throughput::{Cv, LastCv, TreeHasher, context_key, hash, hash_each, hash_many, left_len, level_of};
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
 
@@ -635,10 +671,8 @@ pub mod throughput {
     /// # Panics
     ///
     /// Panics if [`initialize_multithreaded`](crate::initialize_multithreaded)
-    /// has not been called, if the pool was invalidated by `fork()`, if the
-    /// cumulative input length exceeds `2^64 - 1` bytes, or if `hasher` was
-    /// poisoned by a prior unwinding [`Hasher::update_with`] call
-    /// ([after a panic](crate::convenience::Hasher#after-a-panic)).
+    /// has not been called, if the pool was invalidated by `fork()`, or if the
+    /// cumulative input length exceeds `2^64 - 1` bytes.
     ///
     /// ```
     /// # blake3_servil::initialize_multithreaded(None);
@@ -652,7 +686,7 @@ pub mod throughput {
     /// ```
     pub fn update_multithreaded<'h>(hasher: &'h mut Hasher, input: &[u8]) -> &'h mut Hasher {
         crate::lanes::require();
-        hasher.update_with(input, crate::lanes::MIN_SPLIT_LEN, &crate::lanes::subtree_halves)
+        hasher.update_with_internal(input, crate::lanes::MIN_SPLIT_LEN, &crate::lanes::subtree_halves)
     }
 
     /// [`hash_many`], eligible to use other CPU cores above the split

@@ -148,7 +148,7 @@ struct Line([u8; 128]);
 /// `count` messages of `N` bytes each, packed end to end with nothing
 /// between them, on a 128-byte boundary: a compact layout for many
 /// short messages of one length (a Merkle layer's leaves or digests)
-/// without per-message block padding in caller memory (`N` is 16, 32, 48,
+/// without per-message block padding in caller memory (`N` is 16, 32,
 /// or 64; backing storage is `N` bytes per message rounded up once to a
 /// 128-byte line). It reads and writes as a `[[u8; N]]`
 /// (`leaves[i] = digest`), and the batch calls take it as they take a
@@ -162,7 +162,7 @@ struct Line([u8; 128]);
 ///   allocation's trailing padding.
 /// - `DerefMut` lets the caller replace message bytes without changing the
 ///   count or accessing trailing padding.
-/// - `Prepared` lends the contiguous 16-, 32-, 48-, or 64-byte messages
+/// - `Prepared` lends the contiguous 16-, 32-, or 64-byte messages
 ///   directly to batch calls.
 pub struct Packed<const N: usize> {
     lines: Vec<Line>,
@@ -170,15 +170,30 @@ pub struct Packed<const N: usize> {
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () =
-        assert!(N == 8 || N == 16 || N == 24 || N == 32 || N == 40 || N == 48 || N == 64, "Packed holds messages of 8, 16, 24, 32, 40, 48, or 64 bytes");
+    const FITS: () = assert!(N == 16 || N == 32 || N == 64, "Packed holds messages of 16, 32, or 64 bytes");
 
     /// `count` messages of zeros, resident from the making.
     ///
-    /// Invalid widths fail at compile time:
+    /// Invalid widths (including retired `8`/`24`/`40`/`48`) fail at compile time:
     /// ```compile_fail,E0080
     /// use blake3_servil::throughput::Packed;
     /// let _ = Packed::<17>::new(1);
+    /// ```
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<8>::new(1);
+    /// ```
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<24>::new(1);
+    /// ```
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<40>::new(1);
+    /// ```
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<48>::new(1);
     /// ```
     pub fn new(count: usize) -> Self {
         let () = Self::FITS;
@@ -225,7 +240,7 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
 }
 
 // Sound: `Packed<N>` can only be constructed via `Packed::new`, which enforces
-// `const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 64)` at
+// `const FITS: () = assert!(N == 16 || N == 32 || N == 64)` at
 // compile time, and stores `count` contiguous `N`-byte messages with
 // `message_len == slot == N`.
 #[doc(hidden)]
@@ -360,12 +375,11 @@ mod test {
         }
         check::<16>();
         check::<32>();
-        check::<48>();
         check::<64>();
     }
 
     #[test]
-    fn packed_64_matches_hash_many_and_trunc16() {
+    fn packed_64_matches_hash_many() {
         crate::initialize();
         let key = [0x5au8; 32];
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil packed64 test")] {

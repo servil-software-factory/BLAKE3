@@ -2,8 +2,7 @@
 //! `OutputReader` (`Read` + `Seek`), `Hasher` (`update_reader` + `Write` +
 //! poison fail-stop), owning `Batch::new`, `Packed<N>`, and `TreeHasher`.
 
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::panic::AssertUnwindSafe;
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use blake3_servil::convenience::{self, Hasher};
 use blake3_servil::throughput::{self, OwnedBatch, Packed, TreeHasher};
@@ -86,37 +85,10 @@ fn hasher_write_and_update_reader_and_poison_refusal() {
     h.write_all(b"world").unwrap();
     h.flush().unwrap();
     assert_eq!(h.finalize(), convenience::hash(b"hello world"));
-
-    // Poison via update_with callback panic and verify Write::write and
-    // update_reader refuse before calling Read::read.
-    struct MustNotRead;
-    impl Read for MustNotRead {
-        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            panic!("read must not be invoked on poisoned Hasher");
-        }
-    }
-    let data = vec![0x5au8; 64 * 1024];
-    let mut poisoned = Hasher::new(Mode::Plain, None);
-    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        poisoned.update_with(&data, 16 * 1024, &|_, _, _, _| panic!("boom"));
-    }));
-    let err_w = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let _ = poisoned.write(b"abc");
-    }))
-    .unwrap_err();
-    let msg_w = err_w.downcast_ref::<&str>().copied().or_else(|| err_w.downcast_ref::<String>().map(String::as_str)).unwrap_or("");
-    assert!(msg_w.contains("Hasher was poisoned"), "got {msg_w:?}");
-
-    let err_r = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let _ = poisoned.update_reader(MustNotRead);
-    }))
-    .unwrap_err();
-    let msg_r = err_r.downcast_ref::<&str>().copied().or_else(|| err_r.downcast_ref::<String>().map(String::as_str)).unwrap_or("");
-    assert!(msg_r.contains("Hasher was poisoned"), "got {msg_r:?}");
 }
 
 #[test]
-fn tree_hasher_accepts_owning_batch_and_packed_and_returns_std_reader() {
+fn tree_hasher_accepts_owning_batch_and_packed_and_computes_root_hash() {
     initialize();
     let tree = TreeHasher::new(Mode::Plain);
     let mut batch = OwnedBatch::new(100, 17);
@@ -139,15 +111,11 @@ fn tree_hasher_accepts_owning_batch_and_packed_and_returns_std_reader() {
         assert_eq!(*d, *convenience::hash(&[i as u8; 32]).as_bytes());
     }
 
-    // Verify `TreeHasher::root_output` returns `blake3_servil::OutputReader` with `Seek`/`Read`.
+    // Verify `TreeHasher::root_hash` matches single-call hash.
     let msg = vec![0x3cu8; 2048];
     let left = tree.subtree_cv(0, 0, &msg[..1024]);
     let right = tree.last_cv(1, &msg[1024..]);
-    let mut reader = tree.root_output(&left, &right, msg.len() as u64);
-    reader.seek(SeekFrom::Start(16)).unwrap();
-    let mut got = [0u8; 16];
-    assert_eq!(reader.read(&mut got).unwrap(), 16);
-    assert_eq!(&got, &convenience::hash(&msg).as_bytes()[16..32]);
+    assert_eq!(tree.root_hash(&left, &right, msg.len() as u64), convenience::hash(&msg));
 
     // Verify `throughput::update_each` / `finalize_each` on `blake3_servil::convenience::Hasher`.
     let mut hashers = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
