@@ -34,12 +34,16 @@ figure names its machine.
 - **Deterministic zero-Rust SUPERCOP exporter (`70f96906`) and deterministic Step-9 release publisher (`tools/release_publish.py`):**
   - `tools/supercop_export.py` exports reproducible, zero-Rust SUPERCOP C
     bundles directly from proved repository assembly.
-  - `tools/release_publish.py` automates Step 9 of `CONTRIBUTING.md`
+  - `tools/release_publish.py` (`17056e66`) automates Step 9 of `CONTRIBUTING.md`
     (verifying `tools/release-check.py`, `git-bolt` digest-bound tag
-    integrity, `dist/` SHA-256/BLAKE3 inventory, CHANGELOG hygiene,
-    topological 3-crate `cargo publish --locked --no-verify`, `--published`
-    byte-for-byte crates.io verification, and immutable GitHub Release
-    publication).
+    integrity, staged `.git` + `.cargo_vcs_info.json` inside every `.crate`,
+    `dist/` SHA-256/BLAKE3 inventory, CHANGELOG hygiene, topological 3-crate
+    `cargo publish --locked --no-verify`, immutable GitHub Release publication,
+    and post-publish `--published --rebuilt` byte-for-byte verification).
+  - Note: `0.18.0` on crates.io was yanked before GitHub Release publication
+    because its staged checkout omitted `.cargo_vcs_info.json` (source bytes
+    identical); `0.18.1` replaces `0.18.0` with byte-identical crates.io and
+    GitHub Release archives plus the `#660` Intel Ice Lake fix.
 
 ## Faster
 
@@ -52,10 +56,15 @@ figure names its machine.
     `OneMessage` `3839 B` regression while keeping SSE4.1 on Zen 3 and Ice
     Lake) and trimmed `avx512_tweak_merkle16` register spills completely
     (`93c7b764`).
-- **Streaming and Pipeline throughput (`618dd498`):**
+- **Streaming and Pipeline throughput (`618dd498`, `#660` `0d4fb7c4`):**
   - `Hasher::update_reader` now sizes its progressive read buffer using
-    `length_hint`, added AArch64 software prefetching, and added a 64 KiB
+    `length_hint` (`2.33×` faster on 64 KiB on AMD Ryzen 7 9700X, `2.21×` on
+    AMD EPYC 7443), added AArch64 software prefetching, and added a 64 KiB
     single-room fast path in `Pipeline`.
+  - Gated AArch64-only `ACTION_SME2` checks in `Pipeline::{push_member, publish_open}`
+    under `#[cfg(target_arch = "aarch64")]` (`#660` `0d4fb7c4`), restoring
+    zero regression on Intel Ice Lake `ContinuousMessages|256 B` against `0.17.0`
+    while keeping AArch64 codegen byte-identical.
 - **77× faster x86 packed Z3 proof harness (`93c7b764`):**
   - Parallelized `tools/verify/prove_packed_x86.py` across CPU cores via
     `ProcessPoolExecutor`, proving all `347/347` x86-64 packed & counter-tweak

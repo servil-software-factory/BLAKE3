@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560">
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+</style>
+<rect width="960" height="560" rx="12" fill="#fbfaf7" stroke="#e4dfd4" stroke-width="1.5"/>
+<text x="36" y="44" font-size="22" font-weight="700" fill="#181b20">BLAKE3-Servil 0.18.1 — New Z3-proved SIMD kernels &amp; streaming paths</text>
+<text x="36" y="68" font-size="13.5" fill="#525a66">Single-core speedup vs. BLAKE3-Servil 0.17.0 (exact same output bytes · median of 25 interleaved rounds · 2026-12-11)</text>
+<rect x="36" y="84" width="14" height="10" rx="2" fill="#1d3c78"/>
+<text x="56" y="93" font-size="12.5" font-weight="600" fill="#1d3c78">AMD Ryzen 7 9700X (Zen 5 · AVX-512)</text>
+<rect x="320" y="84" width="14" height="10" rx="2" fill="#0f766e"/>
+<text x="340" y="93" font-size="12.5" font-weight="600" fill="#0f766e">AMD EPYC 7443 (Zen 3 · AVX2)</text>
+<text x="924" y="93" text-anchor="end" font-size="12" fill="#64748b">1× = 0.17.0 baseline (linear scale)</text>
+<line x1="312.8" y1="114" x2="312.8" y2="486" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="312.8" y="504" text-anchor="middle" font-size="11.5" fill="#64748b">1× (0.17.0)</text>
+<line x1="384.0" y1="114" x2="384.0" y2="486" stroke="#e6e1d6" stroke-width="1"/>
+<text x="384.0" y="504" text-anchor="middle" font-size="11.5" fill="#64748b">5×</text>
+<line x1="473.0" y1="114" x2="473.0" y2="486" stroke="#e6e1d6" stroke-width="1"/>
+<text x="473.0" y="504" text-anchor="middle" font-size="11.5" fill="#64748b">10×</text>
+<line x1="562.0" y1="114" x2="562.0" y2="486" stroke="#e6e1d6" stroke-width="1"/>
+<text x="562.0" y="504" text-anchor="middle" font-size="11.5" fill="#64748b">15×</text>
+<line x1="651.0" y1="114" x2="651.0" y2="486" stroke="#e6e1d6" stroke-width="1"/>
+<text x="651.0" y="504" text-anchor="middle" font-size="11.5" fill="#64748b">20×</text>
+<line x1="740.0" y1="114" x2="740.0" y2="486" stroke="#e6e1d6" stroke-width="1"/>
+<text x="740.0" y="504" text-anchor="middle" font-size="11.5" fill="#64748b">25×</text>
+<text x="36" y="148" font-size="13.5" font-weight="700" fill="#181b20">Fused 24 B chains (256 × 4 steps)</text>
+<text x="36" y="165" font-size="11" class="mono" fill="#64748b">compress_chains_24_addr8_trunc16</text>
+<rect x="295" y="128" width="435.0" height="18" rx="3" fill="#1d3c78"/>
+<text x="738.0" y="141.5" font-size="12.5" font-weight="700" fill="#1d3c78">24.44× <tspan font-weight="400" fill="#475569">(67.4 µs → 2.76 µs)</tspan></text>
+<rect x="295" y="152" width="98.8" height="18" rx="3" fill="#0f766e"/>
+<text x="401.8" y="165.5" font-size="12.5" font-weight="700" fill="#0f766e">5.55× <tspan font-weight="400" fill="#475569">(68.6 µs → 12.4 µs)</tspan></text>
+<line x1="36" y1="186" x2="924" y2="186" stroke="#ece7dc" stroke-width="1"/>
+<text x="36" y="218" font-size="13.5" font-weight="700" fill="#181b20">Packed 24 B leaves (256 × 24 B)</text>
+<text x="36" y="235" font-size="11" class="mono" fill="#64748b">hash_many_trunc16 (Packed&lt;24&gt;)</text>
+<rect x="295" y="198" width="295.7" height="18" rx="3" fill="#1d3c78"/>
+<text x="598.7" y="211.5" font-size="12.5" font-weight="700" fill="#1d3c78">16.61× <tspan font-weight="400" fill="#475569">(12.3 µs → 743 ns)</tspan></text>
+<rect x="295" y="222" width="75.3" height="18" rx="3" fill="#0f766e"/>
+<text x="378.3" y="235.5" font-size="12.5" font-weight="700" fill="#0f766e">4.23× <tspan font-weight="400" fill="#475569">(14.1 µs → 3.33 µs)</tspan></text>
+<line x1="36" y1="256" x2="924" y2="256" stroke="#ece7dc" stroke-width="1"/>
+<text x="36" y="280" font-size="13.5" font-weight="700" fill="#181b20">XOF stream (4 KiB, AVX2 8-lane)</text>
+<text x="36" y="297" font-size="11" class="mono" fill="#64748b">OutputReader::fill (new AVX2 xof_many)</text>
+<rect x="295" y="268" width="63.7" height="18" rx="3" fill="#0f766e"/>
+<text x="366.7" y="281.5" font-size="12.5" font-weight="700" fill="#0f766e">3.58× <tspan font-weight="400" fill="#475569">(3.55 µs → 994 ns)</tspan></text>
+<line x1="36" y1="302" x2="924" y2="302" stroke="#ece7dc" stroke-width="1"/>
+<text x="36" y="334" font-size="13.5" font-weight="700" fill="#181b20">Hinted stream read (64 KiB)</text>
+<text x="36" y="351" font-size="11" class="mono" fill="#64748b">Hasher::update_reader(length_hint)</text>
+<rect x="295" y="314" width="41.5" height="18" rx="3" fill="#1d3c78"/>
+<text x="344.5" y="327.5" font-size="12.5" font-weight="700" fill="#1d3c78">2.33× <tspan font-weight="400" fill="#475569">(10.5 µs → 4.53 µs)</tspan></text>
+<rect x="295" y="338" width="39.3" height="18" rx="3" fill="#0f766e"/>
+<text x="342.3" y="351.5" font-size="12.5" font-weight="700" fill="#0f766e">2.21× <tspan font-weight="400" fill="#475569">(32.4 µs → 14.7 µs)</tspan></text>
+<line x1="36" y1="372" x2="924" y2="372" stroke="#ece7dc" stroke-width="1"/>
+<text x="36" y="404" font-size="13.5" font-weight="700" fill="#181b20">Fused 16-lane Merkle climb (16 × h=11)</text>
+<text x="36" y="421" font-size="11" class="mono" fill="#64748b">compress_merkle_paths_trunc16</text>
+<rect x="295" y="384" width="21.4" height="18" rx="3" fill="#1d3c78"/>
+<text x="324.4" y="397.5" font-size="12.5" font-weight="700" fill="#1d3c78">1.20× <tspan font-weight="400" fill="#475569">(937 ns → 779 ns)</tspan></text>
+<rect x="295" y="408" width="19.8" height="18" rx="3" fill="#0f766e"/>
+<text x="322.8" y="421.5" font-size="12.5" font-weight="700" fill="#0f766e">1.11× <tspan font-weight="400" fill="#475569">(2.61 µs → 2.34 µs)</tspan></text>
+<line x1="36" y1="514" x2="924" y2="514" stroke="#e4dfd4" stroke-width="1"/>
+<text x="36" y="534" font-size="11.5" fill="#64748b">Also in 0.18.1: SME2+NEON sep-hybrids (h18/h19), Arm Cortex-M55 Helium MVE xof_many &amp; range0, RISC-V RVV, 64 KiB Pipeline path · 585/585 Z3 packed proofs</text>
+<text x="36" y="550" font-size="11" fill="#64748b">github.com/servil-software-factory/BLAKE3 · native bare-metal Linux (x86-9700x, x86-avx2) · bit-exact output witness verified for every kernel</text>
+</svg>

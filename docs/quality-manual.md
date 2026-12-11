@@ -992,9 +992,10 @@ immutable brief (`SHA-256 c6cd2f1c6db2487082c5156b39dc2de83f318195851557cf9c74f6
 
 ## BLAKE3-Servil supply-chain & wall-clock evidence
 
-The organization-wide standards for supply-chain risk mitigation and
-wall-clock gate discipline live in the
-[Servil Software Factory Manual](https://github.com/servil-software-factory).
+The organization-wide standards for supply-chain risk mitigation live in
+[Servil Software Factory Manual — Chapter 3: Supply-Chain Defenses](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md),
+alongside [Chapter 1](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)
+and [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md).
 BLAKE3-Servil's concrete checks and measured numbers:
 
 - **Dependency & lockfile policy (`#479`, `#487`):** `python3 tools/dependency_policy.py`
