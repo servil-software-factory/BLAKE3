@@ -7,8 +7,7 @@
 //!     keyed_hash, derive_key, incremental Hasher, and 131-byte XOF output;
 //!   - TreeHasher batch APIs (`hash_many`, `compress_at`,
 //!     `compress_many_at_trunc16`, `compress_chains_16_trunc16`,
-//!     `compress_counter_range`, `compress_counter_range_trunc16`,
-//!     `find_counter_range_at`);
+//!     `compress_counter_range`);
 //!   - unaligned input slices (+1, +2, +3) with `CCR.UNALIGN_TRP = 1` enabled
 //!     around direct `blake3_servil_compress16_thumbv8m` calls;
 //!   - constant-time `Hash::eq` (`ct::eq_32`) across equal & single-bit-flipped digests.
@@ -302,18 +301,18 @@ fn run_tests() {
         puts(b"  [ok] compress4_mve (4-lane Helium MVE) verified under CCR.UNALIGN_TRP=1\n\0");
     }
 
-    // 4. TreeHasher batch + counter-tweaked BLINCS-0x63 primitives.
+    // 4. TreeHasher batch + counter-tweaked BLINCS primitives.
     let tree = TreeHasher::new(Mode::Plain);
-    let mut packed48 = [[0u8; 48]; 19];
-    for (i, slot) in packed48.iter_mut().enumerate() {
+    let mut packed32 = [[0u8; 32]; 19];
+    for (i, slot) in packed32.iter_mut().enumerate() {
         for (j, b) in slot.iter_mut().enumerate() {
             *b = ((i * 31 + j * 13 + 7) & 0xff) as u8;
         }
     }
     let mut out32 = [[0u8; 32]; 19];
-    tree.hash_many(&packed48[..], &mut out32);
+    tree.hash_many(&packed32[..], &mut out32);
     for i in 0..19 {
-        let expect = hash(&packed48[i]);
+        let expect = hash(&packed32[i]);
         check(&out32[i] == expect.as_bytes(), b"hash_many mismatch\0");
     }
 
@@ -329,8 +328,8 @@ fn run_tests() {
         check(&out32[i] == expect.as_bytes(), b"packed64 hash_many mismatch\0");
     }
 
-    // Counter-tweaked BLINCS-0x63 primitives (compress_at, compress_many_at_trunc16,
-    // compress_chains_16_trunc16, compress_counter_range_trunc16, find_counter_range_at).
+    // Counter-tweaked BLINCS primitives (compress_at, compress_many_at_trunc16,
+    // compress_chains_16_trunc16, compress_counter_range).
     {
         let mut in16 = [[0u8; 16]; 9];
         let mut ctrs = [0u64; 9];
@@ -355,17 +354,11 @@ fn run_tests() {
             }
             check(ch_out[i] == cur, b"compress_chains_16_trunc16 mismatch\0");
         }
-        let mut rng_out = [[0u8; 16]; 9];
-        tree.compress_counter_range_trunc16(&in16[0], ctrs[0], &mut rng_out);
+        let mut rng_out = [[0u8; 32]; 9];
+        tree.compress_counter_range(&in16[0], ctrs[0], &mut rng_out);
         for i in 0..9 {
-            check(rng_out[i] == tree.compress_at(&in16[0], ctrs[0].wrapping_add(i as u64)).as_bytes()[..16], b"compress_counter_range_trunc16 mismatch\0");
+            check(&rng_out[i] == tree.compress_at(&in16[0], ctrs[0].wrapping_add(i as u64)).as_bytes(), b"compress_counter_range mismatch\0");
         }
-        let hit = tree.find_counter_range_at(&in16[0], 0, 256, 0x0f, 0);
-        check(hit.is_some(), b"find_counter_range_at expected >= 1 hit\0");
-        let off = hit.unwrap();
-        let d = tree.compress_at(&in16[0], u64::from(off));
-        let w0 = u32::from_le_bytes([d.as_bytes()[0], d.as_bytes()[1], d.as_bytes()[2], d.as_bytes()[3]]);
-        check((w0 & 0x0f) == 0, b"find_counter_range_at predicate mismatch\0");
     }
 
     // Compact Cortex-M Hasher size bound (`<= 4 KiB` scalar M33, `<= 7 KiB` M55 MVE,
@@ -377,7 +370,7 @@ fn run_tests() {
         use blake3_servil_core::throughput::{Batch, Block};
         #[repr(align(4))]
         struct Align4<const N: usize>([u8; N]);
-        let mut raw_unaligned = Align4([0u8; 48 * 7 + 1]);
+        let mut raw_unaligned = Align4([0u8; 32 * 7 + 1]);
         for (i, b) in raw_unaligned.0.iter_mut().enumerate() {
             *b = ((i * 37 + 11) & 0xff) as u8;
         }
@@ -417,13 +410,13 @@ fn run_tests() {
         }
         // Misaligned (+1 byte, guaranteed addr % 4 == 1 via Align4) inputs AND outputs under active
         // CCR.UNALIGN_TRP=1 across packed and one-block Batch MVE paths.
-        let (unaligned_slice, _) = raw_unaligned.0[1..].as_chunks::<48>();
+        let (unaligned_slice, _) = raw_unaligned.0[1..].as_chunks::<32>();
         let mut raw_out = Align4([0u8; 32 * 7 + 1]);
         let (u_out, _) = raw_out.0[1..1 + 32 * 7].as_chunks_mut::<32>();
         check((unaligned_slice.as_ptr() as usize) & 3 == 1 && (u_out.as_ptr() as usize) & 3 == 1, b"alignment check\0");
         tree.hash_many(unaligned_slice, u_out);
         for i in 0..7 {
-            check(&u_out[i] == hash(&unaligned_slice[i]).as_bytes(), b"unaligned packed48 mismatch\0");
+            check(&u_out[i] == hash(&unaligned_slice[i]).as_bytes(), b"unaligned packed32 mismatch\0");
         }
         let (ub_out, _) = raw_out.0[1..1 + 32 * 7].as_chunks_mut::<32>();
         keyed_tree.hash_many(&batch37, ub_out);

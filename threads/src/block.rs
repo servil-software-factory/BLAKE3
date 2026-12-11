@@ -162,7 +162,7 @@ struct Line([u8; 128]);
 ///   allocation's trailing padding.
 /// - `DerefMut` lets the caller replace message bytes without changing the
 ///   count or accessing trailing padding.
-/// - `Prepared` lends the contiguous 16-, 32-, 48-, or 64-byte messages
+/// - `Prepared` lends the contiguous 16-, 32-, or 64-byte messages
 ///   directly to batch calls.
 pub struct Packed<const N: usize> {
     lines: Vec<Line>,
@@ -170,15 +170,22 @@ pub struct Packed<const N: usize> {
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () =
-        assert!(N == 8 || N == 16 || N == 24 || N == 32 || N == 40 || N == 48 || N == 64, "Packed holds messages of 8, 16, 24, 32, 40, 48, or 64 bytes");
+    const FITS: () = assert!(N == 16 || N == 32 || N == 64, "Packed holds messages of 16, 32, or 64 bytes");
 
     /// `count` messages of zeros, resident from the making.
     ///
-    /// Invalid widths fail at compile time:
+    /// Invalid widths (including retired `8`/`24`/`40`/`48`) fail at compile time:
     /// ```compile_fail,E0080
     /// use blake3_servil::throughput::Packed;
     /// let _ = Packed::<17>::new(1);
+    /// ```
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<24>::new(1);
+    /// ```
+    /// ```compile_fail,E0080
+    /// use blake3_servil::throughput::Packed;
+    /// let _ = Packed::<48>::new(1);
     /// ```
     pub fn new(count: usize) -> Self {
         let () = Self::FITS;
@@ -360,7 +367,6 @@ mod test {
         }
         check::<16>();
         check::<32>();
-        check::<48>();
         check::<64>();
     }
 

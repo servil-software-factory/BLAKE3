@@ -589,6 +589,60 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
 /// use blake3_servil::throughput::TreeHasher;
 /// let _ = TreeHasher::try_hash_group;
 /// ```
+///
+/// Retired 0.19.0 public API items must no longer compile:
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let mut out = [[0u8; 16]; 1];
+/// th.hash_many_trunc16(&[[0u8; 32]; 1][..], &mut out);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let mut out = [[0u8; 16]; 1];
+/// th.compress_chains_24_addr8_trunc16(&[[0u8; 16]], &[0], 1, &mut out);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let _ = th.find_counter_range_at(&[0u8; 32], 0, 1, 0, 0);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let mut out = [[0u8; 16]; 1];
+/// th.compress_counter_range_trunc16(&[0u8; 16], 0, &mut out);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let th = TreeHasher::new(Mode::Plain);
+/// let _ = TreeHasher::root_output;
+/// ```
+/// ```compile_fail
+/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// let _ = TreeHasher::subtree_halves;
+/// ```
+/// ```compile_fail
+/// use blake3_servil::Hasher;
+/// let _ = Hasher::update_with;
+/// ```
+/// ```compile_fail
+/// use blake3_servil::throughput::Packed;
+/// let _ = Packed::<8>::new(&[[0u8; 8]]);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::throughput::Packed;
+/// let _ = Packed::<24>::new(&[[0u8; 24]]);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::throughput::Packed;
+/// let _ = Packed::<40>::new(&[[0u8; 40]]);
+/// ```
+/// ```compile_fail
+/// use blake3_servil::throughput::Packed;
+/// let _ = Packed::<48>::new(&[[0u8; 48]]);
+/// ```
 #[doc(hidden)]
 pub mod __private {
     /// Whether every worker of the multithreaded calls' pool is parked (false
@@ -608,8 +662,7 @@ pub mod __private {
 pub mod throughput {
     pub use crate::block::{Batch, Block, OwnedBatch, Packed, Part, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
-    pub use crate::wrappers::TreeHasher;
-    pub use blake3_servil_core::throughput::{Cv, LastCv, context_key, hash, hash_each, hash_many, left_len, level_of};
+    pub use blake3_servil_core::throughput::{Cv, LastCv, TreeHasher, context_key, hash, hash_each, hash_many, left_len, level_of};
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
 
@@ -635,10 +688,8 @@ pub mod throughput {
     /// # Panics
     ///
     /// Panics if [`initialize_multithreaded`](crate::initialize_multithreaded)
-    /// has not been called, if the pool was invalidated by `fork()`, if the
-    /// cumulative input length exceeds `2^64 - 1` bytes, or if `hasher` was
-    /// poisoned by a prior unwinding [`Hasher::update_with`] call
-    /// ([after a panic](crate::convenience::Hasher#after-a-panic)).
+    /// has not been called, if the pool was invalidated by `fork()`, or if the
+    /// cumulative input length exceeds `2^64 - 1` bytes.
     ///
     /// ```
     /// # blake3_servil::initialize_multithreaded(None);
@@ -652,7 +703,7 @@ pub mod throughput {
     /// ```
     pub fn update_multithreaded<'h>(hasher: &'h mut Hasher, input: &[u8]) -> &'h mut Hasher {
         crate::lanes::require();
-        hasher.update_with(input, crate::lanes::MIN_SPLIT_LEN, &crate::lanes::subtree_halves)
+        hasher.update_with_internal(input, crate::lanes::MIN_SPLIT_LEN, &crate::lanes::subtree_halves)
     }
 
     /// [`hash_many`], eligible to use other CPU cores above the split

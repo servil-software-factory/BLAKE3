@@ -1,14 +1,11 @@
 //! `std`-enabled wrappers around `blake3-servil-core`'s `#![no_std]` types:
-//! [`OutputReader`] (`std::io::Read` + `Seek`), [`Hasher`] (`update_reader` +
-//! `std::io::Write`), and [`TreeHasher`] (accepting `blake3-servil`'s
-//! [`Prepared`](crate::throughput::Prepared) batches and returning
-//! [`OutputReader`]).
+//! [`OutputReader`] (`std::io::Read` + `Seek`) and [`Hasher`]
+//! (`update_reader` + `std::io::Write`).
 
 use core::cmp;
 use core::fmt;
 
-use crate::throughput::{Cv, LastCv};
-use crate::{Hash, Mode, OUT_LEN};
+use crate::{Hash, Mode};
 
 /// An incremental reader for extended output, returned by
 /// [`Hasher::finalize_xof`](crate::convenience::Hasher::finalize_xof).
@@ -130,13 +127,14 @@ impl Hasher {
         self
     }
 
-    /// Add the next piece, letting the caller hash large whole subtrees.
-    pub fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self {
-        self.0.update_with(input, min_len, &|tree, level, index, slice| {
-            // Sound: `TreeHasher` is `#[repr(transparent)]` over `blake3_servil_core::throughput::TreeHasher`.
-            let wrapped = unsafe { &*(tree as *const blake3_servil_core::throughput::TreeHasher).cast::<TreeHasher>() };
-            halves(wrapped, level, index, slice)
-        });
+    #[inline]
+    pub(crate) fn update_with_internal(
+        &mut self,
+        input: &[u8],
+        min_len: usize,
+        halves: &dyn Fn(&blake3_servil_core::throughput::TreeHasher, u32, u64, &[u8]) -> [blake3_servil_core::throughput::Cv; 2],
+    ) -> &mut Self {
+        blake3_servil_core::__private::hasher_update_with(&mut self.0, input, min_len, halves);
         self
     }
 
@@ -198,64 +196,5 @@ impl std::io::Write for Hasher {
     #[inline]
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-/// Prepared mode state for repeated BLAKE3 tree and batch operations.
-///
-/// Wraps `blake3-servil-core`'s `TreeHasher` and dereferences to it for all
-/// single-threaded tree, batch, pairs, Merkle-path, counter-range, and chain
-/// operations, overriding [`TreeHasher::root_output`] so extended output
-/// returns `blake3-servil`'s [`OutputReader`] (`std::io::Read` + `Seek`).
-///
-/// # Trait implementations
-///
-/// - `Clone` prepares an independent tree hasher with the same key, mode
-///   and core selection.
-/// - `Deref` borrows the underlying `blake3-servil-core` `TreeHasher` for
-///   every single-threaded hashing and tree operation (`root_output` is
-///   overridden on `TreeHasher` to return `blake3-servil`'s `OutputReader`).
-#[derive(Clone)]
-#[repr(transparent)]
-pub struct TreeHasher(blake3_servil_core::throughput::TreeHasher);
-
-impl core::ops::Deref for TreeHasher {
-    type Target = blake3_servil_core::throughput::TreeHasher;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl TreeHasher {
-    /// The tree of messages hashed in `mode`.
-    #[inline]
-    pub fn new(mode: Mode<'_>) -> Self {
-        Self(blake3_servil_core::throughput::TreeHasher::new(mode))
-    }
-
-    /// Use the calling core's own kernels, not a shared accelerator.
-    #[inline]
-    pub fn on_this_core(self) -> Self {
-        Self(self.0.on_this_core())
-    }
-
-    /// Hash `level`'s `index`-th subtree under an already-held [`Sme2Turn`](crate::Sme2Turn).
-    #[inline]
-    pub(crate) fn subtree_cv_under(&self, turn: &crate::Sme2Turn, level: u32, index: u64, input: &[u8]) -> Cv {
-        blake3_servil_core::__private::tree_subtree_cv_under(&self.0, turn, level, index, input)
-    }
-
-    /// Hash a group of independent messages if they fit the fast group path.
-    #[inline]
-    pub(crate) fn try_hash_group<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
-        blake3_servil_core::__private::tree_try_hash_group(&self.0, count, input, output)
-    }
-
-    /// Extended root output from a message's left and right top-level chaining values.
-    #[inline]
-    pub fn root_output(&self, left: &Cv, right: &LastCv, len: u64) -> OutputReader {
-        OutputReader::from_core(self.0.root_output(left, right, len))
     }
 }
