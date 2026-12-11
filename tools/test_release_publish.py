@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
+import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -195,6 +199,62 @@ class TestReleasePublish(unittest.TestCase):
                 release_publish.check_not_rollback(repo, c2, c1)
             # Advancing c1 -> c2 is allowed
             release_publish.check_not_rollback(repo, c1, c2)
+
+    def test_verify_crate_vcs_info_and_staged_git_checkout(self) -> None:
+        def make_crate(pkg_dir: str, vcs_sha: str | None) -> bytes:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                info = tarfile.TarInfo(f"{pkg_dir}/Cargo.toml")
+                data = b'[package]\nname = "demo"\n'
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+                if vcs_sha is not None:
+                    vdata = json.dumps({"git": {"sha1": vcs_sha}}).encode()
+                    vinfo = tarfile.TarInfo(f"{pkg_dir}/.cargo_vcs_info.json")
+                    vinfo.size = len(vdata)
+                    tf.addfile(vinfo, io.BytesIO(vdata))
+            return gzip.compress(buf.getvalue())
+
+        commit = "a" * 40
+        good_crate = make_crate("demo-0.18.0", commit)
+        release_publish.verify_crate_vcs_info(good_crate, "demo-0.18.0.crate", commit)
+
+        # Planted fault: missing .cargo_vcs_info.json (caught 0.18.0 rsync --exclude=.git bug!)
+        no_vcs = make_crate("demo-0.18.0", None)
+        with self.assertRaises(ValueError):
+            release_publish.verify_crate_vcs_info(no_vcs, "demo-0.18.0.crate", commit)
+
+        # Planted fault: wrong commit inside .cargo_vcs_info.json
+        wrong_vcs = make_crate("demo-0.18.0", "b" * 40)
+        with self.assertRaises(ValueError):
+            release_publish.verify_crate_vcs_info(wrong_vcs, "demo-0.18.0.crate", commit)
+
+        # Staged checkout without .git MUST fail closed before cargo publish
+        with tempfile.TemporaryDirectory() as td:
+            no_git = Path(td) / "checkout"
+            no_git.mkdir()
+            (no_git / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                release_publish.verify_staged_git_checkout(no_git, commit)
+
+            # Real clean git checkout at expected HEAD passes; dirty tree or wrong HEAD fails
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            subprocess.run(["git", "init", "-q"], cwd=no_git, check=True, env=env)
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=no_git, check=True, env=env)
+            subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "init"], cwd=no_git, check=True, env=env)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=no_git, check=True, capture_output=True, text=True).stdout.strip()
+            release_publish.verify_staged_git_checkout(no_git, head)
+            with self.assertRaises(ValueError):
+                release_publish.verify_staged_git_checkout(no_git, "0" * 40)
+            (no_git / "dirty.txt").write_text("x\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                release_publish.verify_staged_git_checkout(no_git, head)
 
     def test_self_test_entrypoint(self) -> None:
         self.assertEqual(release_publish.run_self_test(), 0)

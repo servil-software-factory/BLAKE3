@@ -31,12 +31,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -132,7 +135,45 @@ def parse_sidecar_line(text: str, expected_filename: str, kind: str) -> str:
     return digest
 
 
-def verify_dist_inventory(dist_dir: Path, full_version: str, staged_pkg_dir: Path | None = None) -> list[Path]:
+def verify_crate_vcs_info(raw_crate: bytes, cname: str, expected_commit: str) -> None:
+    """Verify `.crate` tarball includes `.cargo_vcs_info.json` naming `expected_commit`."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(raw_crate)), mode="r:") as tf:
+            vcs_member = next((m for m in tf.getmembers() if m.isfile() and m.name.endswith("/.cargo_vcs_info.json")), None)
+            if vcs_member is None:
+                raise ValueError(f"{cname}: missing .cargo_vcs_info.json inside archive")
+            f = tf.extractfile(vcs_member)
+            assert f is not None
+            info = json.loads(f.read().decode("utf-8"))
+    except (OSError, tarfile.TarError, json.JSONDecodeError) as e:
+        raise ValueError(f"{cname}: invalid .crate archive or .cargo_vcs_info.json ({e})") from e
+    got_sha = (info.get("git") or {}).get("sha1")
+    if got_sha != expected_commit:
+        raise ValueError(f"{cname}: .cargo_vcs_info.json git.sha1={got_sha!r} != {expected_commit!r}")
+
+
+def verify_staged_git_checkout(stage_checkout: Path, expected_commit: str) -> None:
+    """Fail closed unless `target/crates-release/checkout` is a clean git checkout at
+    `expected_commit` (with `.git` intact so `cargo publish` emits `.cargo_vcs_info.json`)."""
+    if not (stage_checkout / ".git").exists():
+        raise ValueError(
+            f"staged checkout {stage_checkout} is missing .git; cargo publish would omit .cargo_vcs_info.json "
+            "(run `sh tools/crates-release.sh` locally instead of copying without .git)"
+        )
+    got_head = run(["git", "rev-parse", "HEAD"], cwd=stage_checkout).stdout.strip()
+    if got_head != expected_commit:
+        raise ValueError(f"staged checkout HEAD {got_head} != {expected_commit}")
+    dirty = run(["git", "status", "--porcelain"], cwd=stage_checkout).stdout.strip()
+    if dirty:
+        raise ValueError(f"staged checkout {stage_checkout} is dirty")
+
+
+def verify_dist_inventory(
+    dist_dir: Path,
+    full_version: str,
+    staged_pkg_dir: Path | None = None,
+    expected_commit: str | None = None,
+) -> list[Path]:
     """Verify all 3 crates + .sha256 + .b3 exist in dist/, match SHA-256 and
     BLAKE3 digests AND exact filenames, contain zero .png assets, and (when
     `staged_pkg_dir` is given) match `target/crates-release/target/package/`
@@ -169,6 +210,8 @@ def verify_dist_inventory(dist_dir: Path, full_version: str, staged_pkg_dir: Pat
                 raise ValueError(f"missing staged crate archive: {staged_crate}")
             if staged_crate.read_bytes() != raw:
                 raise ValueError(f"dist/{cname} differs byte-for-byte from staged {staged_crate}")
+        if expected_commit is not None:
+            verify_crate_vcs_info(raw, cname, expected_commit)
         expected.extend([cpath, spath, bpath])
     extras = sorted(entry.name for entry in dist_dir.iterdir() if entry.name not in expected_names)
     if extras:
@@ -363,12 +406,14 @@ def main(argv: list[str] | None = None) -> int:
     notes = extract_changelog_section(changelog, full_ver)
     check_notes_hygiene(notes)
 
-    stage_manifest = root / "target/crates-release/checkout/Cargo.toml"
+    stage_checkout = root / "target/crates-release/checkout"
+    stage_manifest = stage_checkout / "Cargo.toml"
     stage_target = root / "target/crates-release/target"
     stage_pkg_dir = stage_target / "package"
     if not stage_manifest.is_file():
         sys.exit(f"release_publish: missing staged checkout at {stage_manifest}; run `sh tools/crates-release.sh` first")
-    dist_files = verify_dist_inventory(root / "dist", full_ver, staged_pkg_dir=stage_pkg_dir)
+    verify_staged_git_checkout(stage_checkout, commit)
+    dist_files = verify_dist_inventory(root / "dist", full_ver, staged_pkg_dir=stage_pkg_dir, expected_commit=commit)
 
     if not args.skip_release_check:
         rc_cmd = [sys.executable, str(root / "tools/release-check.py"), commit]
@@ -433,10 +478,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"release_publish: cargo publish -p {crate} failed (exit {pub.returncode})")
         wait_for_crates_io(crate, full_ver)
 
-    # 3. Verify crates.io serves the exact reproducible archives.
-    subprocess.run([sys.executable, str(root / "tools/release_artifacts.py"), tag, "--published"], cwd=root, check=True)
-
-    # 4. Create draft GitHub Release (--verify-tag), attach all 9 assets, then publish immutable release.
+    # 3. Create draft GitHub Release (--verify-tag), attach all 9 assets, then publish immutable release.
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as nf:
         nf.write(notes + f"\nDigest-bound tag: {tag_url}\n")
         notes_path = Path(nf.name)
@@ -461,6 +503,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     finally:
         notes_path.unlink(missing_ok=True)
+
+    # 4. Verify BOTH crates.io and the GitHub Release serve exact bit-for-bit clean archives.
+    subprocess.run([sys.executable, str(root / "tools/release_artifacts.py"), tag, "--published"], cwd=root, check=True)
 
     print(f"PUBLISHED: {tag_url}")
     return 0
