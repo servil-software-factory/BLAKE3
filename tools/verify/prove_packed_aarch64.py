@@ -837,6 +837,130 @@ def prove_neon_tweak_merkle8(obj, groups, height, with_leaf):
     return m.steps
 
 
+def prove_sme2_sep_tweak64(obj, name, lpg, groups, trunc16):
+    """Prove separate-buffer hybrid (16 SME2 + k scalar) packed 64-byte per-lane tweak kernel."""
+    n = lpg * groups
+    in_bytes = max(64 * n, 1)
+    out_w = 16 if trunc16 else 32
+    out_bytes = max(out_w * n, 1)
+    inp = byte_symbols("in_", in_bytes)
+    ctrs = byte_symbols("ct_", max(8 * n, 1))
+    key = byte_symbols("key", 32)
+    flags = BitVec("flags", 8)
+    regions = {
+        "in": Region("in", in_bytes, False, lambda o: inp[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", out_bytes, True, None),
+        "ctrs": Region("ctrs", max(8 * n, 1), False, lambda o: ctrs[o]),
+    }
+    real = aarch64.disassemble
+    aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
+    try:
+        s = Setup(obj, name, f"{name}_end", regions)
+    finally:
+        aarch64.disassemble = real
+    m = s.m
+    m.x[0], m.x[1] = Ptr("in", 0), Ptr("key", 0)
+    m.x[2] = ZeroExt(56, flags) | (BitVecVal(0x100, 64) if trunc16 else BitVecVal(0, 64))
+    m.x[3], m.x[4], m.x[5] = Ptr("out", 0), BitVecVal(groups, 64), Ptr("ctrs", 0)
+    m.tpidr2 = BitVecVal(0, 64)
+    s.run_and_check_abi()
+    if aarch64.concrete(m.x[0]) != 16:
+        raise Unproved(f"{name}: expected return 16, got {m.x[0]}")
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: wrote output on groups=0")
+        return m.steps
+    if any(i not in out.bytes for i in range(out_w * n)):
+        raise Unproved(f"{name}: output not wholly written")
+    key_words = [simplify(w) for w in spec.words(key)]
+    f32 = ZeroExt(24, flags)
+    for lane in range(n):
+        mw = list(spec.words(inp[64 * lane:64 * (lane + 1)]))
+        ctr = Concat(*reversed(ctrs[8 * lane:8 * (lane + 1)]))
+        exp = spec.compress(key_words, mw, ctr, BitVecVal(64, 32), f32)
+        got = spec.words([out.bytes[out_w * lane + j] for j in range(out_w)])
+        for wi in range(out_w // 4):
+            if not same(got[wi], exp[wi]):
+                raise Unproved(f"{name}: lane {lane} w{wi} differs")
+    return m.steps
+
+
+def prove_sme2_tweak_merkle16(obj, groups, height, with_leaf):
+    n = 16 * groups
+    stride_slots = max(1 + height, 3)
+    stride_bytes = stride_slots * 16
+    rec_bytes = max(n * stride_bytes, 1)
+    recs = byte_symbols("rec_", rec_bytes)
+    key = byte_symbols("key", 32)
+    idx_vals = [(i * 5 + 3) & 0x7FF for i in range(max(n, 1))]
+    idx_bytes = [BitVecVal((v >> (8 * k)) & 0xFF, 8) for v in idx_vals for k in range(4)]
+    lctr_raw = byte_symbols("lc_", max(8 * n, 1)) if with_leaf else None
+    nctr_vals = [(0x6 << 54) | (i << 15) | (1 << 11) for i in range(max(n, 1))]
+    nctr_bytes = [BitVecVal((v >> (8 * k)) & 0xFF, 8) for v in nctr_vals for k in range(8)]
+    level_stride = 1 << 11
+    flags = BitVec("flags", 8)
+    args_words = [
+        Ptr("records", 0), Ptr("indices", 0),
+        Ptr("lctrs", 0) if with_leaf else BitVecVal(0, 64),
+        Ptr("nctrs", 0), Ptr("key", 0), Ptr("out", 0),
+        BitVecVal(stride_bytes, 64), BitVecVal(height, 64), BitVecVal(level_stride, 64), ZeroExt(56, flags),
+    ]
+    regions = {
+        "args": Region("args", 80, True, None),
+        "records": Region("records", rec_bytes, False, lambda o: recs[o]),
+        "indices": Region("indices", max(4 * n, 1), False, lambda o: idx_bytes[o]),
+        "nctrs": Region("nctrs", max(8 * n, 1), False, lambda o: nctr_bytes[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(16 * n, 1), True, None),
+    }
+    if with_leaf:
+        regions["lctrs"] = Region("lctrs", max(8 * n, 1), False, lambda o: lctr_raw[o])
+    real = aarch64.disassemble
+    aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
+    try:
+        s = Setup(obj, "blake3_servil_sme2_tweak_merkle16", "blake3_servil_sme2_tweak_merkle16_end", regions)
+    finally:
+        aarch64.disassemble = real
+    m = s.m
+    for wi, w in enumerate(args_words):
+        m.store(Ptr("args", 8 * wi), w, 8)
+    m.regions["args"].writable = False
+    m.x[0], m.x[1] = Ptr("args", 0), BitVecVal(groups, 64)
+    m.tpidr2 = BitVecVal(0, 64)
+    s.run_and_check_abi()
+    if aarch64.concrete(m.x[0]) != 16:
+        raise Unproved(f"blake3_servil_sme2_tweak_merkle16: expected return 16, got {m.x[0]}")
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved("blake3_servil_sme2_tweak_merkle16: wrote output on groups=0")
+        return m.steps
+    if any(i not in out.bytes for i in range(16 * n)):
+        raise Unproved("blake3_servil_sme2_tweak_merkle16: output not wholly written")
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero32, f32 = BitVecVal(0, 32), ZeroExt(24, flags)
+    for lane in range(n):
+        base = lane * stride_bytes
+        cur = list(spec.words(recs[base:base + 16]))
+        if with_leaf:
+            lctr = Concat(*reversed(lctr_raw[8 * lane:8 * (lane + 1)]))
+            cur = spec.compress(key_words, cur + [zero32] * 12, lctr, BitVecVal(16, 32), f32)[:4]
+        idx = idx_vals[lane]
+        for h in range(height):
+            sib = list(spec.words(recs[base + (1 + h) * 16:base + (2 + h) * 16]))
+            pair = (cur + sib) if (idx & 1) == 0 else (sib + cur)
+            idx >>= 1
+            ctr = BitVecVal(nctr_vals[lane] + h * level_stride + idx, 64)
+            cur = spec.compress(key_words, pair + [zero32] * 8, ctr, BitVecVal(32, 32), f32)[:4]
+        got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
+        for wi in range(4):
+            if not same(got[wi], cur[wi]):
+                raise Unproved(f"blake3_servil_sme2_tweak_merkle16: lane {lane} w{wi} differs")
+    return m.steps
+
+
 def main():
     t0 = time.monotonic()
     new_only = "--new-only" in sys.argv[1:]
@@ -995,6 +1119,16 @@ def main():
             steps = prove_sme2_sep_seq32(sme2_obj, "blake3_servil_sme2_tweak_seq32_h19", 19, groups, trunc16)
             cases += 1
             print(f"PROVED {'blake3_servil_sme2_tweak_seq32_h19':46s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+        for groups in (0, 1, 2):
+            tk = time.monotonic()
+            steps = prove_sme2_sep_tweak64(sme2_obj, "blake3_servil_sme2_packed_tweak64_h19", 19, groups, trunc16)
+            cases += 1
+            print(f"PROVED {'blake3_servil_sme2_packed_tweak64_h19':46s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+    for groups, height, with_leaf in ((0, 2, True), (1, 0, False), (1, 1, True), (1, 2, False), (2, 2, True)):
+        tk = time.monotonic()
+        steps = prove_sme2_tweak_merkle16(sme2_obj, groups, height, with_leaf)
+        cases += 1
+        print(f"PROVED {'blake3_servil_sme2_tweak_merkle16':46s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
     if not r3_only:
         _c, _s = BitVec("_swap_c", 32), BitVec("_swap_s", 32)
         for _b in (0, 1):

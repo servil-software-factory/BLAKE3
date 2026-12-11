@@ -82698,25 +82698,25 @@ blake3_servil_avx512_tweak_merkle16:
     push r15
 .cfi_offset r15, -56
     and rsp, -64
-    sub rsp, 1472
+    sub rsp, 960
     mov rax, qword ptr [rdi + 0]
-    mov qword ptr [rsp + 1344], rax
+    mov qword ptr [rsp + 832], rax
     mov rax, qword ptr [rdi + 8]
-    mov qword ptr [rsp + 1352], rax
+    mov qword ptr [rsp + 840], rax
     mov rax, qword ptr [rdi + 16]
-    mov qword ptr [rsp + 1360], rax
+    mov qword ptr [rsp + 848], rax
     mov rax, qword ptr [rdi + 24]
-    mov qword ptr [rsp + 1368], rax
+    mov qword ptr [rsp + 856], rax
     mov rax, qword ptr [rdi + 40]
-    mov qword ptr [rsp + 1376], rax
+    mov qword ptr [rsp + 864], rax
     mov rax, qword ptr [rdi + 48]
-    mov qword ptr [rsp + 1384], rax
+    mov qword ptr [rsp + 872], rax
     mov rax, qword ptr [rdi + 56]
-    mov qword ptr [rsp + 1392], rax
-    mov qword ptr [rsp + 1400], rsi
+    mov qword ptr [rsp + 880], rax
+    mov qword ptr [rsp + 888], rsi
     mov eax, dword ptr [rdi + 72]
     and eax, 255
-    mov dword ptr [rsp + 1408], eax
+    mov dword ptr [rsp + 896], eax
     vpbroadcastd zmm31, eax
     mov eax, dword ptr [rdi + 64]
     vpbroadcastd zmm27, eax
@@ -82756,8 +82756,8 @@ blake3_servil_avx512_tweak_merkle16:
     vmovdqa32 zmmword ptr [rsp + 704], zmm0
 .p2align 5
 .L_blake3_servil_avx512_tweak_merkle16_grp:
-    mov rbx, qword ptr [rsp + 1344]
-    mov r12, qword ptr [rsp + 1384]
+    mov rbx, qword ptr [rsp + 832]
+    mov r12, qword ptr [rsp + 872]
     mov rax, rbx
     vmovdqu xmm8, xmmword ptr [rax]
     add rax, r12
@@ -82803,8 +82803,8 @@ blake3_servil_avx512_tweak_merkle16:
     vpunpckhqdq zmm17, zmm20, zmm22
     vpunpcklqdq zmm18, zmm21, zmm23
     vpunpckhqdq zmm19, zmm21, zmm23
-    mov qword ptr [rsp + 1344], rax
-    mov r9, qword ptr [rsp + 1360]
+    mov qword ptr [rsp + 832], rax
+    mov r9, qword ptr [rsp + 848]
     test r9, r9
     jz .L_blake3_servil_avx512_tweak_merkle16_noleaf
     vmovdqu32 zmm12, zmmword ptr [r9]
@@ -82822,7 +82822,7 @@ blake3_servil_avx512_tweak_merkle16:
     vshufi32x4 zmm12, zmm14, zmm14, 0xd8
     vshufi32x4 zmm13, zmm15, zmm15, 0xd8
     add r9, 128
-    mov qword ptr [rsp + 1360], r9
+    mov qword ptr [rsp + 848], r9
     vmovdqa32 zmm0, zmmword ptr [rsp + 0]
     vmovdqa32 zmm1, zmmword ptr [rsp + 64]
     vmovdqa32 zmm2, zmmword ptr [rsp + 128]
@@ -83543,46 +83543,46 @@ blake3_servil_avx512_tweak_merkle16:
     vpxord zmm18, zmm2, zmm10
     vpxord zmm19, zmm3, zmm11
 .L_blake3_servil_avx512_tweak_merkle16_noleaf:
-    mov r13, qword ptr [rsp + 1392]
+    mov r13, qword ptr [rsp + 880]
     test r13, r13
     jz .L_blake3_servil_avx512_tweak_merkle16_hdone
-    mov r10, qword ptr [rsp + 1352]
+    mov r10, qword ptr [rsp + 840]
     mov eax, dword ptr [r10 + 0]
-    mov dword ptr [rsp + 1280], eax
+    mov dword ptr [rsp + 768], eax
     mov eax, dword ptr [r10 + 16]
-    mov dword ptr [rsp + 1284], eax
+    mov dword ptr [rsp + 772], eax
     mov eax, dword ptr [r10 + 32]
-    mov dword ptr [rsp + 1288], eax
+    mov dword ptr [rsp + 776], eax
     mov eax, dword ptr [r10 + 48]
-    mov dword ptr [rsp + 1292], eax
+    mov dword ptr [rsp + 780], eax
     mov eax, dword ptr [r10 + 4]
-    mov dword ptr [rsp + 1296], eax
+    mov dword ptr [rsp + 784], eax
     mov eax, dword ptr [r10 + 20]
-    mov dword ptr [rsp + 1300], eax
+    mov dword ptr [rsp + 788], eax
     mov eax, dword ptr [r10 + 36]
-    mov dword ptr [rsp + 1304], eax
+    mov dword ptr [rsp + 792], eax
     mov eax, dword ptr [r10 + 52]
-    mov dword ptr [rsp + 1308], eax
+    mov dword ptr [rsp + 796], eax
     mov eax, dword ptr [r10 + 8]
-    mov dword ptr [rsp + 1312], eax
+    mov dword ptr [rsp + 800], eax
     mov eax, dword ptr [r10 + 24]
-    mov dword ptr [rsp + 1316], eax
+    mov dword ptr [rsp + 804], eax
     mov eax, dword ptr [r10 + 40]
-    mov dword ptr [rsp + 1320], eax
+    mov dword ptr [rsp + 808], eax
     mov eax, dword ptr [r10 + 56]
-    mov dword ptr [rsp + 1324], eax
+    mov dword ptr [rsp + 812], eax
     mov eax, dword ptr [r10 + 12]
-    mov dword ptr [rsp + 1328], eax
+    mov dword ptr [rsp + 816], eax
     mov eax, dword ptr [r10 + 28]
-    mov dword ptr [rsp + 1332], eax
+    mov dword ptr [rsp + 820], eax
     mov eax, dword ptr [r10 + 44]
-    mov dword ptr [rsp + 1336], eax
+    mov dword ptr [rsp + 824], eax
     mov eax, dword ptr [r10 + 60]
-    mov dword ptr [rsp + 1340], eax
+    mov dword ptr [rsp + 828], eax
     add r10, 64
-    mov qword ptr [rsp + 1352], r10
-    vmovdqa32 zmm24, zmmword ptr [rsp + 1280]
-    mov r9, qword ptr [rsp + 1368]
+    mov qword ptr [rsp + 840], r10
+    vmovdqa32 zmm24, zmmword ptr [rsp + 768]
+    mov r9, qword ptr [rsp + 856]
     vmovdqu32 zmm25, zmmword ptr [r9]
     vmovdqu32 zmm26, zmmword ptr [r9 + 64]
     vshufps zmm20, zmm25, zmm26, 0x88
@@ -83598,7 +83598,7 @@ blake3_servil_avx512_tweak_merkle16:
     vshufi32x4 zmm25, zmm20, zmm20, 0xd8
     vshufi32x4 zmm26, zmm21, zmm21, 0xd8
     add r9, 128
-    mov qword ptr [rsp + 1368], r9
+    mov qword ptr [rsp + 856], r9
     add rbx, 16
 .p2align 5
 .L_blake3_servil_avx512_tweak_merkle16_h:
@@ -83648,33 +83648,25 @@ blake3_servil_avx512_tweak_merkle16:
     vpunpcklqdq zmm2, zmm21, zmm23
     vpunpckhqdq zmm3, zmm21, zmm23
     add rbx, 16
-    vpandd zmm20, zmm24, zmm28
-    vpsubd zmm20, zmm29, zmm20
+    vpandd zmm4, zmm24, zmm28
+    vpsubd zmm4, zmm29, zmm4
     vpsrld zmm24, zmm24, 1
-    vpxord zmm21, zmm16, zmm0
-    vpandd zmm21, zmm21, zmm20
-    vpxord zmm22, zmm16, zmm21
-    vpxord zmm23, zmm0, zmm21
-    vmovdqa32 zmmword ptr [rsp + 768], zmm22
-    vmovdqa32 zmmword ptr [rsp + 1024], zmm23
-    vpxord zmm21, zmm17, zmm1
-    vpandd zmm21, zmm21, zmm20
-    vpxord zmm22, zmm17, zmm21
-    vpxord zmm23, zmm1, zmm21
-    vmovdqa32 zmmword ptr [rsp + 832], zmm22
-    vmovdqa32 zmmword ptr [rsp + 1088], zmm23
-    vpxord zmm21, zmm18, zmm2
-    vpandd zmm21, zmm21, zmm20
-    vpxord zmm22, zmm18, zmm21
-    vpxord zmm23, zmm2, zmm21
-    vmovdqa32 zmmword ptr [rsp + 896], zmm22
-    vmovdqa32 zmmword ptr [rsp + 1152], zmm23
-    vpxord zmm21, zmm19, zmm3
-    vpandd zmm21, zmm21, zmm20
-    vpxord zmm22, zmm19, zmm21
-    vpxord zmm23, zmm3, zmm21
-    vmovdqa32 zmmword ptr [rsp + 960], zmm22
-    vmovdqa32 zmmword ptr [rsp + 1216], zmm23
+    vpxord zmm5, zmm16, zmm0
+    vpandd zmm5, zmm5, zmm4
+    vpxord zmm16, zmm16, zmm5
+    vpxord zmm20, zmm0, zmm5
+    vpxord zmm5, zmm17, zmm1
+    vpandd zmm5, zmm5, zmm4
+    vpxord zmm17, zmm17, zmm5
+    vpxord zmm21, zmm1, zmm5
+    vpxord zmm5, zmm18, zmm2
+    vpandd zmm5, zmm5, zmm4
+    vpxord zmm18, zmm18, zmm5
+    vpxord zmm22, zmm2, zmm5
+    vpxord zmm5, zmm19, zmm3
+    vpandd zmm5, zmm5, zmm4
+    vpxord zmm19, zmm19, zmm5
+    vpxord zmm23, zmm3, zmm5
     vpaddd zmm12, zmm25, zmm24
     vpaddd zmm25, zmm25, zmm27
     vmovdqa32 zmm13, zmm26
@@ -83692,10 +83684,10 @@ blake3_servil_avx512_tweak_merkle16:
     vmovdqa32 zmm9, zmmword ptr [rsp + 576]
     vmovdqa32 zmm10, zmmword ptr [rsp + 640]
     vmovdqa32 zmm11, zmmword ptr [rsp + 704]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 768]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 896]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 1024]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1152]
+    vpaddd zmm0, zmm0, zmm16
+    vpaddd zmm1, zmm1, zmm18
+    vpaddd zmm2, zmm2, zmm20
+    vpaddd zmm3, zmm3, zmm22
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -83720,10 +83712,10 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 832]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 960]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 1088]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1216]
+    vpaddd zmm0, zmm0, zmm17
+    vpaddd zmm1, zmm1, zmm19
+    vpaddd zmm2, zmm2, zmm21
+    vpaddd zmm3, zmm3, zmm23
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -83796,10 +83788,10 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 896]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 960]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 1216]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1024]
+    vpaddd zmm0, zmm0, zmm18
+    vpaddd zmm1, zmm1, zmm19
+    vpaddd zmm2, zmm2, zmm23
+    vpaddd zmm3, zmm3, zmm20
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -83824,110 +83816,8 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1152]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 768]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 832]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 1088]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 960]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1216]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1024]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 896]
+    vpaddd zmm0, zmm0, zmm22
+    vpaddd zmm2, zmm2, zmm16
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -83952,7 +83842,7 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1152]
+    vpaddd zmm0, zmm0, zmm17
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -83977,9 +83867,7 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1088]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 768]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 832]
+    vpaddd zmm1, zmm1, zmm21
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84004,6 +83892,8 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
+    vpaddd zmm0, zmm0, zmm19
+    vpaddd zmm3, zmm3, zmm23
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -84028,8 +83918,8 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1216]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 960]
+    vpaddd zmm0, zmm0, zmm20
+    vpaddd zmm2, zmm2, zmm18
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -84054,9 +83944,7 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1024]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 1088]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 832]
+    vpaddd zmm0, zmm0, zmm22
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84081,9 +83969,9 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 768]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 896]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1152]
+    vpaddd zmm0, zmm0, zmm21
+    vpaddd zmm1, zmm1, zmm16
+    vpaddd zmm3, zmm3, zmm17
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84132,6 +84020,8 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
+    vpaddd zmm0, zmm0, zmm23
+    vpaddd zmm2, zmm2, zmm19
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -84156,10 +84046,9 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1216]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 1088]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 768]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1152]
+    vpaddd zmm0, zmm0, zmm20
+    vpaddd zmm2, zmm2, zmm21
+    vpaddd zmm3, zmm3, zmm17
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84184,10 +84073,9 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 896]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 960]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 832]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1024]
+    vpaddd zmm0, zmm0, zmm16
+    vpaddd zmm1, zmm1, zmm18
+    vpaddd zmm3, zmm3, zmm22
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84236,8 +84124,6 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 1088]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 832]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -84262,9 +84148,10 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 768]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 896]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1024]
+    vpaddd zmm0, zmm0, zmm23
+    vpaddd zmm1, zmm1, zmm21
+    vpaddd zmm2, zmm2, zmm16
+    vpaddd zmm3, zmm3, zmm22
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84289,9 +84176,10 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 960]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 1152]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1216]
+    vpaddd zmm0, zmm0, zmm18
+    vpaddd zmm1, zmm1, zmm19
+    vpaddd zmm2, zmm2, zmm17
+    vpaddd zmm3, zmm3, zmm20
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84316,8 +84204,6 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 1088]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 832]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -84342,8 +84228,8 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 768]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1152]
+    vpaddd zmm1, zmm1, zmm21
+    vpaddd zmm3, zmm3, zmm17
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -84368,9 +84254,9 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 896]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 960]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 1216]
+    vpaddd zmm1, zmm1, zmm16
+    vpaddd zmm2, zmm2, zmm18
+    vpaddd zmm3, zmm3, zmm20
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84395,7 +84281,113 @@ blake3_servil_avx512_tweak_merkle16:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 1024]
+    vpaddd zmm0, zmm0, zmm19
+    vpaddd zmm2, zmm2, zmm22
+    vpaddd zmm3, zmm3, zmm23
+    vpaddd zmm0, zmm0, zmm5
+    vpaddd zmm1, zmm1, zmm6
+    vpaddd zmm2, zmm2, zmm7
+    vpaddd zmm3, zmm3, zmm4
+    vpxord zmm15, zmm15, zmm0
+    vpxord zmm12, zmm12, zmm1
+    vpxord zmm13, zmm13, zmm2
+    vpxord zmm14, zmm14, zmm3
+    vprord zmm15, zmm15, 8
+    vprord zmm12, zmm12, 8
+    vprord zmm13, zmm13, 8
+    vprord zmm14, zmm14, 8
+    vpaddd zmm10, zmm10, zmm15
+    vpaddd zmm11, zmm11, zmm12
+    vpaddd zmm8, zmm8, zmm13
+    vpaddd zmm9, zmm9, zmm14
+    vpxord zmm5, zmm5, zmm10
+    vpxord zmm6, zmm6, zmm11
+    vpxord zmm7, zmm7, zmm8
+    vpxord zmm4, zmm4, zmm9
+    vprord zmm5, zmm5, 7
+    vprord zmm6, zmm6, 7
+    vprord zmm7, zmm7, 7
+    vprord zmm4, zmm4, 7
+    vpaddd zmm1, zmm1, zmm21
+    vpaddd zmm2, zmm2, zmm17
+    vpaddd zmm0, zmm0, zmm4
+    vpaddd zmm1, zmm1, zmm5
+    vpaddd zmm2, zmm2, zmm6
+    vpaddd zmm3, zmm3, zmm7
+    vpxord zmm12, zmm12, zmm0
+    vpxord zmm13, zmm13, zmm1
+    vpxord zmm14, zmm14, zmm2
+    vpxord zmm15, zmm15, zmm3
+    vprord zmm12, zmm12, 16
+    vprord zmm13, zmm13, 16
+    vprord zmm14, zmm14, 16
+    vprord zmm15, zmm15, 16
+    vpaddd zmm8, zmm8, zmm12
+    vpaddd zmm9, zmm9, zmm13
+    vpaddd zmm10, zmm10, zmm14
+    vpaddd zmm11, zmm11, zmm15
+    vpxord zmm4, zmm4, zmm8
+    vpxord zmm5, zmm5, zmm9
+    vpxord zmm6, zmm6, zmm10
+    vpxord zmm7, zmm7, zmm11
+    vprord zmm4, zmm4, 12
+    vprord zmm5, zmm5, 12
+    vprord zmm6, zmm6, 12
+    vprord zmm7, zmm7, 12
+    vpaddd zmm1, zmm1, zmm16
+    vpaddd zmm3, zmm3, zmm22
+    vpaddd zmm0, zmm0, zmm4
+    vpaddd zmm1, zmm1, zmm5
+    vpaddd zmm2, zmm2, zmm6
+    vpaddd zmm3, zmm3, zmm7
+    vpxord zmm12, zmm12, zmm0
+    vpxord zmm13, zmm13, zmm1
+    vpxord zmm14, zmm14, zmm2
+    vpxord zmm15, zmm15, zmm3
+    vprord zmm12, zmm12, 8
+    vprord zmm13, zmm13, 8
+    vprord zmm14, zmm14, 8
+    vprord zmm15, zmm15, 8
+    vpaddd zmm8, zmm8, zmm12
+    vpaddd zmm9, zmm9, zmm13
+    vpaddd zmm10, zmm10, zmm14
+    vpaddd zmm11, zmm11, zmm15
+    vpxord zmm4, zmm4, zmm8
+    vpxord zmm5, zmm5, zmm9
+    vpxord zmm6, zmm6, zmm10
+    vpxord zmm7, zmm7, zmm11
+    vprord zmm4, zmm4, 7
+    vprord zmm5, zmm5, 7
+    vprord zmm6, zmm6, 7
+    vprord zmm7, zmm7, 7
+    vpaddd zmm1, zmm1, zmm18
+    vpaddd zmm2, zmm2, zmm19
+    vpaddd zmm3, zmm3, zmm23
+    vpaddd zmm0, zmm0, zmm5
+    vpaddd zmm1, zmm1, zmm6
+    vpaddd zmm2, zmm2, zmm7
+    vpaddd zmm3, zmm3, zmm4
+    vpxord zmm15, zmm15, zmm0
+    vpxord zmm12, zmm12, zmm1
+    vpxord zmm13, zmm13, zmm2
+    vpxord zmm14, zmm14, zmm3
+    vprord zmm15, zmm15, 16
+    vprord zmm12, zmm12, 16
+    vprord zmm13, zmm13, 16
+    vprord zmm14, zmm14, 16
+    vpaddd zmm10, zmm10, zmm15
+    vpaddd zmm11, zmm11, zmm12
+    vpaddd zmm8, zmm8, zmm13
+    vpaddd zmm9, zmm9, zmm14
+    vpxord zmm5, zmm5, zmm10
+    vpxord zmm6, zmm6, zmm11
+    vpxord zmm7, zmm7, zmm8
+    vpxord zmm4, zmm4, zmm9
+    vprord zmm5, zmm5, 12
+    vprord zmm6, zmm6, 12
+    vprord zmm7, zmm7, 12
+    vprord zmm4, zmm4, 12
+    vpaddd zmm2, zmm2, zmm20
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -84427,15 +84419,15 @@ blake3_servil_avx512_tweak_merkle16:
     dec r13
     jnz .L_blake3_servil_avx512_tweak_merkle16_h
 .L_blake3_servil_avx512_tweak_merkle16_hdone:
-    mov r13, qword ptr [rsp + 1392]
+    mov r13, qword ptr [rsp + 880]
     test r13, r13
     jnz .L_blake3_servil_avx512_tweak_merkle16_hskip
-    mov r10, qword ptr [rsp + 1352]
+    mov r10, qword ptr [rsp + 840]
     add r10, 64
-    mov qword ptr [rsp + 1352], r10
-    mov r9, qword ptr [rsp + 1368]
+    mov qword ptr [rsp + 840], r10
+    mov r9, qword ptr [rsp + 856]
     add r9, 128
-    mov qword ptr [rsp + 1368], r9
+    mov qword ptr [rsp + 856], r9
 .L_blake3_servil_avx512_tweak_merkle16_hskip:
     vpunpckldq zmm20, zmm16, zmm17
     vpunpckhdq zmm21, zmm16, zmm17
@@ -84445,16 +84437,16 @@ blake3_servil_avx512_tweak_merkle16:
     vpunpckhqdq zmm17, zmm20, zmm22
     vpunpcklqdq zmm18, zmm21, zmm23
     vpunpckhqdq zmm19, zmm21, zmm23
-    mov r8, qword ptr [rsp + 1376]
+    mov r8, qword ptr [rsp + 864]
     vmovdqu32 zmmword ptr [r8], zmm16
     vmovdqu32 zmmword ptr [r8 + 64], zmm17
     vmovdqu32 zmmword ptr [r8 + 128], zmm18
     vmovdqu32 zmmword ptr [r8 + 192], zmm19
     add r8, 256
-    mov qword ptr [rsp + 1376], r8
-    mov rsi, qword ptr [rsp + 1400]
+    mov qword ptr [rsp + 864], r8
+    mov rsi, qword ptr [rsp + 888]
     dec rsi
-    mov qword ptr [rsp + 1400], rsi
+    mov qword ptr [rsp + 888], rsi
     jnz .L_blake3_servil_avx512_tweak_merkle16_grp
     vzeroupper
     lea rsp, [rbp - 40]
