@@ -2322,7 +2322,15 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(always)]
     fn push_member(&mut self, slot: usize, input: *const u8, len: usize, out: *mut u8, room: u32, batch: Option<(usize, usize)>) -> (u32, u64) {
         let slot_mode = self.slots[slot].mode;
-        if self.open_group.is_some() && (self.local_batch != batch || self.local_group_mode != slot_mode || (room != NONE && len >= ROOM_LEN)) {
+        // Only AArch64 SME2 needs a solo full-room (`64 KiB`) group to carry
+        // `ACTION_SME2`; on other targets the normal `bytes >= byte_limit`
+        // flush below already dispatches immediately without an extra per-call
+        // `room`/`len` check in the hot `ContinuousMessages` submit path (#660).
+        #[cfg(target_arch = "aarch64")]
+        let solo_sme2_room = room != NONE && len >= ROOM_LEN;
+        #[cfg(not(target_arch = "aarch64"))]
+        let solo_sme2_room = false;
+        if self.open_group.is_some() && (self.local_batch != batch || self.local_group_mode != slot_mode || solo_sme2_room) {
             self.publish_open();
         }
         let (g, epoch) = match self.open_group {
@@ -2393,8 +2401,12 @@ impl<T, B, P> Pipeline<T, B, P> {
         let base = ActionArg::Group { group: group_idx, custom_slot }.encode();
         // Solo full-room (`64 KiB`) groups benefit from SME2 on Apple Silicon,
         // matching `RoomPiece`; `sme2_serve` reads and strips `ACTION_SME2`
-        // before passing `use_sme2` to `run_action`.
+        // before passing `use_sme2` to `run_action`. Other targets have no
+        // SME2 worker path, so skip the extra `local_rooms[0]` load/branch (#660).
+        #[cfg(target_arch = "aarch64")]
         let arg = if count == 1 && self.local_bytes >= ROOM_LEN && self.bufs.local_rooms[0] != NONE { base | ACTION_SME2 } else { base };
+        #[cfg(not(target_arch = "aarch64"))]
+        let arg = base;
         self.dispatch_one(arg);
     }
 
