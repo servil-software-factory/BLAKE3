@@ -4884,10 +4884,9 @@ def emit_avx512_tweak_merkle16(name):
       +72 flags: u64                   (low 8 bits = root_flags)"""
     lane_perm = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
     F_KIV = 0      # 12 x 64 = 768 B (key[0..7] + IV[0..3])
-    F_M = 768      # 8 x 64 = 512 B (m0..m7)
-    F_IDX = 1280   # 64 B (permuted 16 u32 indices)
-    F_META = 1344  # +0=records, +8=indices, +16=leaf_ctrs, +24=node_ctrs, +32=out, +40=stride, +48=height, +56=groups, +64=flags, +72=level_stride
-    FRAME = 1472
+    F_IDX = 768    # 64 B (permuted 16 u32 indices)
+    F_META = 832   # +0=records, +8=indices, +16=leaf_ctrs, +24=node_ctrs, +32=out, +40=stride, +48=height, +56=groups, +64=flags, +72=level_stride
+    FRAME = 960
 
     L = [
         ".p2align 6",
@@ -5064,16 +5063,15 @@ def emit_avx512_tweak_merkle16(name):
     e("add rbx, 16")
 
     # Branchless (cur, sib) swap via bit = idx & 1, mask = 0 - bit.
-    e("vpandd zmm20, zmm24, zmm28")
-    e("vpsubd zmm20, zmm29, zmm20")
+    # Keep all 8 message words in zmm16..zmm23 (zero stack spills across all 7 rounds).
+    e("vpandd zmm4, zmm24, zmm28")
+    e("vpsubd zmm4, zmm29, zmm4")
     e("vpsrld zmm24, zmm24, 1")
     for w in range(4):
-        e(f"vpxord zmm21, zmm{16 + w}, zmm{w}")
-        e("vpandd zmm21, zmm21, zmm20")
-        e(f"vpxord zmm22, zmm{16 + w}, zmm21")
-        e(f"vpxord zmm23, zmm{w}, zmm21")
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_M + 64 * w}], zmm22")
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_M + 64 * (4 + w)}], zmm23")
+        e(f"vpxord zmm5, zmm{16 + w}, zmm{w}")
+        e("vpandd zmm5, zmm5, zmm4")
+        e(f"vpxord zmm{16 + w}, zmm{16 + w}, zmm5")
+        e(f"vpxord zmm{20 + w}, zmm{w}, zmm5")
 
     # Counter: t_lo = base_lo + idx; base_lo += level_stride.
     e("vpaddd zmm12, zmm25, zmm24")
@@ -5091,7 +5089,7 @@ def emit_avx512_tweak_merkle16(name):
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, _, _, _, mx, _ in cols:
                 if mx < 8:
-                    e(f"vpaddd {a}, {a}, zmmword ptr [rsp + {F_M + 64 * mx}]")
+                    e(f"vpaddd {a}, {a}, zmm{16 + mx}")
             for a, b, _, _, _, _ in cols:
                 e(f"vpaddd {a}, {a}, {b}")
             for a, _, _, d, _, _ in cols:
@@ -5106,7 +5104,7 @@ def emit_avx512_tweak_merkle16(name):
                 e(f"vprord {b}, {b}, 12")
             for a, _, _, _, _, my in cols:
                 if my < 8:
-                    e(f"vpaddd {a}, {a}, zmmword ptr [rsp + {F_M + 64 * my}]")
+                    e(f"vpaddd {a}, {a}, zmm{16 + my}")
             for a, b, _, _, _, _ in cols:
                 e(f"vpaddd {a}, {a}, {b}")
             for a, _, _, d, _, _ in cols:

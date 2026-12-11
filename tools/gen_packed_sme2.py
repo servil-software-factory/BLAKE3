@@ -2124,9 +2124,547 @@ def emit_sme2_tweak_seq32_sep(name, k):
 
 
 
+def _emit_sc_compress_64(hoist_off, in_off, out_off, ctr_off, full32):
+    """Emit one scalar 64-byte compression with arbitrary 64-bit counter at [sp + ctr_off]
+    (m[0..7] live in _SC_M[0..7], m[8..15] loaded via w29 on demand)."""
+    S = _SC_S
+    M = _SC_M
+    L = []
+    e = lambda s: L.append(f"    {s}")
+    for i in range(0, 8, 2):
+        _ldp_w(L, M[i], M[i + 1], in_off + 4 * i)
+    for i in range(0, 16, 2):
+        _ldp_w(L, S[i], S[i + 1], hoist_off + 4 * i)
+    e(f"ldr {S[12]}, [sp, #{ctr_off}]")
+    e(f"ldr {S[13]}, [sp, #{ctr_off + 4}]")
+    for r in range(7):
+        sched = SCHEDULE[r]
+        for quads, base in ((COLS, 0), (DIAGS, 8)):
+            for q_idx, (ai, bi, ci, di) in enumerate(quads):
+                a, b, c, d = S[ai], S[bi], S[ci], S[di]
+                mx, my = sched[base + 2 * q_idx], sched[base + 2 * q_idx + 1]
+                if mx < 8:
+                    e(f"add {a}, {a}, {M[mx]}")
+                else:
+                    e(f"ldr w29, [sp, #{in_off + 4 * mx}]")
+                    e(f"add {a}, {a}, w29")
+                e(f"add {a}, {a}, {b}")
+                e(f"eor {d}, {d}, {a}")
+                e(f"ror {d}, {d}, #16")
+                e(f"add {c}, {c}, {d}")
+                e(f"eor {b}, {b}, {c}")
+                e(f"ror {b}, {b}, #12")
+                if my < 8:
+                    e(f"add {a}, {a}, {M[my]}")
+                else:
+                    e(f"ldr w29, [sp, #{in_off + 4 * my}]")
+                    e(f"add {a}, {a}, w29")
+                e(f"add {a}, {a}, {b}")
+                e(f"eor {d}, {d}, {a}")
+                e(f"ror {d}, {d}, #8")
+                e(f"add {c}, {c}, {d}")
+                e(f"eor {b}, {b}, {c}")
+                e(f"ror {b}, {b}, #7")
+    for i in range(4):
+        e(f"eor {S[i]}, {S[i]}, {S[8 + i]}")
+    _stp_w(L, S[0], S[1], out_off)
+    _stp_w(L, S[2], S[3], out_off + 8)
+    if full32:
+        for i in range(4):
+            e(f"eor {S[4 + i]}, {S[4 + i]}, {S[12 + i]}")
+        _stp_w(L, S[4], S[5], out_off + 16)
+        _stp_w(L, S[6], S[7], out_off + 24)
+    return L
+
+
+def emit_sme2_packed_tweak64_sep(name, k):
+    """Separate-buffer hybrid (16 SME2 + k scalar) packed 64-byte per-lane counter-tweak kernel:
+    SME2 processes [0..16*G), scalar processes [16*G..(16+k)*G) -> ZERO SME memory-ordering drains!
+    ABI: fn(inputs: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64"""
+    F_D8 = 0
+    F_X19 = 64
+    F_HOIST = 160    # 64 B (key[0..7], IV[0..3], 0, 0, 64, flags)
+    F_SC_IN = 224    # k * 64 <= 192 B (224..416)
+    F_SC_OUT = 416   # k * 32 <= 96 B  (416..512)
+    F_SC_CTR = 512   # k * 8 <= 24 B   (512..536)
+    F_META = 544     # +0=sme_in, +8=groups, +16=sme_out, +24=flags, +32=sme_ctrs, +40=sc_in, +48=sc_out, +56=sc_ctrs
+    FRAME = 608
+
+    L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
+    e = lambda s: L.append(f"    {s}")
+
+    e("rdsvl x8, #1")
+    e("lsr x8, x8, #2")
+    e("cmp x8, #16")
+    e(f"b.ne L_{name}_early")
+    e(f"cbz x4, L_{name}_early")
+
+    emit_tpidr2_and_za_save(L, name, f"L_{name}_early", 0, save_x19_off=F_X19, save_d8_off=F_D8, frame=FRAME)
+
+    e(f"str x0, [sp, #{F_META + 0}]")
+    e(f"str x4, [sp, #{F_META + 8}]")
+    e(f"str x3, [sp, #{F_META + 16}]")
+    e(f"str w2, [sp, #{F_META + 24}]")
+    e(f"str x5, [sp, #{F_META + 32}]")
+    # sc_in = inputs + 16 * groups * 64 = inputs + (groups << 10)
+    e("lsl x8, x4, #10")
+    e("add x8, x0, x8")
+    e(f"str x8, [sp, #{F_META + 40}]")
+    # sc_out = out + 16 * groups * (16 if trunc16 else 32)
+    e("lsl x8, x4, #9")
+    e("lsl x9, x4, #8")
+    e("tst w2, #256")
+    e("csel x8, x9, x8, ne")
+    e("add x8, x3, x8")
+    e(f"str x8, [sp, #{F_META + 48}]")
+    # sc_ctrs = counters + 16 * groups * 8 = counters + (groups << 7)
+    e("lsl x8, x4, #7")
+    e("add x8, x5, x8")
+    e(f"str x8, [sp, #{F_META + 56}]")
+
+    e("smstart sm")
+    e("smstart za")
+    e("ptrue p0.s")
+    e("ptrue p1.s")
+    e("mov w12, #0")
+    e("mov w13, #4")
+    e("mov w14, #8")
+    e("mov w15, #12")
+
+    for i in range(8):
+        e(f"ldr w8, [x1, #{4 * i}]")
+        e(f"str w8, [sp, #{F_HOIST + 4 * i}]")
+        e(f"dup z{i}.s, w8")
+    for i in range(4):
+        e(f"mov w8, #{IV[i] & 0xffff}")
+        e(f"movk w8, #{IV[i] >> 16}, lsl #16")
+        e(f"str w8, [sp, #{F_HOIST + 4 * (8 + i)}]")
+        e(f"dup z{8 + i}.s, w8")
+    e("mov z12.s, #0")
+    e(f"str wzr, [sp, #{F_HOIST + 48}]")
+    e("mov z13.s, #0")
+    e(f"str wzr, [sp, #{F_HOIST + 52}]")
+    e("mov w8, #64")
+    e(f"str w8, [sp, #{F_HOIST + 56}]")
+    e("mov z14.s, #64")
+    e("and w8, w2, #0xff")
+    e(f"str w8, [sp, #{F_HOIST + 60}]")
+    e("dup z15.s, w8")
+    e("mov za3h.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za3h.s[w13, 0:3], { z4.s - z7.s }")
+    e("mov za2h.s[w12, 0:3], { z8.s - z11.s }")
+    e("mov za2h.s[w13, 0:3], { z12.s - z15.s }")
+
+    sme = []
+    for r in range(7):
+        sched = SCHEDULE[r]
+        for quads, base in ((COLS, 0), (DIAGS, 8)):
+            sme.extend(emit_half_round(quads, sched, base, 16))
+    for i in range(4):
+        sme.append(f"    eor z{i}.d, z{i}.d, z{8 + i}.d")
+
+    sc = []
+    for j in range(k):
+        sc.extend(_emit_sc_compress_64(F_HOIST, F_SC_IN + 64 * j, F_SC_OUT + 32 * j, F_SC_CTR + 8 * j, True))
+    merged = _interleave(sme, sc)
+
+    loop_lbl = f"L_{name}_loop"
+    L.append(f"{loop_lbl}:")
+    e(f"ldr x0, [sp, #{F_META + 0}]")
+    for r_idx in range(16):
+        L.extend(emit_load_row(r_idx, 64))
+    e("add x0, x0, #1024")
+    e(f"str x0, [sp, #{F_META + 0}]")
+
+    e(f"ldr x0, [sp, #{F_META + 40}]")
+    for j in range(k):
+        for q in range(4):
+            e(f"ldp x8, x10, [x0, #{64 * j + 16 * q}]")
+            e(f"stp x8, x10, [sp, #{F_SC_IN + 64 * j + 16 * q}]")
+    e(f"add x0, x0, #{k * 64}")
+    e(f"str x0, [sp, #{F_META + 40}]")
+
+    e(f"ldr x0, [sp, #{F_META + 56}]")
+    for j in range(k):
+        e(f"ldr x8, [x0, #{8 * j}]")
+        e(f"str x8, [sp, #{F_SC_CTR + 8 * j}]")
+    e(f"add x0, x0, #{k * 8}")
+    e(f"str x0, [sp, #{F_META + 56}]")
+
+    e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
+    e("mov { z4.s - z7.s }, za3h.s[w13, 0:3]")
+    e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
+    e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
+    e(f"ldr x5, [sp, #{F_META + 32}]")
+    e("ld1w { z16.s }, p0/z, [x5]")
+    e("add x8, x5, #64")
+    e("ld1w { z17.s }, p0/z, [x8]")
+    e("uzp1 z12.s, z16.s, z17.s")
+    e("uzp2 z13.s, z16.s, z17.s")
+    e("add x5, x5, #128")
+    e(f"str x5, [sp, #{F_META + 32}]")
+
+    e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
+    e("mov { z20.s - z23.s }, za0v.s[w13, 0:3]")
+    e("mov { z24.s - z27.s }, za0v.s[w14, 0:3]")
+    e("mov { z28.s - z31.s }, za0v.s[w15, 0:3]")
+    L.extend(merged)
+
+    e(f"ldr x3, [sp, #{F_META + 16}]")
+    e(f"ldr w2, [sp, #{F_META + 24}]")
+    e(f"tbnz w2, #8, L_{name}_t16")
+    for i in range(4, 8):
+        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+    e("mov za1v.s[w14, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w15, 0:3], { z4.s - z7.s }")
+    for q, sel in enumerate(ZA_SELS):
+        e(f"mov {{ z0.s - z3.s }}, za1h.s[{sel}, 0:3]")
+        e("ext z0.b, z0.b, z1.b, #32")
+        e("ext z2.b, z2.b, z3.b, #32")
+        off0 = 128 * q
+        if off0 == 0:
+            e("st1w { z0.s }, p0, [x3]")
+        else:
+            e(f"add x8, x3, #{off0}")
+            e("st1w { z0.s }, p0, [x8]")
+        e(f"add x8, x3, #{off0 + 64}")
+        e("st1w { z2.s }, p0, [x8]")
+    e("add x3, x3, #512")
+    e(f"str x3, [sp, #{F_META + 16}]")
+    e(f"ldr x3, [sp, #{F_META + 48}]")
+    for j in range(k):
+        e(f"ldp x8, x9, [sp, #{F_SC_OUT + 32 * j}]")
+        e(f"ldp x10, x11, [sp, #{F_SC_OUT + 32 * j + 16}]")
+        e(f"stp x8, x9, [x3, #{32 * j}]")
+        e(f"stp x10, x11, [x3, #{32 * j + 16}]")
+    e(f"add x3, x3, #{k * 32}")
+    e(f"str x3, [sp, #{F_META + 48}]")
+    e(f"b L_{name}_next")
+
+    L.append(f"L_{name}_t16:")
+    e("zip1 z4.s, z0.s, z1.s")
+    e("zip2 z5.s, z0.s, z1.s")
+    e("zip1 z6.s, z2.s, z3.s")
+    e("zip2 z7.s, z2.s, z3.s")
+    e("zip1 z0.d, z4.d, z6.d")
+    e("zip2 z1.d, z4.d, z6.d")
+    e("zip1 z2.d, z5.d, z7.d")
+    e("zip2 z3.d, z5.d, z7.d")
+    e("st1w { z0.s }, p0, [x3]")
+    e("add x8, x3, #64")
+    e("st1w { z1.s }, p0, [x8]")
+    e("add x8, x3, #128")
+    e("st1w { z2.s }, p0, [x8]")
+    e("add x8, x3, #192")
+    e("st1w { z3.s }, p0, [x8]")
+    e("add x3, x3, #256")
+    e(f"str x3, [sp, #{F_META + 16}]")
+    e(f"ldr x3, [sp, #{F_META + 48}]")
+    for j in range(k):
+        e(f"ldp x8, x9, [sp, #{F_SC_OUT + 32 * j}]")
+        e(f"stp x8, x9, [x3, #{16 * j}]")
+    e(f"add x3, x3, #{k * 16}")
+    e(f"str x3, [sp, #{F_META + 48}]")
+
+    L.append(f"L_{name}_next:")
+    e(f"ldr x4, [sp, #{F_META + 8}]")
+    e("subs x4, x4, #1")
+    e(f"str x4, [sp, #{F_META + 8}]")
+    e(f"b.ne {loop_lbl}")
+
+    e("mov x0, #16")
+    e("smstop za")
+    e("smstop sm")
+    for n in range(8, 16, 2):
+        e(f"ldp d{n}, d{n + 1}, [sp, #{F_D8 + 8 * (n - 8)}]")
+    for n in range(19, 31, 2):
+        e(f"ldp x{n}, x{n + 1}, [sp, #{F_X19 + 8 * (n - 19)}]")
+    e(f"add sp, sp, #{FRAME}")
+    e("ret")
+
+    L.append(f"L_{name}_early:")
+    e("mov x0, x8")
+    e("ret")
+    L.append(f".globl _{name}_end")
+    L.append(f".globl {name}_end")
+    L.append(f"_{name}_end:")
+    L.append(f"{name}_end:")
+    return "\n".join(L)
+
+
+def emit_sme2_tweak_merkle16(name):
+    """16-lane SME2 register-resident fused binary Merkle forest walker (ONE smstart/smstop
+    across optional leaf hash + all `height` Merkle levels of all `groups`!).
+    ABI: fn(args: *const MerkleBatchArgs, groups: u64) -> u64
+    MerkleBatchArgs (80 B):
+      +0=records, +8=indices, +16=leaf_counters, +24=node_base_ctrs, +32=key, +40=out,
+      +48=record_stride_bytes, +56=height, +64=level_stride, +72=flags"""
+    F_D8 = 0         # 64 B (d8..d15)
+    F_IDX = 64       # 64 B (16 running u32 indices)
+    F_BIT = 128      # 64 B (16 per-level u32 swap bits 0/1)
+    F_META = 192     # 80 B (+0=records, +8=indices, +16=leaf_ctrs, +24=node_ctrs, +32=out, +40=stride, +48=height, +56=groups, +64=flags, +72=cur_rec_base)
+    FRAME = 272
+
+    L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
+    e = lambda s: L.append(f"    {s}")
+
+    e("rdsvl x8, #1")
+    e("lsr x8, x8, #2")
+    e("cmp x8, #16")
+    e(f"b.ne L_{name}_early")
+    e(f"cbz x1, L_{name}_early")
+
+    emit_tpidr2_and_za_save(L, name, f"L_{name}_early", 0, save_x19_off=None, save_d8_off=F_D8, frame=FRAME)
+
+    # Copy MerkleBatchArgs into F_META before smstart.
+    for src_off, dst_off in ((0, 0), (8, 8), (16, 16), (24, 24), (40, 32), (48, 40), (56, 48)):
+        e(f"ldr x8, [x0, #{src_off}]")
+        e(f"str x8, [sp, #{F_META + dst_off}]")
+    e(f"str x1, [sp, #{F_META + 56}]")
+    e("ldr w4, [x0, #72]")
+    e("and w4, w4, #255")
+    e(f"str w4, [sp, #{F_META + 64}]")
+    e("ldr w5, [x0, #64]")     # level_stride_lo
+    e("ldr x3, [x0, #32]")     # key pointer
+
+    e("smstart sm")
+    e("smstart za")
+    e("ptrue p0.s")
+    e("mov x8, #4")
+    e("whilelo p1.s, xzr, x8")
+    e("mov w12, #0")
+    e("mov w13, #4")
+    e("mov w14, #8")
+    e("mov w15, #12")
+
+    # Broadcast key[0..7] -> za3h[0..7], IV[0..3] + (0, 0, 32, flags) -> za2h[0..7].
+    for i in range(8):
+        e(f"ldr w8, [x3, #{4 * i}]")
+        e(f"dup z{i}.s, w8")
+    for i in range(4):
+        e(f"mov w8, #{IV[i] & 0xffff}")
+        e(f"movk w8, #{IV[i] >> 16}, lsl #16")
+        e(f"dup z{8 + i}.s, w8")
+    e("mov z12.s, #0")
+    e("mov z13.s, #0")
+    e("mov z14.s, #32")
+    e("dup z15.s, w4")
+    e("mov za3h.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za3h.s[w13, 0:3], { z4.s - z7.s }")
+    e("mov za2h.s[w12, 0:3], { z8.s - z11.s }")
+    e("mov za2h.s[w13, 0:3], { z12.s - z15.s }")
+
+    e("dup z27.s, w5")         # level_stride_lo
+    e("mov z28.s, #1")         # constant 1 for swap predicate cmpeq
+
+    def emit_load_strided16_za0(ptr_reg, stride_reg):
+        for r_idx in range(16):
+            sel = ZA_SELS[r_idx // 4]
+            e(f"ld1w {{ za0h.s[{sel}, {r_idx % 4}] }}, p1/z, [{ptr_reg}]")
+            e(f"add {ptr_reg}, {ptr_reg}, {stride_reg}")
+
+    grp_lbl = f"L_{name}_grp"
+    noleaf_lbl = f"L_{name}_noleaf"
+    hlp_lbl = f"L_{name}_h"
+    hdone_lbl = f"L_{name}_hdone"
+
+    L.append(f"{grp_lbl}:")
+    e(f"ldr x0, [sp, #{F_META + 0}]")    # group records base
+    e(f"str x0, [sp, #{F_META + 72}]")   # cur_rec_base (will step by +16 per sibling)
+    e(f"ldr x1, [sp, #{F_META + 40}]")   # record_stride_bytes
+    emit_load_strided16_za0("x0", "x1")
+    e(f"str x0, [sp, #{F_META + 0}]")    # next group's records base
+    e("mov { z16.s - z19.s }, za0v.s[w12, 0:3]")
+
+    # Optional 16-byte leaf compression (if leaf_counters != NULL).
+    e(f"ldr x9, [sp, #{F_META + 16}]")
+    e(f"cbz x9, {noleaf_lbl}")
+    e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
+    e("mov { z4.s - z7.s }, za3h.s[w13, 0:3]")
+    e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
+    e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
+    e("ld1w { z20.s }, p0/z, [x9]")
+    e("add x8, x9, #64")
+    e("ld1w { z21.s }, p0/z, [x8]")
+    e("uzp1 z12.s, z20.s, z21.s")
+    e("uzp2 z13.s, z20.s, z21.s")
+    e("mov z14.s, #16")
+    e("add x9, x9, #128")
+    e(f"str x9, [sp, #{F_META + 16}]")
+    for r in range(7):
+        sched = SCHEDULE[r]
+        for quads, base in ((COLS, 0), (DIAGS, 8)):
+            cols = [(ai, bi, ci, di, sched[base + idx], sched[base + idx + 1])
+                    for (ai, bi, ci, di), idx in zip(quads, range(0, 8, 2))]
+            for a, b, _, _, _, _ in cols:
+                e(f"add z{a}.s, z{a}.s, z{b}.s")
+            for a, _, _, _, mx, _ in cols:
+                if mx < 4:
+                    e(f"add z{a}.s, z{a}.s, z{16 + mx}.s")
+            for a, _, _, d, _, _ in cols:
+                e(f"xar z{d}.s, z{d}.s, z{a}.s, #16")
+            for _, _, c, d, _, _ in cols:
+                e(f"add z{c}.s, z{c}.s, z{d}.s")
+            for _, b, c, _, _, _ in cols:
+                e(f"xar z{b}.s, z{b}.s, z{c}.s, #12")
+            for a, b, _, _, _, _ in cols:
+                e(f"add z{a}.s, z{a}.s, z{b}.s")
+            for a, _, _, _, _, my in cols:
+                if my < 4:
+                    e(f"add z{a}.s, z{a}.s, z{16 + my}.s")
+            for a, _, _, d, _, _ in cols:
+                e(f"xar z{d}.s, z{d}.s, z{a}.s, #8")
+            for _, _, c, d, _, _ in cols:
+                e(f"add z{c}.s, z{c}.s, z{d}.s")
+            for _, b, c, _, _, _ in cols:
+                e(f"xar z{b}.s, z{b}.s, z{c}.s, #7")
+    for i in range(4):
+        e(f"eor z{16 + i}.d, z{i}.d, z{8 + i}.d")
+
+    L.append(f"{noleaf_lbl}:")
+    e(f"ldr x6, [sp, #{F_META + 48}]")   # height
+    e(f"cbz x6, {hdone_lbl}")
+
+    # Load 16 indices into [sp + F_IDX] and advance indices pointer.
+    e(f"ldr x10, [sp, #{F_META + 8}]")
+    for q in range(4):
+        e(f"ldp x8, x9, [x10, #{16 * q}]")
+        e(f"stp x8, x9, [sp, #{F_IDX + 16 * q}]")
+    e("add x10, x10, #64")
+    e(f"str x10, [sp, #{F_META + 8}]")
+
+    # Load 16 node_base_ctrs into z25 (base_lo) and z26 (t_hi), advance pointer.
+    e(f"ldr x9, [sp, #{F_META + 24}]")
+    e("ld1w { z20.s }, p0/z, [x9]")
+    e("add x8, x9, #64")
+    e("ld1w { z21.s }, p0/z, [x8]")
+    e("uzp1 z25.s, z20.s, z21.s")
+    e("uzp2 z26.s, z20.s, z21.s")
+    e("add x9, x9, #128")
+    e(f"str x9, [sp, #{F_META + 24}]")
+
+    # Advance cur_rec_base by +16 to sibling 0.
+    e(f"ldr x7, [sp, #{F_META + 72}]")
+    e("add x7, x7, #16")
+    e(f"ldr x1, [sp, #{F_META + 40}]")   # record_stride_bytes
+
+    L.append(f"{hlp_lbl}:")
+    # Load 16 siblings at [x7 + i * x1] into za0h, transpose to z0..z3 via za0v!
+    e("mov x0, x7")
+    e("add x7, x7, #16")
+    emit_load_strided16_za0("x0", "x1")
+    e("mov { z0.s - z3.s }, za0v.s[w12, 0:3]")
+
+    # Update 16 indices: bit = idx & 1 -> F_BIT, idx >>= 1 -> F_IDX.
+    for lane in range(16):
+        e(f"ldr w8, [sp, #{F_IDX + 4 * lane}]")
+        e("and w9, w8, #1")
+        e("lsr w8, w8, #1")
+        e(f"str w9, [sp, #{F_BIT + 4 * lane}]")
+        e(f"str w8, [sp, #{F_IDX + 4 * lane}]")
+
+    # Predicate swap: p2 = (bit == 1) -> right = sel(p2, cur, sib), left = sel(p2, sib, cur).
+    e(f"add x8, sp, #{F_BIT}")
+    e("ld1w { z24.s }, p0/z, [x8]")
+    e("cmpeq p2.s, p0/z, z24.s, z28.s")
+    for w in range(4):
+        e(f"sel z{20 + w}.s, p2, z{16 + w}.s, z{w}.s")
+        e(f"sel z{16 + w}.s, p2, z{w}.s, z{16 + w}.s")
+
+    # Load shifted idx into z24, initialize state from za3h/za2h, set counter.
+    e(f"add x8, sp, #{F_IDX}")
+    e("ld1w { z24.s }, p0/z, [x8]")
+    e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
+    e("mov { z4.s - z7.s }, za3h.s[w13, 0:3]")
+    e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
+    e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
+    e("add z12.s, z25.s, z24.s")
+    e("add z25.s, z25.s, z27.s")
+    e("mov z13.d, z26.d")
+
+    # 7 BLAKE3 rounds — ZERO stack spills (m[0..7] live in z16..z23!).
+    for r in range(7):
+        sched = SCHEDULE[r]
+        for quads, base in ((COLS, 0), (DIAGS, 8)):
+            cols = [(ai, bi, ci, di, sched[base + idx], sched[base + idx + 1])
+                    for (ai, bi, ci, di), idx in zip(quads, range(0, 8, 2))]
+            for a, b, _, _, _, _ in cols:
+                e(f"add z{a}.s, z{a}.s, z{b}.s")
+            for a, _, _, _, mx, _ in cols:
+                if mx < 8:
+                    e(f"add z{a}.s, z{a}.s, z{16 + mx}.s")
+            for a, _, _, d, _, _ in cols:
+                e(f"xar z{d}.s, z{d}.s, z{a}.s, #16")
+            for _, _, c, d, _, _ in cols:
+                e(f"add z{c}.s, z{c}.s, z{d}.s")
+            for _, b, c, _, _, _ in cols:
+                e(f"xar z{b}.s, z{b}.s, z{c}.s, #12")
+            for a, b, _, _, _, _ in cols:
+                e(f"add z{a}.s, z{a}.s, z{b}.s")
+            for a, _, _, _, _, my in cols:
+                if my < 8:
+                    e(f"add z{a}.s, z{a}.s, z{16 + my}.s")
+            for a, _, _, d, _, _ in cols:
+                e(f"xar z{d}.s, z{d}.s, z{a}.s, #8")
+            for _, _, c, d, _, _ in cols:
+                e(f"add z{c}.s, z{c}.s, z{d}.s")
+            for _, b, c, _, _, _ in cols:
+                e(f"xar z{b}.s, z{b}.s, z{c}.s, #7")
+    for i in range(4):
+        e(f"eor z{16 + i}.d, z{i}.d, z{8 + i}.d")
+
+    e("subs x6, x6, #1")
+    e(f"b.ne {hlp_lbl}")
+
+    L.append(f"{hdone_lbl}:")
+    # Unpack 16 x 16-byte roots from z16..z19 -> [out] and advance out += 256.
+    e(f"ldr x5, [sp, #{F_META + 32}]")
+    e("zip1 z4.s, z16.s, z17.s")
+    e("zip2 z5.s, z16.s, z17.s")
+    e("zip1 z6.s, z18.s, z19.s")
+    e("zip2 z7.s, z18.s, z19.s")
+    e("zip1 z0.d, z4.d, z6.d")
+    e("zip2 z1.d, z4.d, z6.d")
+    e("zip1 z2.d, z5.d, z7.d")
+    e("zip2 z3.d, z5.d, z7.d")
+    e("st1w { z0.s }, p0, [x5]")
+    e("add x8, x5, #64")
+    e("st1w { z1.s }, p0, [x8]")
+    e("add x8, x5, #128")
+    e("st1w { z2.s }, p0, [x8]")
+    e("add x8, x5, #192")
+    e("st1w { z3.s }, p0, [x8]")
+    e("add x5, x5, #256")
+    e(f"str x5, [sp, #{F_META + 32}]")
+
+    e(f"ldr x2, [sp, #{F_META + 56}]")
+    e("subs x2, x2, #1")
+    e(f"str x2, [sp, #{F_META + 56}]")
+    e(f"b.ne {grp_lbl}")
+
+    e("mov x0, #16")
+    e("smstop za")
+    e("smstop sm")
+    for n in range(8, 16, 2):
+        e(f"ldp d{n}, d{n + 1}, [sp, #{F_D8 + 8 * (n - 8)}]")
+    e(f"add sp, sp, #{FRAME}")
+    e("ret")
+
+    L.append(f"L_{name}_early:")
+    e("mov x0, x8")
+    e("ret")
+    L.append(f".globl _{name}_end")
+    L.append(f".globl {name}_end")
+    L.append(f"_{name}_end:")
+    L.append(f"{name}_end:")
+    return "\n".join(L)
+
+
 def main():
     parts = [
-        "// Generated by tools/gen_packed_sme2.py; direct-load SME2 Packed<16/32/48/64>, PackedTweak<16/32/64>, xof0, and tweak_{chain16,chain16_strided,range16,seq32,find32} contracts in its header.",
+        "// Generated by tools/gen_packed_sme2.py; direct-load SME2 Packed<16/32/48/64>, PackedTweak<16/32/64>, xof0, and tweak_{chain16,chain16_strided,range16,seq32,find32,merkle16} contracts in its header.",
         ".arch armv9-a+sme2\n.text",
     ]
     for n in (8, 16, 24, 32, 40, 48, 64):
@@ -2144,6 +2682,8 @@ def main():
     parts.append(emit_sme2_tweak_chain16_strided_sep("blake3_servil_sme2_tweak_chain16_strided_h18", 2))
     parts.append(emit_sme2_tweak_range0_sep("blake3_servil_sme2_tweak_range0_h18", 2))
     parts.append(emit_sme2_tweak_seq32_sep("blake3_servil_sme2_tweak_seq32_h19", 3))
+    parts.append(emit_sme2_packed_tweak64_sep("blake3_servil_sme2_packed_tweak64_h19", 3))
+    parts.append(emit_sme2_tweak_merkle16("blake3_servil_sme2_tweak_merkle16"))
     parts.append('#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif')
     print("\n\n".join(parts))
 

@@ -691,13 +691,61 @@ def prove_sse41_merkle_path(so, height, idx_val):
     return m.steps
 
 
+def _run_x86_case(args):
+    kind = args[0]
+    tk = time.monotonic()
+    if kind == "packed":
+        _, so, name, lpg, nbytes, groups, trunc16, tweak = args
+        steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16, tweak=tweak)
+        return f"PROVED {name:42s} {'t16' if trunc16 else 'f32'} groups={groups} ({lpg * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "chain16":
+        _, so, name, lpg, groups, st, addr8 = args
+        steps = prove_tweak_chain16(so, name, lpg, groups, st, addr8=addr8)
+        return f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "xof0":
+        _, so, name, lpg, groups, range0, trunc16 = args
+        steps = prove_xof0(so, name, lpg, groups, range0=range0, trunc16=trunc16)
+        mode = ("t16" if trunc16 else "f32") if range0 else "x64"
+        return f"PROVED {name:42s} {mode} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "find32":
+        _, so, name, lpg, groups, hg = args
+        steps = prove_tweak_find32(so, name, lpg, groups, hg)
+        return f"PROVED {name:42s} g={groups} hit={str(hg):4s} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "strided":
+        _, so, name, lpg, groups, st = args
+        steps = prove_tweak_chain16_strided(so, name, lpg, groups, st)
+        return f"PROVED {name:48s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "range16":
+        _, so, name, lpg, groups, trunc16 = args
+        steps = prove_tweak_range16(so, name, lpg, groups, trunc16=trunc16)
+        return f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "seq32":
+        _, so, name, lpg, groups, trunc16 = args
+        steps = prove_tweak_seq32(so, name, lpg, groups, trunc16=trunc16)
+        return f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "xof_many":
+        _, so, groups = args
+        steps = prove_avx2_xof_many(so, groups)
+        return f"PROVED {'blake3_servil_xof_many_avx2':48s} g={groups} ({8 * groups:2d} x 64 B symbolic blocks, {steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "merkle":
+        _, so, name, lpg, groups, height, with_leaf = args
+        steps = prove_tweak_merkle(so, name, lpg, groups, height, with_leaf)
+        return f"PROVED {name:48s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+    if kind == "merkle_path":
+        _, so, height, idx_val = args
+        steps = prove_sse41_merkle_path(so, height, idx_val)
+        return f"PROVED {'blake3_servil_sse41_merkle_path':48s} h={height} idx={idx_val} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s"
+    raise ValueError(f"unknown case kind {kind}")
+
+
 def main():
+    from concurrent.futures import ProcessPoolExecutor
     t0 = time.monotonic()
     so = assemble_so()
     only_new = "--new-only" in sys.argv
     r2_only = "--r2-only" in sys.argv
     r3_only = "--r3-only" in sys.argv
-    cases = 0
+    jobs = []
     if not only_new and not r2_only and not r3_only:
         specs = [
             ("blake3_servil_avx512_packed", 32, "_x32", (8, 16, 24, 32, 40, 48, 64), False),
@@ -713,14 +761,7 @@ def main():
                 name = f"{prefix}{nbytes}{suffix}"
                 for trunc16 in (False, True):
                     for groups in (0, 1, 2):
-                        tk = time.monotonic()
-                        steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16, tweak=tweak)
-                        cases += 1
-                        mode = "t16" if trunc16 else "f32"
-                        print(
-                            f"PROVED {name:42s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
-                            f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
-                        )
+                        jobs.append(("packed", so, name, lpg, nbytes, groups, trunc16, tweak))
     if not r2_only and not r3_only:
         for name, lpg, addr8 in (
             ("blake3_servil_avx512_tweak_chain16_x32", 32, False),
@@ -731,20 +772,14 @@ def main():
             ("blake3_servil_avx2_chain24_addr8", 8, True),
         ):
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
-                tk = time.monotonic()
-                steps = prove_tweak_chain16(so, name, lpg, groups, st, addr8=addr8)
-                cases += 1
-                print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+                jobs.append(("chain16", so, name, lpg, groups, st, addr8))
     for name, lpg in (
         ("blake3_servil_avx512_xof0_x32", 32),
         ("blake3_servil_avx512_xof0", 16),
         ("blake3_servil_avx2_xof0", 8),
     ):
         for groups in (0, 1, 2):
-            tk = time.monotonic()
-            steps = prove_xof0(so, name, lpg, groups)
-            cases += 1
-            print(f"PROVED {name:42s} x64 g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+            jobs.append(("xof0", so, name, lpg, groups, False, False))
     for name, lpg in (
         ("blake3_servil_avx512_tweak_range0_x32", 32),
         ("blake3_servil_avx512_tweak_range0", 16),
@@ -753,11 +788,7 @@ def main():
     ):
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
-                tk = time.monotonic()
-                steps = prove_xof0(so, name, lpg, groups, range0=True, trunc16=trunc16)
-                cases += 1
-                mode = "t16" if trunc16 else "f32"
-                print(f"PROVED {name:42s} {mode} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+                jobs.append(("xof0", so, name, lpg, groups, True, trunc16))
     if not r2_only and not r3_only:
         for name, lpg in (
             ("blake3_servil_avx512_tweak_find32_x32", 32),
@@ -765,10 +796,7 @@ def main():
             ("blake3_servil_avx2_tweak_find32", 8),
         ):
             for groups, hg in ((0, None), (2, None), (2, 0), (2, 1)):
-                tk = time.monotonic()
-                steps = prove_tweak_find32(so, name, lpg, groups, hg)
-                cases += 1
-                print(f"PROVED {name:42s} g={groups} hit={str(hg):4s} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+                jobs.append(("find32", so, name, lpg, groups, hg))
     if not r3_only:
         for name, lpg in (
             ("blake3_servil_avx512_tweak_chain16_strided_x32", 32),
@@ -777,10 +805,7 @@ def main():
             ("blake3_servil_avx2_tweak_chain16_strided", 8),
         ):
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
-                tk = time.monotonic()
-                steps = prove_tweak_chain16_strided(so, name, lpg, groups, st)
-                cases += 1
-                print(f"PROVED {name:48s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+                jobs.append(("strided", so, name, lpg, groups, st))
         for name, lpg in (
             ("blake3_servil_avx512_tweak_range16_x32", 32),
             ("blake3_servil_avx512_tweak_range16", 16),
@@ -788,10 +813,7 @@ def main():
         ):
             for trunc16 in (False, True):
                 for groups in (0, 1, 2):
-                    tk = time.monotonic()
-                    steps = prove_tweak_range16(so, name, lpg, groups, trunc16=trunc16)
-                    cases += 1
-                    print(f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+                    jobs.append(("range16", so, name, lpg, groups, trunc16))
     for name, lpg in (
         ("blake3_servil_avx512_tweak_seq32_x32", 32),
         ("blake3_servil_avx512_tweak_seq32", 16),
@@ -800,19 +822,10 @@ def main():
     ):
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
-                tk = time.monotonic()
-                steps = prove_tweak_seq32(so, name, lpg, groups, trunc16=trunc16)
-                cases += 1
-                print(f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+                jobs.append(("seq32", so, name, lpg, groups, trunc16))
     if not r2_only and not r3_only:
         for groups in (0, 1, 2):
-            tk = time.monotonic()
-            steps = prove_avx2_xof_many(so, groups)
-            cases += 1
-            print(f"PROVED {'blake3_servil_xof_many_avx2':48s} g={groups} ({8 * groups:2d} x 64 B symbolic blocks, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
-        tk = time.monotonic()
-        prove_avx2_xof_many_controls()
-        print(f"CONTROLS blake3_servil_xof_many_avx2 (2/2 planted faults rejected) in {time.monotonic() - tk:.2f}s")
+            jobs.append(("xof_many", so, groups))
     # Prove branchless swap lemma unconditionally via Z3 before Merkle batch/path proofs.
     _c, _s = BitVec("_swap_c", 32), BitVec("_swap_s", 32)
     for _b in (0, 1):
@@ -823,16 +836,19 @@ def main():
             raise Unproved("swap lemma right failed")
     for name, lpg in (("blake3_servil_avx512_tweak_merkle16", 16), ("blake3_servil_avx2_tweak_merkle8", 8)):
         for groups, height, with_leaf in ((0, 2, True), (1, 0, False), (1, 1, True), (1, 2, False), (2, 2, True)):
-            tk = time.monotonic()
-            steps = prove_tweak_merkle(so, name, lpg, groups, height, with_leaf)
-            cases += 1
-            print(f"PROVED {name:48s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+            jobs.append(("merkle", so, name, lpg, groups, height, with_leaf))
     for height, idx_val in ((0, 0), (1, 0), (1, 1), (2, 2), (2, 5)):
+        jobs.append(("merkle_path", so, height, idx_val))
+
+    workers = min(len(jobs), max(1, (os.cpu_count() or 1) // 2))
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for line in ex.map(_run_x86_case, jobs):
+            print(line, flush=True)
+    if not r2_only and not r3_only:
         tk = time.monotonic()
-        steps = prove_sse41_merkle_path(so, height, idx_val)
-        cases += 1
-        print(f"PROVED {'blake3_servil_sse41_merkle_path':48s} h={height} idx={idx_val} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
-    print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
+        prove_avx2_xof_many_controls()
+        print(f"CONTROLS blake3_servil_xof_many_avx2 (2/2 planted faults rejected) in {time.monotonic() - tk:.2f}s", flush=True)
+    print(f"prove_packed_x86: all {len(jobs)} cases proved in {time.monotonic() - t0:.2f}s", flush=True)
     sys.stdout.flush()
     os._exit(0)
 

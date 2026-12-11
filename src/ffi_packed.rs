@@ -705,8 +705,33 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
 
     #[cfg(target_arch = "aarch64")]
     {
-        run_packed_aarch64(
-            outputs,
+        let mut done = 0usize;
+        if matches!(platform, Platform::SME2) && len == 64 {
+            let g19 = outputs.len() / 19;
+            if g19 >= 4 {
+                // Sound: `Platform::SME2` verified SME2; slices cover `19 * g19` lanes.
+                // Kernel verifies SVL == 16 and TPIDR2_EL0 before entering streaming mode.
+                let svl = unsafe {
+                    ffi_sme2::blake3_servil_sme2_packed_tweak64_h19(
+                        input.as_ptr(),
+                        key.as_ptr(),
+                        root_flags,
+                        outputs.as_mut_ptr().cast(),
+                        g19 as u64,
+                        counters.as_ptr(),
+                    )
+                };
+                if svl == 16 {
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_packed_tweak64_h19 as *const ());
+                    done = g19 * 19;
+                }
+            }
+        }
+        let rem_in = &input[done * len..];
+        let rem_ctrs = &counters[done..];
+        let rem_out = &mut outputs[done..];
+        done + run_packed_aarch64(
+            rem_out,
             platform,
             NEON_TWEAK_PAD_MIN,
             |outputs, groups| {
@@ -718,7 +743,7 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                 };
                 // Sound: `Platform::SME2` verified SME2; slices cover `16 * groups` lanes.
                 // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
-                let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64, counters.as_ptr()) };
+                let svl = unsafe { kernel(rem_in.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64, rem_ctrs.as_ptr()) };
                 if svl == 16 {
                     crate::ran_kernel(kernel as *const ());
                     true
@@ -732,19 +757,19 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                 // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; slices cover `11 * groups` lanes from `start`.
                 unsafe {
                     kernel(
-                        input[start * len..].as_ptr(),
+                        rem_in[start * len..].as_ptr(),
                         groups as u64,
                         key.as_ptr(),
                         root_flags,
                         outputs[start..].as_mut_ptr().cast(),
-                        counters[start..].as_ptr(),
+                        rem_ctrs[start..].as_ptr(),
                     );
                 }
             },
             |outputs| match len {
-                16 => neon_packed_tweak_tail::<16, OUT>(input, counters, key, root_flags, outputs),
-                32 => neon_packed_tweak_tail::<32, OUT>(input, counters, key, root_flags, outputs),
-                64 => neon_packed_tweak_tail::<64, OUT>(input, counters, key, root_flags, outputs),
+                16 => neon_packed_tweak_tail::<16, OUT>(rem_in, rem_ctrs, key, root_flags, outputs),
+                32 => neon_packed_tweak_tail::<32, OUT>(rem_in, rem_ctrs, key, root_flags, outputs),
+                64 => neon_packed_tweak_tail::<64, OUT>(rem_in, rem_ctrs, key, root_flags, outputs),
                 _ => unreachable!("asserted len in {{16, 32, 64}}"),
             },
         )
@@ -2643,6 +2668,8 @@ mod ffi_sme2 {
         pub fn blake3_servil_sme2_packed_tweak16(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
         pub fn blake3_servil_sme2_packed_tweak32(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
         pub fn blake3_servil_sme2_packed_tweak64(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
+        pub fn blake3_servil_sme2_packed_tweak64_h19(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
+        pub fn blake3_servil_sme2_tweak_merkle16(args: *const MerkleBatchArgs, groups: u64) -> u64;
 
         pub fn blake3_servil_sme2_tweak_chain16(
             input: *const u8,
@@ -3096,6 +3123,46 @@ pub(crate) fn compress_merkle_paths_on(
 
     #[cfg(target_arch = "aarch64")]
     {
+        if matches!(platform, Platform::SME2) {
+            while n - done >= 16 {
+                let mut g = 0usize;
+                while done + (g + 1) * 16 <= n
+                    && merkle_batch_no_u32_wrap(
+                        &node_base_counters[done + g * 16..done + (g + 1) * 16],
+                        &indices[done + g * 16..done + (g + 1) * 16],
+                        height,
+                        level_stride,
+                    )
+                {
+                    g += 1;
+                }
+                if g == 0 {
+                    break;
+                }
+                let args = MerkleBatchArgs {
+                    records: records[done * record_stride..].as_ptr().cast(),
+                    indices: indices[done..].as_ptr(),
+                    leaf_counters: leaf_counters.map_or(core::ptr::null(), |lc| lc[done..].as_ptr()),
+                    node_base_ctrs: node_base_counters[done..].as_ptr(),
+                    key: key.as_ptr(),
+                    out: out[done..].as_mut_ptr().cast(),
+                    record_stride_bytes: stride_bytes,
+                    height: height as u64,
+                    level_stride,
+                    flags: root_flags,
+                };
+                // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
+                // TPIDR2_EL0 before entering streaming mode; slices cover `16 * g` lanes
+                // and `merkle_batch_no_u32_wrap` verified no `u32` counter wrap across `height`.
+                let svl = unsafe { ffi_sme2::blake3_servil_sme2_tweak_merkle16(&raw const args, g as u64) };
+                if svl == 16 {
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_merkle16 as *const ());
+                    done += g * 16;
+                } else {
+                    break;
+                }
+            }
+        }
         if matches!(platform, Platform::NEON | Platform::SME2) {
             while n - done >= 8 {
                 let mut g = 0usize;
@@ -4279,6 +4346,18 @@ mod tests {
                 let f = ref_compress_at(&key_words, crate::KEYED_HASH, &in32[i], ((0x6u64) << 54) + i as u64);
                 assert_eq!(s32_out[i], f[..16], "seq32 h19 count={count} i={i}");
             }
+            let in64: std::vec::Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(31); 64]).collect();
+            let ctrs64: std::vec::Vec<u64> = (0..count).map(|i| ((0xAu64) << 54) | ((i as u64) * 3)).collect();
+            let mut q64_out = std::vec![[0u8; 16]; count];
+            th_bulk.compress_many_at_trunc16(&in64, &ctrs64, &mut q64_out);
+            for i in 0..count {
+                let f = ref_compress_at(&key_words, crate::KEYED_HASH, &in64[i], ctrs64[i]);
+                assert_eq!(q64_out[i], f[..16], "packed_tweak64 h19 count={count} i={i}");
+            }
         }
+        let th_bulk = crate::throughput::TreeHasher::new(Mode::Keyed(&key));
+        let mut out16_bulk = [[0u8; 16]; 16];
+        th_bulk.compress_merkle_paths_trunc16(&records, 12, 11, &indices, Some(&leaf_ctrs), &node_bases, 1u64 << 11, &mut out16_bulk);
+        assert_eq!(out16_bulk, out16, "bulk SME2 FORS 16x11 mismatch vs on_this_core");
     }
 }
