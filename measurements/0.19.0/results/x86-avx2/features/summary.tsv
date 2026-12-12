@@ -1,0 +1,4 @@
+case	old_ns	old_cycles	old_insns	new_ns	new_cycles	new_insns	new_over_old_permille	verdict
+reader64k_hint	28325	109777	232677	14781	57343	177740	522	Faster
+reader64k_none	28311	109758	232677	14882	57766	179055	526	Faster
+xof4k	3511	13629	32480	958	3717	10456	273	Faster

@@ -1,0 +1,14 @@
+Linux 7.0.0-42-generic x86_64
+Model name:                              AMD EPYC 7443 24-Core Processor
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: x86_64-unknown-linux-gnu
+release: 1.99.1
+LLVM version: 23.1.1
+old 10bd9188cd6a20e6f04e93af4dab902df51db476 new 5cc7add08829196f0e1d7181c1e351d8204127aa clocks 123c21f2a647290e2a1f2bb446743317031aa625
+df034d76b677ce6a6ce3b65c8d7863471a4b6139037dfd6c2962f2be48abd970  run.sh
+b74b09919518bb5d137a459c6e40762506ecac1301edc5cb2c32786d18228828  measure.rs
+0d2d8d770e4cc0cd281faa4aad896893e50f155a4aefbbd10f5e3888bac84677  compare.rs
+cpu 0

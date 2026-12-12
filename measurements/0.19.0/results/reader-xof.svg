@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="636" viewBox="0 0 1280 636" role="img" aria-labelledby="title desc">
+<title id="title">BLAKE3-Servil 0.19.0: reader and extended output throughput</title>
+<desc id="desc">Three single-threaded operations on two AMD CPUs. Bars show median GB/s, gray for 0.17.0 and green for 0.19.0. Both reader tests use an in-memory source. XOF fills the next 4 KiB of a continuing output stream.</desc>
+<rect width="1280" height="636" fill="#f8fafc"/>
+<g font-family="Arial,Helvetica,sans-serif" fill="#132f45">
+<text x="42" y="49" fill="#132f45" font-size="38" font-weight="700" text-anchor="start">BLAKE3-Servil 0.19.0</text>
+<text x="42" y="86" fill="#132f45" font-size="25" font-weight="400" text-anchor="start">Hashing 64 KiB from memory or generating the next 4 KiB of output • one thread</text>
+<text x="42" y="131" fill="#455f73" font-size="20" font-weight="700" text-anchor="start">Operation</text>
+<text x="525" y="131" fill="#455f73" font-size="20" font-weight="700" text-anchor="end">0.17.0</text>
+<text x="650" y="131" fill="#455f73" font-size="20" font-weight="700" text-anchor="end">0.19.0</text>
+<text x="700" y="131" fill="#455f73" font-size="20" font-weight="700" text-anchor="start">Median throughput (GB/s)</text>
+<text x="1230" y="131" fill="#455f73" font-size="20" font-weight="700" text-anchor="end">Speedup</text>
+<rect x="32" y="148" width="1216" height="40" fill="#e2eaf1" rx="5"/>
+<text x="42" y="176" fill="#132f45" font-size="23" font-weight="700" text-anchor="start">AMD Ryzen 7 9700X</text>
+<text x="42" y="222" fill="#132f45" font-size="23" font-weight="400" text-anchor="start">Reader, no length hint</text>
+<text x="525" y="222" fill="#506780" font-size="23" font-weight="400" text-anchor="end">6.14</text>
+<text x="650" y="222" fill="#087565" font-size="23" font-weight="700" text-anchor="end">13.68</text>
+<rect x="700" y="201" width="159.62" height="11" fill="#506780" rx="2"/>
+<rect x="700" y="216" width="355.64" height="11" fill="#087565" rx="2"/>
+<text x="1230" y="222" fill="#132f45" font-size="24" font-weight="700" text-anchor="end">2.23×</text>
+<text x="42" y="268" fill="#132f45" font-size="23" font-weight="400" text-anchor="start">Reader, exact length hint</text>
+<text x="525" y="268" fill="#506780" font-size="23" font-weight="400" text-anchor="end">6.14</text>
+<text x="650" y="268" fill="#087565" font-size="23" font-weight="700" text-anchor="end">13.97</text>
+<rect x="700" y="247" width="159.71" height="11" fill="#506780" rx="2"/>
+<rect x="700" y="262" width="363.23" height="11" fill="#087565" rx="2"/>
+<text x="1230" y="268" fill="#132f45" font-size="24" font-weight="700" text-anchor="end">2.27×</text>
+<text x="42" y="314" fill="#132f45" font-size="23" font-weight="400" text-anchor="start">Extended output (XOF)</text>
+<text x="525" y="314" fill="#506780" font-size="23" font-weight="400" text-anchor="end">13.65</text>
+<text x="650" y="314" fill="#087565" font-size="23" font-weight="700" text-anchor="end">13.65</text>
+<rect x="700" y="293" width="354.83" height="11" fill="#506780" rx="2"/>
+<rect x="700" y="308" width="354.82" height="11" fill="#087565" rx="2"/>
+<text x="1230" y="314" fill="#132f45" font-size="24" font-weight="700" text-anchor="end">1.00×</text>
+<rect x="32" y="342" width="1216" height="40" fill="#e2eaf1" rx="5"/>
+<text x="42" y="370" fill="#132f45" font-size="23" font-weight="700" text-anchor="start">AMD EPYC 7443</text>
+<text x="42" y="416" fill="#132f45" font-size="23" font-weight="400" text-anchor="start">Reader, no length hint</text>
+<text x="525" y="416" fill="#506780" font-size="23" font-weight="400" text-anchor="end">2.32</text>
+<text x="650" y="416" fill="#087565" font-size="23" font-weight="700" text-anchor="end">4.41</text>
+<rect x="700" y="395" width="60.19" height="11" fill="#506780" rx="2"/>
+<rect x="700" y="410" width="114.73" height="11" fill="#087565" rx="2"/>
+<text x="1230" y="416" fill="#132f45" font-size="24" font-weight="700" text-anchor="end">1.91×</text>
+<text x="42" y="462" fill="#132f45" font-size="23" font-weight="400" text-anchor="start">Reader, exact length hint</text>
+<text x="525" y="462" fill="#506780" font-size="23" font-weight="400" text-anchor="end">2.32</text>
+<text x="650" y="462" fill="#087565" font-size="23" font-weight="700" text-anchor="end">4.44</text>
+<rect x="700" y="441" width="60.30" height="11" fill="#506780" rx="2"/>
+<rect x="700" y="456" width="115.57" height="11" fill="#087565" rx="2"/>
+<text x="1230" y="462" fill="#132f45" font-size="24" font-weight="700" text-anchor="end">1.92×</text>
+<text x="42" y="508" fill="#132f45" font-size="23" font-weight="400" text-anchor="start">Extended output (XOF)</text>
+<text x="525" y="508" fill="#506780" font-size="23" font-weight="400" text-anchor="end">1.17</text>
+<text x="650" y="508" fill="#087565" font-size="23" font-weight="700" text-anchor="end">4.27</text>
+<rect x="700" y="487" width="30.33" height="11" fill="#506780" rx="2"/>
+<rect x="700" y="502" width="111.10" height="11" fill="#087565" rx="2"/>
+<text x="1230" y="508" fill="#132f45" font-size="24" font-weight="700" text-anchor="end">3.66×</text>
+<text x="42" y="565" fill="#132f45" font-size="20" font-weight="400" text-anchor="start">Longer bars mean more bytes per second. Gray: 0.17.0. Green: 0.19.0. Speedup compares the two medians.</text>
+<text x="42" y="594" fill="#132f45" font-size="19" font-weight="400" text-anchor="start">16 alternating pairs per CPU, fresh link layouts, 22 batches per operation per run. No disk I/O.</text>
+<text x="42" y="620" fill="#475d72" font-size="17" font-weight="400" text-anchor="start">2026-12-12 UTC  •  0.17.0 10bd9188cd6a  •  0.19.0 5cc7add08829  •  bench-hashes clocks 123c21f2a647</text>
+</g></svg>
