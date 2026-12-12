@@ -1697,11 +1697,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// one or take one, and it is here.
     #[inline(always)]
     pub fn message(&mut self, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + '_ {
-        WaitFut {
-            pipe: self,
-            state: MessageOpenState { tag: Some(tag), mode: DefaultOpenMode, hint_single_room: length_hint == Some(ROOM_LEN as u64) },
-            registered: false,
-        }
+        WaitFut { pipe: self, state: MessageOpenState { pending: Some((tag, length_hint == Some(ROOM_LEN as u64))), mode: DefaultOpenMode }, registered: false }
     }
 
     /// Wait for a free message slot and open a [`Message`] hashed in `mode`,
@@ -1725,9 +1721,8 @@ impl<T, B, P> Pipeline<T, B, P> {
         WaitFut {
             pipe: self,
             state: MessageOpenState {
-                tag: Some(tag),
+                pending: Some((tag, length_hint == Some(ROOM_LEN as u64))),
                 mode: OverrideOpenMode(Some((TreeHasher::new(mode), slot_mode))),
-                hint_single_room: length_hint == Some(ROOM_LEN as u64),
             },
             registered: false,
         }
@@ -2780,9 +2775,10 @@ impl<T, B, P, S: WaitKind<T, B, P>> Future for WaitFut<'_, T, B, P, S> {
 }
 
 struct MessageOpenState<T, M: OpenSlotMode> {
-    tag: Option<T>,
+    // Tag and single-room hint are consumed together. With a unit tag,
+    // the hint and completion state fit in one byte.
+    pending: Option<(T, bool)>,
     mode: M,
-    hint_single_room: bool,
 }
 
 impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
@@ -2790,7 +2786,9 @@ impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
 
     #[inline(always)]
     fn poll_kind(&mut self, pipe: &mut Pipeline<T, B, P>, cx: &mut Context<'_>) -> Poll<Message> {
-        assert!(self.tag.is_some(), "Pipeline::message future polled after completion");
+        let Some((_, hint_single_room)) = self.pending else {
+            panic!("Pipeline::message future polled after completion");
+        };
         let slot = match pipe.free_slots.pop_front() {
             Some(s) => s,
             None => match pipe.poll_message_slow(cx) {
@@ -2800,8 +2798,8 @@ impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
         };
         let mode = self.mode.install(pipe.storage(), slot as usize);
         let sm = &mut pipe.slots[slot as usize];
-        sm.tag = self.tag.take();
-        sm.kind = SlotKind::OpenEmpty { hint_single_room: self.hint_single_room };
+        sm.tag = self.pending.take().map(|(tag, _)| tag);
+        sm.kind = SlotKind::OpenEmpty { hint_single_room };
         sm.mode = mode;
         pipe.open_messages += 1;
         Poll::Ready(Message { pipeline_id: pipe.id, slot })
