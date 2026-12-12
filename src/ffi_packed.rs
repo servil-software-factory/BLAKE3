@@ -2671,7 +2671,7 @@ pub(crate) fn compress_merkle_paths_on(
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     let root_flags = u64::from(flags | CHUNK_START | CHUNK_END | ROOT);
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    let stride_bytes = u64::try_from(record_stride.checked_mul(16).expect("stride bytes overflow")).expect("stride fits u64");
+    let stride_bytes = if n >= 8 { u64::try_from(record_stride.checked_mul(16).expect("stride bytes overflow")).expect("stride fits u64") } else { 0 };
 
     #[cfg(target_arch = "x86_64")]
     {
@@ -3842,5 +3842,21 @@ mod tests {
         let mut out16_bulk = [[0u8; 16]; 16];
         th_bulk.compress_merkle_paths_trunc16(&records, 12, 11, &indices, Some(&leaf_ctrs), &node_bases, 1u64 << 11, &mut out16_bulk);
         assert_eq!(out16_bulk, out16, "bulk SME2 FORS 16x11 mismatch vs on_this_core");
+    }
+
+    #[test]
+    fn merkle_paths_single_lane_ignores_unused_stride_bytes() {
+        crate::initialize();
+        let th = crate::throughput::TreeHasher::new(Mode::Plain);
+        let leaf = [42u8; 16];
+        let mut out = [[0u8; 16]];
+        // Single lane (n == 1, height == 0) satisfies the documented contract even with
+        // record_stride == usize::MAX; byte stride is only used by >= 8-lane SIMD batches.
+        th.compress_merkle_paths_trunc16(&[leaf], usize::MAX, 0, &[0], None, &[0], 0, &mut out);
+        assert_eq!(out, [leaf]);
+
+        let mut out_hashed = [[0u8; 16]];
+        th.compress_merkle_paths_trunc16(&[leaf], usize::MAX, 0, &[0], Some(&[7]), &[0], 0, &mut out_hashed);
+        assert_eq!(out_hashed[0], th.compress_at(&leaf, 7).as_bytes()[..16]);
     }
 }

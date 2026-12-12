@@ -51,7 +51,8 @@ pub fn assert_slots(input: &[u8], len: usize, slot: usize, count: usize) {
     assert_eq!(Some(input.len()), slot.checked_mul(count), "input holds one slot per output");
     // Every caller's slots come from a Batch (throughput's calls, the
     // stream's batches) or from the crate's own buffers, which keep them
-    // zero past each message (BLAKE3 #205): checked in debug builds.
+    // zero past each nonempty message (BLAKE3 #205; empty messages ignore
+    // their slot bytes per `Batch::from_blocks`): checked in debug builds.
     // Debug-only: O(count * padding) scan over every batch slot's padding
     // bytes; too expensive per batch call in release, where Batch/Part types
     // guarantee zero padding for safe callers.
