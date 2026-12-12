@@ -281,6 +281,9 @@ pub enum Event<T, B = (), P = OwnedBatch> {
 pub struct Message {
     pipeline_id: u64,
     slot: u32,
+    // Only commit needs this hint. Keep it off the slot so lent and owned
+    // submissions need not store it at all.
+    hint_single_room: bool,
 }
 
 impl Message {
@@ -1095,7 +1098,7 @@ fn fold_multi_cvs(tree: &TreeHasher, whole: &[Cv], last: LastCv, len: u64) -> Ha
 #[derive(Clone, Copy)]
 enum SlotKind {
     Free,
-    OpenEmpty { hint_single_room: bool },
+    OpenEmpty,
     OpenShort { room: u32, offset: u32, len: u32 },
     OpenShortDispatched { group: u32, epoch: u64 },
     OpenRooms { sealed: bool },
@@ -1902,8 +1905,8 @@ impl<T, B, P> Pipeline<T, B, P> {
         assert!(written <= room.len(), "commit wrote {written} bytes into a Room with {} left", room.len());
 
         let s = message.slot as usize;
-        if let SlotKind::OpenEmpty { hint_single_room } = self.slots[s].kind
-            && (written < ROOM_LEN || (written == ROOM_LEN && hint_single_room))
+        if let SlotKind::OpenEmpty = self.slots[s].kind
+            && (written < ROOM_LEN || message.hint_single_room)
         {
             let start_offset = room.offset;
             room.offset = u32::try_from(((start_offset as usize + written).div_ceil(64) * 64).min(ROOM_LEN)).expect("bounded by ROOM_LEN");
@@ -1933,7 +1936,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         }
 
         match self.slots[s].kind {
-            SlotKind::OpenEmpty { .. } => {
+            SlotKind::OpenEmpty => {
                 // Debug-only: an `OpenEmpty` slot always starts at offset 0 and finishes a full `ROOM_LEN` fill.
                 debug_assert_eq!(written, ROOM_LEN);
                 debug_assert_eq!(start_offset, 0);
@@ -2057,7 +2060,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(never)]
     fn end_slow(&mut self, s: usize) {
         match self.slots[s].kind {
-            SlotKind::OpenEmpty { .. } => {
+            SlotKind::OpenEmpty => {
                 let empty_hash = self.storage().tree_for(s, self.slots[s].mode != SlotMode::Default).hash(&[]);
                 // Sound: no task runs for an empty message, so the slot's hash
                 // is the owner's to write.
@@ -2091,7 +2094,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         self.open_messages -= 1;
 
         match self.slots[s].kind {
-            SlotKind::OpenEmpty { .. } => {
+            SlotKind::OpenEmpty => {
                 self.slots[s].kind = SlotKind::WaitAborted { group: NONE, epoch: 0 };
             }
             SlotKind::OpenShort { room: room_idx, .. } => {
@@ -2207,7 +2210,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(always)]
     fn require_uncommitted(&mut self, s: usize) {
         match self.slots[s].kind {
-            SlotKind::OpenEmpty { .. } => {}
+            SlotKind::OpenEmpty => {}
             SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
                 self.abort_slot(s);
                 panic!("bytes given two ways: Message already has committed room bytes")
@@ -2510,7 +2513,7 @@ impl<T, B, P> Pipeline<T, B, P> {
                 let rooms_done = self.room_streams[s].head_piece == NONE;
                 rooms_done && self.group_ready(group, epoch)
             }
-            SlotKind::Free | SlotKind::OpenEmpty { .. } | SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
+            SlotKind::Free | SlotKind::OpenEmpty | SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
                 unreachable!()
             }
         };
@@ -2801,10 +2804,10 @@ impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
         let mode = self.mode.install(pipe.storage(), slot as usize);
         let sm = &mut pipe.slots[slot as usize];
         sm.tag = self.tag.take();
-        sm.kind = SlotKind::OpenEmpty { hint_single_room: self.hint_single_room };
+        sm.kind = SlotKind::OpenEmpty;
         sm.mode = mode;
         pipe.open_messages += 1;
-        Poll::Ready(Message { pipeline_id: pipe.id, slot })
+        Poll::Ready(Message { pipeline_id: pipe.id, slot, hint_single_room: self.hint_single_room })
     }
 }
 
@@ -4234,13 +4237,16 @@ mod test {
 
     #[test]
     fn message_take_for_checks_pipeline_ownership_before_consuming() {
-        let m = Message { pipeline_id: 11, slot: 3 };
+        let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+        let m = block_on(p.message(1, None));
+        let foreign_id = p.id.wrapping_add(1);
         let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = m.take_for(99);
+            let _ = m.take_for(foreign_id);
         }));
         assert!(err.is_err(), "take_for must panic on mismatched pipeline_id without double-panicking in Drop");
-        let ok = Message { pipeline_id: 11, slot: 3 };
-        assert_eq!(ok.take_for(11), 3);
+        let ok = block_on(p.message(2, Some(ROOM_LEN as u64)));
+        let slot = ok.slot;
+        assert_eq!(ok.take_for(p.id), slot);
     }
 
     /// A message of `p` ended and, for all `p` can see, still being
