@@ -1,4 +1,4 @@
-# blake3-servil 0.19.0+dev, against blake3-servil 0.17.0
+# blake3-servil 0.19.0+e312713f1377cb7fbcfaa8edfc3a3612133d3bf8, against blake3-servil 0.17.0
 
 If you use `throughput::hash`, change the name to `throughput::hash_blocks`.
 The arguments and result are unchanged. `convenience::hash` and
