@@ -1,7 +1,11 @@
-# blake3-servil 0.17.0+dev, against blake3-servil 0.17.0
+# blake3-servil 0.19.0+dev, against blake3-servil 0.17.0
 
-What changed since `0.17.0`, each item with its issue or commit. Every
-figure names its machine.
+If you use `throughput::hash`, change the name to `throughput::hash_blocks`.
+The arguments and result are unchanged. `convenience::hash` and
+`TreeHasher::hash` still take byte slices.
+
+The notes below cover changes since `0.17.0`. The migration guide distinguishes
+changes already present in the `0.18.0` crates from changes in `0.19.0`.
 
 ## Added
 
@@ -18,10 +22,8 @@ figure names its machine.
     compression (`sme2_packed_tweak64_h19` dispatched at `g19 >= 4`),
     `tweak_range0`, and `tweak_seq32`, plus 4-lane Cortex-M55 Helium MVE
     `tweak_range0`.
-  - Every generated kernel is proved byte-for-byte against Lean's BLAKE3
-    specification in Z3 alongside hardware instruction-model cross-checks
-    (`384/384` x86-64, `89/89` AArch64) and QEMU Cortex-M33/M55 and RISC-V
-    checks.
+  - The packed kernel proofs check 248 x86-64 and 172 AArch64 cases against
+    the BLAKE3 specification, including bounded group and step counts.
 - **Z3-proved 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `xof_many` kernels (`1e7b5635`, `bb080a9a`):**
   - Added 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `OutputReader::fill`
     kernels for contiguous multi-block XOF output (`3.58×` faster 4 KiB
@@ -41,25 +43,35 @@ figure names its machine.
 
 ## Removed / Breaking (pre-1.0 API pruning for `0.19.0`)
 
-- Renamed `throughput::hash` to `throughput::hash_blocks` in both crates.
-  It takes aligned blocks and a byte length. For a byte slice, continue to
-  use `convenience::hash` or `TreeHasher::hash`.
+**From `0.18.0` to `0.19.0`** (`98df33a5`, `b90d602d`):
 
-- **Retired unused packed widths and obsolete protocol primitives (internal empty-input XOF acceleration retained):**
-  - Removed `Packed<8>`, `Packed<24>`, `Packed<40>`, and `Packed<48>` (plus
-    `Prepared` impls for `&[[u8; 8/24/40/48]]`) — `Packed<16>`, `Packed<32>`,
-    and `Packed<64>` remain.
-  - Removed `TreeHasher::hash_many_trunc16`,
-    `TreeHasher::compress_chains_24_addr8_trunc16`,
-    `TreeHasher::find_counter_range_at`,
-    `TreeHasher::compress_counter_range_trunc16`, and
-    `TreeHasher::root_output`. `Hasher::finalize_xof` and `OutputReader::fill`
-    still use the specialized kernels for empty messages.
-  - Collapsed the duplicate `blake3_servil::throughput::TreeHasher` wrapper
-    type directly onto `pub use blake3_servil_core::throughput::TreeHasher;`.
-  - Moved internal cross-crate hooks `Hasher::update_with` and
-    `TreeHasher::subtree_halves` out of the public API into `#[doc(hidden)]`
-    internal support.
+- Both crates now call the aligned-input function `throughput::hash_blocks`.
+- `Packed<N>` and borrowed `[[u8; N]]` batches support 16, 32 and 64 bytes.
+  For other lengths, including 8, 24, 40 and 48 bytes, use
+  `Batch::from_blocks_with` or the owning `OwnedBatch` in `blake3-servil`.
+- For truncated ordinary hashes or counter ranges, call `hash_many` or
+  `TreeHasher::compress_counter_range` and take the first 16 bytes of each
+  result. Removed `TreeHasher::hash_many_trunc16`, `compress_counter_range_trunc16`,
+  `compress_chains_24_addr8_trunc16` and `find_counter_range_at`.
+- Both crates expose the same `TreeHasher` type. `TreeHasher::root_output`
+  is gone. For extended output, feed the message to a `Hasher` and call
+  `finalize_xof`. Empty messages retain their specialized SIMD kernels.
+- `Hasher::update_with` and `TreeHasher::subtree_halves` are internal.
+  For pooled updates, use `blake3_servil::throughput::update_multithreaded`.
+
+**Also changing from `0.17.0`** (`49e7f5f7`): earlier releases exposed
+`hash_many_trunc16`, `hash_pairs_16_trunc16`, `hash_merkle_path_16`,
+`hash_counter_range`, `hash_counter_range_trunc16`, `find_counter_range`,
+`hash_chains_32_trunc16` and `hash_chains_varlen_32_trunc16` as free functions
+and methods. Those calls and the full-width `TreeHasher::compress_many_at`
+and `compress_many_32_sequential` are gone.
+
+`TreeHasher::compress_merkle_path_trunc16` and `compress_merkle_paths_trunc16`
+walk one or several paths using a 32-byte child pair and a separate counter.
+They are **not drop-in replacements** for `hash_merkle_path_16`, which hashed
+48 bytes per level. To reproduce existing roots, keep the original prefix and
+index encoding, hash each 48-byte message in the original mode, and take the
+first 16 bytes at each level. See the [current API](docs/core-api.md).
 
 ## Faster
 
@@ -81,10 +93,7 @@ figure names its machine.
     under `#[cfg(target_arch = "aarch64")]` (`#660` `0d4fb7c4`), restoring
     zero regression on Intel Ice Lake `ContinuousMessages|256 B` against `0.17.0`
     while keeping AArch64 codegen byte-identical.
-- **77× faster x86 packed Z3 proof harness (`93c7b764`):**
-  - Parallelized `tools/verify/prove_packed_x86.py` across CPU cores via
-    `ProcessPoolExecutor`, proving all `347/347` x86-64 packed & counter-tweak
-    cases in `47 s` on our 32-core `x86-workhorse` (down from `61 min`).
+- The x86 packed proof harness now runs independent cases in parallel (`93c7b764`).
 
 ## Simplified
 

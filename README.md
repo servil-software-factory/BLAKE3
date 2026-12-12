@@ -6,7 +6,7 @@ A fast [BLAKE3](https://blake3.io) implementation for 64-bit Arm and x86-64, fro
 **Before 1.0.** The Servil Software Factory aims at software that serves its users reliably
 and loyally; [its page](https://github.com/servil-software-factory) says how, and what it
 promises for a project it supports. It counts a project as supported from version 1.0.
-blake3-servil is at 0.18: [SECURITY.md](SECURITY.md) says what we do
+[SECURITY.md](SECURITY.md) says what we do
 about a vulnerability today, and the API may still change between minor versions.
 
 ## How fast
@@ -64,14 +64,16 @@ to share: [the Factory's page](https://github.com/servil-software-factory).
 blake3-servil = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
 ```
 
-`git ls-remote --tags https://github.com/servil-software-factory/BLAKE3` lists each
-release, `vX.Y.Z+<hash>`, with its commit. The hash in a release's
-version names the commit of its code, so the version alone identifies
-what you have (`blake3_servil::BUILD_VERSION` exposes it; the standalone
-`servil-software-factory/b3sum` tool prints its own repository's build version). The code after a release reads `X.Y.Z+dev`, "newer than
-X.Y.Z", and a build of it prints its commit too, and from a dirty tree the
-Git tree id of its working tree: `0.18.0+dev.<commit>.dirty.<tree>`. Write
-it whole wherever you write it: tools that check it may come.
+In a clone with the [release](https://github.com/servil-software-factory/BLAKE3/releases)
+tag, replace `TAG` with its full name. Use `git rev-parse 'TAG^{commit}'`
+for `rev` and the package version in `git show TAG:threads/Cargo.toml`
+for `version`. The 40 hex digits after `+` in the crate
+version identify its parent, the code before the version stamp. The release
+tag uses a different hash: see [Checking what you downloaded](SECURITY.md#checking-what-you-downloaded).
+
+`blake3_servil::BUILD_VERSION` reports the full version. Development builds
+include the commit, and builds with local changes also include the Git tree
+ID: `X.Y.Z+dev.<commit>.dirty.<tree>`.
 
 ```rust
 blake3_servil::initialize(); // once, before any other call
@@ -104,17 +106,17 @@ the clearest place to see how BLAKE3 works.
 
 ## What comes from official BLAKE3
 
-This is a fork of official BLAKE3 1.8.7, and much of what makes it good is theirs. On
+BLAKE3-Servil builds on official BLAKE3 1.8.7. On
 x86-64, compression runs Samuel Neves' SSE4.1, AVX2 and AVX-512 assembly, renamed and
 with one fix, except where BLAKE3-Servil's own kernels below take over; the speed of a single
 message there is his, except on AMD Zen 5 and later. The API (`Hasher`, `update`,
 `finalize`, `finalize_xof`, `OutputReader`, `Hash`, key derivation) and the crate's architecture are
 Jack O'Connor's, kept and rebuilt around. `b3sum`'s command line and checkfiles and the test
-vectors are the BLAKE3 team's. What this fork adds: the
-64-bit Arm kernels (NEON with integer lanes, and SME2), the 64-bit RISC-V scalar kernel,
+vectors are the BLAKE3 team's. BLAKE3-Servil adds the
+64-bit Arm kernels (NEON with integer lanes, and SME2), the 64-bit RISC-V scalar and vector kernels,
 the Arm Cortex-M Thumb-2 scalar and 4-lane Helium MVE kernels,
 the x86-64 kernels for whole chunks with a partial one, for the chunk root, for 32-lane
-AVX-512 packed/chain/counter/pair batches, for variable-length hash chains, and on AMD Zen 5
+AVX-512 packed batches, for counter tweaks and Merkle paths, and on AMD Zen 5
 and later for 32 chunks or 16 parent nodes at once, the thread pool, the batch calls, the
 Pipeline, the tree API, the proofs, and the tests of the tests.
 
