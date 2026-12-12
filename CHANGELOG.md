@@ -26,8 +26,9 @@ changes already present in the `0.18.0` crates from changes in `0.19.0`.
     the BLAKE3 specification, including bounded group and step counts.
 - **Z3-proved 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `xof_many` kernels (`1e7b5635`, `bb080a9a`):**
   - Added 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `OutputReader::fill`
-    kernels for contiguous multi-block XOF output (`3.58×` faster 4 KiB
-    `OutputReader::fill` on Zen 3).
+    kernels for contiguous multi-block XOF output. Filling the next 4 KiB
+    of a continuous output stream was about 3.6× as fast on AMD EPYC 7443
+    as in `0.17.0`. On AMD Ryzen 7 9700X the time was unchanged.
 - **Deterministic zero-Rust SUPERCOP exporter (`70f96906`) and deterministic Step-9 release publisher (`tools/release_publish.py`):**
   - `tools/supercop_export.py` exports reproducible, zero-Rust SUPERCOP C
     bundles directly from proved repository assembly.
@@ -85,10 +86,15 @@ first 16 bytes at each level. See the [current API](docs/core-api.md).
     Lake) and trimmed `avx512_tweak_merkle16` register spills completely
     (`93c7b764`).
 - **Streaming and Pipeline throughput (`618dd498`, `#660` `0d4fb7c4`):**
-  - `Hasher::update_reader` now sizes its progressive read buffer using
-    `length_hint` (`2.33×` faster on 64 KiB on AMD Ryzen 7 9700X, `2.21×` on
-    AMD EPYC 7443), added AArch64 software prefetching, and added a 64 KiB
-    single-room fast path in `Pipeline`.
+  - `Hasher::update_reader` now grows its buffer progressively and uses
+    `length_hint` to choose the initial size. Reading 64 KiB from memory
+    was about 2.3× as fast on AMD Ryzen 7 9700X and 1.9× as fast on AMD
+    EPYC 7443 as in `0.17.0`, with or without a length hint. These tests
+    measure hashing and copying, not disk I/O.
+  - Added software prefetching on AArch64 and a fast path in `Pipeline`
+    for a message that fills one 64 KiB room. Keeping the hint together
+    with the pending message tag (`ce6ef5b3`) avoids extra stack traffic
+    when opening short messages in the EPYC 7443 benchmark build.
   - Gated AArch64-only `ACTION_SME2` checks in `Pipeline::{push_member, publish_open}`
     under `#[cfg(target_arch = "aarch64")]` (`#660` `0d4fb7c4`), restoring
     zero regression on Intel Ice Lake `ContinuousMessages|256 B` against `0.17.0`

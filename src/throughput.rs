@@ -745,13 +745,19 @@ impl TreeHasher {
     ///
     /// Each path `i` starts at `records[i * record_stride]` (hashed at
     /// `leaf_counters[i]` with `block_len = 16` when `leaf_counters` is `Some`,
-    /// else used directly as the height-0 node), then folds siblings
-    /// `records[i * record_stride + 1 + h]` for `h` in `0..height` ordered by
-    /// `(indices[i] >> h) & 1` with counter
-    /// `node_base_counters[i].wrapping_add((h as u64).wrapping_mul(level_stride)).wrapping_add(u64::from(indices[i] >> (h + 1)))`.
+    /// else used directly as the height-0 node). Start with `idx = indices[i]`.
+    /// At each level `h` in `0..height`, the sibling at
+    /// `records[i * record_stride + 1 + h]` goes on the right if `idx` is even
+    /// and on the left otherwise. Then shift `idx >>= 1` and use counter
+    /// `node_base_counters[i].wrapping_add((h as u64).wrapping_mul(level_stride)).wrapping_add(u64::from(idx))`.
+    /// After 32 shifts the index stays zero. Respects [`Self::on_this_core`].
     ///
-    /// Respects [`Self::on_this_core`]. Panics on mismatched slice lengths or
-    /// insufficient `records` capacity.
+    /// # Panics
+    ///
+    /// `indices`, `node_base_counters` and any `leaf_counters` must each have
+    /// `n = out.len()` entries. For `n > 0`, `record_stride >= height + 1` and
+    /// `records.len() >= (n - 1) * record_stride + height + 1`. The method
+    /// panics if these requirements fail or a checked size calculation overflows.
     #[allow(clippy::too_many_arguments)]
     pub fn compress_merkle_paths_trunc16(
         &self,
