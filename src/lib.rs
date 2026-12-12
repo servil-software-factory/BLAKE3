@@ -75,10 +75,10 @@
 //! | Your data | Call |
 //! |---|---|
 //! | One message in memory (now and then) | [`convenience::hash`] (or [`convenience::hash_with`]) |
-//! | One message in memory, repeated call after call | [`throughput::hash`] (on aligned [`Block`](throughput::Block)s), or [`throughput::TreeHasher::hash`] directly on caller-owned `&[u8]` slices without copying into aligned blocks |
+//! | One message in memory, repeated call after call | [`throughput::hash_blocks`] (on aligned [`Block`](throughput::Block)s), or [`throughput::TreeHasher::hash`] directly on caller-owned `&[u8]` slices without copying into aligned blocks |
 //! | One message arriving in pieces | [`convenience::Hasher`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many`] over a [`throughput::Batch`] |
-//! | Many 16-, 32-, or 48-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many`] over `&[[u8; N]]` (zero-copy direct loads on AVX2, AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or [`throughput::Batch::from_blocks_with`] (`blake3-servil` also provides owning `Packed<N>` and `Batch::new`) |
+//! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many`] over `&[[u8; N]]` (direct loads on AVX2 for 16/32 B, and on AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or [`throughput::Batch::from_blocks_with`] (`blake3-servil` also provides owning `Packed<N>` and `OwnedBatch::new`) |
 //! | Many messages of different lengths, in memory | [`throughput::hash_each`] |
 //! | Many messages arriving at once (a server's uploads) | [`throughput::update_each`], then [`throughput::finalize_each`] |
 //!
@@ -134,7 +134,7 @@
 //! - **A [`Hasher`] is 26 KiB**; place it statically or box it in an outer
 //!   crate where stack size matters.
 //! - **Every call uses bounded stack buffers only**: [`convenience::hash`],
-//!   [`throughput::hash`], [`throughput::hash_many`], [`throughput::hash_each`],
+//!   [`throughput::hash_blocks`], [`throughput::hash_many`], [`throughput::hash_each`],
 //!   [`throughput::update_each`], [`throughput::finalize_each`],
 //!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].
@@ -1198,7 +1198,7 @@ pub mod __private {
     ///   with every trailing byte `slot_bytes[message_len..slot] == 0` whenever
     ///   `message_len > 0` — note `[[u8; 64]]` satisfies this with zero
     ///   trailing padding) or **tightly packed** (`slot == message_len` with
-    ///   `message_len` equal to `16`, `32`, or `48`).
+    ///   `message_len` equal to `16` or `32`).
     /// - **Address stability across moves (for `'static` / `Pipeline` batches):**
     ///   any `'static` implementor whose backing bytes may be handed to
     ///   `blake3-servil`'s `Pipeline::batch` must store its bytes in stable
@@ -1236,6 +1236,25 @@ pub mod __private {
     #[inline]
     pub fn tree_subtree_cv_under(tree: &crate::throughput::TreeHasher, turn: &Sme2Turn, level: u32, index: u64, input: &[u8]) -> crate::throughput::Cv {
         tree.subtree_cv_under(turn, level, index, input)
+    }
+
+    /// Internal subtree-halves helper for `blake3-servil` (`Pipeline` and
+    /// `update_multithreaded`; not part of the public `TreeHasher` API).
+    #[inline]
+    pub fn tree_subtree_halves(tree: &crate::throughput::TreeHasher, level: u32, index: u64, input: &[u8]) -> [crate::throughput::Cv; 2] {
+        tree.subtree_halves(level, index, input)
+    }
+
+    /// Internal subtree-callback update seam for `blake3-servil::throughput::update_multithreaded`
+    /// (not part of the public `Hasher` API).
+    #[inline]
+    pub fn hasher_update_with<'h>(
+        hasher: &'h mut crate::convenience::Hasher,
+        input: &[u8],
+        min_len: usize,
+        halves: &dyn Fn(&crate::throughput::TreeHasher, u32, u64, &[u8]) -> [crate::throughput::Cv; 2],
+    ) -> &'h mut crate::convenience::Hasher {
+        hasher.update_with(input, min_len, halves)
     }
 
     /// Try the whole-block lanes with separate readable inputs.

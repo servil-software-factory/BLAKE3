@@ -1,7 +1,11 @@
-# blake3-servil 0.18.0+249db98d58603a4dd4e2f33f02d417cdcc8dcf73, against blake3-servil 0.17.0
+# blake3-servil 0.19.0+e312713f1377cb7fbcfaa8edfc3a3612133d3bf8, against blake3-servil 0.17.0
 
-What changed since `0.17.0`, each item with its issue or commit. Every
-figure names its machine.
+If you use `throughput::hash`, change the name to `throughput::hash_blocks`.
+The arguments and result are unchanged. `convenience::hash` and
+`TreeHasher::hash` still take byte slices.
+
+The notes below cover changes since `0.17.0`. The migration guide distinguishes
+changes already present in the `0.18.0` crates from changes in `0.19.0`.
 
 ## Added
 
@@ -18,28 +22,57 @@ figure names its machine.
     compression (`sme2_packed_tweak64_h19` dispatched at `g19 >= 4`),
     `tweak_range0`, and `tweak_seq32`, plus 4-lane Cortex-M55 Helium MVE
     `tweak_range0`.
-  - Every generated kernel is proved byte-for-byte against Lean's BLAKE3
-    specification in Z3 (`585/585` packed & counter-tweak cases: `347/347`
-    x86-64 + `238/238` AArch64) alongside hardware instruction-model
-    cross-checks (`384/384` x86-64, `89/89` AArch64) and QEMU Cortex-M33/M55
-    and RISC-V checks.
-- **Z3-proved standard `t = 0` `Packed<8/24/40>`, `hash_many_trunc16`, and `chain24_addr8` SIMD kernels (`#659` `acf02334`):**
-  - Extended `Packed<N>` and packed batch hashing with 8-, 24-, and 40-byte
-    block lanes, 16-byte truncated batch digests (`hash_many_trunc16`), and
-    24-byte + 8-byte-address chain primitives across x86-64, AArch64, RISC-V
-    RVV, and Cortex-M.
-- **Z3-proved `xof0` and 8-lane AVX2 / 4-lane Cortex-M55 Helium MVE `xof_many` kernels (`1e7b5635`, `bb080a9a`):**
-  - Added multi-lane zero-input XOF compression across x86-64 (AVX-512/AVX2),
-    AArch64 (SME2/NEON), and Cortex-M55 Helium MVE.
+  - The packed kernel proofs check 248 x86-64 and 172 AArch64 cases against
+    the BLAKE3 specification, including bounded group and step counts.
+- **Z3-proved 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `xof_many` kernels (`1e7b5635`, `bb080a9a`):**
+  - Added 8-lane AVX2 and 4-lane Cortex-M55 Helium MVE `OutputReader::fill`
+    kernels for contiguous multi-block XOF output. Filling the next 4 KiB
+    of a continuous output stream was about 3.6× as fast on AMD EPYC 7443
+    as in `0.17.0`. On AMD Ryzen 7 9700X the time was unchanged.
 - **Deterministic zero-Rust SUPERCOP exporter (`70f96906`) and deterministic Step-9 release publisher (`tools/release_publish.py`):**
   - `tools/supercop_export.py` exports reproducible, zero-Rust SUPERCOP C
     bundles directly from proved repository assembly.
-  - `tools/release_publish.py` automates Step 9 of `CONTRIBUTING.md`
+  - `tools/release_publish.py` (`17056e66`) automates Step 9 of `CONTRIBUTING.md`
     (verifying `tools/release-check.py`, `git-bolt` digest-bound tag
-    integrity, `dist/` SHA-256/BLAKE3 inventory, CHANGELOG hygiene,
-    topological 3-crate `cargo publish --locked --no-verify`, `--published`
-    byte-for-byte crates.io verification, and immutable GitHub Release
-    publication).
+    integrity, staged `.git` + `.cargo_vcs_info.json` inside every `.crate`,
+    `dist/` SHA-256/BLAKE3 inventory, CHANGELOG hygiene, topological 3-crate
+    `cargo publish --locked --no-verify`, immutable GitHub Release publication,
+    and post-publish `--published --rebuilt` byte-for-byte verification).
+  - The staged checkout for `0.18.0` omitted `.cargo_vcs_info.json` from
+    the crates.io archives. The release checks stopped publication of the
+    GitHub Release. The publisher now checks this metadata before upload.
+
+## Removed / Breaking (pre-1.0 API pruning for `0.19.0`)
+
+**From `0.18.0` to `0.19.0`** (`98df33a5`, `b90d602d`):
+
+- Both crates now call the aligned-input function `throughput::hash_blocks`.
+- `Packed<N>` and borrowed `[[u8; N]]` batches support 16, 32 and 64 bytes.
+  For other lengths, including 8, 24, 40 and 48 bytes, use
+  `Batch::from_blocks_with` or the owning `OwnedBatch` in `blake3-servil`.
+- For truncated ordinary hashes or counter ranges, call `hash_many` or
+  `TreeHasher::compress_counter_range` and take the first 16 bytes of each
+  result. Removed `TreeHasher::hash_many_trunc16`, `compress_counter_range_trunc16`,
+  `compress_chains_24_addr8_trunc16` and `find_counter_range_at`.
+- Both crates expose the same `TreeHasher` type. `TreeHasher::root_output`
+  is gone. For extended output, feed the message to a `Hasher` and call
+  `finalize_xof`. Empty messages retain their specialized SIMD kernels.
+- `Hasher::update_with` and `TreeHasher::subtree_halves` are internal.
+  For pooled updates, use `blake3_servil::throughput::update_multithreaded`.
+
+**Also changing from `0.17.0`** (`49e7f5f7`): earlier releases exposed
+`hash_many_trunc16`, `hash_pairs_16_trunc16`, `hash_merkle_path_16`,
+`hash_counter_range`, `hash_counter_range_trunc16`, `find_counter_range`,
+`hash_chains_32_trunc16` and `hash_chains_varlen_32_trunc16` as free functions
+and methods. Those calls and the full-width `TreeHasher::compress_many_at`
+and `compress_many_32_sequential` are gone.
+
+`TreeHasher::compress_merkle_path_trunc16` and `compress_merkle_paths_trunc16`
+walk one or several paths using a 32-byte child pair and a separate counter.
+They are **not drop-in replacements** for `hash_merkle_path_16`, which hashed
+48 bytes per level. To reproduce existing roots, keep the original prefix and
+index encoding, hash each 48-byte message in the original mode, and take the
+first 16 bytes at each level. See the [current API](docs/core-api.md).
 
 ## Faster
 
@@ -52,14 +85,21 @@ figure names its machine.
     `OneMessage` `3839 B` regression while keeping SSE4.1 on Zen 3 and Ice
     Lake) and trimmed `avx512_tweak_merkle16` register spills completely
     (`93c7b764`).
-- **Streaming and Pipeline throughput (`618dd498`):**
-  - `Hasher::update_reader` now sizes its progressive read buffer using
-    `length_hint`, added AArch64 software prefetching, and added a 64 KiB
-    single-room fast path in `Pipeline`.
-- **77× faster x86 packed Z3 proof harness (`93c7b764`):**
-  - Parallelized `tools/verify/prove_packed_x86.py` across CPU cores via
-    `ProcessPoolExecutor`, proving all `347/347` x86-64 packed & counter-tweak
-    cases in `47 s` on our 32-core `x86-workhorse` (down from `61 min`).
+- **Streaming and Pipeline throughput (`618dd498`, `#660` `0d4fb7c4`):**
+  - `Hasher::update_reader` now grows its buffer progressively and uses
+    `length_hint` to choose the initial size. Reading 64 KiB from memory
+    was about 2.3× as fast on AMD Ryzen 7 9700X and 1.9× as fast on AMD
+    EPYC 7443 as in `0.17.0`, with or without a length hint. These tests
+    measure hashing and copying, not disk I/O.
+  - Added software prefetching on AArch64 and a fast path in `Pipeline`
+    for a message that fills one 64 KiB room. Keeping the hint together
+    with the pending message tag (`ce6ef5b3`) avoids extra stack traffic
+    when opening short messages in the EPYC 7443 benchmark build.
+  - Gated AArch64-only `ACTION_SME2` checks in `Pipeline::{push_member, publish_open}`
+    under `#[cfg(target_arch = "aarch64")]` (`#660` `0d4fb7c4`), restoring
+    zero regression on Intel Ice Lake `ContinuousMessages|256 B` against `0.17.0`
+    while keeping AArch64 codegen byte-identical.
+- The x86 packed proof harness now runs independent cases in parallel (`93c7b764`).
 
 ## Simplified
 

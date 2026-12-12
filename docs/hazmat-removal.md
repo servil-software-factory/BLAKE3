@@ -8,9 +8,9 @@ values, or raw compression calls.
   carry `Cv` and `LastCv`: each whole value carries its level and index,
   and the right edge carries its position and length. The joins check
   these places. A root checks the submitted message length separately.
-- `TreeHasher::subtree_halves` gives two checked whole values. The
-  Hasher's `update_with` takes a
-  borrowed callback for large subtrees. The Hasher checks both places
+- The threads crate uses two internal hooks in `__private`:
+  `tree_subtree_halves` gives two checked whole values, and
+  `hasher_update_with` takes a borrowed callback for large subtrees. The Hasher checks both places
   before its stack takes their bytes. The threads crate uses these calls
   for its own multithreaded updates.
 - The Pipeline hashes a room or loan on the kernels its worker was
@@ -26,7 +26,7 @@ values, or raw compression calls.
 retired (`#460`). `Platform` stays `pub(crate)` inside `blake3-servil-core`:
 no external crate can name, construct, or pass a `Platform` value, and
 `blake3-servil`'s workers call the same checked public `TreeHasher`
-methods (`hash`, `hash_many`, `subtree_cv`, `subtree_halves`, `last_cv`)
+methods (`hash`, `hash_many`, `subtree_cv`, `last_cv`)
 as any other caller, selecting `tree.on_this_core()` for ordinary workers.
 
 `thread_support` is limited to non-hashing worker scheduling and storage

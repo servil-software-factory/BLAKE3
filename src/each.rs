@@ -558,7 +558,7 @@ fn hash_cohort_on<const N: usize>(hashers: &mut [Hasher], alike: &[usize], platf
 const ALONE_CHUNKS: usize = 16;
 
 /// The hash of each message, of any lengths, on the calling thread:
-/// `out[i]` is [`hash`](crate::throughput::hash)`(mode, items[i].0,
+/// `out[i]` is [`hash_blocks`](crate::throughput::hash_blocks)`(mode, items[i].0,
 /// items[i].1)`, each item a message of `items[i].1` bytes starting its
 /// blocks (the bytes past its end ignored). Short messages hash together,
 /// so a collection of small items (a directory's files, a repository's

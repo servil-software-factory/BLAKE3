@@ -1285,7 +1285,7 @@ mod test {
     /// lazy-save contract on real silicon:
     /// 1. `svl_lanes()` leaves `TPIDR2_EL0` and live ZA untouched.
     /// 2. Nonzero AAPCS64 reserved bytes `[10..15]` cause tested working kernels
-    ///    (chunks, x2, packed16/32/48, counter, and keyed chunks) to decline
+    ///    (chunks, x2, packed16/32/64, counter, and keyed chunks) to decline
     ///    (returning 0) with `TPIDR2_EL0` and live ZA untouched.
     /// 3. Every SME2 assembly entry point commits all 64 distinct slices of
     ///    dormant caller ZA into `za_save_buffer` bit-for-bit, clears
@@ -1476,7 +1476,7 @@ mod test {
             16
         );
         let packed_flags = (crate::CHUNK_START | crate::CHUNK_END | crate::ROOT) as u32;
-        for len in [16usize, 32, 48, 64] {
+        for len in [16usize, 32, 64] {
             assert_eq!(
                 run_with_dormant_za([0, 0, 1, 0, 0, 0], false, &mut || unsafe {
                     crate::ffi_packed::call_sme2_packed(len, chunks_buf.as_ptr(), crate::IV.as_ptr(), packed_flags, out_18.as_flattened_mut().as_mut_ptr(), 1)

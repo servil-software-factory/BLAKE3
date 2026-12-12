@@ -6,7 +6,7 @@ A fast [BLAKE3](https://blake3.io) implementation for 64-bit Arm and x86-64, fro
 **Before 1.0.** The Servil Software Factory aims at software that serves its users reliably
 and loyally; [its page](https://github.com/servil-software-factory) says how, and what it
 promises for a project it supports. It counts a project as supported from version 1.0.
-blake3-servil is at 0.18: [SECURITY.md](SECURITY.md) says what we do
+[SECURITY.md](SECURITY.md) says what we do
 about a vulnerability today, and the API may still change between minor versions.
 
 ## How fast
@@ -64,21 +64,23 @@ to share: [the Factory's page](https://github.com/servil-software-factory).
 blake3-servil = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
 ```
 
-`git ls-remote --tags https://github.com/servil-software-factory/BLAKE3` lists each
-release, `vX.Y.Z+<hash>`, with its commit. The hash in a release's
-version names the commit of its code, so the version alone identifies
-what you have (`blake3_servil::BUILD_VERSION` exposes it; the standalone
-`servil-software-factory/b3sum` tool prints its own repository's build version). The code after a release reads `X.Y.Z+dev`, "newer than
-X.Y.Z", and a build of it prints its commit too, and from a dirty tree the
-Git tree id of its working tree: `0.18.0+dev.<commit>.dirty.<tree>`. Write
-it whole wherever you write it: tools that check it may come.
+In a clone with the [release](https://github.com/servil-software-factory/BLAKE3/releases)
+tag, replace `TAG` with its full name. Use `git rev-parse 'TAG^{commit}'`
+for `rev` and the package version in `git show TAG:threads/Cargo.toml`
+for `version`. The 40 hex digits after `+` in the crate
+version identify its parent, the code before the version stamp. The release
+tag uses a different hash: see [Checking what you downloaded](SECURITY.md#checking-what-you-downloaded).
+
+`blake3_servil::BUILD_VERSION` reports the full version. Development builds
+include the commit, and builds with local changes also include the Git tree
+ID: `X.Y.Z+dev.<commit>.dirty.<tree>`.
 
 ```rust
 blake3_servil::initialize(); // once, before any other call
 let hash = blake3_servil::convenience::hash(b"foobarbaz");
 ```
 
-`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `&[[u8; 8/16/24/32/40/48/64]]` packed batch hashing (`hash_many`, `hash_many_trunc16`), 64-bit counter-tweak single-block SIMD primitives (`compress_at`, `compress_many_at_trunc16`, `compress_many_32_sequential_trunc16`, `compress_counter_range`, `compress_counter_range_trunc16`, `compress_chains_16_trunc16`, `compress_chains_16_strided_trunc16`, `compress_merkle_path_trunc16`, `compress_merkle_paths_trunc16`, `find_counter_range_at`), zero-input sequential and multi-lane XOF (`OutputReader`, `xof_many`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, and stack-waved `hash_each` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I` + `RVV 1.0 Zve32x/Zvkb`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux and macOS. `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `OwnedBatch::new` and 128-byte-aligned `Packed<8/16/24/32/40/48/64>`, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::new` + `Pipeline::owned`, fixed-length `OwnedBatch` and `Packed<8/16/24/32/40/48/64>` batches via `Pipeline::batch`, and per-message `Mode` via `Pipeline::message_with`).
+`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `hash_many` on packed `&[[u8; N]]` slices (`N` = 16, 32, or 64), single-block compression with 64-bit counters, chain and Merkle path operations, extended output (`OutputReader::fill`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, and stack-waved `hash_each` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I` + `RVV 1.0 Zve32x/Zvkb`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux and macOS. `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `OwnedBatch::new` and 128-byte-aligned `Packed<N>` for the same three widths, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::new` + `Pipeline::owned`, fixed-length `OwnedBatch` and `Packed<N>` batches via `Pipeline::batch`, and per-message `Mode` via `Pipeline::message_with`).
 
 The [crate documentation](https://servil-software-factory.github.io/BLAKE3/blake3_servil/) covers the
 calls for programs that hash a lot.
@@ -104,17 +106,17 @@ the clearest place to see how BLAKE3 works.
 
 ## What comes from official BLAKE3
 
-This is a fork of official BLAKE3 1.8.7, and much of what makes it good is theirs. On
+BLAKE3-Servil builds on official BLAKE3 1.8.7. On
 x86-64, compression runs Samuel Neves' SSE4.1, AVX2 and AVX-512 assembly, renamed and
 with one fix, except where BLAKE3-Servil's own kernels below take over; the speed of a single
 message there is his, except on AMD Zen 5 and later. The API (`Hasher`, `update`,
 `finalize`, `finalize_xof`, `OutputReader`, `Hash`, key derivation) and the crate's architecture are
 Jack O'Connor's, kept and rebuilt around. `b3sum`'s command line and checkfiles and the test
-vectors are the BLAKE3 team's. What this fork adds: the
-64-bit Arm kernels (NEON with integer lanes, and SME2), the 64-bit RISC-V scalar kernel,
+vectors are the BLAKE3 team's. BLAKE3-Servil adds the
+64-bit Arm kernels (NEON with integer lanes, and SME2), the 64-bit RISC-V scalar and vector kernels,
 the Arm Cortex-M Thumb-2 scalar and 4-lane Helium MVE kernels,
 the x86-64 kernels for whole chunks with a partial one, for the chunk root, for 32-lane
-AVX-512 packed/chain/counter/pair batches, for variable-length hash chains, and on AMD Zen 5
+AVX-512 packed batches, for counter tweaks and Merkle paths, and on AMD Zen 5
 and later for 32 chunks or 16 parent nodes at once, the thread pool, the batch calls, the
 Pipeline, the tree API, the proofs, and the tests of the tests.
 

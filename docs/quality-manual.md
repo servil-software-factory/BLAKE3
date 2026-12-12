@@ -223,7 +223,7 @@ not authenticate a binary.
   positions. `test_every_call_inside_guard_pages` takes every other
   public call that reads a caller's bytes or writes into a caller's
   places, in each mode, from 0 bytes to 1 MiB + 5: `hash_with`,
-  `hash_xof`, `throughput::hash`, the Hasher's `update` and
+  `hash_xof`, `throughput::hash_blocks`, the Hasher's `update` and
   `finalize_each`; the key and the context string sit against pages
   too. The crate with the pool does the same for its calls
   (`test_every_multithreaded_call_inside_guard_pages`:
@@ -231,7 +231,7 @@ not authenticate a binary.
   (`capi/tests/guard_pages.rs`), with the hasher's state in guarded
   memory as well. Custom guard-page global allocators (`tests/guard_alloc.rs`,
   `threads/tests/guard_alloc.rs`) back every heap allocation with trailing
-  inaccessible pages during full test runs. A byte planted past an input (in `throughput::hash`)
+  inaccessible pages during full test runs. A byte planted past an input (in `throughput::hash_blocks`)
   or past an output (in `b3_hasher_finalize_xof`) crashes them. They found
   bug 8 below as a crash.
 - **On the Mac**: every suite in debug builds (overflow checks and
@@ -992,9 +992,10 @@ immutable brief (`SHA-256 c6cd2f1c6db2487082c5156b39dc2de83f318195851557cf9c74f6
 
 ## BLAKE3-Servil supply-chain & wall-clock evidence
 
-The organization-wide standards for supply-chain risk mitigation and
-wall-clock gate discipline live in the
-[Servil Software Factory Manual](https://github.com/servil-software-factory).
+The organization-wide standards for supply-chain risk mitigation live in
+[Servil Software Factory Manual — Chapter 3: Supply-Chain Defenses](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md),
+alongside [Chapter 1](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)
+and [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md).
 BLAKE3-Servil's concrete checks and measured numbers:
 
 - **Dependency & lockfile policy (`#479`, `#487`):** `python3 tools/dependency_policy.py`

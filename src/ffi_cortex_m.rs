@@ -196,20 +196,19 @@ fn compress4_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, roo
     compress4_short_mve_at(msg4, block_len, [0; 4], key, root_flags)
 }
 
-/// Hash contiguous packed messages (`len` in `{16, 32, 48, 64}`, `OUT` in
-/// `{16, 32}`) in 4-lane Helium MVE quads (+ 3-message padded tail).
+/// Hash contiguous 16-, 32-, or 64-byte messages in 4-lane Helium MVE
+/// quads (+ 3-message padded tail), writing full digests.
 #[cfg(blake3_cortex_m_mve)]
-pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT]]) -> usize {
-    if OUT > OUT_LEN || OUT % 4 != 0 || len == 0 || len % 4 != 0 || len > BLOCK_LEN {
+pub(crate) fn hash_packed_mve(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]]) -> usize {
+    if len == 0 || len % 4 != 0 || len > BLOCK_LEN {
         return 0;
     }
     let in_words = len / 4;
-    let out_words = OUT / 4;
     let len_u32 = u32::try_from(len).expect("packed len <= 64");
     let mut msg4 = [[0u32; 4]; 16];
     let mut done = 0usize;
     if outputs.len() >= 3 {
-        crate::ran_kernel(hash_packed_mve::<OUT> as *const ());
+        crate::ran_kernel(hash_packed_mve as *const ());
     }
     while outputs.len() - done >= 3 {
         let take = (outputs.len() - done).min(4);
@@ -225,8 +224,8 @@ pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &
         let cv4 = compress4_short_mve(&msg4, len_u32, key, root_flags);
         for lane in 0..take {
             let dst = outputs[done + lane].as_mut_ptr();
-            for w in 0..out_words {
-                // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
+            for w in 0..OUT_LEN / 4 {
+                // Sound: each four-byte write stays within the full digest.
                 unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
             }
         }

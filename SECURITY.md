@@ -38,13 +38,18 @@ lives in [`servil-software-factory/b3sum`](https://github.com/servil-software-fa
 
 ## Checking what you downloaded
 
-A release's tag is `vX.Y.Z+<commit>`, and those 40 hex digits are the
-hash of the source it was made from. From a clone of this repository:
+Current tags have the form `vX.Y.Z+blake3-<64 hex digits>`. The digest
+is the release commit's BLAKE3 ID from `git-bolt`. Older tags use the
+40-digit Git ID of the code commit instead.
+
+From a clone with the tag and `git-bolt` installed, run the checker from
+an independently verified checkout, not from the tag you are checking.
+Replace `TAG` with the complete tag from the [published release](https://github.com/servil-software-factory/BLAKE3/releases):
 
 ```sh
-git checkout <those 40 hex digits>
-python3 tools/release_artifacts.py vX.Y.Z+<commit> --published
+python3 tools/release_artifacts.py TAG --published
 ```
 
-checks that the tag still names that source, and that every published
-crate is made from it. (Releases after 0.9.0.)
+The checker verifies the tag, the version stamp, the release commit's
+presence on `main`, and the published artifacts. To compare the crate
+archives byte for byte with your own builds, add `--rebuilt DIR`.

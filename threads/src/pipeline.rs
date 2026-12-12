@@ -968,7 +968,7 @@ impl PipeStorage {
         let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
         let tree = self.tree_for_worker(slot, custom, use_sme2);
         let value = if index == 0 {
-            RoomValue::First(tree.subtree_halves(ROOM_LEVEL, index, bytes))
+            RoomValue::First(blake3_servil_core::__private::tree_subtree_halves(&tree, ROOM_LEVEL, index, bytes))
         } else if len == ROOM_LEN {
             RoomValue::Whole(tree.subtree_cv(ROOM_LEVEL, index, bytes))
         } else {
@@ -1372,7 +1372,7 @@ struct PipelineBufs {
 // bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
 // is unsafe for that reason.
 // `P: Prepared + 'static`: prepared batches passed to [`Pipeline::batch`]
-// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<48>`, `Packed<64>`)
+// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<64>`)
 // must likewise outlive any forgotten pipeline.
 impl<T, B: 'static, P: Prepared + 'static> Pipeline<T, B, P> {
     /// Create a pipeline in `mode` with fixed memory `limits`.
@@ -1697,11 +1697,7 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// one or take one, and it is here.
     #[inline(always)]
     pub fn message(&mut self, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + '_ {
-        WaitFut {
-            pipe: self,
-            state: MessageOpenState { tag: Some(tag), mode: DefaultOpenMode, hint_single_room: length_hint == Some(ROOM_LEN as u64) },
-            registered: false,
-        }
+        WaitFut { pipe: self, state: MessageOpenState { pending: Some((tag, length_hint == Some(ROOM_LEN as u64))), mode: DefaultOpenMode }, registered: false }
     }
 
     /// Wait for a free message slot and open a [`Message`] hashed in `mode`,
@@ -1725,9 +1721,8 @@ impl<T, B, P> Pipeline<T, B, P> {
         WaitFut {
             pipe: self,
             state: MessageOpenState {
-                tag: Some(tag),
+                pending: Some((tag, length_hint == Some(ROOM_LEN as u64))),
                 mode: OverrideOpenMode(Some((TreeHasher::new(mode), slot_mode))),
-                hint_single_room: length_hint == Some(ROOM_LEN as u64),
             },
             registered: false,
         }
@@ -2322,7 +2317,15 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(always)]
     fn push_member(&mut self, slot: usize, input: *const u8, len: usize, out: *mut u8, room: u32, batch: Option<(usize, usize)>) -> (u32, u64) {
         let slot_mode = self.slots[slot].mode;
-        if self.open_group.is_some() && (self.local_batch != batch || self.local_group_mode != slot_mode || (room != NONE && len >= ROOM_LEN)) {
+        // Only AArch64 SME2 needs a solo full-room (`64 KiB`) group to carry
+        // `ACTION_SME2`; on other targets the normal `bytes >= byte_limit`
+        // flush below already dispatches immediately without an extra per-call
+        // `room`/`len` check in the hot `ContinuousMessages` submit path (#660).
+        #[cfg(target_arch = "aarch64")]
+        let solo_sme2_room = room != NONE && len >= ROOM_LEN;
+        #[cfg(not(target_arch = "aarch64"))]
+        let solo_sme2_room = false;
+        if self.open_group.is_some() && (self.local_batch != batch || self.local_group_mode != slot_mode || solo_sme2_room) {
             self.publish_open();
         }
         let (g, epoch) = match self.open_group {
@@ -2393,8 +2396,12 @@ impl<T, B, P> Pipeline<T, B, P> {
         let base = ActionArg::Group { group: group_idx, custom_slot }.encode();
         // Solo full-room (`64 KiB`) groups benefit from SME2 on Apple Silicon,
         // matching `RoomPiece`; `sme2_serve` reads and strips `ACTION_SME2`
-        // before passing `use_sme2` to `run_action`.
+        // before passing `use_sme2` to `run_action`. Other targets have no
+        // SME2 worker path, so skip the extra `local_rooms[0]` load/branch (#660).
+        #[cfg(target_arch = "aarch64")]
         let arg = if count == 1 && self.local_bytes >= ROOM_LEN && self.bufs.local_rooms[0] != NONE { base | ACTION_SME2 } else { base };
+        #[cfg(not(target_arch = "aarch64"))]
+        let arg = base;
         self.dispatch_one(arg);
     }
 
@@ -2768,9 +2775,10 @@ impl<T, B, P, S: WaitKind<T, B, P>> Future for WaitFut<'_, T, B, P, S> {
 }
 
 struct MessageOpenState<T, M: OpenSlotMode> {
-    tag: Option<T>,
+    // Tag and single-room hint are consumed together. With a unit tag,
+    // the hint and completion state fit in one byte.
+    pending: Option<(T, bool)>,
     mode: M,
-    hint_single_room: bool,
 }
 
 impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
@@ -2778,7 +2786,9 @@ impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
 
     #[inline(always)]
     fn poll_kind(&mut self, pipe: &mut Pipeline<T, B, P>, cx: &mut Context<'_>) -> Poll<Message> {
-        assert!(self.tag.is_some(), "Pipeline::message future polled after completion");
+        let Some((_, hint_single_room)) = self.pending else {
+            panic!("Pipeline::message future polled after completion");
+        };
         let slot = match pipe.free_slots.pop_front() {
             Some(s) => s,
             None => match pipe.poll_message_slow(cx) {
@@ -2788,8 +2798,8 @@ impl<T, B, P, M: OpenSlotMode> WaitKind<T, B, P> for MessageOpenState<T, M> {
         };
         let mode = self.mode.install(pipe.storage(), slot as usize);
         let sm = &mut pipe.slots[slot as usize];
-        sm.tag = self.tag.take();
-        sm.kind = SlotKind::OpenEmpty { hint_single_room: self.hint_single_room };
+        sm.tag = self.pending.take().map(|(tag, _)| tag);
+        sm.kind = SlotKind::OpenEmpty { hint_single_room };
         sm.mode = mode;
         pipe.open_messages += 1;
         Poll::Ready(Message { pipeline_id: pipe.id, slot })
@@ -5664,7 +5674,7 @@ mod test {
             }
         }
 
-        // 3. Packed<16> and Packed<48> (small + multi-piece) and owned Vec<[u8; 32]>.
+        // 3. Packed<16> and Packed<64> (small + multi-piece) and owned Vec<[u8; 32]>.
         let mut p16_pipe = Pipeline::<usize, (), Packed<16>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
         for &count in &[17usize, 2051] {
             let mut batch = Packed::<16>::new(count);
@@ -5681,15 +5691,15 @@ mod test {
             }
         }
 
-        let mut p48_pipe = Pipeline::<usize, (), Packed<48>>::new(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
+        let mut p64_pipe = Pipeline::<usize, (), Packed<64>>::new(Mode::Keyed(&key), Limits { messages: 2, rooms: 0 });
         for &count in &[19usize, 1500] {
-            let mut batch = Packed::<48>::new(count);
+            let mut batch = Packed::<64>::new(count);
             for i in 0..count {
                 fill_msg(&mut batch[i], 5, i);
             }
-            let m = block_on(p48_pipe.message(count, None));
-            p48_pipe.batch(m, batch, vec![[0u8; 32]; count].into_boxed_slice());
-            let Event::Batch { batch, digests, .. } = drain_all(&mut p48_pipe, 1).pop().unwrap() else {
+            let m = block_on(p64_pipe.message(count, None));
+            p64_pipe.batch(m, batch, vec![[0u8; 32]; count].into_boxed_slice());
+            let Event::Batch { batch, digests, .. } = drain_all(&mut p64_pipe, 1).pop().unwrap() else {
                 panic!("expected Event::Batch");
             };
             for i in 0..count {

@@ -106,7 +106,7 @@ pub unsafe fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, cou
     for (i, part) in out.chunks_mut(XOF_PROVED_BLOCKS * BLOCK_LEN).enumerate() {
         let blocks = part.len() / BLOCK_LEN;
         assert!((1..=XOF_PROVED_BLOCKS).contains(&blocks), "a call within the proof's 1 to 32 blocks");
-        let at = counter + (i * XOF_PROVED_BLOCKS) as u64;
+        let at = counter.wrapping_add((i * XOF_PROVED_BLOCKS) as u64);
         // Sound: caller verified AVX-512F+VL support; `part` holds `blocks * BLOCK_LEN` writable bytes within the proved 1..=32 range.
         unsafe { ffi::blake3_servil_xof_many_avx512(cv.as_ptr(), block.as_ptr(), block_len, at, flags, part.as_mut_ptr(), blocks) };
     }
