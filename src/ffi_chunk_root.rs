@@ -115,6 +115,8 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
 fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u8; BLOCK_LEN], last_len: u8, flags: u8) -> [u8; OUT_LEN] {
     assert!(prefix.len() < CHUNK_LEN / BLOCK_LEN, "prefix blocks fit in one chunk");
     assert!(usize::from(last_len) <= BLOCK_LEN, "last block length <= 64");
+    // The kernels set CHUNK_START themselves, and are proved for flags without it (prove_x86.py; #45).
+    assert!(flags & crate::CHUNK_START == 0, "flags without CHUNK_START");
     let packed = u64::from(flags) + (u64::from(last_len) << 8) + ((prefix.len() as u64) << 16);
     let mut out = MaybeUninit::<[u8; OUT_LEN]>::uninit();
     // Sound: `platform` verified SSE4.1 (and AVX-512F+VL for `Platform::AVX512`);

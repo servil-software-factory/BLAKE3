@@ -353,9 +353,9 @@ def cases(only):
         for alias in (False, True):
             out.append(("c1", blocks, alias))
             out.append(("c1u", blocks, alias))
-    for name in ([f"k{n}" for n in range(2, 11)] + [f"p{n}" for n in (2, 3, 4, 5, 7, 8, 9)]
+    for name in ([f"k{n}" for n in range(1, 11)] + [f"p{n}" for n in (2, 3, 4, 5, 7, 8, 9)]
                  + [f"kn{n}" for n in (2, 4, 5, 6, 8)] + [f"pn{n}" for n in (2, 4, 5, 6, 10)]):
-        for blocks in (range(1, 17) if name[0] == "k" or name in ("pn6", "pn10") else [1]):
+        for blocks in range(1, 17):
             out.append((name, blocks, False))
     for n in range(2, 10):
         for pblocks in range(1, 17):

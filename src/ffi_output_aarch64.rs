@@ -38,6 +38,7 @@ pub(crate) fn lanes(platform: Platform) -> usize {
 pub(crate) fn hash_groups_arm(inputs: &[Input<'_>], out: &mut [[u8; OUT_LEN]]) -> usize {
     assert_eq!(inputs.len(), out.len(), "one output per descriptor");
     let groups = inputs.len() / 8;
+    assert!(groups <= 16, "output8 is proved for up to 16 groups");
     if groups > 0 {
         crate::ran_kernel(blake3_servil_neon_output8 as *const ());
         // Sound: `target_arch = "aarch64"` guarantees AArch64 NEON; `inputs` holds

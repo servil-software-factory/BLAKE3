@@ -30,7 +30,7 @@ release's measure of assurance.
 |---|---|---|
 | Wrong kernel output, out-of-bounds access, secret-dependent branch/address | proofs over assembled kernels under stated contracts; planted bad kernels rejected | correctness of all Rust callers, every toolchain's output, or the processor |
 | Worker reads state after its owner frees it | Worker-facing `PipeSlot` (`Source`, `WakerSlot`, and monotonic completion lines) lives for the process; per-Pipeline `PipeStorage` (`Rooms`, groups, pieces, slots) is freed after all dispatched work publishes completion, the Pipeline drops, and the last surviving `Room` drops (completed `Lent` guards observe the retained slot), with every `&PipeStorage` borrow ending before the worker's completion atomic | weak-memory execution and schedules outside Shuttle's SeqCst model |
-| A wait loses a wake or races on a waker | Shuttle checks the production finish/park/waker modules; `tools/check-waker-order.py` compiles Apple Arm64 wait-handshake probes (`WakerSlot`, `Park`, and `sme2_serve`'s announcement/fence paired with a synthetic Acquire load) and verifies their binary CFG fences against `RCpc` loads, rejecting unfenced controls | every possible schedule, or weak-memory paths outside those compiled probes (such as `sources::visible` inside `sme2_serve`) |
+| A wait loses a wake or races on a waker | Shuttle checks the production finish/park/waker modules; `tools/check-waker-order.py` compiles Apple Arm64 wait-handshake probes (`WakerSlot`, `Park`, and `sme2_serve`'s announcement/fence paired with a synthetic Acquire load) and verifies their binary CFG fences against `RCpc` loads, rejecting unfenced controls; herd7 decides each handshake as a litmus test under RC11, the Arm model and x86-TSO (`tools/verify/herd/`) | every possible schedule, or weak-memory paths outside those compiled probes and litmus tests (such as `sources::visible` inside `sme2_serve`) |
 | The Pipeline hands a result, a Room or a storage over too early, or loses a wake | Shuttle runs the whole of `pipeline.rs` against a stand-in pool; seventeen planted faults each make that model fail | schedules not tried, weak-memory execution, and the pool itself, which the model replaces |
 | An `unsafe` block rests on a reason no one wrote down | every `unsafe` block across all four shipped crates (`version`, `core`, `threads`, `capi`) and build scripts carries a `// Sound:` comment verified by `tools/unsafe_reasons.py` (0 undocumented blocks); `tools/counts.py` blocks rising counts of undocumented `unsafe`, `debug_assert!`, and narrowing-cast allows | that each stated reason is true: they are read by people and by the audits, not proved |
 | Kernel still writes an I/O buffer after error recovery frees it | failed `io_uring_enter` aborts before recovery or unwind; a ring dropped with reads in flight aborts; a panic in `b3sum` (`servil-software-factory/b3sum`) aborts | every other lifetime or cancellation path |
@@ -447,7 +447,7 @@ harness's memory and calling-convention contract.
 The SME2 kernels in `c/blake3_sme2_aarch64.S` and
 `c/blake3_sme2_hybrid_aarch64.S` are proved at the 512-bit streaming
 vector length for one and two groups of sixteen chunks, the message
-kernel at every length of 2 to 16 blocks, and every kernel at every
+kernel at every length of 1 to 16 blocks, and every kernel at every
 group count by induction over its group loop (`tools/verify/README.md`,
 "Induction"): the checker requires that each pass leads to the next
 within the loop's stated bound and that a progress rank falls without
@@ -498,9 +498,22 @@ against the same definition, as far as these cases:
 - AVX-512 `xof_many`: 1 to 32 blocks, which is how the crate calls it
   (`ffi_avx512.rs` makes one call per 32 blocks of a longer output).
 
-Every call the crate makes into an assembly kernel, on x86-64 and on
-AArch64, falls within these cases. Open: counts or shapes outside the
-harnesses' stated contracts, which the crate does not call.
+The inventories of stage 6 (#45) found eight kinds of call outside
+these cases, each now proved
+([`proof-coverage-gaps.md`](proof-coverage-gaps.md): where each came in
+and how it closed). They were made before the counter-tweak, chain,
+range, Merkle, 32-lane packed, RISC-V and Cortex-M kernels were added
+and the dispatch around them rewritten, and have not been repeated for
+those: that every call the crate now makes falls within the proved
+cases is not established for them. The plain packed kernels
+(`prove_packed_*.py`) are proved at every group count by induction (from
+two groups, and 0 to 2 by their own cases); the kernels added since are
+proved at 0 to 2 groups. Each wrapper `tools/contracts.py` lists checks
+its kernel's contract in every build, so a call outside the proofs stops
+before the kernel runs, and the tool pairs each clause with its check
+and with a test that sees the check fail (#45); the kernels added since
+have no clause there yet. That no caller reaches a failing check is
+tested, not proved (#46).
 
 The Rust code (the dispatch, the tree walk, the `Hasher`, the pool, the
 batch APIs) is tested, and unproved.
@@ -576,7 +589,7 @@ llvm-objdump 17 or later; details in [`tools/verify/README.md`](../tools/verify/
 
 ```sh
 python3 tools/verify/prove_hybrid.py   # every declared hybrid-kernel case
-python3 tools/verify/prove_sme2.py chunks chunks_at messages parents xof chunks_x2 every parents_every xof_every messages_every x2_every
+python3 tools/verify/prove_sme2.py chunks chunks_at messages parents xof chunks_x2 every chunks_at_every parents_every xof_every messages_every messages1_every x2_every
                                       # fixed-count cases and loop inductions
 python3 tools/verify/mutants.py        # wrong kernels, each rejected
 ```
@@ -801,18 +814,228 @@ the Pipeline and writing its reason beside it;
 | Instruction models against the CPU and Arm's specification | a wrong model of an instruction the proofs rely on | the CPU check found the carry-flag error; Isla rejects planted model errors | loads, branches, and calls by contract, which the executor's run of the official vectors checks |
 | Mutation testing | a test suite that misses a likely bug: an operator, a bound, or a condition changed, a call or a result dropped | it found missing cases in `Hash`, the `Hasher`, `OutputReader`, `update_each`, and the self-test, and dead code, each fixed or removed; a mutant every test survives is either caught by a new test or listed with its reason | bugs unlike its changes; thread interleavings the tests leave to chance |
 | Test vectors and official BLAKE3's fixed values | any wrong digest at the lengths and shapes tested, on any platform | found bugs 1 and 2 below | untested lengths and shapes |
+| The Lean specification's own vectors (`test_vectors/lean_vectors.json`, which `tools/verify/lean/Vectors.lean` writes and the long proofs rewrite and compare) | a call whose digest differs from the specification at 138 lengths to 4 MiB (either side of each block, of every chunk count to 17, and of each power of two from 32 to 4096 chunks), in all three modes, some with 33 blocks of output | a chunk counter planted off by one from chunk 2048 in a copy of the Lean, and a tree split planted wrong from 2048 chunks in a copy of `src/tree.rs`, each fail the tests; the official vectors, which stop at 100 chunks, pass the first | other lengths; a fault the Lean and the library share |
 | Startup self-test | an outside-the-box host, OS/VM, or build fault (faulty scalar/SIMD/SME2 hardware unit, broken CPUID/target flags, OS vector/ZA state-save bug, Rust/LLVM miscompilation, corrupted `.rodata` IV) | one unified 6-case Ferguson-chained pass (~5.5 KiB input, shared across x86-64 and AArch64; `#375`) plus `compiled_features_present()`, with planted corruption controls verifying `SIGABRT` fail-stop on every case | faults that appear only after startup; individual static assembly variants (covered by Z3 proofs and unit tests) |
 | Guard pages | out-of-bounds access in the paths tested, assembly included | a byte planted past a buffer crashes the guard-page tests | paths not exercised; data races |
 
+TLA+ models of `finish.rs`, `waker.rs` and `park.rs` (`tools/verify/tla/`,
+one atomic operation an action, named after the functions they model)
+are checked by TLC over every schedule of small instances: three
+finishers; three rounds of the waker slot, with a second notifier;
+three workers with one wake a hop and two batches, and two workers that leave at the end as
+`tests/shuttle_park.rs`'s do. Beside the safety invariants (the caller
+returns only with every piece finished, one thread at a time in the
+waker's cell, a wake reaching a worker still looking is passed on)
+they check liveness under weak fairness, which Shuttle's sampled
+schedules cannot state: every waiter returns, every piece is taken,
+every worker leaves. `python3 tools/verify/tla/check.py` runs them
+(minutes) and plants seven faults in these three, each of which TLC must reject: a
+finisher comparing the count before its piece, a caller parking on a
+count read apart from its bit, a caller returning on any wake, no
+re-check after registering a waker, a worker taking the waker while the
+caller writes it, a worker parking without looking again, and a wake not
+passed on. Three more models state the `Pipeline` (`pipeline.rs`):
+`PipeRooms.tla` its rooms and their credits (a room handed out again
+only once every credit is back; a piece reads its own hand-out's bytes,
+and is published done only with its output written; a Room may be
+dropped on another thread while the owner waits), `PipeTasks.tla` a
+lent message hashed in parts and a short-message group (an event only
+once every part or member is hashed; a Lent guard dropped at its event
+finds its loan complete), and `PipeStorage.tla` a storage outliving
+its Pipeline (on the free list only once no Pipeline or Room holds it,
+and once; the next Pipeline never hands out a surviving Room's room),
+each with liveness: the owner makes every commit and takes every
+event, and the storage goes back on the free list. `PipeSlots.tla`
+states the message slots, from `message()` to the event: each slot's
+kind moves only as the code moves it (`SlotKind`, `Free` to `OpenEmpty`
+to the open and waiting kinds and back), events come out in end order
+and each once, an aborted message's event is `Aborted`, and no
+message's event comes before its group, tasks and room pieces are done
+and its Rooms' credits given back. Every wait the code does not refuse
+ends (`message()`, `ready()`, and the open group the end queue's front
+is in, published by a wait), over two slots and three messages, and
+one slot and four, where `message()`'s refusal for untaken events is
+met. Six faults fail it: events taken out of end order, an aborted
+slot freed before its group finishes, a slot freed when its message is
+ended rather than at its event, either wait without its refusal, and a
+wait that does not publish the front's group. `PipeQueue.tla` states
+the Pipeline's source (`lanes.rs`, `Source`): actions published into
+a ring under its assert, taken by compare-and-swap by workers and by
+the owner itself (in `block_on`, and in its spins for a piece node or
+a group), the wakes (where two or more wait, `serve`'s chain, and
+`wake_for_waiting` before the owner sleeps), and the rings the owner
+takes from and gives back to (`free_slots`, `free_pieces`,
+`local_free_rooms`). No ring is pushed past its capacity, which are
+the code's (the action ring's `m * MAX_SLOT_PIECES + p_cap + g_cap`
+holds every action not yet taken, for the three kinds of owner each
+used to its bound); each action is run once and is the one published
+at its number; the owner never sleeps on waiting actions with every
+worker parked; and every action is run and the owner finishes. Six
+faults fail it: a claim that does not compare `claimed` (an action
+taken twice), a wait without `wake_for_waiting`, and each of the four
+rings one short (the action ring's met in a smaller instance whose
+owner can fill it). The code's own use is tighter (a slot is used one
+way, and a short Room's piece shares its Room), so its queue holds
+fewer than the ring. `PipeShort.tla` states short messages sharing a
+Room and groups, and small batches: a short commit's credit on its
+Room, the members of groups (`push_member`, `flush_sealed_short_rooms`,
+`publish_open`), a group's task giving back its members' credits room
+by room (`run_group`), groups reused by epoch (`acquire_free_group`,
+`group_ready`), and `Pipeline::drop` giving back the credits of
+`OpenShort` slots and of the open group's members. Each short
+message's credit comes back once, and each room's count is exactly the
+held Room's unspent credits and its messages' credits still out; a
+group's members are read from their rooms' hand-outs; a group is
+filled again only once its last epoch has completed; an event (a
+batch's digests) is read only once its group wrote it; once the
+Pipeline and its Room are dropped every credit is back; and every
+ended message's event is taken unless the Pipeline is dropped first.
+Four faults fail it: a group reused before its epoch completes, a drop
+that also gives back published groups' members' credits, a group
+whose metas leave out its members' rooms, and an event read before its
+group completes. `Turn.tla` states
+how workers choose among the registered sources (`lanes.rs`,
+`run_one`): lowest slot first, and every `TURN` items one in turn from
+a cursor that moves past the slot served. Beside a Pipeline that streams
+in the lowest slot (always an item), every item waiting in the others is
+taken (five sources, three workers, `TURN` 4). A walk always from slot
+0, and a cursor that stays on the slot it served, each starve a source
+and fail it. Never resetting the count after a turn passes, as it
+should: every walk is then in turn, round-robin, which starves no one
+and is the slower policy #241 measured.
+Each of `tools/pipeline_model_controls.py`'s ten faults is planted in
+them too (5 and 10 are one mechanism there), and TLC rejects each.
+Dropping the owed word's generation bump (ABA) is not caught:
+the schedule needs a payer's two compare-and-swaps to straddle a
+publisher's add and equal payments by others, past these instances;
+Shuttle's `coincident_publishers_and_payers_keep_fresh_fanout` covers
+it. The models are not the code; Shuttle runs the code. The two are
+tied by trace validation: `tests/shuttle_finish.rs`, `shuttle_waker.rs`
+(both tests) and `shuttle_park.rs` (`owed_wakes_cascade`) log each
+operation `finish.rs`, `waker.rs` and `park.rs` make (their primitives
+log from inside Shuttle's own atomic step, so the log's order is the
+operations'), and `check.py` checks every schedule Shuttle runs is a
+behavior of its model (`FinishTrace.tla`, `WakerTrace.tla`,
+`ParkTrace.tla`: a trace a deadlock where the model cannot take it):
+9,000 schedules of the finish line (15 distinct), 5,000 of the waker
+slot (about 60 of a caller waiting for an item and 7 of one registering
+two Wakers and clearing: `Waker.tla`'s caller runs a script of such
+steps, `WakerScripts.tla`) and 3,000 of the park (about 650). For each, a model
+narrowed past the code and code the model does not follow (in a copy of
+the tree) are rejected.
+
+Trace validation corrected the models where they had left the code:
+`Waker.tla` cleared the slot when the first check found the item done,
+where `Pipeline::poll_ready` and `poll_room` return without `clear`
+(leaving a stale Waker a later notify wakes, spuriously); it lacked
+`install_waker`'s fast path, woke the caller before `wake_slow` stores
+IDLE rather than after, and had no thread that notifies with nothing
+done. `Park.tla` read the parked count and owed the rest in one step,
+where `wake_for` does the two apart, and merged the park loop's load of
+the bit with its park, so a token left between them went unused where
+the code's park takes it. Each now follows the code, and the models'
+properties and controls hold. `shuttle_waker.rs`'s first test never
+takes `install_waker`'s fast path (every register after the first
+follows a wake that left the slot IDLE), so a model without the fast
+path passed its traces; its second test takes it, and with its traces
+that model is rejected. Of the `Pipeline`'s models, `PipeRooms.tla` was
+checked against `shuttle_pipeline.rs`'s
+`a_wait_for_a_room_ends_when_another_thread_drops_one` (7,000
+schedules, about 90 distinct): the shim's atomics know the line of
+`pipeline.rs` that made each (`#[track_caller]`), so the log names
+each room's count, piece flag and the waker slot with no change to
+`pipeline.rs`. The traces corrected it in three places: `block_on`
+polls a wait twice before it sleeps (`Repoll`, outside the fairness
+assumption), a re-check that finds a room free takes it before it
+clears the Waker, and the clear is a step of its own, so a notify can
+land between. A model whose waits poll again only once woken, and code
+whose Room drop wakes the owner on every drop, are each rejected.
+`PipeTasks.tla` is checked against `lent_parts_and_a_group`, a scenario
+written to its shape (a message lent in three parts, two short ones in
+one group; 7,000 schedules, about 70 distinct), after the same two
+corrections to its waits; a model whose parts count themselves off only
+once every part has written, and code whose every part (not only the
+last) wakes the owner, are each rejected. `PipeStorage.tla` was checked
+against `a_storage_outlives_its_pipeline_in_its_rooms` (a Pipeline of
+three Rooms dropped while two are alive on threads of their own, then
+the next Pipeline of its size; 7,000 schedules, about 35 distinct) as it
+was: a model whose surviving Rooms drop only once `Pipeline::drop` has
+begun, and a drop that gives back an unheld room's hold as it clears
+the room's count, are each rejected. `PipeShort.tla` is checked
+against `short_messages_share_a_room_and_a_group` (three short messages
+from one Room, one past `push_member`'s byte limit so its group goes to
+the workers while the rest are written, one aborted while open; 7,000
+schedules, 6 distinct): slot kinds and groups are not atomics, so the
+scenario notes its own calls and the stand-in pool each publication, and
+the Room's count and the groups' epochs come from the atomics. The
+traces showed the model lacked that byte limit: a group is now published
+full, past it (a choice), or by a wait. A model without it, and code
+whose group task completes its epoch before it gives its members'
+credits back, are each rejected. `PipeSlots.tla` is checked against
+`messages_take_slots_and_come_out_in_end_order` (in two slots, a short
+lent message in a group and a long one in parts; their events through
+waits; then a third message in a freed slot, aborted while empty; 7,000
+schedules, 6 distinct), the scenario's notes giving the owner's calls.
+The traces showed the model's `ready()` refused a call whose front was
+already done, which the code allows; a model with that refusal, and code
+whose group task completes its epoch twice, are each rejected.
+`PipeQueue.tla` is checked as a model alone: its `Source` is
+`lanes.rs`'s, which Shuttle runs only through its ticket ring
+(`action_ring.rs`, `tests/shuttle_source_ring.rs`), and no log of it is
+taken.
+
+Two of these trace checks are no longer run. Since the Pipeline's
+storage was split (a `PipeSlot` that lives for the process, a
+`PipeStorage` freed with its Pipeline), `PipeRooms.tla` and
+`PipeStorage.tla` do not follow `Room::drop` and `Pipeline::drop`: a
+recorded schedule of each deadlocks its model. `check.py` says so on
+every run (`STALE`), and the two models stand for the earlier code
+until they are restated.
+
+Shuttle and the TLA+ models assume one total order of the operations
+(`SeqCst`). Whether the code's orderings give that order where the
+handshakes need it is checked by herd7 (herdtools7 7.57, its source
+pinned by commit, SHA-256 and BLAKE3; `tools/verify/herd/`): each wait
+handshake is a litmus test with its real orderings and fences, and its
+`exists` is the outcome that loses a wake, which must be forbidden. The
+handshakes are a worker parking (`park.rs`) and the SME2 thread parking
+(`lanes.rs`), each against a publish (`lanes.rs`'s `Source`), a caller registering
+its waker against a worker completing (`waker.rs`, `pipeline.rs`), and
+the finish line's (`finish.rs`); a fifth test checks that a caller that
+reads the count complete reads the finished pieces' outputs. Each is
+checked under RC11 (`rc11.cat`), the language's contract, and as the
+instructions rustc 1.97 emits for `aarch64-apple-darwin` (LSE atomics,
+`LDAPR` Acquire loads) under the Arm model and for x86-64 under x86-TSO.
+`python3 tools/verify/herd/check.py` runs the twelve tests (seconds,
+after herd7 is built once) and plants sixteen faults, each of which
+herd7 must allow: a fence left out on either side of each handshake,
+the waker's state load weakened to `Acquire`, the finish line's bit in a
+word of its own, and the finish line's count load `Relaxed`, the
+ordering of the bug Sam Shackleton found on October 24.
+
+Three results are worth knowing. The finish line's wait needs no
+ordering at all: two read-modify-writes on one word are ordered by
+coherence, as `finish.rs`'s header argues, and its `SeqCst` is there for
+the outputs. On Apple Arm64 the code is stronger than the language
+requires: with either of the park handshake's fences left out, or the
+waker's state load `Acquire` (`LDAPR`), the `AL` read-modify-writes and
+`LDAR` loads still forbid the lost wake, so no test on that hardware can
+see these faults, which RC11 shows. And on x86-64
+`fence(SeqCst)` compiles to a locked `OR` on the stack, not `MFENCE`,
+and the waker's fence is redundant beside its `SeqCst` store, an
+`XCHG`. The instructions were read from the compiler's output;
+`check-waker-order.py` checks the wait paths' fences on every run, but
+not the publisher's side or the finish line's.
+
 Shuttle's models compile the production `finish.rs`, `park.rs`,
-`waker.rs` and `pipeline.rs` against its concurrency primitives.
-`check-builds.sh` runs all four before each landing; `--cfg shuttle` is
+`waker.rs`, `pipeline.rs` and `action_ring.rs` against its concurrency
+primitives. `check-builds.sh` runs all five before each landing; `--cfg shuttle` is
 required to enable them. To reproduce:
 
 ```sh
-(cd threads && RUSTFLAGS="--cfg shuttle" cargo test --release \
+RUSTFLAGS="--cfg shuttle" cargo test -p blake3-servil --release \
   --test shuttle_finish --test shuttle_park --test shuttle_waker \
-  --test shuttle_pipeline)
+  --test shuttle_pipeline --test shuttle_source_ring
 python3 tools/pipeline_model_controls.py
 ```
 
@@ -847,6 +1070,54 @@ is the stand-in.
 gate does not cover: it takes eleven protections out one at a time and
 requires the test for each to fail.
 
+`b3sum`'s reads to a file's end are a TLA+ model too
+(`tools/verify/tla/FileEnd.tla`), checked by `tools/verify/tla/check.py`
+against every answer Linux may give each read: bytes up to the count
+asked, 0, `EINTR`, a refused probe (`EAGAIN`, `EOPNOTSUPP`, a sandbox's
+`EPERM`, `EIO`), the 0 that a read that may not wait gives early on
+Linux 5.9 and 5.10, a real failure (`EIO`) and a pipe's `ESPIPE`, while
+the file grows by appends. It states four ways a file is read: the
+warm path of `linux_pipe.rs` without a ring (`cached_then_plain`, then
+`finish_sync_hash`), `hash_open_file_ex`'s small files,
+`read_to_its_end`, and `direct.rs`'s pieces and the byte after them. Its
+invariants are that a hash is of as many bytes as a waiting read, asked
+at that offset, found the file to end at; that no hash follows a real
+failure; that no failure is reported without one (not for a refused
+probe, an `EINTR` or a pipe); that a buffer holds at most
+`SMALL_MEM_CAP` before the read streams; and that every read ends.
+Eight planted faults each fail it, two of them `b3sum_controls.py`'s
+(#424's sized read and direct read); the protections that are memory or
+descriptor handling, the checkfile and output, and the ring are outside
+it. Each answer the kernel gives is chosen afresh, so a kernel that
+repeats the early 0 at one offset forever is outside it as well. It is
+a model of the code, not checked against it (stage 5, #7).
+
+`tools/verify/tla/RingReads.tla` states one reading thread's `io_uring`
+(`uring.rs`) and the buffers its reads write (`linux_pipe.rs`): the small
+files' slots (`ColdRingState`) and a cold large file's window of Rooms
+(`stream_fd_into_rooms`), on one ring. The kernel takes queued reads when
+the thread enters, and, the ring set up with `IORING_SETUP_DEFER_TASKRUN`,
+completes them only while the thread enters to wait. A panic may come at
+any step: a shipped build (`panic = "abort"`) stops there, and a test
+build unwinds, each frame dropping its values in Rust's order (the large
+loop's `AbortIfInFlight` guard before its window; `ColdRingState`'s ring
+before its slots). TLC checks that while the process runs no buffer the
+kernel may still write is let go, that the ring is kept only with no read
+in flight, that every slot and Room is free when the thread is done (each
+file had its result), and that every thread ends. Seven planted faults
+each fail it: `b3sum_controls.py`'s ring dropped with reads in flight
+(#442) not stopping the process, the large loop without its guard,
+`ColdRingState`'s slots declared before its ring, the wait for the large
+file's last reads without entering the kernel (BLAKE3 #437), the large
+loop returning without that wait, `finish` keeping the ring before its
+reads are done, and a small file's completion dropped by the large loop.
+The first three only matter where a panic unwinds (the tests); the rest
+hold in shipped builds too. `b3sum_controls.py`'s failed `io_uring_enter`
+that stops the process (#409) is not one: with it made to unwind, the
+ring's own drop still stops the process while a read is in flight, and in
+shipped builds a panic aborts, so the model fails only with both taken
+away.
+
 The current tests use bounded scenarios and probabilistic schedule
 selection (`check_pct`), not exhaustive enumeration of arbitrary callers.
 Shuttle does not model all hardware weak-memory behaviors. A passing run
@@ -857,13 +1128,66 @@ these model tests are run with Shuttle's own scheduling.
 
 ## Formal verification: what we tried and considered
 
+- **Lean proofs of the tree algorithms** (`tools/verify/lean/Algorithms.lean`,
+  built by `tools/verify/lean/emit.py` and so by the long proofs): the
+  incremental stack (every chunk pushed in turn, merging while the count
+  is even), the stack's rows (a subtree held as its parts' values:
+  condensing one gives its tree; two merged a layer at a time, then
+  condensed, give their parent; halving is a layer), `b3sum --outboard`
+  (its layers' values are the trees of their groups, its walk by index
+  is the tree's pre-order of parents, and the tree over 16 KiB groups is
+  the file's), cut and merge (full subtrees in place, hashed apart, pushed
+  in order, then the rest), extended output (prefixes and seeking), and
+  counters that do not wrap, each proved equal to `Blake3.lean`'s tree
+  and output for every input, on Lean's standard axioms. They are
+  proved over any merge function, so they are about the tree's shape.
+  They model the algorithms, not the Rust, and the tests
+  (`test_vectors/lean_vectors.json`) are what tie the Rust to the
+  specification. A stack that merges one level too few, a root
+  assembled in the wrong order, an output counter off by one, a layer
+  of parents merging each pair the wrong way round, a condense that
+  skips a layer, rows merged at mismatched widths, an outboard walk
+  that skips a real parent or writes the right subtree first, a layer
+  that passes its last value up where it merges, and a proof replaced
+  by `sorry` each fail the build.
+- **Lean proof of the Pipeline's fold of piece values**
+  (`tools/verify/lean/Pieces.lean`, built by `emit.py`): `merge_pieces`,
+  `push_piece`, `finish_pieces` and `fold_multi_cvs`, the lazy stack
+  that settles its merges by the count's 1-bits before each push, give
+  the definition's tree for every message cut into pieces of `2^b`
+  chunks (a part of a message hashed in parts; a Room, whose first piece
+  gives its two halves). Settled, the lazy stack is the eager stack's
+  subtrees (`merge_lazy`, from `push_subtrees` and the stacks' lengths).
+  A settle one merge short and a finish folding bottom first each fail
+  the build; in the Rust, the first Room pushed as its left half and
+  `merge_pieces` one merge short each fail the Lean-vector tests.
+- **Lean proof of a Pipeline room's credit count**
+  (`tools/verify/lean/Credits.lean`, built by `emit.py`): each step on a
+  room's count (`init_taken`, `take_credit` with its renewal at
+  `ROOM_CREDITS - 1`, `release_n` of any number, `Room::drop`) keeps it
+  the Room's unspent credits plus those out to pieces and short
+  messages, at `ROOM_CREDITS` = 2^30 on 64-bit words. So no step wraps
+  the word, the count stays below `ROOM_CLOSING_BIT`, a held Room always
+  has a credit left (a room reads free, 0, exactly when no Room or
+  credit holds it), a Room's drop wakes the owner exactly when it frees
+  the room, and a surviving Room's count after `Pipeline::drop` is its
+  unspent credits (its drop's assertion). One assumption: at most 2^32
+  credits out of a room at once (bounded by the piece nodes and slots).
+  Renewal at `ROOM_CREDITS` commits, a closing bit within the counts'
+  range, and a drop giving back one credit more each fail the build.
 - **Kani** (bounded model checking) and **Aeneas** (safe Rust
   translated to Lean): used for the pool's cuts and batch tables (Kani)
   and the tree walk and the Hasher (Aeneas, with machine-code proofs of
   whole calls beside them), then set aside: they
   took most of the proofs' hours and tools, and mutation testing,
   coverage, and guard pages test that Rust well. The proofs keep to the
-  assembly, where tests reach least.
+  assembly, where tests reach least. Kani comes back for one narrower
+  job (stage 6 of `docs/validation-plan.md`, decided in #8): every
+  kernel's proof contract is first checked at its wrapper in every build
+  (#45), and Kani then proves, within a stated bound and with each
+  assembly kernel replaced by a stub that asserts that contract, that no
+  caller breaks it (#46). Its hours and tool upkeep are to be recorded
+  there, so this choice can be revisited on figures.
 - **Miri**: used until 0.8, on the portable Rust kernels, which users
   never ran; it cannot run assembly, so it went with them. It found
   bug 7 below.

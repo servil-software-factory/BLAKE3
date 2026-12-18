@@ -321,16 +321,23 @@ def prove_one_group(obj):
     return f"one group, every length from 2 to 16 blocks: {len(ends)} paths, each lane's output the last block's compression of its chain"
 
 
-def prove_every(obj, chunks=False):
+def prove_every(obj, chunks=False, one_block=False, stored=0, at=False):
     """The message kernel at every group count from 2 to 2^40 and every
     length from 3 to 16 blocks, in one induction over its group loop (as
     prove_sme2.prove_messages_every for one length at a time), the block
     loop by its proof: group K's lane l hashes the message table[16 K + l]
     points to, at counter + step K, its output the last block's compression
     of the chain over the blocks before it (the chain a function of the
-    lane and the group's chunk)."""
+    lane and the group's chunk). With `one_block`, the message kernel's
+    one-block messages: the block loop is skipped (x6 = 0), and each lane's
+    output is its one block compressed from the key with the start and end
+    flags both. With `stored` (1 to 15), the message kernel's last group
+    stores only its first `stored` outputs (flags bits 24..31), and nothing
+    past them is written. With `at` (and `chunks`), the chunk kernel with a
+    counter for each group (hash16_chunks_at_512): x2 a table of counters,
+    group K's lane l at counters[K] + l."""
     from z3 import If, BitVec as BV
-    n = BitVecVal(16, 64) if chunks else BitVec("len_blocks", 64)
+    n = BitVecVal(16, 64) if chunks else BitVecVal(1, 64) if one_block else BitVec("len_blocks", 64)
     g, k = BitVec("len_groups", 64), BitVec("len_k", 64)
     lanes = [Array(f"msg{l}", BitVecSort(64), BitVecSort(8)) for l in range(16)]
     key = byte_symbols("key", 32)
@@ -340,7 +347,11 @@ def prove_every(obj, chunks=False):
         r.symbolic_initial = True
         regions[f"lane{l}"] = r
     regions["key"] = Region("key", 32, False, lambda o: key[o])
-    regions["out"] = Region("out", g * 512, True, None)
+    cbytes = Array("counter_bytes", BitVecSort(64), BitVecSort(8))
+    if at:
+        regions["counters"] = Region("counters", g * 8, False, lambda o: Select(cbytes, aarch64.as_bv(o)))
+        regions["counters"].symbolic_initial = True
+    regions["out"] = Region("out", g * 512 - 32 * (16 - stored) if stored else g * 512, True, None)
     def entry(offset):
         """Table byte `offset`: byte offset % 8 of the pointer to group
         offset / 128's chunk for lane (offset % 128) / 8."""
@@ -358,19 +369,19 @@ def prove_every(obj, chunks=False):
     table = Region("table", g * 128, False, entry)
     table.symbolic_initial = True
     regions["table"] = table
-    s = prove_sme2.SmeSetup(obj, "blake3_servil_sme2_hash16_chunks_512" if chunks else "blake3_servil_sme2_hash16_messages_512", regions)
+    s = prove_sme2.SmeSetup(obj, ("blake3_servil_sme2_hash16_chunks_at_512" if at else "blake3_servil_sme2_hash16_chunks_512") if chunks else "blake3_servil_sme2_hash16_messages_512", regions)
     m = s.m
     m.lengths = {"len_groups", "len_k", "len_blocks", "counter", "step"}
-    m.assumptions = [UGE(g, 2), ULE(g, 1 << 40), UGE(n, 2), ULE(n, 16)]
+    m.assumptions = [UGE(g, 2), ULE(g, 1 << 40)] + ([] if one_block else [UGE(n, 2), ULE(n, 16)])
     counter = BitVec("counter", 64)
     flags, start, end, step = (BitVec(x, 8) for x in ("flags", "start", "end", "step"))
     last_len = BitVec("last_len", 6)
-    m.x[0], m.x[1], m.x[2] = Ptr("table", 0), Ptr("key", 0), counter
+    m.x[0], m.x[1], m.x[2] = Ptr("table", 0), Ptr("key", 0), (Ptr("counters", 0) if at else counter)
     if chunks:
         m.x[3] = Concat(BitVec("junk", 32), BitVecVal(0, 8), end, start, flags)
         m.x[4], m.x[5] = Ptr("out", 0), g
     else:
-        m.x[3] = Concat(BitVecVal(0, 18), last_len, step, BitVecVal(0, 8), end, start, flags)
+        m.x[3] = Concat(BitVecVal(0, 18), last_len, step, BitVecVal(stored, 8), end, start, flags)
         m.x[4], m.x[5], m.x[6] = Ptr("out", 0), g, n
     # Each lane's chain, as a function of the group's chunk (an array, so
     # canon fingerprints it as it does the messages).
@@ -379,16 +390,19 @@ def prove_every(obj, chunks=False):
     current = [0]
     group_base = lambda: aarch64.as_bv(current[0] * 1024) if not isinstance(current[0], int) else BitVecVal(current[0] * 1024, 64)
     m.summaries = {HEAD: summary(n, chains, lanes, key, group_base)}
-    head = prove_sme2.loop_head(obj, (lambda: prove_sme2.prove_chunks(obj, 3, 0, False, check=False)) if chunks else (lambda: prove_sme2.prove_messages(obj, 3, 3, 0, check=False)), 2)
+    head = prove_sme2.loop_head(obj, (lambda: prove_sme2.prove_chunks(obj, 3, 0, at, check=False)) if chunks else (lambda: prove_sme2.prove_messages(obj, 3, 3, 0, check=False)), 2)
     length = BitVecVal(64, 32) if chunks else If(last_len == 0, BitVecVal(64, 32), ZeroExt(26, last_len))
-    def check_group(mach, kval):
+    def check_group(mach, kval, last=False):
         out = mach.regions["out"]
         keys = set()
         kv = aarch64.as_bv(kval) if not isinstance(kval, int) else BitVecVal(kval, 64)
-        for l in range(16):
-            c = counter + 16 * kv + l if chunks else counter + ZeroExt(56, step) * kv
+        for l in range(stored if last and stored else 16):
+            c = (Concat(*[Select(cbytes, kv * 8 + j) for j in reversed(range(8))]) + l if at else counter + 16 * kv + l) if chunks else counter + ZeroExt(56, step) * kv
             base = kv * 1024
-            want = spec.compress(chains(l, base), block_words(lanes[l], base + 64 * (n - 1)), c, length, ZeroExt(24, flags | end))[:8]
+            if one_block:
+                want = spec.compress(spec.words(key), block_words(lanes[l], base), c, length, ZeroExt(24, flags | start | end))[:8]
+            else:
+                want = spec.compress(chains(l, base), block_words(lanes[l], base + 64 * (n - 1)), c, length, ZeroExt(24, flags | end))[:8]
             offs = [aarch64.key(kv * 512 + 32 * l + j) for j in range(32)]
             keys.update(offs)
             if any(o not in out.bytes for o in offs):
@@ -411,10 +425,11 @@ def prove_every(obj, chunks=False):
             raise Unproved("a path leaves the group loop before the last group")
         if aarch64.concrete(endm.x[0]) != 16:
             raise Unproved(f"returned {endm.x[0]}, not 16")
-        check_group(endm, k)
+        check_group(endm, k, last=True)
         prove_sme2.prove_hybrid.check_abi(endm)
     kinds = induction.loop_step(gen, s0, k, list(s0.assumptions) + [ULT(k, g)], head, check)
-    what = "the chunk kernel at every group count" if chunks else "every group count and every length from 2 to 16 blocks"
+    what = (("the chunk kernel with a counter for each group at every group count" if at else "the chunk kernel at every group count") if chunks else "every group count, one-block messages" if one_block
+            else "every group count and every length from 2 to 16 blocks") + (f", the last group storing {stored}" if stored else "")
     return f"{what}: {kinds['head']} paths back to the group loop's head, {kinds['return']} out of it"
 
 

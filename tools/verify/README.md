@@ -6,22 +6,26 @@ input, key, counter, and flags value under its harness's contract.
 
 Commands:
 
-    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, k2-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (511 cases, about 6 minutes on 16 CPUs)
-    python3 tools/verify/prove_sme2.py [KERNEL...]     # c/blake3_sme2_aarch64.S: chunks, chunks_at, messages, parents, xof, and the chunk and parent kernels at every group count (36 cases, minutes); c/blake3_sme2_hybrid_aarch64.S: chunks_x2 (2 cases, 2 min)
+    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, c1u, k1-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (739 cases)
+    python3 tools/verify/prove_sme2.py [KERNEL...]     # c/blake3_sme2_aarch64.S: chunks, chunks_at, messages (one group at every length and stored count), parents, xof, and the chunk and parent kernels at every group count (277 cases, minutes); c/blake3_sme2_hybrid_aarch64.S: chunks_x2 (2 cases, 2 min)
     python3 tools/verify/prove_sme2.py xof_every messages_every x2_every  # the other kernels at every group count (x2_every about 12 minutes)
-    python3 tools/verify/lean/emit.py                   # the definition, from the Lean specification (needs Lean)
+    python3 tools/verify/lean/emit.py                   # the definition, from the Lean specification, and the tree algorithms' proofs (Algorithms.lean) (needs Lean)
+    (cd tools/verify/lean && lake build vectors && .lake/build/bin/vectors ../../../test_vectors/lean_vectors.json)  # the specification's own vectors, which the Rust tests read (needs Lean; seconds)
     python3 tools/verify/cross_check.py                 # the NEON and integer models against the CPU
     python3 tools/verify/cross_check_sme.py             # the streaming SVE and SME2 models against the CPU (needs SME2)
     python3 tools/verify/mutants.py                     # wrong kernels are rejected
+    python3 tools/verify/tla/check.py                   # the pool's handshakes and the Pipeline in TLA+, and b3sum's reads to a file's end against every answer the kernel may give (FileEnd.tla) and its io_uring reads' buffers (RingReads.tla), every schedule of small instances, and forty-nine planted faults; then Shuttle's schedules of finish.rs, waker.rs, park.rs and the Pipeline's Rooms, parted messages, storages, short messages, slots and Source checked as behaviors of their models, and nineteen controls (needs Java and Rust; minutes)
+    python3 tools/verify/herd/check.py                  # the pool's wait handshakes as litmus tests under RC11, the Arm model and x86-TSO, and sixteen planted faults (needs OCaml, dune and menhir to build herd7 once; seconds)
     python3 -m unittest discover -s tools/verify -p 'test_*.py'  # proof helpers and fail-stop worker controls
     python3 tools/verify/isla_check.py                  # the NEON and integer models against Arm's specification (needs Isla)
     python3 tools/verify/prove_x86.py [CASE...]         # the x86-64 kernels: compressions, hash_many at fixed counts, xof_many, the chunk root, the partial pass and the wide kernels (390 cases; --representative: 203 of them)
+    python3 tools/contracts.py                          # each proof's contract, clause by clause, beside the wrapper check that enforces it and the test that sees it fail
     python3 tools/verify/prove_x86_loop.py              # hash_many at every input count, by induction (51 cases)
     python3 tools/verify/prove_output.py                # 16 independent AVX-512 CV/root outputs; four fault controls
     python3 tools/verify/prove_output8.py               # 8 independent AVX2 CV/root outputs; four fault controls
     python3 tools/verify/prove_output_aarch64.py        # independent NEON (8+3) & SME2 (16-lane) CV/root outputs + induction (23 cases)
-    python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2 xof_many kernels on AVX2/AVX-512 (248 cases)
-    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, and xof0 kernels on NEON/SME2 (172 cases)
+    python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2 xof_many kernels on AVX2/AVX-512 at 0 to 2 groups, and the plain Packed kernels at every group count by induction (257 cases)
+    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, and xof0 kernels on NEON/SME2 at 0 to 2 groups, and the plain Packed kernels at every group count by induction (178 cases)
     python3 tools/verify/prove_riscv.py                 # RISC-V scalar (c/blake3_scalar_riscv64.S) and RVV 1.0 Zve32x/Zvkb (c/blake3_rvv_riscv64.S) kernels
     python3 tools/verify/cross_check_riscv.py           # RISC-V scalar and RVV symbolic models against QEMU (qemu-riscv64)
     python3 tools/verify/prove_thumb.py                 # Arm Cortex-M Thumb-2 scalar (c/blake3_scalar_thumbv8m.S) and Helium MVE (c/blake3_mve_thumbv8m.S) kernels
@@ -59,10 +63,13 @@ at the 512-bit streaming vector length (`cntw` = 16, which they check
 themselves), for one and two groups, the last group storing 1, 15, or
 all 16 values; the SME2 kernel with an integer lane
 (`c/blake3_sme2_hybrid_aarch64.S`: 16 SME2 lanes and 2 integer ones a
-group) for one and two groups, and the message kernel at every message length of 2 to 16
+group) for one and two groups, and the message kernel at every message length of 1 to 16
 blocks with the last block of any length. The chunk kernel at every group
 count up to 2^40 groups, its last group storing all 16 values, by
-induction over its group loop (`prove_sme2.py every`, 2 minutes), its
+induction over its group loop (`prove_sme2.py every`, 2 minutes), and
+the chunk kernel with a counter for each group (`chunks_at_every`, about
+6 minutes: a table of counters, each counter's bytes independent, its
+pointer kept on the stack from group to group), each its
 block loop by its own proof as the message kernel's (below): each
 lane's bytes are an array, so a group that read another group's chunk
 would compute other terms. The
@@ -72,7 +79,10 @@ into ZA; the invariant states those bytes at group K's addresses and checks
 its initial state and successor.
 The extended-output kernel (`xof_every`, under a minute), and the message
 kernel at every group count and every length of 2 to 16 blocks in one
-induction (`messages_every`, about 2 minutes, `prove_block_loop.py`): its
+induction (`messages_every`, about 2 minutes, `prove_block_loop.py`;
+one-block messages, which skip the block loop, in one of their own,
+`messages1_every`, seconds; each at every count the last group stores,
+all 16 and 1 to 15, as `hash_messages` asks): its
 block loop is proved once, a pass for every pass K and every length (from
 any hash state, with block K in ZA, the standard's compression of block K,
 block K + 1 then in ZA), and the group loop's proof takes the loop by that
@@ -296,6 +306,9 @@ Lessons the tools were built on:
   have ten controls, in vector-only and scalar/vector kernels: another
   lane's length or last pointer, omitted end flags, a reversed prefix/last
   switch and x18 overwritten. Their unmodified domains run beside them.
+  k1's three instructions before it falls into c1 have three: the input
+  read from the table's second entry, the last block one block early, and
+  the blocks stepped at 32 bytes.
   Only
   `Unproved` counts as a rejection; an exception inside the checker stops
   the run.

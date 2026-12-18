@@ -19,6 +19,10 @@ pub(crate) struct Input<'a> {
 impl<'a> Input<'a> {
     #[inline(always)]
     pub(crate) const fn new(block: &'a [u8; BLOCK_LEN], cv: &'a [u32; 8], len: u8, flags: u8) -> Self {
+        // A block at most, as BLAKE3's block length is: the x86-64 output
+        // kernels are proved for lanes of 0 to 64 bytes (prove_output.py,
+        // prove_output8.py; `output8` on AArch64 for a lane of any length; #45).
+        assert!(len as usize <= BLOCK_LEN, "a descriptor's length: a block at most");
         Self { block, cv, len, flags, _pad: [0; 6] }
     }
 }

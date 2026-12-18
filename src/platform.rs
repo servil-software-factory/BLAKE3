@@ -807,7 +807,7 @@ const fn sme2_svl_ok(lanes: u64) -> bool {
 /// three leaves per feature checked, six on an AVX2 machine's first
 /// detection where two serve.
 #[cfg(target_arch = "x86_64")]
-mod x86_bits {
+pub(crate) mod x86_bits {
     pub const SSE41: u8 = 2;
     pub const AVX2: u8 = 4;
     pub const AVX512: u8 = 8;

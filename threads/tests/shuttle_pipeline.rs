@@ -53,6 +53,42 @@
 #![cfg(shuttle)]
 #![allow(dead_code, unused_imports)]
 
+/// The log of a traced scenario, for trace validation
+/// (tools/verify/tla/check.py): each atomic operation src/pipeline.rs and
+/// src/waker.rs make, logged from inside Shuttle's own step, so the log's
+/// order is the operations'; and the scenario's own steps. With
+/// `PIPELINE_TRACE` set, each schedule of a traced scenario is a line of
+/// that file, after the scenario's name.
+mod trace {
+    static ON: std::sync::Mutex<Option<(&'static str, Vec<String>)>> = std::sync::Mutex::new(None);
+
+    /// An operation: the thread, where the atomic was made (file and
+    /// line), its address, the operation, the value before and after.
+    pub fn log(site: &core::panic::Location<'_>, at: usize, op: &str, old: &str, new: &str) {
+        if let Some((_, lines)) = ON.lock().unwrap().as_mut() {
+            let id = format!("{:?}", shuttle::thread::current().id());
+            let file = site.file().rsplit('/').next().unwrap_or("");
+            lines.push(format!("{id}|{file}:{}|{at:x}|{op}|{old}|{new}", site.line()));
+        }
+    }
+    /// A step of the scenario's own (a commit, a message ended).
+    #[track_caller]
+    pub fn note(what: &str) {
+        log(core::panic::Location::caller(), 0, what, "", "");
+    }
+    pub fn start(name: &'static str) {
+        *ON.lock().unwrap() = Some((name, Vec::new()));
+    }
+    pub fn write() {
+        let Some((name, lines)) = ON.lock().unwrap().take() else { return };
+        if let Some(path) = std::env::var_os("PIPELINE_TRACE") {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            f.write_all(format!("{name}:{}\n", lines.join(";")).as_bytes()).unwrap();
+        }
+    }
+}
+
 /// Shuttle's primitives, under the names src/pipeline.rs imports. A cell
 /// access is a point where threads may switch: the Pipeline's cells are
 /// handed between the caller and the workers by its atomics, and a
@@ -62,88 +98,77 @@ mod pipeline_sync {
     pub use shuttle::sync::atomic::Ordering;
     pub use shuttle::thread_local;
 
-    /// Wrapper around Shuttle's atomics that checks every access against
-    /// retired `PipeStorage` address ranges and can hold a worker back right
+    /// Shuttle's atomics, each knowing the line of src/pipeline.rs that
+    /// made it (`#[track_caller]`), its operations logged while a scenario
+    /// is traced (`crate::trace`). Every access is checked against retired
+    /// `PipeStorage` address ranges, and a worker can be held back right
     /// after its completion store/decrement (`swap` / `fetch_sub`), giving
     /// the owner a deterministic window to reap, drop `Pipeline`, and
     /// retire/poison `PipeStorage` before the worker executes its next step.
-    pub struct AtomicBool(shuttle::sync::atomic::AtomicBool);
-    impl AtomicBool {
-        pub fn new(v: bool) -> Self {
-            Self(shuttle::sync::atomic::AtomicBool::new(v))
-        }
-        pub fn load(&self, order: Ordering) -> bool {
-            assert_not_retired(self as *const Self as usize);
-            self.0.load(order)
-        }
-        pub fn store(&self, val: bool, order: Ordering) {
-            assert_not_retired(self as *const Self as usize);
-            self.0.store(val, order);
-        }
-        pub fn swap(&self, val: bool, order: Ordering) -> bool {
-            assert_not_retired(self as *const Self as usize);
-            let prev = self.0.swap(val, order);
-            crate::lanes::sources::hold_back_worker();
-            prev
-        }
+    macro_rules! logged {
+        ($name:ident, $int:ty) => {
+            pub struct $name {
+                inner: shuttle::sync::atomic::$name,
+                site: &'static core::panic::Location<'static>,
+            }
+            impl $name {
+                #[track_caller]
+                pub fn new(v: $int) -> Self {
+                    $name { inner: shuttle::sync::atomic::$name::new(v), site: core::panic::Location::caller() }
+                }
+                fn op(&self, op: &str, f: impl Fn($int) -> Option<$int>) -> Result<$int, $int> {
+                    assert_not_retired(self as *const Self as usize);
+                    let o = Ordering::SeqCst;
+                    self.inner.fetch_update(o, o, |x| {
+                        let new = f(x);
+                        crate::trace::log(self.site, self as *const Self as usize, op, &format!("{x:?}"), &new.map_or(String::new(), |n| format!("{n:?}")));
+                        new
+                    })
+                }
+                pub fn load(&self, _: Ordering) -> $int {
+                    self.op("load", |_| None).unwrap_or_else(|x| x)
+                }
+                pub fn store(&self, v: $int, _: Ordering) {
+                    let _ = self.op("store", |_| Some(v));
+                }
+                pub fn compare_exchange(&self, current: $int, new: $int, _: Ordering, _: Ordering) -> Result<$int, $int> {
+                    self.op("cas", |x| (x == current).then_some(new))
+                }
+            }
+        };
     }
-
-    pub struct AtomicU64(shuttle::sync::atomic::AtomicU64);
-    impl AtomicU64 {
-        pub fn new(v: u64) -> Self {
-            Self(shuttle::sync::atomic::AtomicU64::new(v))
-        }
-        pub fn load(&self, order: Ordering) -> u64 {
-            assert_not_retired(self as *const Self as usize);
-            self.0.load(order)
-        }
-        pub fn store(&self, val: u64, order: Ordering) {
-            assert_not_retired(self as *const Self as usize);
-            self.0.store(val, order);
-        }
-        pub fn swap(&self, val: u64, order: Ordering) -> u64 {
-            assert_not_retired(self as *const Self as usize);
-            let prev = self.0.swap(val, order);
-            crate::lanes::sources::hold_back_worker();
-            prev
-        }
-        pub fn compare_exchange(&self, current: u64, new: u64, success: Ordering, failure: Ordering) -> Result<u64, u64> {
-            assert_not_retired(self as *const Self as usize);
-            self.0.compare_exchange(current, new, success, failure)
-        }
+    /// `swap`, and after it the worker held back where `$hold`.
+    macro_rules! swap {
+        ($name:ident, $int:ty, $hold:expr) => {
+            impl $name {
+                pub fn swap(&self, v: $int, _: Ordering) -> $int {
+                    let prev = self.op("swap", |_| Some(v)).unwrap_or_else(|x| x);
+                    if $hold {
+                        crate::lanes::sources::hold_back_worker();
+                    }
+                    prev
+                }
+            }
+        };
     }
-
-    pub struct AtomicUsize(shuttle::sync::atomic::AtomicUsize);
+    logged!(AtomicBool, bool);
+    logged!(AtomicU64, u64);
+    logged!(AtomicUsize, usize);
+    swap!(AtomicBool, bool, true);
+    swap!(AtomicU64, u64, true);
+    swap!(AtomicUsize, usize, false);
     impl AtomicUsize {
-        pub fn new(v: usize) -> Self {
-            Self(shuttle::sync::atomic::AtomicUsize::new(v))
+        pub fn fetch_add(&self, v: usize, _: Ordering) -> usize {
+            self.op("add", |x| Some(x.wrapping_add(v))).unwrap_or_else(|x| x)
         }
-        pub fn load(&self, order: Ordering) -> usize {
-            assert_not_retired(self as *const Self as usize);
-            self.0.load(order)
-        }
-        pub fn store(&self, val: usize, order: Ordering) {
-            assert_not_retired(self as *const Self as usize);
-            self.0.store(val, order);
-        }
-        pub fn swap(&self, val: usize, order: Ordering) -> usize {
-            assert_not_retired(self as *const Self as usize);
-            self.0.swap(val, order)
-        }
-        pub fn fetch_add(&self, val: usize, order: Ordering) -> usize {
-            assert_not_retired(self as *const Self as usize);
-            self.0.fetch_add(val, order)
-        }
-        pub fn fetch_sub(&self, val: usize, order: Ordering) -> usize {
-            assert_not_retired(self as *const Self as usize);
-            let prev = self.0.fetch_sub(val, order);
+        pub fn fetch_sub(&self, v: usize, _: Ordering) -> usize {
+            let prev = self.op("sub", |x| Some(x.wrapping_sub(v))).unwrap_or_else(|x| x);
             wait_post_fetch_sub_gate();
             crate::lanes::sources::hold_back_worker();
             prev
         }
-        pub fn fetch_or(&self, val: usize, order: Ordering) -> usize {
-            assert_not_retired(self as *const Self as usize);
-            self.0.fetch_or(val, order)
+        pub fn fetch_or(&self, v: usize, _: Ordering) -> usize {
+            self.op("or", |x| Some(x | v)).unwrap_or_else(|x| x)
         }
     }
     /// Shuttle's threads. A caller about to sleep lets the held-back
@@ -286,9 +311,10 @@ mod pipeline_sync {
     }
 }
 
-/// As tests/shuttle_waker.rs has it.
+/// As tests/shuttle_waker.rs has it, the state word logged.
 mod waker_sync {
-    pub use shuttle::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
+    pub use crate::pipeline_sync::AtomicUsize;
+    pub use shuttle::sync::atomic::{AtomicBool, Ordering, fence};
     pub struct UnsafeCell<T> {
         busy: AtomicBool,
         inner: core::cell::UnsafeCell<T>,
@@ -466,6 +492,7 @@ mod lanes {
                 REGISTERED.lock().unwrap().retain(|&at| at != slot);
             }
             pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], _near: bool) {
+                crate::trace::note("publish");
                 let mut waiting = self.waiting.lock().unwrap();
                 assert!(waiting.len() + args.len() <= self.actions, "more actions than the Source was made for");
                 waiting.extend(args.iter().map(|&arg| (context as usize, arg)));
@@ -824,6 +851,87 @@ fn a_room_outlives_its_pipeline() {
     });
 }
 
+/// A Pipeline of three Rooms dropped while two of its Rooms are alive on
+/// threads of their own, each dropped there; then the next Pipeline of its
+/// size takes a storage (that one, if it is free by then) and a room: as
+/// tools/verify/tla/PipeStorage.tla has them. Traced (PipeStorageTrace.tla).
+fn a_storage_outlives_its_pipeline_in_its_rooms() {
+    check(|| {
+        trace::start("storage");
+        with_workers(1, || {
+            let limits = Limits { messages: 1, rooms: 3 };
+            let mut first = Pipeline::<usize, ()>::new(Mode::Plain, limits);
+            let survivors: Vec<_> = (0..2)
+                .map(|_| {
+                    let room = block_on(first.room());
+                    thread::spawn(move || drop(room))
+                })
+                .collect();
+            drop(first);
+            let mut next = Pipeline::<usize, ()>::new(Mode::Plain, limits);
+            drop(block_on(next.room()));
+            for survivor in survivors {
+                survivor.join().unwrap();
+            }
+            drop(next);
+        });
+        trace::write();
+    });
+}
+
+/// Three short messages from one Room: the first ended (past push_member's
+/// byte limit, so its group goes to the workers at once, while the rest
+/// are written), the second aborted while open, the last ended into a
+/// group of its own; the Room dropped, the events taken, the Pipeline
+/// dropped. As tools/verify/tla/PipeShort.tla has
+/// them. The scenario notes its own calls, since slot kinds and groups are
+/// not atomics. Traced (PipeShortTrace.tla).
+fn short_messages_share_a_room_and_a_group() {
+    check(|| {
+        trace::start("short");
+        with_workers(1, || {
+            let (inputs, want) = inputs_of(&[20_000, 40, 70]);
+            let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 3, rooms: 1 });
+            let mut room = block_on(pipe.room());
+            for (tag, bytes) in inputs.iter().enumerate() {
+                let mut message = block_on(pipe.message(tag, None));
+                room.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+                trace::note(&format!("commit {tag}"));
+                pipe.commit(&mut message, &mut room, bytes.len());
+                if tag == 1 {
+                    trace::note(&format!("abort {tag}"));
+                    pipe.abort(message);
+                } else {
+                    trace::note(&format!("end {tag}"));
+                    pipe.end(message);
+                }
+            }
+            trace::note("droproom");
+            drop(room);
+            let mut left = inputs.len();
+            while left > 0 {
+                match pipe.next_event() {
+                    Some(Event::Hashed { tag, hash, .. }) => {
+                        assert_eq!(hash, want[tag], "message {tag}'s digest");
+                        trace::note(&format!("event {tag}"));
+                        left -= 1;
+                    }
+                    Some(Event::Aborted { tag, .. }) => {
+                        assert_eq!(tag, 1, "the aborted message");
+                        trace::note(&format!("event {tag}"));
+                        left -= 1;
+                    }
+                    Some(_) => panic!("an event of another kind"),
+                    None => block_on(pipe.ready()),
+                }
+            }
+            trace::note("drop");
+            drop(pipe);
+        });
+        trace::write();
+    });
+}
+
 /// A wait for a Room while the Pipeline's one Room is alive on another
 /// thread, with bytes committed from it that a worker may still be
 /// reading: the wait ends when the Room has been dropped there and the
@@ -834,6 +942,7 @@ fn a_room_outlives_its_pipeline() {
 /// November 19, 2026, by a count of the Rooms the calling program held.
 fn a_wait_for_a_room_ends_when_another_thread_drops_one() {
     check(|| {
+        trace::start("room_wait");
         with_workers(1, || {
             let (inputs, want) = inputs_of(&[ROOM_LEN + 7]);
             let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
@@ -853,6 +962,7 @@ fn a_wait_for_a_room_ends_when_another_thread_drops_one() {
             pipe.end(message);
             drain(&mut pipe, 1, &want);
         });
+        trace::write();
     });
 }
 
@@ -928,6 +1038,94 @@ fn lent_messages_are_complete_when_their_events_come() {
             });
             late_dropper.join().unwrap();
         });
+    });
+}
+
+/// One message lent and hashed in three parts, then two short ones lent
+/// in one group: as tools/verify/tla/PipeTasks.tla has them. Each event's
+/// guard is dropped as it comes, the parted message's first. Traced
+/// (PipeTasksTrace.tla).
+fn lent_parts_and_a_group() {
+    check(|| {
+        trace::start("lent_parts");
+        with_workers(2, || {
+            let (inputs, want) = inputs_of(&[2 * lanes::TASK_LEN + 1, 100, 200]);
+            let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 3, rooms: 0 });
+            let mut guards: Vec<Option<pipeline::Lent<'_>>> = inputs.iter().map(|_| None).collect();
+            for (tag, bytes) in inputs.iter().enumerate() {
+                let message = block_on(pipe.message(tag, None));
+                // Sound: `inputs` outlives the Pipeline and every guard.
+                guards[tag] = Some(unsafe { pipe.lent(message, bytes) });
+            }
+            let mut left = inputs.len();
+            while left > 0 {
+                match pipe.next_event() {
+                    Some(Event::Hashed { tag, hash, .. }) => {
+                        assert_eq!(hash, want[tag], "message {tag}'s digest");
+                        drop(guards[tag].take().expect("an event once a message"));
+                        left -= 1;
+                    }
+                    Some(_) => panic!("an event that is no digest"),
+                    None => block_on(pipe.ready()),
+                }
+            }
+        });
+        trace::write();
+    });
+}
+
+/// In two slots, a message lent short (in a group, published by the first
+/// wait) and one lent long (hashed in parts, whose last may come before or
+/// after the first event); their events, the owner waiting where none is ready; then
+/// a third message in a freed slot, aborted while empty, and its event. As
+/// tools/verify/tla/PipeSlots.tla has them: the scenario notes its own
+/// calls. Traced (PipeSlotsTrace.tla).
+fn messages_take_slots_and_come_out_in_end_order() {
+    check(|| {
+        trace::start("slots");
+        with_workers(2, || {
+            let (inputs, want) = inputs_of(&[100, 2 * lanes::TASK_LEN + 1]);
+            let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+            let mut guards: Vec<Option<pipeline::Lent<'_>>> = inputs.iter().map(|_| None).collect();
+            for (tag, bytes) in inputs.iter().enumerate() {
+                trace::note(&format!("message {tag}"));
+                let message = block_on(pipe.message(tag, None));
+                trace::note(&format!("lent {tag} {}", if bytes.len() > lanes::TASK_LEN { "long" } else { "short" }));
+                // Sound: `inputs` outlives the Pipeline and every guard.
+                guards[tag] = Some(unsafe { pipe.lent(message, bytes) });
+            }
+            let mut take = |pipe: &mut Pipeline<usize, ()>| loop {
+                match pipe.next_event() {
+                    Some(event) => {
+                        let tag = match event {
+                            Event::Hashed { tag, hash, .. } => {
+                                assert_eq!(hash, want[tag], "message {tag}'s digest");
+                                drop(guards[tag].take());
+                                tag
+                            }
+                            Event::Aborted { tag, .. } => tag,
+                            _ => panic!("an event of another kind"),
+                        };
+                        trace::note(&format!("event {tag}"));
+                        return;
+                    }
+                    None => {
+                        trace::note("ready");
+                        block_on(pipe.ready());
+                        trace::note("readied");
+                    }
+                }
+            };
+            take(&mut pipe);
+            take(&mut pipe);
+            trace::note("message 2");
+            let message = block_on(pipe.message(2, None));
+            trace::note("abort 2");
+            pipe.abort(message);
+            take(&mut pipe);
+            trace::note("finish");
+        });
+        trace::write();
     });
 }
 
@@ -1155,14 +1353,18 @@ fn an_aborted_override_representative_does_not_race_slot_reuse() {
 #[test]
 fn the_pipeline_under_shuttle() {
     blake3_servil_core::initialize();
-    let scenarios: [(&str, fn()); 10] = [
+    let scenarios: [(&str, fn()); 14] = [
         ("messages_through_rooms_complete_with_their_own_digests", messages_through_rooms_complete_with_their_own_digests),
         ("owned_messages_complete_and_wake_the_caller", owned_messages_complete_and_wake_the_caller),
         ("a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly", a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly),
         ("a_room_outlives_its_pipeline", a_room_outlives_its_pipeline),
+        ("a_storage_outlives_its_pipeline_in_its_rooms", a_storage_outlives_its_pipeline_in_its_rooms),
         ("a_wait_for_a_room_ends_when_another_thread_drops_one", a_wait_for_a_room_ends_when_another_thread_drops_one),
         ("lent_messages_are_complete_when_their_events_come", lent_messages_are_complete_when_their_events_come),
+        ("lent_parts_and_a_group", lent_parts_and_a_group),
+        ("messages_take_slots_and_come_out_in_end_order", messages_take_slots_and_come_out_in_end_order),
         ("an_aborted_message_leaves_the_others_whole", an_aborted_message_leaves_the_others_whole),
+        ("short_messages_share_a_room_and_a_group", short_messages_share_a_room_and_a_group),
         ("batches_are_whole_when_their_events_come", batches_are_whole_when_their_events_come),
         ("a_pipeline_with_no_pool_slot_does_its_own_work", a_pipeline_with_no_pool_slot_does_its_own_work),
         ("an_aborted_override_representative_does_not_race_slot_reuse", an_aborted_override_representative_does_not_race_slot_reuse),

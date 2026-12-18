@@ -29,10 +29,11 @@ curl -sf -o /dev/null -H "Authorization: token $token" "https://api.github.com/r
 	{ echo "long-proofs: GitHub has no commit $commit: push it first (the run posts its status there)" >&2; exit 1; }
 b64() { printf %s "$1" | tr a-f A-F | basenc --base16 -d | basenc --base64url | tr -d '='; }
 # The inputs that can change a proof result: the kernels, the proof
-# tools, the specification, every checked generator, and the executing
+# tools, the specification and the vectors written from it, every checked
+# generator, and the executing
 # driver, which can come from another commit. A green run with identical
 # inputs is reused; its status names the run that already passed.
-inputs=$(listing=$(git -C "$root" ls-tree "$commit" -- c c2sp tools/verify tools/gen_neon_hybrid.py tools/gen_sme2_hybrid.py tools/gen_x86.py tools/gen_x86_chunk_root.py tools/gen_avx512_32.py tools/gen_output16.py tools/gen_output8.py tools/gen_output_sme2.py tools/gen_output_neon.py tools/gen_packed_x86.py tools/gen_packed_sme2.py tools/gen_packed_neon.py tools/gen_riscv_scalar.py tools/gen_riscv_rvv.py tools/gen_thumb_scalar.py tools/gen_mve.py) && driver=$(sha256sum < "$0") && qver() { q=$1; [ -n "$q" ] || q=$(command -v "$2" 2>/dev/null || true); if [ -z "$q" ]; then echo none; else out=$("$q" --version) && ver=$(printf '%s\n' "$out" | head -n 1) && [ -n "$ver" ] && printf '%s\n' "$ver"; fi; } && ta=$(qver "${THUMB_QEMU:-}" qemu-system-arm) && rv=$(qver "${RISCV_QEMU:-}" qemu-riscv64) && printf '%s\n%s\nqemu-arm=%s\nqemu-riscv=%s\n' "$listing" "$driver" "$ta" "$rv" | sha256sum | cut -d' ' -f1)
+inputs=$(listing=$(git -C "$root" ls-tree "$commit" -- c c2sp tools/verify test_vectors/lean_vectors.json tools/gen_neon_hybrid.py tools/gen_sme2_hybrid.py tools/gen_x86.py tools/gen_x86_chunk_root.py tools/gen_avx512_32.py tools/gen_output16.py tools/gen_output8.py tools/gen_output_sme2.py tools/gen_output_neon.py tools/gen_packed_x86.py tools/gen_packed_sme2.py tools/gen_packed_neon.py tools/gen_riscv_scalar.py tools/gen_riscv_rvv.py tools/gen_thumb_scalar.py tools/gen_mve.py) && driver=$(sha256sum < "$0") && qver() { q=$1; [ -n "$q" ] || q=$(command -v "$2" 2>/dev/null || true); if [ -z "$q" ]; then echo none; else out=$("$q" --version) && ver=$(printf '%s\n' "$out" | head -n 1) && [ -n "$ver" ] && printf '%s\n' "$ver"; fi; } && ta=$(qver "${THUMB_QEMU:-}" qemu-system-arm) && rv=$(qver "${RISCV_QEMU:-}" qemu-riscv64) && printf '%s\n%s\nqemu-arm=%s\nqemu-riscv=%s\n' "$listing" "$driver" "$ta" "$rv" | sha256sum | cut -d' ' -f1)
 logs=$root/tmp/long-proofs/$commit-$inputs
 record=$root/tmp/long-proofs/inputs/$inputs.txt
 if [ -f "$record" ]; then
@@ -61,6 +62,8 @@ rm -rf "$tree"
 git -C "$root" worktree prune
 git -C "$root" worktree add -q --detach "$tree" "$commit"
 status pending "running on $(uname -n)"
+# The times outlive the worktree: kept in the checkout's tmp/ (tools/timings.py).
+export BLAKE3_TIMINGS=${BLAKE3_TIMINGS:-"$root/tmp/timings.tsv"}
 cd "$tree"
 export ELAN_HOME=${ELAN_HOME:-"$HOME/.elan"}
 export PATH="$ELAN_HOME/bin:$PATH"
@@ -68,13 +71,15 @@ verdict=passed state=success
 run() {  # name, command...: its log in $logs/name.txt; a failure ends the run
 	name=$1; shift
 	[ "$state" = success ] || return 0
-	"$@" > "$logs/$name.txt" 2>&1 || { verdict="FAILED ($name)" state=failure; }
+	# Timed (tools/timings.py): its time and usual time end its log.
+	python3 tools/timings.py run "$name" -- "$@" > "$logs/$name.txt" 2>&1 || { verdict="FAILED ($name)" state=failure; }
 }
 run lean_spec python3 c2sp/BLAKE3/check.py
 # What ran the proofs, in the logs the status's hashes cover: the solver's
 # version above all (Z3 4.13.3 crashed as it exited, November 15, 2026).
 run versions sh -c 'uname -srm && python3 --version && python3 -c "import z3; print(\"z3\", z3.get_version_string())" && (cd c2sp/BLAKE3 && lake --version)'
 run lean_emit sh -c 'python3 tools/verify/lean/emit.py && git diff --exit-code tools/verify/lean/compress.json tools/verify/lean/Generic.lean'
+run lean_vectors sh -c '(cd tools/verify/lean && lake build vectors && .lake/build/bin/vectors ../../../test_vectors/lean_vectors.json) && git diff --exit-code test_vectors/lean_vectors.json'
 run generated sh -c 'python3 tools/gen_neon_hybrid.py | cmp - c/blake3_neon_hybrid_aarch64.S && python3 tools/gen_sme2_hybrid.py | cmp - c/blake3_sme2_hybrid_aarch64.S && python3 tools/gen_x86.py | cmp - c/blake3_partial_x86-64_unix.S && python3 tools/gen_x86_chunk_root.py | cmp - c/blake3_chunk_root_x86-64_unix.S && python3 tools/gen_avx512_32.py | cmp - c/blake3_avx512_32.S && python3 tools/gen_output16.py | cmp - c/blake3_output16.S && python3 tools/gen_output8.py | cmp - c/blake3_output8.S && python3 tools/gen_output_sme2.py | cmp - c/blake3_output_sme2_aarch64.S && python3 tools/gen_output_neon.py | cmp - c/blake3_output_neon_aarch64.S && python3 tools/gen_packed_x86.py | cmp - c/blake3_packed_x86-64_unix.S && python3 tools/gen_packed_sme2.py | cmp - c/blake3_packed_sme2_aarch64.S && python3 tools/gen_packed_neon.py | cmp - c/blake3_packed_neon_aarch64.S && python3 tools/gen_riscv_scalar.py | cmp - c/blake3_scalar_riscv64.S && python3 tools/gen_riscv_rvv.py | cmp - c/blake3_rvv_riscv64.S && python3 tools/gen_thumb_scalar.py | cmp - c/blake3_scalar_thumbv8m.S && python3 tools/gen_mve.py | cmp - c/blake3_mve_thumbv8m.S'
 run helpers python3 -m unittest discover -s tools/verify -p 'test_*.py'
 run prove_hybrid python3 tools/verify/prove_hybrid.py
@@ -82,7 +87,7 @@ run prove_riscv python3 tools/verify/prove_riscv.py
 run cross_check_riscv sh -c 'if [ -n "${RISCV_QEMU:-}" ] || command -v qemu-riscv64 >/dev/null 2>&1; then python3 tools/verify/cross_check_riscv.py; else echo "qemu-riscv64 not present on this host; cross-check skipped (run manually with RISCV_QEMU set)"; fi'
 run prove_thumb python3 tools/verify/prove_thumb.py
 run cross_check_thumb sh -c 'if [ -n "${THUMB_QEMU:-}" ] || command -v qemu-system-arm >/dev/null 2>&1; then python3 tools/verify/cross_check_thumb.py; else echo "qemu-system-arm not present on this host; cross-check skipped (run manually with THUMB_QEMU set)"; fi'
-run prove_sme2 python3 tools/verify/prove_sme2.py chunks chunks_at messages parents xof chunks_x2 every parents_every xof_every messages_every x2_every
+run prove_sme2 python3 tools/verify/prove_sme2.py chunks chunks_at messages parents xof chunks_x2 every chunks_at_every parents_every xof_every messages_every messages1_every x2_every
 # Every kind prove_x86.py declares: the commit's own list, so a kernel a
 # commit adds is proved by the script that checks it, whichever commit's
 # copy of this script runs (October 25: the main line's copy named four kinds and

@@ -487,7 +487,7 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
                 };
                 // Sound: `Platform::SME2` verified SME2; `input` and `outputs` cover `16 * groups` lanes.
                 // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
-                let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
+                let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), crate::proved_groups(groups)) };
                 if svl == 16 {
                     crate::ran_kernel(kernel as *const ());
                     true
@@ -499,7 +499,7 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
                 let kernel = neon_packed_kernel(len);
                 // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; slices cover `11 * groups` lanes from `start`.
                 unsafe {
-                    call_neon_packed(kernel, input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast());
+                    call_neon_packed(kernel, input[start * len..].as_ptr(), crate::proved_groups(groups), key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast());
                 }
             },
             |outputs| match len {
@@ -549,14 +549,14 @@ fn hash_packed_groups_x86(input: &[u8], len: usize, key: &CVWords, root_flags: u
             let kernel = avx512_packed_x32_kernel(len);
             crate::ran_kernel_width(kernel as *const (), groups * 32);
             // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`.
-            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+            unsafe { kernel(input[start * len..].as_ptr(), crate::proved_groups(groups), key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
         },
         None::<fn(&mut [[u8; OUT_LEN]])>,
         |outputs, start, groups| {
             let kernel = avx512_packed_kernel(len);
             crate::ran_kernel_width(kernel as *const (), groups * 16);
             // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `16 * groups` lanes from `start`.
-            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+            unsafe { kernel(input[start * len..].as_ptr(), crate::proved_groups(groups), key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
         },
         |outputs| {
             let kernel = avx512_packed_kernel(len);
@@ -571,7 +571,7 @@ fn hash_packed_groups_x86(input: &[u8], len: usize, key: &CVWords, root_flags: u
             let kernel = avx2_packed_kernel(len);
             crate::ran_kernel(kernel as *const ());
             // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; slices cover `8 * groups` lanes from `start`.
-            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+            unsafe { kernel(input[start * len..].as_ptr(), crate::proved_groups(groups), key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
         },
         |outputs| {
             let kernel = avx2_packed_kernel(len);

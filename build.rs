@@ -392,6 +392,8 @@ fn cortex_m_mve_enabled() -> bool {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(blake3_cortex_m_mve)");
+    // `kani` gates the Kani harnesses (src/kani_proofs.rs, set by cargo kani).
+    println!("cargo::rustc-check-cfg=cfg(kani)");
     println!("cargo::rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     // The supported targets, and every other one stopped here, before
     // anything is built: a build elsewhere would run code no machine of

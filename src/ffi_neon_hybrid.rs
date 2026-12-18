@@ -738,8 +738,7 @@ fn sha3_detect_uncached() -> bool {
 /// The kernel uses only integer instructions. Unsafe because `blocks` must
 /// hold `count * 64` readable bytes and `count` must be in 1..=16.
 pub unsafe fn compress_blocks(cv: &mut CVWords, blocks: *const u8, count: usize, counter: u64, flags: u8, flags_start: u8) {
-    // Debug-only: `Platform::compress_blocks` asserts `(1..=16).contains(&count)` in release.
-    debug_assert!((1..=16).contains(&count));
+    assert!((1..=16).contains(&count), "c1 is proved for 1 to 16 blocks");
     let packed = flags as u64 | (flags_start as u64) << 8 | (BLOCK_LEN as u64) << 24;
     // The kernel reads the whole key in its prologue and stores the output
     // at its end, so `cv` serves as both: the output words land in place,
@@ -849,8 +848,8 @@ unsafe fn hash_chunk_with<const UNROLLED: bool>(
     flags_end: u8,
     out: &mut [u8; OUT_LEN],
 ) {
+    assert!((1..=16).contains(&blocks), "c1 is proved for 1 to 16 blocks");
     // Debug-only: hot single-chunk root wrapper; `hash_one_chunk_root` asserts `input.len() <= CHUNK_LEN` in release.
-    debug_assert!((1..=16).contains(&blocks));
     debug_assert!(last_len as usize <= BLOCK_LEN);
     let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (last_len as u64) << 24;
     let kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u64, u64, *mut u8, *const u8) =

@@ -37,13 +37,14 @@ SHIPPED_SINGLE = (
     "version/build_version.rs",
 )
 # Explicit allowlist of source files inside `*/src/` that are compiled ONLY
-# under `#[cfg(test)]`. Never exclude by filename suffix (e.g. `src/self_test.rs`
+# under `#[cfg(test)]` (or, for the Kani harnesses, `#[cfg(kani)]`). Never exclude by filename suffix (e.g. `src/self_test.rs`
 # is shipped startup code!).
 TEST_ONLY_FILES = frozenset({
     "src/test.rs",
     "src/test_support.rs",
     "src/lifecycle_counts.rs",
     "src/ffi_avx512_32_guard_tests.rs",
+    "src/kani_proofs.rs",
     "threads/src/forms_test.rs",
 })
 REACH = 8

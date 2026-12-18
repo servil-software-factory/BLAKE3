@@ -56,6 +56,22 @@ def mutants(code):
     return out
 
 
+def k1_mutants(code):
+    """k1's three instructions before c1: the input taken from the table's
+    second entry, the last block's pointer one block early, and the blocks
+    stepped at 32 bytes."""
+    out = []
+    def change(mnem, ops, new_ops, what):
+        a = next(a for a, (m, o) in sorted(code.items()) if m == mnem and o == ops)
+        c = dict(code)
+        c[a] = (mnem, new_ops)
+        out.append((f"{what} at {a:#x}", c))
+    change("ldr", ["x0", "[x0]"], ["x0", "[x0, #8]"], "the input read from the table's second entry")
+    change("sub", ["x6", "x1", "#0x1"], ["x6", "x1", "#0x2"], "the last block one block early")
+    change("add", ["x6", "x0", "x6", "lsl #6"], ["x6", "x0", "x6", "lsl #5"], "the blocks stepped at 32 bytes")
+    return out
+
+
 def xof1_mutants(code):
     """x1's high half, the part its output adds to k1's: a key word left
     out, and the last pair of words stored one word short."""
@@ -216,6 +232,9 @@ def jobs():
             lambda: prove_hybrid.prove_c1(obj, 3, False, "blake3_servil_hybrid_c1u", "blake3_servil_hybrid_k1u_end"),
         ))
     syms = aarch64.symbols(obj)
+    base = real(obj, syms["blake3_servil_hybrid_k1"], syms["blake3_servil_hybrid_k1_end"])
+    for what, code in k1_mutants(base):
+        out.append((f"k1 mutant, {what}", code, lambda: prove_hybrid.prove_table(obj, "blake3_servil_hybrid_k1", 1, 3, True)))
     for name, prove in (("k2", lambda: prove_hybrid.prove_table(obj, "blake3_servil_hybrid_k2", 2, 2, True)),
                         ("k7", lambda: prove_hybrid.prove_table(obj, "blake3_servil_hybrid_k7", 7, 2, True)),
                         ("q3", lambda: prove_hybrid.prove_partial(obj, 3, 3))):
@@ -267,6 +286,46 @@ def jobs():
         code = dict(sbase)
         code[a] = ins
         out.append((f"block-loop mutant, {what} at {a:#x}", code, lambda prove=prove: prove(sobj)))
+    # The message kernel's one-block messages at every group count
+    # (prove_block_loop.prove_every one_block): the start flag their one
+    # block takes, and the group loop's table and output steps, which only
+    # the step from one group to the next sees.
+    one = [a for a, (m, o) in sorted(sbase.items()) if msgs <= a < msgs_end and m == "orr" and o == ["w16", "w16", "w11"]]
+    assert len(one) == 1, one
+    steps = {reg: next(a for a, (m, o) in sorted(sbase.items()) if msgs <= a < msgs_end and m == "add" and o == [reg, reg, imm])
+             for reg, imm in (("x0", "#0x80"), ("x4", "#0x200"))}
+    for what, a, ins in (("a one-block message without the start flag", one[0], ("nop", [])),
+                         ("the group loop's table step", steps["x0"], ("add", ["x0", "x0", "#0x88"])),
+                         ("the group loop's output step", steps["x4"], ("add", ["x4", "x4", "#0x1e0"]))):
+        code = dict(sbase)
+        code[a] = ins
+        out.append((f"one-block induction mutant, {what} at {a:#x}", code,
+                    lambda: prove_block_loop.prove_every(sobj, one_block=True)))
+    # The message kernel's last group storing only some of its outputs, at
+    # every group count (prove_block_loop.prove_every stored): the count
+    # read from the wrong bits, and the store loop's stride.
+    found = {(m, tuple(o)): a for a, (m, o) in sorted(sbase.items()) if msgs <= a < msgs_end
+             and (m, tuple(o)) in (("lsr", ("w8", "w3", "#24")), ("add", ("x9", "x9", "#0x20")))}
+    assert len(found) == 2, found
+    for what, key, ins in (("the stored count read from the wrong bits", ("lsr", ("w8", "w3", "#24")), ("lsr", ["w8", "w3", "#25"])),
+                           ("the stored outputs' stride", ("add", ("x9", "x9", "#0x20")), ("add", ["x9", "x9", "#0x40"]))):
+        code = dict(sbase)
+        code[found[key]] = ins
+        out.append((f"partial-store mutant, {what} at {found[key]:#x}", code,
+                    lambda: prove_block_loop.prove_every(sobj, stored=7)))
+    # The chunk kernel with a counter for each group, at every group count
+    # (prove_block_loop.prove_every at): the counter table's step, and its
+    # next entry's pointer not kept, which only the step from one group to
+    # the next sees.
+    at_load = [a for a, (m, o) in sorted(sbase.items()) if m == "ldr" and o == ["x2", "[x8]", "#0x8"]]
+    at_keep = [a for a, (m, o) in sorted(sbase.items()) if m == "str" and o == ["x8", "[sp, #0x40]"]]
+    assert len(at_load) == 1 and len(at_keep) == 1, (at_load, at_keep)
+    for what, a, ins in (("the counter table's step", at_load[0], ("ldr", ["x2", "[x8]", "#0x10"])),
+                         ("the counter table's next entry not kept", at_keep[0], ("nop", []))):
+        code = dict(sbase)
+        code[a] = ins
+        out.append((f"counter-table mutant, {what} at {a:#x}", code,
+                    lambda: prove_block_loop.prove_every(sobj, chunks=True, at=True)))
     # The kernel with an integer lane (prove_hybrid_loop): the integer
     # chunk's pointer step in the loop and its table index, which the
     # loop's halves see; and the group loop's counter step, which only the
@@ -330,6 +389,47 @@ def x86_mutant_jobs():
                     assert str(error).startswith("back edge leaves the next iteration"), str(error)
                 raise
         out.append((f"assembled AVX2 mutant, {label}", None, prove))
+    return out
+
+
+def in_kernel(source, name, before, after):
+    """The source with the kernel `name`'s one `before` line made `after`
+    (the file's other kernels have the same line)."""
+    start = source.index(f"\n{name}:\n")
+    at = source.index(before, start)
+    assert at < source.index("\nblake3_servil_", start + 1), name
+    return source[:at] + after + source[at + len(before):]
+
+
+def packed_mutant_jobs():
+    """The packed kernels' group input step, assembled wrong: the inductions
+    over every group count (prove_packed_*.prove_every) must reject each."""
+    import prove_packed_aarch64 as pa
+    import prove_packed_x86 as px
+    import prove_x86 as p
+    root = Path(tempfile.mkdtemp(prefix="packed-mutants-"))
+    out = []
+    for label, file, before, after, march, name, nbytes, lanes, order in (
+            ("SME2 packed16", "blake3_packed_sme2_aarch64.S", "    add x0, x0, #256\n", "    add x0, x0, #240\n", "armv9-a+sme2",
+             "blake3_servil_sme2_packed16", 16, 16, pa.SME2_ORDER),
+            ("NEON packed16", "blake3_packed_neon_aarch64.S", "    add x30, x30, #176\n", "    add x30, x30, #160\n", None,
+             "blake3_servil_neon_p11_packed16", 16, 11, pa.NEON_ORDER)):
+        source = Path(p.ROOT_DIR, "c", file).read_text()
+        src, obj = root / (label.replace(" ", "_") + ".S"), root / (label.replace(" ", "_") + ".o")
+        src.write_text(in_kernel(source, name, before, after))
+        subprocess.run([pa.CLANG, "-c", "--target=aarch64-linux-gnu"] + ([f"-march={march}"] if march else []) + [str(src), "-o", str(obj)], check=True)
+        out.append((f"packed mutant, {label}: the group's input step", None,
+                    lambda obj=str(obj), name=name, nbytes=nbytes, lanes=lanes, order=order: pa.prove_every(obj, name, nbytes, lanes, order)))
+    source = Path(p.ROOT_DIR, "c", "blake3_packed_x86-64_unix.S").read_text()
+    for label, before, after, name, lanes, nbytes in (
+            ("AVX2 packed16", "    add rdi, 128\n", "    add rdi, 112\n", "blake3_servil_avx2_packed16", 8, 16),
+            ("AVX-512 packed32", "    add rdi, 512\n", "    add rdi, 480\n", "blake3_servil_avx512_packed32", 16, 32)):
+        src, obj = root / (label.replace(" ", "_") + ".S"), root / (label.replace(" ", "_") + ".o")
+        src.write_text(in_kernel(source, name, before, after))
+        subprocess.run([p.CLANG, "-c", "--target=x86_64-linux-gnu", str(src), "-o", str(obj)], check=True)
+        so = p.x86.link(str(obj))
+        out.append((f"packed mutant, {label}: the group's input step", None,
+                    lambda so=so, name=name, lanes=lanes, nbytes=nbytes: px.prove_every(so, name, lanes, nbytes)))
     return out
 
 
@@ -510,6 +610,9 @@ def main():
     for result in workers.each(x86_memory_positive, [None], 1, fork):
         print(f"x86 memory-mutant positive controls: proved {result}", flush=True)
     for line, failed in workers.each(run, x86_memory_mutant_jobs(), 2, fork):
+        print(line, flush=True)
+        failures += failed
+    for line, failed in workers.each(run, packed_mutant_jobs(), 2, fork):
         print(line, flush=True)
         failures += failed
     for line, failed in workers.each(run, chunk_root_mutant_jobs(), 2, fork):

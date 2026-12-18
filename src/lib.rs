@@ -213,9 +213,15 @@
 //! [BLAKE3]: https://blake3.io
 
 #![cfg_attr(not(test), no_std)]
+// The Kani harnesses stub every kernel in one attribute macro (src/kani_proofs.rs).
+#![cfg_attr(kani, recursion_limit = "512")]
 
 #[cfg(test)]
 mod lifecycle_counts;
+#[cfg(test)]
+mod contract_tests;
+#[cfg(kani)]
+mod kani_proofs;
 #[cfg(test)]
 mod test;
 #[cfg(test)]
@@ -283,6 +289,30 @@ mod trace;
 mod tree;
 
 pub(crate) use trace::*;
+
+/// A group count handed to a kernel that loops over groups, checked
+/// against what its proof covers: the inductions over a group loop hold
+/// for up to 2^40 groups (`tools/verify/prove_*.py`, `ULE(g, 1 << 40)`).
+/// The address space keeps a real call far below; the check makes it so
+/// in every build (#45).
+#[inline(always)]
+#[allow(dead_code)]
+pub(crate) fn proved_groups(groups: usize) -> u64 {
+    let groups = groups as u64;
+    assert!(groups <= 1 << 40, "{groups} groups: a group loop is proved for up to 2^40");
+    groups
+}
+
+/// Whether an x86-64 `hash_many` kernel `width` lanes wide is proved for
+/// counters incremented across `inputs` inputs of `blocks` blocks
+/// (prove_x86.py, prove_x86_loop.py; #45): whole chunks at any count
+/// (the induction), 1 or 2 blocks for up to two groups, and two inputs at
+/// any block count on AVX2 and AVX-512 (pair.rs's shape).
+#[inline(always)]
+#[allow(dead_code)]
+pub(crate) fn proved_increment(blocks: usize, inputs: usize, width: usize) -> bool {
+    blocks == CHUNK_LEN / BLOCK_LEN || (blocks <= 2 && inputs <= 2 * width) || (inputs == 2 && width >= 8)
+}
 
 use core::cmp;
 use core::fmt;
