@@ -567,14 +567,13 @@ def emit_avx2_gather_u64_strided_to_msg(L, stride, field_off, dst_off):
     emit_avx2_deinterleave_u64_to_msg(L, dst_off)
 
 
-def emit_avx2_rolled_7rounds(L, name, f_d):
-    """Emit a compact rolled 7-round AVX2 compression loop driven by the
-    113-byte `.Lsched_avx2_64` table (`word_idx * 16`, 0xff sentinel).
-    Requires `F_MSG == 0` (message vectors at `[rsp + 0..480]`) and free
-    caller-saved `rax`/`r10`."""
+def emit_avx2_rolled_7rounds(L, name, f_d, sched_sym=".Lsched_avx2_64", start_off=0, ptr_reg="r10", m_off=0):
+    """Emit a compact rolled AVX2 compression loop driven by a 113-byte schedule
+    table (`word_idx * 16`, 0xff sentinel). Uses caller-saved `rax` and `ptr_reg`."""
     e = lambda s: L.append(f"    {s}")
     rnd_lbl = f".L_{name}_rnd"
-    e("lea r10, [rip + .Lsched_avx2_64]")
+    m_disp = f" + {m_off}" if m_off else ""
+    e(f"lea {ptr_reg}, [rip + {sched_sym}{f' + {start_off}' if start_off else ''}]")
     L.append(f"{rnd_lbl}:")
     for quads, base in ((COLS, 0), (DIAGS, 8)):
         for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
@@ -583,8 +582,8 @@ def emit_avx2_rolled_7rounds(L, name, f_d):
             off0 = base + k
             off1 = base + k + 1
             e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-            e(f"movzx eax, byte ptr [r10{f' + {off0}' if off0 else ''}]")
-            e(f"vpaddd {a}, {a}, ymmword ptr [rsp + rax*2]")
+            e(f"movzx eax, byte ptr [{ptr_reg}{f' + {off0}' if off0 else ''}]")
+            e(f"vpaddd {a}, {a}, ymmword ptr [rsp + rax*2{m_disp}]")
             e(f"vpaddd {a}, {a}, {b}")
             e(f"vpxor ymm12, ymm12, {a}")
             e("vpshufb ymm12, ymm12, ymm13")
@@ -593,8 +592,8 @@ def emit_avx2_rolled_7rounds(L, name, f_d):
             e(f"vpsrld ymm15, {b}, 12")
             e(f"vpslld {b}, {b}, 20")
             e(f"vpor {b}, {b}, ymm15")
-            e(f"movzx eax, byte ptr [r10 + {off1}]")
-            e(f"vpaddd {a}, {a}, ymmword ptr [rsp + rax*2]")
+            e(f"movzx eax, byte ptr [{ptr_reg} + {off1}]")
+            e(f"vpaddd {a}, {a}, ymmword ptr [rsp + rax*2{m_disp}]")
             e(f"vpaddd {a}, {a}, {b}")
             e(f"vpxor ymm12, ymm12, {a}")
             e("vpshufb ymm12, ymm12, ymm14")
@@ -604,16 +603,17 @@ def emit_avx2_rolled_7rounds(L, name, f_d):
             e(f"vpsrld ymm15, {b}, 7")
             e(f"vpslld {b}, {b}, 25")
             e(f"vpor {b}, {b}, ymm15")
-    e("add r10, 16")
-    e("cmp byte ptr [r10], 0xff")
+    e(f"add {ptr_reg}, 16")
+    e(f"cmp byte ptr [{ptr_reg}], 0xff")
     e(f"jne {rnd_lbl}")
 
 
 def emit_avx2(name, nbytes, tweak=False):
     nwords = nbytes // 4
-    f_d = F_D if nbytes < 64 else 512
-    f_scr = F_SCR if nbytes < 64 else 640
-    frame = FRAME if nbytes < 64 else 672
+    slots = nwords if nbytes == 64 else nwords + 1
+    f_d = 32 * slots
+    f_scr = f_d + 128
+    frame = f_scr + 32
     L = [
         ".p2align 6",
         f".global {name}",
@@ -654,6 +654,9 @@ def emit_avx2(name, nbytes, tweak=False):
     e(f"mov qword ptr [rsp + {f_scr + 8}], rax")
     e(f"mov qword ptr [rsp + {f_scr + 24}], rax")
     e(f"vmovdqa ymm14, ymmword ptr [rsp + {f_scr}]")
+    if nbytes < 64:
+        e("vpxor ymm0, ymm0, ymm0")
+        e(f"vmovdqa ymmword ptr [rsp + {32 * nwords}], ymm0")
 
     L.append(".p2align 5")
     L.append(f"{loop_lbl}:")
@@ -727,38 +730,7 @@ def emit_avx2(name, nbytes, tweak=False):
     e("vpbroadcastd ymm12, xmm12")
     e(f"vmovdqa ymmword ptr [rsp + {f_d + 96}], ymm12")
 
-    if nbytes == 64:
-        emit_avx2_rolled_7rounds(L, name, f_d)
-    else:
-        for r in range(7):
-            sched = SCHEDULE[r]
-            for quads, base in ((COLS, 0), (DIAGS, 8)):
-                for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
-                    a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
-                    doff = f_d + 32 * (di - 12)
-                    mx, my = sched[base + k], sched[base + k + 1]
-                    e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                    if mx < nwords:
-                        e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_MSG + 32 * mx}]")
-                    e(f"vpaddd {a}, {a}, {b}")
-                    e(f"vpxor ymm12, ymm12, {a}")
-                    e("vpshufb ymm12, ymm12, ymm13")
-                    e(f"vpaddd {c}, {c}, ymm12")
-                    e(f"vpxor {b}, {b}, {c}")
-                    e(f"vpsrld ymm15, {b}, 12")
-                    e(f"vpslld {b}, {b}, 20")
-                    e(f"vpor {b}, {b}, ymm15")
-                    if my < nwords:
-                        e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_MSG + 32 * my}]")
-                    e(f"vpaddd {a}, {a}, {b}")
-                    e(f"vpxor ymm12, ymm12, {a}")
-                    e("vpshufb ymm12, ymm12, ymm14")
-                    e(f"vpaddd {c}, {c}, ymm12")
-                    e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-                    e(f"vpxor {b}, {b}, {c}")
-                    e(f"vpsrld ymm15, {b}, 7")
-                    e(f"vpslld {b}, {b}, 25")
-                    e(f"vpor {b}, {b}, ymm15")
+    emit_avx2_rolled_7rounds(L, name, f_d, sched_sym=f".Lsched_avx2_{nbytes}")
 
     t16_lbl = f".L_{name}_t16"
     nxt_lbl = f".L_{name}_next"
@@ -1280,15 +1252,15 @@ def emit_avx512_tweak_chain16_x32(name):
 def emit_avx2_tweak_chain16(name):
     """8-lane AVX2 fused multi-step chain kernel (trunc16)."""
     nwords = 4
-    F_M = 0       # 4 x 32 = 128 B
-    F_TD = 128    # 4 x 32 = 128 B
-    F_T = 256     # 2 x 32 = 64 B
-    F_C23 = 320   # 8 x 32 = 256 B
-    F_K01 = 576   # 6 x 32 = 192 B
-    F_ONE = 768   # 32 B
-    F_ZER = 800   # 32 B
-    F_SCR = 832   # 32 B
-    FRAME = 864
+    F_M = 0       # 4 x 32 = 128 B + 32 B prologue-zeroed slot at +128
+    F_TD = 160    # 4 x 32 = 128 B
+    F_T = 288     # 2 x 32 = 64 B
+    F_C23 = 352   # 8 x 32 = 256 B
+    F_K01 = 608   # 6 x 32 = 192 B
+    F_ONE = 800   # 32 B
+    F_ZER = 832   # 32 B
+    F_SCR = 864   # 32 B
+    FRAME = 896
     L = [
         ".p2align 6",
         f".global {name}",
@@ -1341,6 +1313,7 @@ def emit_avx2_tweak_chain16(name):
     e(f"vmovdqa ymmword ptr [rsp + {F_ONE}], ymm0")
     e("vpxor ymm0, ymm0, ymm0")
     e(f"vmovdqa ymmword ptr [rsp + {F_ZER}], ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
 
     e(f"mov rax, {ROT16_LO}")
     e(f"mov qword ptr [rsp + {F_SCR}], rax")
@@ -1386,36 +1359,36 @@ def emit_avx2_tweak_chain16(name):
     e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_C23 + 224}]")
     e(f"vmovdqa ymmword ptr [rsp + {F_TD + 96}], ymm12")
 
-    for r in range(7):
-        sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:2] if (r == 0 and base == 0) else quads
-            for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
-                a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
-                doff = F_TD + 32 * (di - 12)
-                mx, my = sched[base + k], sched[base + k + 1]
-                e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                if mx < nwords:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm13")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 12")
-                e(f"vpslld {b}, {b}, 20")
-                e(f"vpor {b}, {b}, ymm15")
-                if my < nwords:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm14")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 7")
-                e(f"vpslld {b}, {b}, 25")
-                e(f"vpor {b}, {b}, ymm15")
+    sched = SCHEDULE[0]
+    for quads, base in ((COLS, 0), (DIAGS, 8)):
+        active = quads[:2] if base == 0 else quads
+        for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
+            a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
+            doff = F_TD + 32 * (di - 12)
+            mx, my = sched[base + k], sched[base + k + 1]
+            e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
+            if mx < nwords:
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
+            e(f"vpaddd {a}, {a}, {b}")
+            e(f"vpxor ymm12, ymm12, {a}")
+            e("vpshufb ymm12, ymm12, ymm13")
+            e(f"vpaddd {c}, {c}, ymm12")
+            e(f"vpxor {b}, {b}, {c}")
+            e(f"vpsrld ymm15, {b}, 12")
+            e(f"vpslld {b}, {b}, 20")
+            e(f"vpor {b}, {b}, ymm15")
+            if my < nwords:
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
+            e(f"vpaddd {a}, {a}, {b}")
+            e(f"vpxor ymm12, ymm12, {a}")
+            e("vpshufb ymm12, ymm12, ymm14")
+            e(f"vpaddd {c}, {c}, ymm12")
+            e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
+            e(f"vpxor {b}, {b}, {c}")
+            e(f"vpsrld ymm15, {b}, 7")
+            e(f"vpslld {b}, {b}, 25")
+            e(f"vpor {b}, {b}, ymm15")
+    emit_avx2_rolled_7rounds(L, name, F_TD, sched_sym=".Lsched_avx2_16", start_off=16, ptr_reg="r11")
 
     for i in range(4):
         e(f"vpxor ymm{i}, ymm{i}, ymm{8 + i}")
@@ -2759,15 +2732,15 @@ def emit_avx2_tweak_chain16_strided(name):
     fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64)
     flags_steps_stride = flags_u8 | (steps_u24 << 8) | (stride_u32 << 32)."""
     lane_perm = [0, 2, 4, 6, 1, 3, 5, 7]
-    F_M = 0        # 4 x 32 = 128 B
-    F_TD = 128     # 4 x 32 = 128 B
-    F_TLO = 256    # 32 B (group base)
-    F_CUR = 288    # 32 B (step cur)
-    F_GSTEP = 320  # 32 B (8 * stride)
-    F_ONE = 352    # 32 B (1)
-    F_C23 = 384    # 8 x 32 = 256 B
-    F_K01 = 640    # 7 x 32 = 224 B (k0, k1, k4, k5, iv0, iv1, t_hi)
-    FRAME = 864
+    F_M = 0        # 4 x 32 = 128 B + 32 B prologue-zeroed slot at +128
+    F_TD = 160     # 4 x 32 = 128 B
+    F_TLO = 288    # 32 B (group base)
+    F_CUR = 320    # 32 B (step cur)
+    F_GSTEP = 352  # 32 B (8 * stride)
+    F_ONE = 384    # 32 B (1)
+    F_C23 = 416    # 8 x 32 = 256 B
+    F_K01 = 672    # 7 x 32 = 224 B (k0, k1, k4, k5, iv0, iv1, t_hi)
+    FRAME = 896
     L = [
         ".p2align 5",
         f".global {name}",
@@ -2842,6 +2815,8 @@ def emit_avx2_tweak_chain16_strided(name):
     e("vmovd xmm0, r11d")
     e("vpbroadcastd ymm0, xmm0")
     e(f"vmovdqa ymmword ptr [rsp + {F_GSTEP}], ymm0")
+    e("vpxor ymm0, ymm0, ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
     e("mov eax, 1")
     e("vmovd xmm0, eax")
     e("vpbroadcastd ymm0, xmm0")
@@ -2880,36 +2855,36 @@ def emit_avx2_tweak_chain16_strided(name):
         e(f"vmovdqa ymm12, ymmword ptr [rsp + {base_c + 96}]")
         e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32 * d_idx}], ymm12")
 
-    for r in range(7):
-        sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:2] if (r == 0 and base == 0) else quads
-            for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
-                a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
-                doff = F_TD + 32 * (di - 12)
-                mx, my = sched[base + k], sched[base + k + 1]
-                e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                if mx < 4:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm13")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 12")
-                e(f"vpslld {b}, {b}, 20")
-                e(f"vpor {b}, {b}, ymm15")
-                if my < 4:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm14")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 7")
-                e(f"vpslld {b}, {b}, 25")
-                e(f"vpor {b}, {b}, ymm15")
+    sched = SCHEDULE[0]
+    for quads, base in ((COLS, 0), (DIAGS, 8)):
+        active = quads[:2] if base == 0 else quads
+        for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
+            a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
+            doff = F_TD + 32 * (di - 12)
+            mx, my = sched[base + k], sched[base + k + 1]
+            e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
+            if mx < 4:
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
+            e(f"vpaddd {a}, {a}, {b}")
+            e(f"vpxor ymm12, ymm12, {a}")
+            e("vpshufb ymm12, ymm12, ymm13")
+            e(f"vpaddd {c}, {c}, ymm12")
+            e(f"vpxor {b}, {b}, {c}")
+            e(f"vpsrld ymm15, {b}, 12")
+            e(f"vpslld {b}, {b}, 20")
+            e(f"vpor {b}, {b}, ymm15")
+            if my < 4:
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
+            e(f"vpaddd {a}, {a}, {b}")
+            e(f"vpxor ymm12, ymm12, {a}")
+            e("vpshufb ymm12, ymm12, ymm14")
+            e(f"vpaddd {c}, {c}, ymm12")
+            e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
+            e(f"vpxor {b}, {b}, {c}")
+            e(f"vpsrld ymm15, {b}, 7")
+            e(f"vpslld {b}, {b}, 25")
+            e(f"vpor {b}, {b}, ymm15")
+    emit_avx2_rolled_7rounds(L, name, F_TD, sched_sym=".Lsched_avx2_16", start_off=16, ptr_reg="r11")
 
     for i in range(4):
         e(f"vpxor ymm{i}, ymm{i}, ymm{8 + i}")
@@ -3495,13 +3470,13 @@ def emit_avx2_tweak_range16(name):
     fn(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8)
        rdi                  rsi             rdx          rcx              r8d         r9"""
     lane_perm = [0, 2, 4, 6, 1, 3, 5, 7]
-    F_M = 0        # 4 x 32 = 128 B
-    F_TD = 128     # 4 x 32 = 128 B
-    F_TLO = 256    # 32 B
-    F_STEP = 288   # 32 B
-    F_C123 = 320   # 12 x 32 = 384 B
-    F_K0 = 704     # 3 x 32 = 96 B
-    FRAME = 800
+    F_M = 0        # 4 x 32 = 128 B + 32 B prologue-zeroed slot at +128
+    F_TD = 160     # 4 x 32 = 128 B
+    F_TLO = 288    # 32 B
+    F_STEP = 320   # 32 B
+    F_C123 = 352   # 12 x 32 = 384 B
+    F_K0 = 736     # 3 x 32 = 96 B
+    FRAME = 832
     L = [
         ".p2align 5",
         f".global {name}",
@@ -3543,6 +3518,8 @@ def emit_avx2_tweak_range16(name):
     for m in range(4):
         e(f"vpbroadcastd ymm0, dword ptr [rdi + {4 * m}]")
         e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * m}], ymm0")
+    e("vpxor ymm0, ymm0, ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
 
     emit_hoist_r0_col_ymm(L, 1, "rcx", "mov r12, rsi\n    shr r12, 32", [F_C123 + 32 * i for i in range(4)],
                           mx_expr="dword ptr [rdi + 8]", my_expr="dword ptr [rdi + 12]")
@@ -3587,36 +3564,36 @@ def emit_avx2_tweak_range16(name):
         e(f"vmovdqa ymm12, ymmword ptr [rsp + {base_c + 96}]")
         e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32 * d_idx}], ymm12")
 
-    for r in range(7):
-        sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:1] if (r == 0 and base == 0) else quads
-            for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
-                a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
-                doff = F_TD + 32 * (di - 12)
-                mx, my = sched[base + k], sched[base + k + 1]
-                e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                if mx < 4:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm13")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 12")
-                e(f"vpslld {b}, {b}, 20")
-                e(f"vpor {b}, {b}, ymm15")
-                if my < 4:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm14")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 7")
-                e(f"vpslld {b}, {b}, 25")
-                e(f"vpor {b}, {b}, ymm15")
+    sched = SCHEDULE[0]
+    for quads, base in ((COLS, 0), (DIAGS, 8)):
+        active = quads[:1] if base == 0 else quads
+        for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
+            a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
+            doff = F_TD + 32 * (di - 12)
+            mx, my = sched[base + k], sched[base + k + 1]
+            e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
+            if mx < 4:
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
+            e(f"vpaddd {a}, {a}, {b}")
+            e(f"vpxor ymm12, ymm12, {a}")
+            e("vpshufb ymm12, ymm12, ymm13")
+            e(f"vpaddd {c}, {c}, ymm12")
+            e(f"vpxor {b}, {b}, {c}")
+            e(f"vpsrld ymm15, {b}, 12")
+            e(f"vpslld {b}, {b}, 20")
+            e(f"vpor {b}, {b}, ymm15")
+            if my < 4:
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
+            e(f"vpaddd {a}, {a}, {b}")
+            e(f"vpxor ymm12, ymm12, {a}")
+            e("vpshufb ymm12, ymm12, ymm14")
+            e(f"vpaddd {c}, {c}, ymm12")
+            e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
+            e(f"vpxor {b}, {b}, {c}")
+            e(f"vpsrld ymm15, {b}, 7")
+            e(f"vpslld {b}, {b}, 25")
+            e(f"vpor {b}, {b}, ymm15")
+    emit_avx2_rolled_7rounds(L, name, F_TD, sched_sym=".Lsched_avx2_16", start_off=16, ptr_reg="r11")
 
     t16_lbl = f".L_{name}_t16"
     nxt_lbl = f".L_{name}_next"
@@ -3835,12 +3812,12 @@ def emit_avx2_tweak_seq32(name):
     fn(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8)
        rdi                rsi             rdx          rcx              r8d         r9"""
     lane_perm = [0, 2, 4, 6, 1, 3, 5, 7]
-    F_M = 0       # 8 x 32 = 256 B
-    F_TD = 256    # 4 x 32 = 128 B
-    F_TLO = 384   # 32 B
-    F_STEP = 416  # 32 B
-    F_KIV = 448   # 15 x 32 = 480 B
-    FRAME = 928
+    F_M = 0       # 8 x 32 = 256 B + 32 B prologue-zeroed slot at +256
+    F_TD = 288    # 4 x 32 = 128 B
+    F_TLO = 416   # 32 B
+    F_STEP = 448  # 32 B
+    F_KIV = 480   # 15 x 32 = 480 B
+    FRAME = 960
     L = [
         ".p2align 5",
         f".global {name}",
@@ -3915,6 +3892,8 @@ def emit_avx2_tweak_seq32(name):
     e("vmovd xmm0, eax")
     e("vpbroadcastd ymm0, xmm0")
     e(f"vmovdqa ymmword ptr [rsp + {F_STEP}], ymm0")
+    e("vpxor ymm0, ymm0, ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_M + 256}], ymm0")
 
     L.append(".p2align 5")
     L.append(f"{g_lbl}:")
@@ -3937,35 +3916,7 @@ def emit_avx2_tweak_seq32(name):
         e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_KIV + 32 * (12 + idx)}]")
         e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32 * (1 + idx)}], ymm12")
 
-    for r in range(7):
-        sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
-            for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
-                a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
-                doff = F_TD + 32 * (di - 12)
-                mx, my = sched[base + k], sched[base + k + 1]
-                e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                if mx < 8:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm13")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 12")
-                e(f"vpslld {b}, {b}, 20")
-                e(f"vpor {b}, {b}, ymm15")
-                if my < 8:
-                    e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
-                e(f"vpaddd {a}, {a}, {b}")
-                e(f"vpxor ymm12, ymm12, {a}")
-                e("vpshufb ymm12, ymm12, ymm14")
-                e(f"vpaddd {c}, {c}, ymm12")
-                e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-                e(f"vpxor {b}, {b}, {c}")
-                e(f"vpsrld ymm15, {b}, 7")
-                e(f"vpslld {b}, {b}, 25")
-                e(f"vpor {b}, {b}, ymm15")
+    emit_avx2_rolled_7rounds(L, name, F_TD, sched_sym=".Lsched_avx2_32", ptr_reg="r11")
 
     t16_lbl = f".L_{name}_t16"
     nxt_lbl = f".L_{name}_next"
@@ -4914,19 +4865,19 @@ def emit_avx2_tweak_merkle8(name):
     fn(args: *const MerkleBatchArgs, groups: u64)"""
     lane_perm = [0, 2, 4, 6, 1, 3, 5, 7]
     F_KIV = 0      # 12 x 32 = 384 B
-    F_M = 384      # 8 x 32 = 256 B
-    F_CUR = 640    # 4 x 32 = 128 B (running transposed cur[0..3])
-    F_TD = 768     # 4 x 32 = 128 B
-    F_IDX = 896    # 32 B
-    F_BLO = 928    # 32 B (base_lo)
-    F_THI = 960    # 32 B (t_hi)
-    F_LSTR = 992   # 32 B (level_stride_lo)
-    F_ONE = 1024   # 32 B (1)
-    F_FLG = 1056   # 32 B (flags_u8)
-    F_BL32 = 1088  # 32 B (32)
-    F_BL16 = 1120  # 32 B (16)
-    F_META = 1152  # +0=records, +8=indices, +16=leaf_ctrs, +24=node_ctrs, +32=out, +40=stride, +48=height, +56=groups
-    FRAME = 1248
+    F_M = 384      # 8 x 32 = 256 B + 32 B prologue-zeroed slot at +640
+    F_CUR = 672    # 4 x 32 = 128 B (running transposed cur[0..3]) + 32 B prologue-zeroed slot at +800
+    F_TD = 832     # 4 x 32 = 128 B
+    F_IDX = 960    # 32 B
+    F_BLO = 992    # 32 B (base_lo)
+    F_THI = 1024   # 32 B (t_hi)
+    F_LSTR = 1056  # 32 B (level_stride_lo)
+    F_ONE = 1088   # 32 B (1)
+    F_FLG = 1120   # 32 B (flags_u8)
+    F_BL32 = 1152  # 32 B (32)
+    F_BL16 = 1184  # 32 B (16)
+    F_META = 1216  # +0=records, +8=indices, +16=leaf_ctrs, +24=node_ctrs, +32=out, +40=stride, +48=height, +56=groups
+    FRAME = 1312
 
     L = [
         ".p2align 5",
@@ -5007,6 +4958,9 @@ def emit_avx2_tweak_merkle8(name):
     e("vmovd xmm0, eax")
     e("vpbroadcastd ymm0, xmm0")
     e(f"vmovdqa ymmword ptr [rsp + {F_BL16}], ymm0")
+    e("vpxor ymm0, ymm0, ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_M + 256}], ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_CUR + 128}], ymm0")
 
     def emit_load_strided8(base_reg, stride_reg, dst_off):
         """Load 8 16-byte chunks at [base_reg + i*stride_reg] transposed into [rsp + dst_off + 32*0..3]."""
@@ -5036,35 +4990,9 @@ def emit_avx2_tweak_merkle8(name):
         e(f"vmovdqa ymmword ptr [rsp + {hi_off}], ymm3")
 
     def emit_avx2_rounds(nwords, m_off):
-        for r in range(7):
-            sched = SCHEDULE[r]
-            for quads, base in ((COLS, 0), (DIAGS, 8)):
-                for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
-                    a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
-                    doff = F_TD + 32 * (di - 12)
-                    mx, my = sched[base + k], sched[base + k + 1]
-                    e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                    if mx < nwords:
-                        e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {m_off + 32 * mx}]")
-                    e(f"vpaddd {a}, {a}, {b}")
-                    e(f"vpxor ymm12, ymm12, {a}")
-                    e("vpshufb ymm12, ymm12, ymm13")
-                    e(f"vpaddd {c}, {c}, ymm12")
-                    e(f"vpxor {b}, {b}, {c}")
-                    e(f"vpsrld ymm15, {b}, 12")
-                    e(f"vpslld {b}, {b}, 20")
-                    e(f"vpor {b}, {b}, ymm15")
-                    if my < nwords:
-                        e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {m_off + 32 * my}]")
-                    e(f"vpaddd {a}, {a}, {b}")
-                    e(f"vpxor ymm12, ymm12, {a}")
-                    e("vpshufb ymm12, ymm12, ymm14")
-                    e(f"vpaddd {c}, {c}, ymm12")
-                    e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-                    e(f"vpxor {b}, {b}, {c}")
-                    e(f"vpsrld ymm15, {b}, 7")
-                    e(f"vpslld {b}, {b}, 25")
-                    e(f"vpor {b}, {b}, ymm15")
+        tag = f"{name}_{'leaf' if nwords == 4 else 'node'}"
+        sched = ".Lsched_avx2_16" if nwords == 4 else ".Lsched_avx2_32"
+        emit_avx2_rolled_7rounds(L, tag, F_TD, sched_sym=sched, ptr_reg="r10", m_off=m_off)
 
     L.append(".p2align 5")
     L.append(f"{grp_lbl}:")
@@ -5464,6 +5392,11 @@ def main():
     for row in SCHEDULE:
         sched_lines.append(".byte " + ", ".join(str(16 * w) for w in row))
     sched_lines.append(".byte 255")
+    for nb, nw in ((32, 8), (16, 4)):
+        sched_lines += [".p2align 4", f".Lsched_avx2_{nb}:"]
+        for row in SCHEDULE:
+            sched_lines.append(".byte " + ", ".join(str(16 * min(w, nw)) for w in row))
+        sched_lines.append(".byte 255")
     parts.append("\n".join(sched_lines))
     parts.append('.section .note.GNU-stack,"",@progbits')
     print("\n\n".join(parts))
