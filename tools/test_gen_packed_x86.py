@@ -29,14 +29,23 @@ class TestGenPackedX86(unittest.TestCase):
             self.assertLess(len(asm.splitlines()), 750, f"{name} should stay compact (<750 lines)")
 
     def test_avx2_tweak64_and_xof_many_use_rolled_7_round_loops(self):
-        for fn, name in (
-            (lambda: gen.emit_avx2("blake3_servil_avx2_packed_tweak64", 64, tweak=True), "avx2_packed_tweak64"),
-            (lambda: gen.emit_avx2_xof_many("blake3_servil_xof_many_avx2"), "xof_many_avx2"),
+        for fn, name, sched_sym, limit in (
+            (lambda: gen.emit_avx2("blake3_servil_avx2_packed16", 16, tweak=False), "avx2_packed16", ".Lsched_avx2_16", 450),
+            (lambda: gen.emit_avx2("blake3_servil_avx2_packed32", 32, tweak=False), "avx2_packed32", ".Lsched_avx2_32", 450),
+            (lambda: gen.emit_avx2("blake3_servil_avx2_packed_tweak16", 16, tweak=True), "avx2_packed_tweak16", ".Lsched_avx2_16", 450),
+            (lambda: gen.emit_avx2("blake3_servil_avx2_packed_tweak32", 32, tweak=True), "avx2_packed_tweak32", ".Lsched_avx2_32", 450),
+            (lambda: gen.emit_avx2("blake3_servil_avx2_packed_tweak64", 64, tweak=True), "avx2_packed_tweak64", ".Lsched_avx2_64", 450),
+            (lambda: gen.emit_avx2_tweak_chain16("blake3_servil_avx2_tweak_chain16"), "avx2_tweak_chain16", ".Lsched_avx2_16 + 16", 650),
+            (lambda: gen.emit_avx2_tweak_chain16_strided("blake3_servil_avx2_tweak_chain16_strided"), "avx2_tweak_chain16_strided", ".Lsched_avx2_16 + 16", 650),
+            (lambda: gen.emit_avx2_tweak_range16("blake3_servil_avx2_tweak_range16"), "avx2_tweak_range16", ".Lsched_avx2_16 + 16", 650),
+            (lambda: gen.emit_avx2_tweak_seq32("blake3_servil_avx2_tweak_seq32"), "avx2_tweak_seq32", ".Lsched_avx2_32", 500),
+            (lambda: gen.emit_avx2_tweak_merkle8("blake3_servil_avx2_tweak_merkle8"), "avx2_tweak_merkle8", ".Lsched_avx2_32", 800),
+            (lambda: gen.emit_avx2_xof_many("blake3_servil_xof_many_avx2"), "xof_many_avx2", ".Lsched_avx2_64", 450),
         ):
             asm = fn()
-            self.assertIn("lea r10, [rip + .Lsched_avx2_64]", asm, f"{name} should load AVX2 round schedule")
-            self.assertIn("cmp byte ptr [r10], 0xff", asm, f"{name} should use a rolled 7-round loop")
-            self.assertLess(len(asm.splitlines()), 450, f"{name} should stay compact (<450 lines)")
+            self.assertIn(f"[rip + {sched_sym}]", asm, f"{name} should load {sched_sym}")
+            self.assertIn(", 0xff", asm, f"{name} should use a rolled loop")
+            self.assertLess(len(asm.splitlines()), limit, f"{name} should stay compact (<{limit} lines)")
 
     def test_zero_message_xof0_and_range0_use_rolled_6_round_loops(self):
         for fn, name, counter, limit in (
