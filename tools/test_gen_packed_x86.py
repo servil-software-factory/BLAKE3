@@ -11,7 +11,12 @@ import gen_packed_x86 as gen
 class TestGenPackedX86(unittest.TestCase):
     def test_avx512_tweak64_and_xof_many32_use_rolled_7_round_loops(self):
         for fn, name in (
+            (lambda: gen.emit_avx512("blake3_servil_avx512_packed16", 16, tweak=False), "packed16"),
+            (lambda: gen.emit_avx512("blake3_servil_avx512_packed32", 32, tweak=False), "packed32"),
+            (lambda: gen.emit_avx512("blake3_servil_avx512_packed_tweak16", 16, tweak=True), "packed_tweak16"),
+            (lambda: gen.emit_avx512("blake3_servil_avx512_packed_tweak32", 32, tweak=True), "packed_tweak32"),
             (lambda: gen.emit_avx512("blake3_servil_avx512_packed_tweak64", 64, tweak=True), "packed_tweak64"),
+            (lambda: gen.emit_avx512_tweak_merkle16("blake3_servil_avx512_tweak_merkle16"), "tweak_merkle16"),
             (lambda: gen.emit_avx512_x32("blake3_servil_avx512_packed16_x32", 16, tweak=False), "packed16_x32"),
             (lambda: gen.emit_avx512_x32("blake3_servil_avx512_packed32_x32", 32, tweak=False), "packed32_x32"),
             (lambda: gen.emit_avx512_x32("blake3_servil_avx512_packed_tweak16_x32", 16, tweak=True), "packed_tweak16_x32"),
