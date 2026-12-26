@@ -933,7 +933,7 @@ fn thread_scratch_ptr() -> Option<*mut u8> {
     {
         tls_scratch::get_or_init()
     }
-    #[cfg(any(target_os = "none", target_os = "windows"))]
+    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     {
         None
     }
