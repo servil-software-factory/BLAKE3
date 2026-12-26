@@ -19634,7 +19634,7 @@ blake3_servil_avx512_tweak_chain16_x32:
 .cfi_def_cfa_register rbp
     mov r13d, eax
     and rsp, -64
-    sub rsp, 1792
+    sub rsp, 1920
     mov eax, dword ptr [rdx + 8]
     mov r10d, dword ptr [rdx + 24]
     mov r11d, 1013904242
@@ -19652,13 +19652,13 @@ blake3_servil_avx512_tweak_chain16_x32:
     xor r10d, r11d
     ror r10d, 7
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 768], zmm0
-    vpbroadcastd zmm0, r10d
-    vmovdqa32 zmmword ptr [rsp + 832], zmm0
-    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 896], zmm0
-    vpbroadcastd zmm0, r12d
+    vpbroadcastd zmm0, r10d
     vmovdqa32 zmmword ptr [rsp + 960], zmm0
+    vpbroadcastd zmm0, r11d
+    vmovdqa32 zmmword ptr [rsp + 1024], zmm0
+    vpbroadcastd zmm0, r12d
+    vmovdqa32 zmmword ptr [rsp + 1088], zmm0
     mov eax, dword ptr [rdx + 12]
     mov r10d, dword ptr [rdx + 28]
     mov r11d, 2773480762
@@ -19677,32 +19677,34 @@ blake3_servil_avx512_tweak_chain16_x32:
     xor r10d, r11d
     ror r10d, 7
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1024], zmm0
-    vpbroadcastd zmm0, r10d
-    vmovdqa32 zmmword ptr [rsp + 1088], zmm0
-    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1152], zmm0
-    vpbroadcastd zmm0, r12d
+    vpbroadcastd zmm0, r10d
     vmovdqa32 zmmword ptr [rsp + 1216], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 0]
+    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1280], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 4]
+    vpbroadcastd zmm0, r12d
     vmovdqa32 zmmword ptr [rsp + 1344], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 16]
+    vpbroadcastd zmm0, dword ptr [rdx + 0]
     vmovdqa32 zmmword ptr [rsp + 1408], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 20]
+    vpbroadcastd zmm0, dword ptr [rdx + 4]
     vmovdqa32 zmmword ptr [rsp + 1472], zmm0
+    vpbroadcastd zmm0, dword ptr [rdx + 16]
+    vmovdqa32 zmmword ptr [rsp + 1536], zmm0
+    vpbroadcastd zmm0, dword ptr [rdx + 20]
+    vmovdqa32 zmmword ptr [rsp + 1600], zmm0
     mov eax, 1779033703
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1536], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1664], zmm0
     mov eax, 3144134277
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1600], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
     mov eax, 1
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1664], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
     vpxord zmm0, zmm0, zmm0
-    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1856], zmm0
+    vmovdqa32 zmmword ptr [rsp + 256], zmm0
+    vmovdqa32 zmmword ptr [rsp + 576], zmm0
 .p2align 5
 .L_blake3_servil_avx512_tweak_chain16_x32_grp:
     vmovdqu32 zmm16, zmmword ptr [rdi + 0]
@@ -19733,10 +19735,10 @@ blake3_servil_avx512_tweak_chain16_x32:
     vpunpckhqdq zmm17, zmm28, zmm30
     vpunpcklqdq zmm18, zmm29, zmm31
     vpunpckhqdq zmm19, zmm29, zmm31
-    vmovdqa32 zmmword ptr [rsp + 256], zmm16
-    vmovdqa32 zmmword ptr [rsp + 320], zmm17
-    vmovdqa32 zmmword ptr [rsp + 384], zmm18
-    vmovdqa32 zmmword ptr [rsp + 448], zmm19
+    vmovdqa32 zmmword ptr [rsp + 320], zmm16
+    vmovdqa32 zmmword ptr [rsp + 384], zmm17
+    vmovdqa32 zmmword ptr [rsp + 448], zmm18
+    vmovdqa32 zmmword ptr [rsp + 512], zmm19
     vmovdqu32 zmm0, zmmword ptr [r9]
     vmovdqu32 zmm1, zmmword ptr [r9 + 64]
     vshufps zmm2, zmm0, zmm1, 0x88
@@ -19751,8 +19753,8 @@ blake3_servil_avx512_tweak_chain16_x32:
     vshufi32x4 zmm3, zmm0, zmm1, 0xee
     vshufi32x4 zmm0, zmm2, zmm2, 0xd8
     vshufi32x4 zmm1, zmm3, zmm3, 0xd8
-    vmovdqa32 zmmword ptr [rsp + 512], zmm0
-    vmovdqa32 zmmword ptr [rsp + 576], zmm1
+    vmovdqa32 zmmword ptr [rsp + 640], zmm0
+    vmovdqa32 zmmword ptr [rsp + 704], zmm1
     vmovdqu32 zmm0, zmmword ptr [r9 + 128]
     vmovdqu32 zmm1, zmmword ptr [r9 + 192]
     vshufps zmm2, zmm0, zmm1, 0x88
@@ -19767,47 +19769,47 @@ blake3_servil_avx512_tweak_chain16_x32:
     vshufi32x4 zmm3, zmm0, zmm1, 0xee
     vshufi32x4 zmm0, zmm2, zmm2, 0xd8
     vshufi32x4 zmm1, zmm3, zmm3, 0xd8
-    vmovdqa32 zmmword ptr [rsp + 640], zmm0
-    vmovdqa32 zmmword ptr [rsp + 704], zmm1
+    vmovdqa32 zmmword ptr [rsp + 768], zmm0
+    vmovdqa32 zmmword ptr [rsp + 832], zmm1
     mov r10d, r13d
 .p2align 5
 .L_blake3_servil_avx512_tweak_chain16_x32_step:
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1280]
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1408]
     vmovdqa32 zmm16, zmm0
-    vmovdqa32 zmm1, zmmword ptr [rsp + 1344]
+    vmovdqa32 zmm1, zmmword ptr [rsp + 1472]
     vmovdqa32 zmm17, zmm1
-    vmovdqa32 zmm4, zmmword ptr [rsp + 1408]
+    vmovdqa32 zmm4, zmmword ptr [rsp + 1536]
     vmovdqa32 zmm20, zmm4
-    vmovdqa32 zmm5, zmmword ptr [rsp + 1472]
+    vmovdqa32 zmm5, zmmword ptr [rsp + 1600]
     vmovdqa32 zmm21, zmm5
-    vmovdqa32 zmm8, zmmword ptr [rsp + 1536]
+    vmovdqa32 zmm8, zmmword ptr [rsp + 1664]
     vmovdqa32 zmm24, zmm8
-    vmovdqa32 zmm9, zmmword ptr [rsp + 1600]
+    vmovdqa32 zmm9, zmmword ptr [rsp + 1728]
     vmovdqa32 zmm25, zmm9
-    vmovdqa32 zmm12, zmmword ptr [rsp + 512]
-    vmovdqa32 zmm13, zmmword ptr [rsp + 576]
-    vmovdqa32 zmm28, zmmword ptr [rsp + 640]
-    vmovdqa32 zmm29, zmmword ptr [rsp + 704]
-    vmovdqa32 zmm2, zmmword ptr [rsp + 768]
+    vmovdqa32 zmm12, zmmword ptr [rsp + 640]
+    vmovdqa32 zmm13, zmmword ptr [rsp + 704]
+    vmovdqa32 zmm28, zmmword ptr [rsp + 768]
+    vmovdqa32 zmm29, zmmword ptr [rsp + 832]
+    vmovdqa32 zmm2, zmmword ptr [rsp + 896]
     vmovdqa32 zmm18, zmm2
-    vmovdqa32 zmm6, zmmword ptr [rsp + 832]
+    vmovdqa32 zmm6, zmmword ptr [rsp + 960]
     vmovdqa32 zmm22, zmm6
-    vmovdqa32 zmm10, zmmword ptr [rsp + 896]
+    vmovdqa32 zmm10, zmmword ptr [rsp + 1024]
     vmovdqa32 zmm26, zmm10
-    vmovdqa32 zmm14, zmmword ptr [rsp + 960]
+    vmovdqa32 zmm14, zmmword ptr [rsp + 1088]
     vmovdqa32 zmm30, zmm14
-    vmovdqa32 zmm3, zmmword ptr [rsp + 1024]
+    vmovdqa32 zmm3, zmmword ptr [rsp + 1152]
     vmovdqa32 zmm19, zmm3
-    vmovdqa32 zmm7, zmmword ptr [rsp + 1088]
+    vmovdqa32 zmm7, zmmword ptr [rsp + 1216]
     vmovdqa32 zmm23, zmm7
-    vmovdqa32 zmm11, zmmword ptr [rsp + 1152]
+    vmovdqa32 zmm11, zmmword ptr [rsp + 1280]
     vmovdqa32 zmm27, zmm11
-    vmovdqa32 zmm15, zmmword ptr [rsp + 1216]
+    vmovdqa32 zmm15, zmmword ptr [rsp + 1344]
     vmovdqa32 zmm31, zmm15
     vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 256]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + 320]
     vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 384]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -19833,233 +19835,33 @@ blake3_servil_avx512_tweak_chain16_x32:
     vprord zmm5, zmm5, 12
     vprord zmm21, zmm21, 12
     vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 320]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
     vpaddd zmm16, zmm16, zmmword ptr [rsp + 384]
     vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + 512]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
     vpxord zmm12, zmm12, zmm0
     vpxord zmm28, zmm28, zmm16
     vpxord zmm13, zmm13, zmm1
     vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
     vprord zmm12, zmm12, 8
     vprord zmm28, zmm28, 8
     vprord zmm13, zmm13, 8
     vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
     vpaddd zmm8, zmm8, zmm12
     vpaddd zmm24, zmm24, zmm28
     vpaddd zmm9, zmm9, zmm13
     vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
     vpxord zmm4, zmm4, zmm8
     vpxord zmm20, zmm20, zmm24
     vpxord zmm5, zmm5, zmm9
     vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
     vprord zmm5, zmm5, 7
     vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 320]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -20156,8 +19958,22 @@ blake3_servil_avx512_tweak_chain16_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 448]
+    lea r11, [rip + .Lsched_packed16 + 64]
+    mov r12d, 6
+.p2align 5
+.L_blake3_servil_avx512_tweak_chain16_x32_rnd:
+    mov eax, dword ptr [r11]
+    mov ecx, dword ptr [r11 + 8]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + rcx]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + rcx + 320]
+    mov eax, dword ptr [r11 + 16]
+    mov ecx, dword ptr [r11 + 24]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + rcx]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + rcx + 320]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -20206,8 +20022,18 @@ blake3_servil_avx512_tweak_chain16_x32:
     vprord zmm22, zmm22, 12
     vprord zmm7, zmm7, 12
     vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 384]
+    mov eax, dword ptr [r11 + 4]
+    mov ecx, dword ptr [r11 + 12]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + rcx]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + rcx + 320]
+    mov eax, dword ptr [r11 + 20]
+    mov ecx, dword ptr [r11 + 28]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + rcx]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + rcx + 320]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -20256,6 +20082,18 @@ blake3_servil_avx512_tweak_chain16_x32:
     vprord zmm22, zmm22, 7
     vprord zmm7, zmm7, 7
     vprord zmm23, zmm23, 7
+    mov eax, dword ptr [r11 + 32]
+    mov ecx, dword ptr [r11 + 40]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + rcx]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + rcx + 320]
+    mov eax, dword ptr [r11 + 48]
+    mov ecx, dword ptr [r11 + 56]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + rcx]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + rcx + 320]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -20304,10 +20142,18 @@ blake3_servil_avx512_tweak_chain16_x32:
     vprord zmm23, zmm23, 12
     vprord zmm4, zmm4, 12
     vprord zmm20, zmm20, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 256]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 320]
+    mov eax, dword ptr [r11 + 36]
+    mov ecx, dword ptr [r11 + 44]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + rcx]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + rcx + 320]
+    mov eax, dword ptr [r11 + 52]
+    mov ecx, dword ptr [r11 + 60]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + rcx]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + rcx + 320]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -20356,806 +20202,9 @@ blake3_servil_avx512_tweak_chain16_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 256]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 384]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 256]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 384]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
+    add r11, 64
+    dec r12d
+    jnz .L_blake3_servil_avx512_tweak_chain16_x32_rnd
     vpxord zmm0, zmm0, zmm8
     vpxord zmm16, zmm16, zmm24
     vpxord zmm1, zmm1, zmm9
@@ -21167,22 +20216,15 @@ blake3_servil_avx512_tweak_chain16_x32:
     dec r10d
     jz .L_blake3_servil_avx512_tweak_chain16_x32_store
     vmovdqa32 zmmword ptr [rsp + 0], zmm0
-    vmovdqa32 zmmword ptr [rsp + 256], zmm16
+    vmovdqa32 zmmword ptr [rsp + 320], zmm16
     vmovdqa32 zmmword ptr [rsp + 64], zmm1
-    vmovdqa32 zmmword ptr [rsp + 320], zmm17
+    vmovdqa32 zmmword ptr [rsp + 384], zmm17
     vmovdqa32 zmmword ptr [rsp + 128], zmm2
-    vmovdqa32 zmmword ptr [rsp + 384], zmm18
+    vmovdqa32 zmmword ptr [rsp + 448], zmm18
     vmovdqa32 zmmword ptr [rsp + 192], zmm3
-    vmovdqa32 zmmword ptr [rsp + 448], zmm19
-    vmovdqa32 zmm4, zmmword ptr [rsp + 1664]
-    vmovdqa32 zmm5, zmmword ptr [rsp + 1728]
-    vmovdqa32 zmm0, zmmword ptr [rsp + 512]
-    vpaddd zmm0, zmm0, zmm4
-    vpcmpeqd k1, zmm0, zmm5
-    vmovdqa32 zmm1, zmmword ptr [rsp + 576]
-    vpaddd zmm1{k1}, zmm1, zmm4
-    vmovdqa32 zmmword ptr [rsp + 512], zmm0
-    vmovdqa32 zmmword ptr [rsp + 576], zmm1
+    vmovdqa32 zmmword ptr [rsp + 512], zmm19
+    vmovdqa32 zmm4, zmmword ptr [rsp + 1792]
+    vmovdqa32 zmm5, zmmword ptr [rsp + 1856]
     vmovdqa32 zmm0, zmmword ptr [rsp + 640]
     vpaddd zmm0, zmm0, zmm4
     vpcmpeqd k1, zmm0, zmm5
@@ -21190,6 +20232,13 @@ blake3_servil_avx512_tweak_chain16_x32:
     vpaddd zmm1{k1}, zmm1, zmm4
     vmovdqa32 zmmword ptr [rsp + 640], zmm0
     vmovdqa32 zmmword ptr [rsp + 704], zmm1
+    vmovdqa32 zmm0, zmmword ptr [rsp + 768]
+    vpaddd zmm0, zmm0, zmm4
+    vpcmpeqd k1, zmm0, zmm5
+    vmovdqa32 zmm1, zmmword ptr [rsp + 832]
+    vpaddd zmm1{k1}, zmm1, zmm4
+    vmovdqa32 zmmword ptr [rsp + 768], zmm0
+    vmovdqa32 zmmword ptr [rsp + 832], zmm1
     jmp .L_blake3_servil_avx512_tweak_chain16_x32_step
 .L_blake3_servil_avx512_tweak_chain16_x32_store:
     vpunpckldq zmm8, zmm0, zmm1
@@ -23323,7 +22372,7 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
 .cfi_def_cfa_register rbp
     mov r13d, eax
     and rsp, -64
-    sub rsp, 1856
+    sub rsp, 1984
     mov eax, dword ptr [rdx + 8]
     mov r10d, dword ptr [rdx + 24]
     mov r11d, 1013904242
@@ -23341,13 +22390,13 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     xor r10d, r11d
     ror r10d, 7
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 896], zmm0
-    vpbroadcastd zmm0, r10d
-    vmovdqa32 zmmword ptr [rsp + 960], zmm0
-    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1024], zmm0
-    vpbroadcastd zmm0, r12d
+    vpbroadcastd zmm0, r10d
     vmovdqa32 zmmword ptr [rsp + 1088], zmm0
+    vpbroadcastd zmm0, r11d
+    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
+    vpbroadcastd zmm0, r12d
+    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
     mov eax, dword ptr [rdx + 12]
     mov r10d, dword ptr [rdx + 28]
     mov r11d, 2773480762
@@ -23366,103 +22415,106 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     xor r10d, r11d
     ror r10d, 7
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
-    vpbroadcastd zmm0, r10d
-    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
-    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1280], zmm0
-    vpbroadcastd zmm0, r12d
+    vpbroadcastd zmm0, r10d
     vmovdqa32 zmmword ptr [rsp + 1344], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 0]
+    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1408], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 4]
+    vpbroadcastd zmm0, r12d
     vmovdqa32 zmmword ptr [rsp + 1472], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 16]
+    vpbroadcastd zmm0, dword ptr [rdx + 0]
     vmovdqa32 zmmword ptr [rsp + 1536], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 20]
+    vpbroadcastd zmm0, dword ptr [rdx + 4]
     vmovdqa32 zmmword ptr [rsp + 1600], zmm0
+    vpbroadcastd zmm0, dword ptr [rdx + 16]
+    vmovdqa32 zmmword ptr [rsp + 1664], zmm0
+    vpbroadcastd zmm0, dword ptr [rdx + 20]
+    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
     mov eax, 1779033703
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1664], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
     mov eax, 3144134277
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1856], zmm0
     mov rax, r9
     shr rax, 32
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1920], zmm0
     mov r10d, r9d
     mov r11, rcx
     shr r11, 32
-    mov dword ptr [rsp + 512], r10d
+    mov dword ptr [rsp + 640], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 528], r10d
+    mov dword ptr [rsp + 656], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 544], r10d
+    mov dword ptr [rsp + 672], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 560], r10d
+    mov dword ptr [rsp + 688], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 516], r10d
+    mov dword ptr [rsp + 644], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 532], r10d
+    mov dword ptr [rsp + 660], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 548], r10d
+    mov dword ptr [rsp + 676], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 564], r10d
+    mov dword ptr [rsp + 692], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 520], r10d
+    mov dword ptr [rsp + 648], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 536], r10d
+    mov dword ptr [rsp + 664], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 552], r10d
+    mov dword ptr [rsp + 680], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 568], r10d
+    mov dword ptr [rsp + 696], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 524], r10d
+    mov dword ptr [rsp + 652], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 540], r10d
+    mov dword ptr [rsp + 668], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 556], r10d
+    mov dword ptr [rsp + 684], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 572], r10d
+    mov dword ptr [rsp + 700], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 576], r10d
+    mov dword ptr [rsp + 704], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 592], r10d
+    mov dword ptr [rsp + 720], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 608], r10d
+    mov dword ptr [rsp + 736], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 624], r10d
+    mov dword ptr [rsp + 752], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 580], r10d
+    mov dword ptr [rsp + 708], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 596], r10d
+    mov dword ptr [rsp + 724], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 612], r10d
+    mov dword ptr [rsp + 740], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 628], r10d
+    mov dword ptr [rsp + 756], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 584], r10d
+    mov dword ptr [rsp + 712], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 600], r10d
+    mov dword ptr [rsp + 728], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 616], r10d
+    mov dword ptr [rsp + 744], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 632], r10d
+    mov dword ptr [rsp + 760], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 588], r10d
+    mov dword ptr [rsp + 716], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 604], r10d
+    mov dword ptr [rsp + 732], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 620], r10d
+    mov dword ptr [rsp + 748], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 636], r10d
+    mov dword ptr [rsp + 764], r10d
     shl r11d, 5
     vpbroadcastd zmm0, r11d
-    vmovdqa32 zmmword ptr [rsp + 768], zmm0
+    vmovdqa32 zmmword ptr [rsp + 896], zmm0
     mov eax, 1
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 832], zmm0
+    vmovdqa32 zmmword ptr [rsp + 960], zmm0
+    vpxord zmm0, zmm0, zmm0
+    vmovdqa32 zmmword ptr [rsp + 256], zmm0
+    vmovdqa32 zmmword ptr [rsp + 576], zmm0
 .p2align 5
 .L_blake3_servil_avx512_tweak_chain16_strided_x32_grp:
     vmovdqu32 zmm16, zmmword ptr [rdi + 0]
@@ -23493,57 +22545,57 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     vpunpckhqdq zmm17, zmm28, zmm30
     vpunpcklqdq zmm18, zmm29, zmm31
     vpunpckhqdq zmm19, zmm29, zmm31
-    vmovdqa32 zmmword ptr [rsp + 256], zmm16
-    vmovdqa32 zmmword ptr [rsp + 320], zmm17
-    vmovdqa32 zmmword ptr [rsp + 384], zmm18
-    vmovdqa32 zmmword ptr [rsp + 448], zmm19
-    vmovdqa32 zmm0, zmmword ptr [rsp + 512]
+    vmovdqa32 zmmword ptr [rsp + 320], zmm16
+    vmovdqa32 zmmword ptr [rsp + 384], zmm17
+    vmovdqa32 zmmword ptr [rsp + 448], zmm18
+    vmovdqa32 zmmword ptr [rsp + 512], zmm19
+    vmovdqa32 zmm0, zmmword ptr [rsp + 640]
+    vmovdqa32 zmmword ptr [rsp + 768], zmm0
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 896]
     vmovdqa32 zmmword ptr [rsp + 640], zmm0
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 768]
-    vmovdqa32 zmmword ptr [rsp + 512], zmm0
-    vmovdqa32 zmm0, zmmword ptr [rsp + 576]
+    vmovdqa32 zmm0, zmmword ptr [rsp + 704]
+    vmovdqa32 zmmword ptr [rsp + 832], zmm0
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 896]
     vmovdqa32 zmmword ptr [rsp + 704], zmm0
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 768]
-    vmovdqa32 zmmword ptr [rsp + 576], zmm0
     mov r10d, r13d
 .p2align 5
 .L_blake3_servil_avx512_tweak_chain16_strided_x32_step:
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1408]
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1536]
     vmovdqa32 zmm16, zmm0
-    vmovdqa32 zmm1, zmmword ptr [rsp + 1472]
+    vmovdqa32 zmm1, zmmword ptr [rsp + 1600]
     vmovdqa32 zmm17, zmm1
-    vmovdqa32 zmm4, zmmword ptr [rsp + 1536]
+    vmovdqa32 zmm4, zmmword ptr [rsp + 1664]
     vmovdqa32 zmm20, zmm4
-    vmovdqa32 zmm5, zmmword ptr [rsp + 1600]
+    vmovdqa32 zmm5, zmmword ptr [rsp + 1728]
     vmovdqa32 zmm21, zmm5
-    vmovdqa32 zmm8, zmmword ptr [rsp + 1664]
+    vmovdqa32 zmm8, zmmword ptr [rsp + 1792]
     vmovdqa32 zmm24, zmm8
-    vmovdqa32 zmm9, zmmword ptr [rsp + 1728]
+    vmovdqa32 zmm9, zmmword ptr [rsp + 1856]
     vmovdqa32 zmm25, zmm9
-    vmovdqa32 zmm12, zmmword ptr [rsp + 640]
-    vmovdqa32 zmm13, zmmword ptr [rsp + 1792]
-    vmovdqa32 zmm28, zmmword ptr [rsp + 704]
+    vmovdqa32 zmm12, zmmword ptr [rsp + 768]
+    vmovdqa32 zmm13, zmmword ptr [rsp + 1920]
+    vmovdqa32 zmm28, zmmword ptr [rsp + 832]
     vmovdqa32 zmm29, zmm13
-    vmovdqa32 zmm2, zmmword ptr [rsp + 896]
+    vmovdqa32 zmm2, zmmword ptr [rsp + 1024]
     vmovdqa32 zmm18, zmm2
-    vmovdqa32 zmm6, zmmword ptr [rsp + 960]
+    vmovdqa32 zmm6, zmmword ptr [rsp + 1088]
     vmovdqa32 zmm22, zmm6
-    vmovdqa32 zmm10, zmmword ptr [rsp + 1024]
+    vmovdqa32 zmm10, zmmword ptr [rsp + 1152]
     vmovdqa32 zmm26, zmm10
-    vmovdqa32 zmm14, zmmword ptr [rsp + 1088]
+    vmovdqa32 zmm14, zmmword ptr [rsp + 1216]
     vmovdqa32 zmm30, zmm14
-    vmovdqa32 zmm3, zmmword ptr [rsp + 1152]
+    vmovdqa32 zmm3, zmmword ptr [rsp + 1280]
     vmovdqa32 zmm19, zmm3
-    vmovdqa32 zmm7, zmmword ptr [rsp + 1216]
+    vmovdqa32 zmm7, zmmword ptr [rsp + 1344]
     vmovdqa32 zmm23, zmm7
-    vmovdqa32 zmm11, zmmword ptr [rsp + 1280]
+    vmovdqa32 zmm11, zmmword ptr [rsp + 1408]
     vmovdqa32 zmm27, zmm11
-    vmovdqa32 zmm15, zmmword ptr [rsp + 1344]
+    vmovdqa32 zmm15, zmmword ptr [rsp + 1472]
     vmovdqa32 zmm31, zmm15
     vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 256]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + 320]
     vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 384]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -23569,233 +22621,33 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     vprord zmm5, zmm5, 12
     vprord zmm21, zmm21, 12
     vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 320]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
     vpaddd zmm16, zmm16, zmmword ptr [rsp + 384]
     vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + 512]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
     vpxord zmm12, zmm12, zmm0
     vpxord zmm28, zmm28, zmm16
     vpxord zmm13, zmm13, zmm1
     vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
     vprord zmm12, zmm12, 8
     vprord zmm28, zmm28, 8
     vprord zmm13, zmm13, 8
     vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
     vpaddd zmm8, zmm8, zmm12
     vpaddd zmm24, zmm24, zmm28
     vpaddd zmm9, zmm9, zmm13
     vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
     vpxord zmm4, zmm4, zmm8
     vpxord zmm20, zmm20, zmm24
     vpxord zmm5, zmm5, zmm9
     vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
     vprord zmm5, zmm5, 7
     vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 320]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -23892,8 +22744,22 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 448]
+    lea r11, [rip + .Lsched_packed16 + 64]
+    mov r12d, 6
+.p2align 5
+.L_blake3_servil_avx512_tweak_chain16_strided_x32_rnd:
+    mov eax, dword ptr [r11]
+    mov r9d, dword ptr [r11 + 8]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 320]
+    mov eax, dword ptr [r11 + 16]
+    mov r9d, dword ptr [r11 + 24]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 320]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -23942,8 +22808,18 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     vprord zmm22, zmm22, 12
     vprord zmm7, zmm7, 12
     vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 384]
+    mov eax, dword ptr [r11 + 4]
+    mov r9d, dword ptr [r11 + 12]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 320]
+    mov eax, dword ptr [r11 + 20]
+    mov r9d, dword ptr [r11 + 28]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 320]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -23992,6 +22868,18 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     vprord zmm22, zmm22, 7
     vprord zmm7, zmm7, 7
     vprord zmm23, zmm23, 7
+    mov eax, dword ptr [r11 + 32]
+    mov r9d, dword ptr [r11 + 40]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 320]
+    mov eax, dword ptr [r11 + 48]
+    mov r9d, dword ptr [r11 + 56]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 320]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -24040,10 +22928,18 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     vprord zmm23, zmm23, 12
     vprord zmm4, zmm4, 12
     vprord zmm20, zmm20, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 256]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 320]
+    mov eax, dword ptr [r11 + 36]
+    mov r9d, dword ptr [r11 + 44]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 320]
+    mov eax, dword ptr [r11 + 52]
+    mov r9d, dword ptr [r11 + 60]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 320]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 320]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -24092,806 +22988,9 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 256]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 384]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 448]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 256]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 384]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
+    add r11, 64
+    dec r12d
+    jnz .L_blake3_servil_avx512_tweak_chain16_strided_x32_rnd
     vpxord zmm0, zmm0, zmm8
     vpxord zmm16, zmm16, zmm24
     vpxord zmm1, zmm1, zmm9
@@ -24903,19 +23002,19 @@ blake3_servil_avx512_tweak_chain16_strided_x32:
     dec r10d
     jz .L_blake3_servil_avx512_tweak_chain16_strided_x32_store
     vmovdqa32 zmmword ptr [rsp + 0], zmm0
-    vmovdqa32 zmmword ptr [rsp + 256], zmm16
+    vmovdqa32 zmmword ptr [rsp + 320], zmm16
     vmovdqa32 zmmword ptr [rsp + 64], zmm1
-    vmovdqa32 zmmword ptr [rsp + 320], zmm17
+    vmovdqa32 zmmword ptr [rsp + 384], zmm17
     vmovdqa32 zmmword ptr [rsp + 128], zmm2
-    vmovdqa32 zmmword ptr [rsp + 384], zmm18
+    vmovdqa32 zmmword ptr [rsp + 448], zmm18
     vmovdqa32 zmmword ptr [rsp + 192], zmm3
-    vmovdqa32 zmmword ptr [rsp + 448], zmm19
-    vmovdqa32 zmm0, zmmword ptr [rsp + 640]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 832]
-    vmovdqa32 zmmword ptr [rsp + 640], zmm0
-    vmovdqa32 zmm0, zmmword ptr [rsp + 704]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 832]
-    vmovdqa32 zmmword ptr [rsp + 704], zmm0
+    vmovdqa32 zmmword ptr [rsp + 512], zmm19
+    vmovdqa32 zmm0, zmmword ptr [rsp + 768]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 960]
+    vmovdqa32 zmmword ptr [rsp + 768], zmm0
+    vmovdqa32 zmm0, zmmword ptr [rsp + 832]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 960]
+    vmovdqa32 zmmword ptr [rsp + 832], zmm0
     jmp .L_blake3_servil_avx512_tweak_chain16_strided_x32_step
 .L_blake3_servil_avx512_tweak_chain16_strided_x32_store:
     vpunpckldq zmm8, zmm0, zmm1
@@ -24990,7 +23089,7 @@ blake3_servil_avx512_tweak_chain16_strided:
 .cfi_def_cfa_register rbp
     mov r13d, eax
     and rsp, -64
-    sub rsp, 1856
+    sub rsp, 1984
     mov eax, dword ptr [rdx + 8]
     mov r10d, dword ptr [rdx + 24]
     mov r11d, 1013904242
@@ -25008,13 +23107,13 @@ blake3_servil_avx512_tweak_chain16_strided:
     xor r10d, r11d
     ror r10d, 7
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 896], zmm0
-    vpbroadcastd zmm0, r10d
-    vmovdqa32 zmmword ptr [rsp + 960], zmm0
-    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1024], zmm0
-    vpbroadcastd zmm0, r12d
+    vpbroadcastd zmm0, r10d
     vmovdqa32 zmmword ptr [rsp + 1088], zmm0
+    vpbroadcastd zmm0, r11d
+    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
+    vpbroadcastd zmm0, r12d
+    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
     mov eax, dword ptr [rdx + 12]
     mov r10d, dword ptr [rdx + 28]
     mov r11d, 2773480762
@@ -25033,71 +23132,73 @@ blake3_servil_avx512_tweak_chain16_strided:
     xor r10d, r11d
     ror r10d, 7
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
-    vpbroadcastd zmm0, r10d
-    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
-    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1280], zmm0
-    vpbroadcastd zmm0, r12d
+    vpbroadcastd zmm0, r10d
     vmovdqa32 zmmword ptr [rsp + 1344], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 0]
+    vpbroadcastd zmm0, r11d
     vmovdqa32 zmmword ptr [rsp + 1408], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 4]
+    vpbroadcastd zmm0, r12d
     vmovdqa32 zmmword ptr [rsp + 1472], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 16]
+    vpbroadcastd zmm0, dword ptr [rdx + 0]
     vmovdqa32 zmmword ptr [rsp + 1536], zmm0
-    vpbroadcastd zmm0, dword ptr [rdx + 20]
+    vpbroadcastd zmm0, dword ptr [rdx + 4]
     vmovdqa32 zmmword ptr [rsp + 1600], zmm0
+    vpbroadcastd zmm0, dword ptr [rdx + 16]
+    vmovdqa32 zmmword ptr [rsp + 1664], zmm0
+    vpbroadcastd zmm0, dword ptr [rdx + 20]
+    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
     mov eax, 1779033703
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1664], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
     mov eax, 3144134277
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1856], zmm0
     mov rax, r9
     shr rax, 32
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1920], zmm0
     mov r10d, r9d
     mov r11, rcx
     shr r11, 32
-    mov dword ptr [rsp + 512], r10d
+    mov dword ptr [rsp + 640], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 528], r10d
+    mov dword ptr [rsp + 656], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 544], r10d
+    mov dword ptr [rsp + 672], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 560], r10d
+    mov dword ptr [rsp + 688], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 516], r10d
+    mov dword ptr [rsp + 644], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 532], r10d
+    mov dword ptr [rsp + 660], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 548], r10d
+    mov dword ptr [rsp + 676], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 564], r10d
+    mov dword ptr [rsp + 692], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 520], r10d
+    mov dword ptr [rsp + 648], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 536], r10d
+    mov dword ptr [rsp + 664], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 552], r10d
+    mov dword ptr [rsp + 680], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 568], r10d
+    mov dword ptr [rsp + 696], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 524], r10d
+    mov dword ptr [rsp + 652], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 540], r10d
+    mov dword ptr [rsp + 668], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 556], r10d
+    mov dword ptr [rsp + 684], r10d
     add r10d, r11d
-    mov dword ptr [rsp + 572], r10d
+    mov dword ptr [rsp + 700], r10d
     shl r11d, 4
     vpbroadcastd zmm0, r11d
-    vmovdqa32 zmmword ptr [rsp + 768], zmm0
+    vmovdqa32 zmmword ptr [rsp + 896], zmm0
     mov eax, 1
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 832], zmm0
+    vmovdqa32 zmmword ptr [rsp + 960], zmm0
+    vpxord zmm0, zmm0, zmm0
+    vmovdqa32 zmmword ptr [rsp + 256], zmm0
 .p2align 5
 .L_blake3_servil_avx512_tweak_chain16_strided_grp:
     vmovdqu32 zmm16, zmmword ptr [rdi + 0]
@@ -25116,29 +23217,29 @@ blake3_servil_avx512_tweak_chain16_strided:
     vmovdqa32 zmmword ptr [rsp + 64], zmm17
     vmovdqa32 zmmword ptr [rsp + 128], zmm18
     vmovdqa32 zmmword ptr [rsp + 192], zmm19
-    vmovdqa32 zmm0, zmmword ptr [rsp + 512]
+    vmovdqa32 zmm0, zmmword ptr [rsp + 640]
+    vmovdqa32 zmmword ptr [rsp + 768], zmm0
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 896]
     vmovdqa32 zmmword ptr [rsp + 640], zmm0
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 768]
-    vmovdqa32 zmmword ptr [rsp + 512], zmm0
     mov r10d, r13d
 .p2align 5
 .L_blake3_servil_avx512_tweak_chain16_strided_step:
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1408]
-    vmovdqa32 zmm1, zmmword ptr [rsp + 1472]
-    vmovdqa32 zmm4, zmmword ptr [rsp + 1536]
-    vmovdqa32 zmm5, zmmword ptr [rsp + 1600]
-    vmovdqa32 zmm8, zmmword ptr [rsp + 1664]
-    vmovdqa32 zmm9, zmmword ptr [rsp + 1728]
-    vmovdqa32 zmm12, zmmword ptr [rsp + 640]
-    vmovdqa32 zmm13, zmmword ptr [rsp + 1792]
-    vmovdqa32 zmm2, zmmword ptr [rsp + 896]
-    vmovdqa32 zmm6, zmmword ptr [rsp + 960]
-    vmovdqa32 zmm10, zmmword ptr [rsp + 1024]
-    vmovdqa32 zmm14, zmmword ptr [rsp + 1088]
-    vmovdqa32 zmm3, zmmword ptr [rsp + 1152]
-    vmovdqa32 zmm7, zmmword ptr [rsp + 1216]
-    vmovdqa32 zmm11, zmmword ptr [rsp + 1280]
-    vmovdqa32 zmm15, zmmword ptr [rsp + 1344]
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1536]
+    vmovdqa32 zmm1, zmmword ptr [rsp + 1600]
+    vmovdqa32 zmm4, zmmword ptr [rsp + 1664]
+    vmovdqa32 zmm5, zmmword ptr [rsp + 1728]
+    vmovdqa32 zmm8, zmmword ptr [rsp + 1792]
+    vmovdqa32 zmm9, zmmword ptr [rsp + 1856]
+    vmovdqa32 zmm12, zmmword ptr [rsp + 768]
+    vmovdqa32 zmm13, zmmword ptr [rsp + 1920]
+    vmovdqa32 zmm2, zmmword ptr [rsp + 1024]
+    vmovdqa32 zmm6, zmmword ptr [rsp + 1088]
+    vmovdqa32 zmm10, zmmword ptr [rsp + 1152]
+    vmovdqa32 zmm14, zmmword ptr [rsp + 1216]
+    vmovdqa32 zmm3, zmmword ptr [rsp + 1280]
+    vmovdqa32 zmm7, zmmword ptr [rsp + 1344]
+    vmovdqa32 zmm11, zmmword ptr [rsp + 1408]
+    vmovdqa32 zmm15, zmmword ptr [rsp + 1472]
     vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
     vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
     vpaddd zmm0, zmm0, zmm4
@@ -25215,8 +23316,18 @@ blake3_servil_avx512_tweak_chain16_strided:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
+    lea r11, [rip + .Lsched_packed16 + 64]
+    mov r12d, 6
+.p2align 5
+.L_blake3_servil_avx512_tweak_chain16_strided_rnd:
+    mov eax, dword ptr [r11]
+    mov r9d, dword ptr [r11 + 8]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r11 + 16]
+    mov r9d, dword ptr [r11 + 24]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -25241,7 +23352,14 @@ blake3_servil_avx512_tweak_chain16_strided:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
+    mov eax, dword ptr [r11 + 4]
+    mov r9d, dword ptr [r11 + 12]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r11 + 20]
+    mov r9d, dword ptr [r11 + 28]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -25266,7 +23384,14 @@ blake3_servil_avx512_tweak_chain16_strided:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
+    mov eax, dword ptr [r11 + 32]
+    mov r9d, dword ptr [r11 + 40]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r11 + 48]
+    mov r9d, dword ptr [r11 + 56]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -25291,6 +23416,14 @@ blake3_servil_avx512_tweak_chain16_strided:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
+    mov eax, dword ptr [r11 + 36]
+    mov r9d, dword ptr [r11 + 44]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r11 + 52]
+    mov r9d, dword ptr [r11 + 60]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -25315,506 +23448,9 @@ blake3_servil_avx512_tweak_chain16_strided:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
+    add r11, 64
+    dec r12d
+    jnz .L_blake3_servil_avx512_tweak_chain16_strided_rnd
     vpxord zmm0, zmm0, zmm8
     vpxord zmm1, zmm1, zmm9
     vpxord zmm2, zmm2, zmm10
@@ -25825,9 +23461,9 @@ blake3_servil_avx512_tweak_chain16_strided:
     vmovdqa32 zmmword ptr [rsp + 64], zmm1
     vmovdqa32 zmmword ptr [rsp + 128], zmm2
     vmovdqa32 zmmword ptr [rsp + 192], zmm3
-    vmovdqa32 zmm0, zmmword ptr [rsp + 640]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 832]
-    vmovdqa32 zmmword ptr [rsp + 640], zmm0
+    vmovdqa32 zmm0, zmmword ptr [rsp + 768]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 960]
+    vmovdqa32 zmmword ptr [rsp + 768], zmm0
     jmp .L_blake3_servil_avx512_tweak_chain16_strided_step
 .L_blake3_servil_avx512_tweak_chain16_strided_store:
     vpunpckldq zmm8, zmm0, zmm1
@@ -33125,7 +30761,7 @@ blake3_servil_avx512_tweak_range16_x32:
     mov rbp, rsp
 .cfi_def_cfa_register rbp
     and rsp, -64
-    sub rsp, 1152
+    sub rsp, 1216
     mov eax, dword ptr [rcx + 4]
     mov r10d, dword ptr [rcx + 20]
     mov r11d, 3144134277
@@ -33237,6 +30873,9 @@ blake3_servil_avx512_tweak_range16_x32:
     mov eax, 32
     vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 128], zmm0
+    vmovdqu xmm0, xmmword ptr [rdi]
+    vmovdqa xmmword ptr [rsp + 1152], xmm0
+    mov dword ptr [rsp + 1168], 0
 .p2align 5
 .L_blake3_servil_avx512_tweak_range16_x32_grp:
     vmovdqa32 zmm0, zmmword ptr [rsp + 960]
@@ -33395,10 +31034,22 @@ blake3_servil_avx512_tweak_range16_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm16, zmm16, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm1, zmm1, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm17, zmm17, dword ptr [rdi + 12]{1to16}
+    lea r10, [rip + .Lsched_bcast16 + 64]
+    mov r11d, 6
+.p2align 5
+.L_blake3_servil_avx512_tweak_range16_x32_rnd:
+    mov eax, dword ptr [r10]
+    mov r9d, dword ptr [r10 + 8]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm16, zmm16, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm17, zmm17, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 16]
+    mov r9d, dword ptr [r10 + 24]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm18, zmm18, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm19, zmm19, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -33447,8 +31098,18 @@ blake3_servil_avx512_tweak_range16_x32:
     vprord zmm22, zmm22, 12
     vprord zmm7, zmm7, 12
     vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 0]{1to16}
+    mov eax, dword ptr [r10 + 4]
+    mov r9d, dword ptr [r10 + 12]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm16, zmm16, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm17, zmm17, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 20]
+    mov r9d, dword ptr [r10 + 28]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm18, zmm18, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm19, zmm19, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -33497,8 +31158,18 @@ blake3_servil_avx512_tweak_range16_x32:
     vprord zmm22, zmm22, 7
     vprord zmm7, zmm7, 7
     vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm16, zmm16, dword ptr [rdi + 4]{1to16}
+    mov eax, dword ptr [r10 + 32]
+    mov r9d, dword ptr [r10 + 40]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm16, zmm16, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm17, zmm17, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 48]
+    mov r9d, dword ptr [r10 + 56]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm18, zmm18, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm19, zmm19, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -33547,6 +31218,18 @@ blake3_servil_avx512_tweak_range16_x32:
     vprord zmm23, zmm23, 12
     vprord zmm4, zmm4, 12
     vprord zmm20, zmm20, 12
+    mov eax, dword ptr [r10 + 36]
+    mov r9d, dword ptr [r10 + 44]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm16, zmm16, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm17, zmm17, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 52]
+    mov r9d, dword ptr [r10 + 60]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm18, zmm18, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
+    vpaddd zmm19, zmm19, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -33595,1006 +31278,9 @@ blake3_servil_avx512_tweak_range16_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm16, zmm16, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm1, zmm1, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm17, zmm17, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm3, zmm3, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm19, zmm19, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm2, zmm2, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm3, zmm3, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm19, zmm19, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm16, zmm16, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm1, zmm1, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm17, zmm17, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm2, zmm2, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm16, zmm16, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm1, zmm1, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm17, zmm17, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm2, zmm2, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm3, zmm3, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm19, zmm19, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm17, zmm17, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm2, zmm2, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm16, zmm16, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm2, zmm2, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm1, zmm1, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm17, zmm17, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm17, zmm17, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm2, zmm2, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm18, zmm18, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
+    add r10, 64
+    dec r11d
+    jnz .L_blake3_servil_avx512_tweak_range16_x32_rnd
     vpxord zmm0, zmm0, zmm8
     vpxord zmm16, zmm16, zmm24
     vpxord zmm1, zmm1, zmm9
@@ -34763,7 +31449,7 @@ blake3_servil_avx512_tweak_range16:
     mov rbp, rsp
 .cfi_def_cfa_register rbp
     and rsp, -64
-    sub rsp, 1152
+    sub rsp, 1216
     mov eax, dword ptr [rcx + 4]
     mov r10d, dword ptr [rcx + 20]
     mov r11d, 3144134277
@@ -34871,6 +31557,9 @@ blake3_servil_avx512_tweak_range16:
     mov eax, 16
     vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 128], zmm0
+    vmovdqu xmm0, xmmword ptr [rdi]
+    vmovdqa xmmword ptr [rsp + 1152], xmm0
+    mov dword ptr [rsp + 1168], 0
 .p2align 5
 .L_blake3_servil_avx512_tweak_range16_grp:
     vmovdqa32 zmm0, zmmword ptr [rsp + 960]
@@ -34951,8 +31640,18 @@ blake3_servil_avx512_tweak_range16:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm1, zmm1, dword ptr [rdi + 12]{1to16}
+    lea r10, [rip + .Lsched_bcast16 + 64]
+    mov r11d, 6
+.p2align 5
+.L_blake3_servil_avx512_tweak_range16_rnd:
+    mov eax, dword ptr [r10]
+    mov r9d, dword ptr [r10 + 8]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 16]
+    mov r9d, dword ptr [r10 + 24]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -34977,7 +31676,14 @@ blake3_servil_avx512_tweak_range16:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm2, zmm2, dword ptr [rdi + 0]{1to16}
+    mov eax, dword ptr [r10 + 4]
+    mov r9d, dword ptr [r10 + 12]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 20]
+    mov r9d, dword ptr [r10 + 28]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -35002,7 +31708,14 @@ blake3_servil_avx512_tweak_range16:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, dword ptr [rdi + 4]{1to16}
+    mov eax, dword ptr [r10 + 32]
+    mov r9d, dword ptr [r10 + 40]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 48]
+    mov r9d, dword ptr [r10 + 56]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -35027,6 +31740,14 @@ blake3_servil_avx512_tweak_range16:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
+    mov eax, dword ptr [r10 + 36]
+    mov r9d, dword ptr [r10 + 44]
+    vpaddd zmm0, zmm0, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm1, zmm1, dword ptr [rsp + r9 + 1152]{1to16}
+    mov eax, dword ptr [r10 + 52]
+    mov r9d, dword ptr [r10 + 60]
+    vpaddd zmm2, zmm2, dword ptr [rsp + rax + 1152]{1to16}
+    vpaddd zmm3, zmm3, dword ptr [rsp + r9 + 1152]{1to16}
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -35051,506 +31772,9 @@ blake3_servil_avx512_tweak_range16:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm2, zmm2, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm1, zmm1, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm3, zmm3, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm2, zmm2, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm3, zmm3, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm1, zmm1, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm2, zmm2, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm1, zmm1, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm2, zmm2, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm3, zmm3, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm2, zmm2, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm2, zmm2, dword ptr [rdi + 4]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm1, zmm1, dword ptr [rdi + 0]{1to16}
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, dword ptr [rdi + 8]{1to16}
-    vpaddd zmm2, zmm2, dword ptr [rdi + 12]{1to16}
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
+    add r10, 64
+    dec r11d
+    jnz .L_blake3_servil_avx512_tweak_range16_rnd
     vpxord zmm0, zmm0, zmm8
     vpxord zmm1, zmm1, zmm9
     vpxord zmm2, zmm2, zmm10
@@ -36888,74 +33112,77 @@ blake3_servil_avx512_tweak_seq32_x32:
     mov rbp, rsp
 .cfi_def_cfa_register rbp
     and rsp, -64
-    sub rsp, 2176
+    sub rsp, 2304
     mov r12d, r8d
     mov r8, r9
     vpbroadcastd zmm0, dword ptr [rcx + 0]
-    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 4]
-    vmovdqa32 zmmword ptr [rsp + 1280], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 8]
     vmovdqa32 zmmword ptr [rsp + 1344], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 12]
+    vpbroadcastd zmm0, dword ptr [rcx + 4]
     vmovdqa32 zmmword ptr [rsp + 1408], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 16]
+    vpbroadcastd zmm0, dword ptr [rcx + 8]
     vmovdqa32 zmmword ptr [rsp + 1472], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 20]
+    vpbroadcastd zmm0, dword ptr [rcx + 12]
     vmovdqa32 zmmword ptr [rsp + 1536], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 24]
+    vpbroadcastd zmm0, dword ptr [rcx + 16]
     vmovdqa32 zmmword ptr [rsp + 1600], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 28]
+    vpbroadcastd zmm0, dword ptr [rcx + 20]
     vmovdqa32 zmmword ptr [rsp + 1664], zmm0
+    vpbroadcastd zmm0, dword ptr [rcx + 24]
+    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
+    vpbroadcastd zmm0, dword ptr [rcx + 28]
+    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
     mov eax, 1779033703
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1856], zmm0
     mov eax, 3144134277
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1920], zmm0
     mov eax, 1013904242
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1856], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1984], zmm0
     mov eax, 2773480762
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1920], zmm0
+    vmovdqa32 zmmword ptr [rsp + 2048], zmm0
     mov rax, rsi
     shr rax, 32
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1984], zmm0
+    vmovdqa32 zmmword ptr [rsp + 2112], zmm0
     mov eax, 32
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 2048], zmm0
+    vmovdqa32 zmmword ptr [rsp + 2176], zmm0
     mov eax, r12d
     and eax, 255
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 2112], zmm0
-    mov dword ptr [rsp + 1024], 0
-    mov dword ptr [rsp + 1028], 4
-    mov dword ptr [rsp + 1032], 8
-    mov dword ptr [rsp + 1036], 12
-    mov dword ptr [rsp + 1040], 1
-    mov dword ptr [rsp + 1044], 5
-    mov dword ptr [rsp + 1048], 9
-    mov dword ptr [rsp + 1052], 13
-    mov dword ptr [rsp + 1056], 2
-    mov dword ptr [rsp + 1060], 6
-    mov dword ptr [rsp + 1064], 10
-    mov dword ptr [rsp + 1068], 14
-    mov dword ptr [rsp + 1072], 3
-    mov dword ptr [rsp + 1076], 7
-    mov dword ptr [rsp + 1080], 11
-    mov dword ptr [rsp + 1084], 15
+    vmovdqa32 zmmword ptr [rsp + 2240], zmm0
+    mov dword ptr [rsp + 1152], 0
+    mov dword ptr [rsp + 1156], 4
+    mov dword ptr [rsp + 1160], 8
+    mov dword ptr [rsp + 1164], 12
+    mov dword ptr [rsp + 1168], 1
+    mov dword ptr [rsp + 1172], 5
+    mov dword ptr [rsp + 1176], 9
+    mov dword ptr [rsp + 1180], 13
+    mov dword ptr [rsp + 1184], 2
+    mov dword ptr [rsp + 1188], 6
+    mov dword ptr [rsp + 1192], 10
+    mov dword ptr [rsp + 1196], 14
+    mov dword ptr [rsp + 1200], 3
+    mov dword ptr [rsp + 1204], 7
+    mov dword ptr [rsp + 1208], 11
+    mov dword ptr [rsp + 1212], 15
     vpbroadcastd zmm0, esi
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1024]
-    vmovdqa32 zmmword ptr [rsp + 1024], zmm0
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1152]
+    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
     mov eax, 16
     vpbroadcastd zmm1, eax
     vpaddd zmm0, zmm0, zmm1
-    vmovdqa32 zmmword ptr [rsp + 1088], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
     mov eax, 32
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1280], zmm0
+    vpxord zmm0, zmm0, zmm0
+    vmovdqa32 zmmword ptr [rsp + 512], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1088], zmm0
 .p2align 5
 .L_blake3_servil_avx512_tweak_seq32_x32_grp:
     vmovdqu32 zmm0, zmmword ptr [rdi + 0]
@@ -37030,54 +33257,62 @@ blake3_servil_avx512_tweak_seq32_x32:
     vpunpckhqdq zmm21, zmm28, zmm30
     vpunpcklqdq zmm22, zmm29, zmm31
     vpunpckhqdq zmm23, zmm29, zmm31
-    vmovdqa32 zmmword ptr [rsp + 512], zmm16
-    vmovdqa32 zmmword ptr [rsp + 576], zmm17
-    vmovdqa32 zmmword ptr [rsp + 640], zmm18
-    vmovdqa32 zmmword ptr [rsp + 704], zmm19
-    vmovdqa32 zmmword ptr [rsp + 768], zmm20
-    vmovdqa32 zmmword ptr [rsp + 832], zmm21
-    vmovdqa32 zmmword ptr [rsp + 896], zmm22
-    vmovdqa32 zmmword ptr [rsp + 960], zmm23
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1216]
+    vmovdqa32 zmmword ptr [rsp + 576], zmm16
+    vmovdqa32 zmmword ptr [rsp + 640], zmm17
+    vmovdqa32 zmmword ptr [rsp + 704], zmm18
+    vmovdqa32 zmmword ptr [rsp + 768], zmm19
+    vmovdqa32 zmmword ptr [rsp + 832], zmm20
+    vmovdqa32 zmmword ptr [rsp + 896], zmm21
+    vmovdqa32 zmmword ptr [rsp + 960], zmm22
+    vmovdqa32 zmmword ptr [rsp + 1024], zmm23
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1344]
     vmovdqa32 zmm16, zmm0
-    vmovdqa32 zmm1, zmmword ptr [rsp + 1280]
+    vmovdqa32 zmm1, zmmword ptr [rsp + 1408]
     vmovdqa32 zmm17, zmm1
-    vmovdqa32 zmm2, zmmword ptr [rsp + 1344]
+    vmovdqa32 zmm2, zmmword ptr [rsp + 1472]
     vmovdqa32 zmm18, zmm2
-    vmovdqa32 zmm3, zmmword ptr [rsp + 1408]
+    vmovdqa32 zmm3, zmmword ptr [rsp + 1536]
     vmovdqa32 zmm19, zmm3
-    vmovdqa32 zmm4, zmmword ptr [rsp + 1472]
+    vmovdqa32 zmm4, zmmword ptr [rsp + 1600]
     vmovdqa32 zmm20, zmm4
-    vmovdqa32 zmm5, zmmword ptr [rsp + 1536]
+    vmovdqa32 zmm5, zmmword ptr [rsp + 1664]
     vmovdqa32 zmm21, zmm5
-    vmovdqa32 zmm6, zmmword ptr [rsp + 1600]
+    vmovdqa32 zmm6, zmmword ptr [rsp + 1728]
     vmovdqa32 zmm22, zmm6
-    vmovdqa32 zmm7, zmmword ptr [rsp + 1664]
+    vmovdqa32 zmm7, zmmword ptr [rsp + 1792]
     vmovdqa32 zmm23, zmm7
-    vmovdqa32 zmm8, zmmword ptr [rsp + 1728]
+    vmovdqa32 zmm8, zmmword ptr [rsp + 1856]
     vmovdqa32 zmm24, zmm8
-    vmovdqa32 zmm9, zmmword ptr [rsp + 1792]
+    vmovdqa32 zmm9, zmmword ptr [rsp + 1920]
     vmovdqa32 zmm25, zmm9
-    vmovdqa32 zmm10, zmmword ptr [rsp + 1856]
+    vmovdqa32 zmm10, zmmword ptr [rsp + 1984]
     vmovdqa32 zmm26, zmm10
-    vmovdqa32 zmm11, zmmword ptr [rsp + 1920]
+    vmovdqa32 zmm11, zmmword ptr [rsp + 2048]
     vmovdqa32 zmm27, zmm11
-    vmovdqa32 zmm12, zmmword ptr [rsp + 1024]
-    vmovdqa32 zmm13, zmmword ptr [rsp + 1984]
-    vmovdqa32 zmm14, zmmword ptr [rsp + 2048]
-    vmovdqa32 zmm15, zmmword ptr [rsp + 2112]
-    vmovdqa32 zmm28, zmmword ptr [rsp + 1088]
+    vmovdqa32 zmm12, zmmword ptr [rsp + 1152]
+    vmovdqa32 zmm13, zmmword ptr [rsp + 2112]
+    vmovdqa32 zmm14, zmmword ptr [rsp + 2176]
+    vmovdqa32 zmm15, zmmword ptr [rsp + 2240]
+    vmovdqa32 zmm28, zmmword ptr [rsp + 1216]
     vmovdqa32 zmm29, zmm13
     vmovdqa32 zmm30, zmm14
     vmovdqa32 zmm31, zmm15
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 512]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 640]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 256]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 768]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 896]
+    lea r10, [rip + .Lsched_packed32]
+    mov r11d, 7
+.p2align 5
+.L_blake3_servil_avx512_tweak_seq32_x32_rnd:
+    mov eax, dword ptr [r10]
+    mov r9d, dword ptr [r10 + 8]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 576]
+    mov eax, dword ptr [r10 + 16]
+    mov r9d, dword ptr [r10 + 24]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 576]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -37126,14 +33361,18 @@ blake3_servil_avx512_tweak_seq32_x32:
     vprord zmm22, zmm22, 12
     vprord zmm7, zmm7, 12
     vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 576]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 704]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 320]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 832]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 960]
+    mov eax, dword ptr [r10 + 4]
+    mov r9d, dword ptr [r10 + 12]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 576]
+    mov eax, dword ptr [r10 + 20]
+    mov r9d, dword ptr [r10 + 28]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 576]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm16, zmm16, zmm20
     vpaddd zmm1, zmm1, zmm5
@@ -37182,6 +33421,18 @@ blake3_servil_avx512_tweak_seq32_x32:
     vprord zmm22, zmm22, 7
     vprord zmm7, zmm7, 7
     vprord zmm23, zmm23, 7
+    mov eax, dword ptr [r10 + 32]
+    mov r9d, dword ptr [r10 + 40]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 576]
+    mov eax, dword ptr [r10 + 48]
+    mov r9d, dword ptr [r10 + 56]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 576]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -37230,6 +33481,18 @@ blake3_servil_avx512_tweak_seq32_x32:
     vprord zmm23, zmm23, 12
     vprord zmm4, zmm4, 12
     vprord zmm20, zmm20, 12
+    mov eax, dword ptr [r10 + 36]
+    mov r9d, dword ptr [r10 + 44]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm16, zmm16, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    vpaddd zmm17, zmm17, zmmword ptr [rsp + r9 + 576]
+    mov eax, dword ptr [r10 + 52]
+    mov r9d, dword ptr [r10 + 60]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm18, zmm18, zmmword ptr [rsp + rax + 576]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
+    vpaddd zmm19, zmm19, zmmword ptr [rsp + r9 + 576]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm16, zmm16, zmm21
     vpaddd zmm1, zmm1, zmm6
@@ -37278,1254 +33541,9 @@ blake3_servil_avx512_tweak_seq32_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 640]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 704]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 448]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 960]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 256]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 768]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 384]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 896]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 512]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 576]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 832]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 704]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 960]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 256]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 768]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 640]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 384]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 896]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 320]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 832]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 512]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 576]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 448]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 960]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 704]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 256]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 768]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 320]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 832]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 576]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 512]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 640]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 896]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 448]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 960]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 832]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 512]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 896]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 640]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 704]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 576]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 256]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 768]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 832]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 576]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 512]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 640]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 256]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 768]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm16, zmm16, zmmword ptr [rsp + 704]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 384]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 896]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 960]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 832]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 576]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 512]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 896]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm16, zmm16, zmm20
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm17, zmm17, zmm21
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm18, zmm18, zmm22
-    vpaddd zmm3, zmm3, zmm7
-    vpaddd zmm19, zmm19, zmm23
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm28, zmm28, zmm16
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm29, zmm29, zmm17
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm30, zmm30, zmm18
-    vpxord zmm15, zmm15, zmm3
-    vpxord zmm31, zmm31, zmm19
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm24, zmm24, zmm28
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm25, zmm25, zmm29
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm26, zmm26, zmm30
-    vpaddd zmm11, zmm11, zmm15
-    vpaddd zmm27, zmm27, zmm31
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm20, zmm20, zmm24
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm21, zmm21, zmm25
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm22, zmm22, zmm26
-    vpxord zmm7, zmm7, zmm11
-    vpxord zmm23, zmm23, zmm27
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm17, zmm17, zmmword ptr [rsp + 640]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 704]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
-    vpaddd zmm19, zmm19, zmmword ptr [rsp + 960]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 16
-    vprord zmm31, zmm31, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm28, zmm28, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm29, zmm29, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm30, zmm30, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 12
-    vprord zmm21, zmm21, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm22, zmm22, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm23, zmm23, 12
-    vprord zmm4, zmm4, 12
-    vprord zmm20, zmm20, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 256]
-    vpaddd zmm18, zmm18, zmmword ptr [rsp + 768]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm16, zmm16, zmm21
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm17, zmm17, zmm22
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm18, zmm18, zmm23
-    vpaddd zmm3, zmm3, zmm4
-    vpaddd zmm19, zmm19, zmm20
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm31, zmm31, zmm16
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm28, zmm28, zmm17
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm29, zmm29, zmm18
-    vpxord zmm14, zmm14, zmm3
-    vpxord zmm30, zmm30, zmm19
-    vprord zmm15, zmm15, 8
-    vprord zmm31, zmm31, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm28, zmm28, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm29, zmm29, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm30, zmm30, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm26, zmm26, zmm31
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm27, zmm27, zmm28
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm24, zmm24, zmm29
-    vpaddd zmm9, zmm9, zmm14
-    vpaddd zmm25, zmm25, zmm30
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm21, zmm21, zmm26
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm22, zmm22, zmm27
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm23, zmm23, zmm24
-    vpxord zmm4, zmm4, zmm9
-    vpxord zmm20, zmm20, zmm25
-    vprord zmm5, zmm5, 7
-    vprord zmm21, zmm21, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm22, zmm22, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm23, zmm23, 7
-    vprord zmm4, zmm4, 7
-    vprord zmm20, zmm20, 7
+    add r10, 64
+    dec r11d
+    jnz .L_blake3_servil_avx512_tweak_seq32_x32_rnd
     vpxord zmm0, zmm0, zmm8
     vpxord zmm16, zmm16, zmm24
     vpxord zmm1, zmm1, zmm9
@@ -38654,12 +33672,12 @@ blake3_servil_avx512_tweak_seq32_x32:
     add r8, 512
 .L_blake3_servil_avx512_tweak_seq32_x32_next:
     add rdi, 1024
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1024]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1152]
-    vmovdqa32 zmmword ptr [rsp + 1024], zmm0
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1088]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1152]
-    vmovdqa32 zmmword ptr [rsp + 1088], zmm0
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1152]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1280]
+    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1216]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1280]
+    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
     dec rdx
     jnz .L_blake3_servil_avx512_tweak_seq32_x32_grp
     vzeroupper
@@ -38695,70 +33713,72 @@ blake3_servil_avx512_tweak_seq32:
     mov rbp, rsp
 .cfi_def_cfa_register rbp
     and rsp, -64
-    sub rsp, 2176
+    sub rsp, 2304
     mov r12d, r8d
     mov r8, r9
     vpbroadcastd zmm0, dword ptr [rcx + 0]
-    vmovdqa32 zmmword ptr [rsp + 1216], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 4]
-    vmovdqa32 zmmword ptr [rsp + 1280], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 8]
     vmovdqa32 zmmword ptr [rsp + 1344], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 12]
+    vpbroadcastd zmm0, dword ptr [rcx + 4]
     vmovdqa32 zmmword ptr [rsp + 1408], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 16]
+    vpbroadcastd zmm0, dword ptr [rcx + 8]
     vmovdqa32 zmmword ptr [rsp + 1472], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 20]
+    vpbroadcastd zmm0, dword ptr [rcx + 12]
     vmovdqa32 zmmword ptr [rsp + 1536], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 24]
+    vpbroadcastd zmm0, dword ptr [rcx + 16]
     vmovdqa32 zmmword ptr [rsp + 1600], zmm0
-    vpbroadcastd zmm0, dword ptr [rcx + 28]
+    vpbroadcastd zmm0, dword ptr [rcx + 20]
     vmovdqa32 zmmword ptr [rsp + 1664], zmm0
+    vpbroadcastd zmm0, dword ptr [rcx + 24]
+    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
+    vpbroadcastd zmm0, dword ptr [rcx + 28]
+    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
     mov eax, 1779033703
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1728], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1856], zmm0
     mov eax, 3144134277
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1792], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1920], zmm0
     mov eax, 1013904242
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1856], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1984], zmm0
     mov eax, 2773480762
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1920], zmm0
+    vmovdqa32 zmmword ptr [rsp + 2048], zmm0
     mov rax, rsi
     shr rax, 32
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1984], zmm0
+    vmovdqa32 zmmword ptr [rsp + 2112], zmm0
     mov eax, 32
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 2048], zmm0
+    vmovdqa32 zmmword ptr [rsp + 2176], zmm0
     mov eax, r12d
     and eax, 255
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 2112], zmm0
-    mov dword ptr [rsp + 1024], 0
-    mov dword ptr [rsp + 1028], 4
-    mov dword ptr [rsp + 1032], 8
-    mov dword ptr [rsp + 1036], 12
-    mov dword ptr [rsp + 1040], 1
-    mov dword ptr [rsp + 1044], 5
-    mov dword ptr [rsp + 1048], 9
-    mov dword ptr [rsp + 1052], 13
-    mov dword ptr [rsp + 1056], 2
-    mov dword ptr [rsp + 1060], 6
-    mov dword ptr [rsp + 1064], 10
-    mov dword ptr [rsp + 1068], 14
-    mov dword ptr [rsp + 1072], 3
-    mov dword ptr [rsp + 1076], 7
-    mov dword ptr [rsp + 1080], 11
-    mov dword ptr [rsp + 1084], 15
+    vmovdqa32 zmmword ptr [rsp + 2240], zmm0
+    mov dword ptr [rsp + 1152], 0
+    mov dword ptr [rsp + 1156], 4
+    mov dword ptr [rsp + 1160], 8
+    mov dword ptr [rsp + 1164], 12
+    mov dword ptr [rsp + 1168], 1
+    mov dword ptr [rsp + 1172], 5
+    mov dword ptr [rsp + 1176], 9
+    mov dword ptr [rsp + 1180], 13
+    mov dword ptr [rsp + 1184], 2
+    mov dword ptr [rsp + 1188], 6
+    mov dword ptr [rsp + 1192], 10
+    mov dword ptr [rsp + 1196], 14
+    mov dword ptr [rsp + 1200], 3
+    mov dword ptr [rsp + 1204], 7
+    mov dword ptr [rsp + 1208], 11
+    mov dword ptr [rsp + 1212], 15
     vpbroadcastd zmm0, esi
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1024]
-    vmovdqa32 zmmword ptr [rsp + 1024], zmm0
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1152]
+    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
     mov eax, 16
     vpbroadcastd zmm0, eax
-    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
+    vmovdqa32 zmmword ptr [rsp + 1280], zmm0
+    vpxord zmm0, zmm0, zmm0
+    vmovdqa32 zmmword ptr [rsp + 512], zmm0
 .p2align 5
 .L_blake3_servil_avx512_tweak_seq32_grp:
     vmovdqu32 zmm0, zmmword ptr [rdi + 0]
@@ -38801,26 +33821,34 @@ blake3_servil_avx512_tweak_seq32:
     vmovdqa32 zmmword ptr [rsp + 320], zmm21
     vmovdqa32 zmmword ptr [rsp + 384], zmm22
     vmovdqa32 zmmword ptr [rsp + 448], zmm23
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1216]
-    vmovdqa32 zmm1, zmmword ptr [rsp + 1280]
-    vmovdqa32 zmm2, zmmword ptr [rsp + 1344]
-    vmovdqa32 zmm3, zmmword ptr [rsp + 1408]
-    vmovdqa32 zmm4, zmmword ptr [rsp + 1472]
-    vmovdqa32 zmm5, zmmword ptr [rsp + 1536]
-    vmovdqa32 zmm6, zmmword ptr [rsp + 1600]
-    vmovdqa32 zmm7, zmmword ptr [rsp + 1664]
-    vmovdqa32 zmm8, zmmword ptr [rsp + 1728]
-    vmovdqa32 zmm9, zmmword ptr [rsp + 1792]
-    vmovdqa32 zmm10, zmmword ptr [rsp + 1856]
-    vmovdqa32 zmm11, zmmword ptr [rsp + 1920]
-    vmovdqa32 zmm12, zmmword ptr [rsp + 1024]
-    vmovdqa32 zmm13, zmmword ptr [rsp + 1984]
-    vmovdqa32 zmm14, zmmword ptr [rsp + 2048]
-    vmovdqa32 zmm15, zmmword ptr [rsp + 2112]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 256]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1344]
+    vmovdqa32 zmm1, zmmword ptr [rsp + 1408]
+    vmovdqa32 zmm2, zmmword ptr [rsp + 1472]
+    vmovdqa32 zmm3, zmmword ptr [rsp + 1536]
+    vmovdqa32 zmm4, zmmword ptr [rsp + 1600]
+    vmovdqa32 zmm5, zmmword ptr [rsp + 1664]
+    vmovdqa32 zmm6, zmmword ptr [rsp + 1728]
+    vmovdqa32 zmm7, zmmword ptr [rsp + 1792]
+    vmovdqa32 zmm8, zmmword ptr [rsp + 1856]
+    vmovdqa32 zmm9, zmmword ptr [rsp + 1920]
+    vmovdqa32 zmm10, zmmword ptr [rsp + 1984]
+    vmovdqa32 zmm11, zmmword ptr [rsp + 2048]
+    vmovdqa32 zmm12, zmmword ptr [rsp + 1152]
+    vmovdqa32 zmm13, zmmword ptr [rsp + 2112]
+    vmovdqa32 zmm14, zmmword ptr [rsp + 2176]
+    vmovdqa32 zmm15, zmmword ptr [rsp + 2240]
+    lea r10, [rip + .Lsched_packed32]
+    mov r11d, 7
+.p2align 5
+.L_blake3_servil_avx512_tweak_seq32_rnd:
+    mov eax, dword ptr [r10]
+    mov r9d, dword ptr [r10 + 8]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r10 + 16]
+    mov r9d, dword ptr [r10 + 24]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -38845,10 +33873,14 @@ blake3_servil_avx512_tweak_seq32:
     vprord zmm5, zmm5, 12
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 320]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
+    mov eax, dword ptr [r10 + 4]
+    mov r9d, dword ptr [r10 + 12]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r10 + 20]
+    mov r9d, dword ptr [r10 + 28]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm4
     vpaddd zmm1, zmm1, zmm5
     vpaddd zmm2, zmm2, zmm6
@@ -38873,6 +33905,14 @@ blake3_servil_avx512_tweak_seq32:
     vprord zmm5, zmm5, 7
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
+    mov eax, dword ptr [r10 + 32]
+    mov r9d, dword ptr [r10 + 40]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r10 + 48]
+    mov r9d, dword ptr [r10 + 56]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -38897,6 +33937,14 @@ blake3_servil_avx512_tweak_seq32:
     vprord zmm6, zmm6, 12
     vprord zmm7, zmm7, 12
     vprord zmm4, zmm4, 12
+    mov eax, dword ptr [r10 + 36]
+    mov r9d, dword ptr [r10 + 44]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + rax]
+    vpaddd zmm1, zmm1, zmmword ptr [rsp + r9]
+    mov eax, dword ptr [r10 + 52]
+    mov r9d, dword ptr [r10 + 60]
+    vpaddd zmm2, zmm2, zmmword ptr [rsp + rax]
+    vpaddd zmm3, zmm3, zmmword ptr [rsp + r9]
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm1, zmm1, zmm6
     vpaddd zmm2, zmm2, zmm7
@@ -38921,630 +33969,9 @@ blake3_servil_avx512_tweak_seq32:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 448]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 384]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 256]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 320]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 448]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 256]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 320]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 0]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 448]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 0]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 128]
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 192]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 128]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 192]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 384]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 320]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 64]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 12
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 0]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 384]
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm3, zmm3, zmm7
-    vpxord zmm12, zmm12, zmm0
-    vpxord zmm13, zmm13, zmm1
-    vpxord zmm14, zmm14, zmm2
-    vpxord zmm15, zmm15, zmm3
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
-    vpaddd zmm10, zmm10, zmm14
-    vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vpxord zmm5, zmm5, zmm9
-    vpxord zmm6, zmm6, zmm10
-    vpxord zmm7, zmm7, zmm11
-    vprord zmm4, zmm4, 7
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vpaddd zmm1, zmm1, zmmword ptr [rsp + 128]
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 192]
-    vpaddd zmm3, zmm3, zmmword ptr [rsp + 448]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 16
-    vprord zmm12, zmm12, 16
-    vprord zmm13, zmm13, 16
-    vprord zmm14, zmm14, 16
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 12
-    vprord zmm6, zmm6, 12
-    vprord zmm7, zmm7, 12
-    vprord zmm4, zmm4, 12
-    vpaddd zmm2, zmm2, zmmword ptr [rsp + 256]
-    vpaddd zmm0, zmm0, zmm5
-    vpaddd zmm1, zmm1, zmm6
-    vpaddd zmm2, zmm2, zmm7
-    vpaddd zmm3, zmm3, zmm4
-    vpxord zmm15, zmm15, zmm0
-    vpxord zmm12, zmm12, zmm1
-    vpxord zmm13, zmm13, zmm2
-    vpxord zmm14, zmm14, zmm3
-    vprord zmm15, zmm15, 8
-    vprord zmm12, zmm12, 8
-    vprord zmm13, zmm13, 8
-    vprord zmm14, zmm14, 8
-    vpaddd zmm10, zmm10, zmm15
-    vpaddd zmm11, zmm11, zmm12
-    vpaddd zmm8, zmm8, zmm13
-    vpaddd zmm9, zmm9, zmm14
-    vpxord zmm5, zmm5, zmm10
-    vpxord zmm6, zmm6, zmm11
-    vpxord zmm7, zmm7, zmm8
-    vpxord zmm4, zmm4, zmm9
-    vprord zmm5, zmm5, 7
-    vprord zmm6, zmm6, 7
-    vprord zmm7, zmm7, 7
-    vprord zmm4, zmm4, 7
+    add r10, 64
+    dec r11d
+    jnz .L_blake3_servil_avx512_tweak_seq32_rnd
     vpxord zmm0, zmm0, zmm8
     vpxord zmm1, zmm1, zmm9
     vpxord zmm2, zmm2, zmm10
@@ -39613,9 +34040,9 @@ blake3_servil_avx512_tweak_seq32:
     add r8, 256
 .L_blake3_servil_avx512_tweak_seq32_next:
     add rdi, 512
-    vmovdqa32 zmm0, zmmword ptr [rsp + 1024]
-    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1152]
-    vmovdqa32 zmmword ptr [rsp + 1024], zmm0
+    vmovdqa32 zmm0, zmmword ptr [rsp + 1152]
+    vpaddd zmm0, zmm0, zmmword ptr [rsp + 1280]
+    vmovdqa32 zmmword ptr [rsp + 1152], zmm0
     dec rdx
     jnz .L_blake3_servil_avx512_tweak_seq32_grp
     vzeroupper
@@ -49069,6 +43496,15 @@ blake3_servil_sse41_merkle_path:
 .long 256, 256, 256, 256, 256, 256, 256, 256, 256, 128, 256, 192, 0, 64, 256, 256
 .long 256, 256, 256, 256, 256, 256, 256, 64, 256, 192, 0, 256, 128, 256, 256, 256
 .long 256, 256, 256, 0, 64, 256, 256, 256, 256, 256, 128, 256, 192, 256, 256, 256
+.p2align 6
+.Lsched_bcast16:
+.long 0, 4, 8, 12, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16
+.long 8, 16, 12, 16, 16, 0, 16, 16, 4, 16, 16, 16, 16, 16, 16, 16
+.long 12, 16, 16, 16, 16, 8, 16, 16, 16, 16, 16, 0, 16, 16, 16, 4
+.long 16, 16, 16, 16, 16, 12, 16, 16, 16, 0, 16, 8, 16, 16, 4, 16
+.long 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 16, 12, 0, 4, 16, 16
+.long 16, 16, 16, 16, 16, 16, 16, 4, 16, 12, 0, 16, 8, 16, 16, 16
+.long 16, 16, 16, 0, 4, 16, 16, 16, 16, 16, 8, 16, 12, 16, 16, 16
 .p2align 4
 .Lsched_avx2_64:
 .byte 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240

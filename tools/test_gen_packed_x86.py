@@ -47,6 +47,21 @@ class TestGenPackedX86(unittest.TestCase):
             self.assertIn(counter, asm, f"{name} should use a rolled 6-round loop for rounds 1..6")
             self.assertLess(len(asm.splitlines()), limit, f"{name} should stay compact (<{limit} lines)")
 
+    def test_avx512_tweak_chain_range_seq_use_rolled_loops(self):
+        for fn, name, sched_sym, counter, limit in (
+            (lambda: gen.emit_avx512_tweak_chain16_x32("blake3_servil_avx512_tweak_chain16_x32"), "tweak_chain16_x32", ".Lsched_packed16 + 64", "mov r12d, 6", 800),
+            (lambda: gen.emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided", x32=False), "tweak_chain16_strided", ".Lsched_packed16 + 64", "mov r12d, 6", 500),
+            (lambda: gen.emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided_x32", x32=True), "tweak_chain16_strided_x32", ".Lsched_packed16 + 64", "mov r12d, 6", 800),
+            (lambda: gen.emit_avx512_tweak_range16("blake3_servil_avx512_tweak_range16", x32=False), "tweak_range16", ".Lsched_bcast16 + 64", "mov r11d, 6", 500),
+            (lambda: gen.emit_avx512_tweak_range16("blake3_servil_avx512_tweak_range16_x32", x32=True), "tweak_range16_x32", ".Lsched_bcast16 + 64", "mov r11d, 6", 800),
+            (lambda: gen.emit_avx512_tweak_seq32("blake3_servil_avx512_tweak_seq32", x32=False), "tweak_seq32", ".Lsched_packed32", "mov r11d, 7", 500),
+            (lambda: gen.emit_avx512_tweak_seq32("blake3_servil_avx512_tweak_seq32_x32", x32=True), "tweak_seq32_x32", ".Lsched_packed32", "mov r11d, 7", 800),
+        ):
+            asm = fn()
+            self.assertIn(sched_sym, asm, f"{name} should load {sched_sym}")
+            self.assertIn(counter, asm, f"{name} should use a rolled loop ({counter})")
+            self.assertLess(len(asm.splitlines()), limit, f"{name} should stay compact (<{limit} lines)")
+
     def test_checked_in_asm_matches_generator(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
