@@ -1,0 +1,1089 @@
+You are conducting an independent **Delta Security & Correctness Audit** of all changes in `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.21.0-addendum`, partition `add-03-ffi-x86-arm`, from `db6038ea73c1f6182558020337d558ac26c8bc08` to `b3f068b86daf6fafe8d6077ddda70b85568633f5` (`b3:101aqmwvb3kq1crqevhf1n366744nxnptjr4mxmyynnc9vg8g5zh`).
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. Focus strictly on concrete regressions, subtle bugs, UB/memory-safety errors, concurrency/ordering hazards, domain-flag/counter/boundary bugs, key-dependence regressions, or cross-platform/ABI/initialization defects introduced in this release delta.
+
+For every finding, cite exact `file:line`, exact concrete trigger, primary-source quote, severity (`Critical`/`High`/`Medium`/`Low`), and recommended fix. If none, state **No confirmed defects in this delta partition**.
+
+---
+
+diff --git a/src/ffi_avx512_32.rs b/src/ffi_avx512_32.rs
+index 3b134431..ae599220 100644
+--- a/src/ffi_avx512_32.rs
++++ b/src/ffi_avx512_32.rs
+@@ -9,6 +9,55 @@ unsafe extern "sysv64" {
+     fn blake3_servil_avx512_p16(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
+ }
+ 
++/// Raw-pointer 32-input entry supporting `.Lindices32` table `0..=3`
++/// (`0` = `0..31`, `1` = `i % 2`, `2` = `i % 4`, `3` = `i % 8`).
++///
++/// # Safety
++/// Caller verified AVX-512F; `inputs` points to 32 readable pointers each
++/// reaching `blocks * BLOCK_LEN` readable bytes; `blocks` in `1..=16`;
++/// `table <= 3`; `out` holds `32 * OUT_LEN` writable bytes.
++#[inline(always)]
++pub(crate) unsafe fn hash32_raw(
++    inputs: *const *const u8,
++    blocks: u64,
++    key: &CVWords,
++    counter: u64,
++    increment: IncrementCounter,
++    table: u8,
++    flags: u8,
++    start: u8,
++    end: u8,
++    out: *mut u8,
++) {
++    // Debug-only: internal hot-path raw FFI entry; callers guarantee `blocks in 1..=16` and `table <= 3`.
++    debug_assert!((1..=16).contains(&blocks) && table <= 3);
++    type Kernel = unsafe extern "sysv64" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8);
++    let kernel: Kernel = if increment.yes() { blake3_servil_avx512_k32 } else { blake3_servil_avx512_p32 };
++    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
++    crate::ran_kernel_width(kernel as *const (), 32);
++    // Sound: invariants documented on `hash32_raw`.
++    unsafe { kernel(inputs, blocks, key.as_ptr(), counter, packed, out) };
++}
++
++/// Raw-pointer 16-input entry (`p16`), optionally adding `.Lindices32` table
++/// `table` (`0` = fixed counter, `1` = `i % 2`, `2` = `i % 4`, `3` = `i % 8`;
++/// `table > 0` requires `counter == 0` so no 32-bit counter carry occurs).
++///
++/// # Safety
++/// Caller verified AVX-512F; `inputs` points to 16 readable pointers each
++/// reaching `blocks * BLOCK_LEN` readable bytes; `blocks` in `1..=16`;
++/// `table <= 3` (with `counter == 0` if `table > 0`); `out` holds `16 * OUT_LEN`
++/// writable bytes.
++#[inline(always)]
++pub(crate) unsafe fn hash16_raw(inputs: *const *const u8, blocks: u64, key: &CVWords, counter: u64, table: u8, flags: u8, start: u8, end: u8, out: *mut u8) {
++    // Debug-only: internal hot-path raw FFI entry; callers guarantee bounds and `counter == 0` for `table > 0`.
++    debug_assert!((1..=16).contains(&blocks) && table <= 3 && (table == 0 || counter == 0));
++    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
++    crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
++    // Sound: invariants documented on `hash16_raw`.
++    unsafe { blake3_servil_avx512_p16(inputs, blocks, key.as_ptr(), counter, packed, out) };
++}
++
+ /// Exactly 32 inputs, each 1..=16 whole blocks, and space for their CVs.
+ /// Caller has detected AVX-512F. Initial counter increments wrap as u64.
+ pub(crate) unsafe fn hash32<const N: usize>(
+@@ -28,7 +77,10 @@ pub(crate) unsafe fn hash32<const N: usize>(
+     assert!(out.len() >= 32 * OUT_LEN);
+     type Kernel = unsafe extern "sysv64" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8);
+     let kernel: Kernel = if increment.yes() { blake3_servil_avx512_k32 } else { blake3_servil_avx512_p32 };
+-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24;
++    // Non-faulting stream-position heuristic (not a next-tile readability
++    // precondition): enable cross-tile `prefetcht0` once past the first 64 KiB.
++    let cross_tile_pf = u64::from(N == crate::CHUNK_LEN && increment.yes() && counter >= 64) << 34;
++    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | cross_tile_pf;
+     crate::ran_kernel_width(kernel as *const (), 32);
+     // Sound: every input points at N readable bytes, the key has 8 words,
+     // and the bounds above provide 32 outputs. The caller detected AVX-512.
+@@ -239,5 +291,123 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn k32_cross_tile_prefetch_bit_matches_reference() {
++        if !crate::platform::avx512_detected() {
++            return;
++        }
++        let blocks = 16usize;
++        let n = blocks * BLOCK_LEN;
++        let mut data = vec![0u8; 64 * n];
++        for (i, b) in data.iter_mut().enumerate() {
++            *b = ((i * 29 + i / 251) % 251) as u8;
++        }
++        let key = [11, 22, 33, 44, 55, 66, 77, 88];
++        let counter = 64u64;
++        let mut want = [0u8; 32 * OUT_LEN];
++        for i in 0..32 {
++            let mut cv = key;
++            for b in 0..blocks {
++                let at = i * n + b * BLOCK_LEN;
++                crate::platform::Platform::SSE41.compress_in_place(
++                    &mut cv,
++                    data[at..at + BLOCK_LEN].try_into().unwrap(),
++                    BLOCK_LEN as u8,
++                    counter + i as u64,
++                    if b == 0 { 1 } else { 0 } | if b + 1 == blocks { 2 } else { 0 },
++                );
++            }
++            for w in 0..8 {
++                want[i * OUT_LEN + 4 * w..][..4].copy_from_slice(&cv[w].to_le_bytes());
++            }
++        }
++        let pointers: [*const u8; 32] = core::array::from_fn(|i| data[i * n..].as_ptr());
++        let packed = (1 << 8) | (2 << 16) | ((BLOCK_LEN as u64) << 24);
++        for pf_bit in [0u64, 1u64 << 34] {
++            let mut out = [0u8; 32 * OUT_LEN];
++            // Sound: `pointers` names 32 full chunks inside `data`, `key` is 8 words, and `out` is 32 CVs.
++            unsafe {
++                blake3_servil_avx512_k32(pointers.as_ptr(), blocks as u64, key.as_ptr(), counter, packed | pf_bit, out.as_mut_ptr());
++            }
++            assert_eq!(out, want, "pf_bit={pf_bit:#x}");
++        }
++    }
++
++    #[test]
++    fn k32_mod_tables_match_reference() {
++        if !crate::platform::avx512_detected() {
++            return;
++        }
++        let mut data = vec![[0u8; 1024]; 64];
++        for (i, chunk) in data.iter_mut().enumerate() {
++            for (j, b) in chunk.iter_mut().enumerate() {
++                *b = ((i * 37 + j * 13 + 7) & 0xff) as u8;
++            }
++        }
++        let ptrs: [*const u8; 32] = core::array::from_fn(|i| data[i].as_ptr());
++        let key = [0x12345678, 0x87654321, 2, 3, 4, 5, 6, 0xfedcba98];
++        for (table, modulus) in [(0u8, 32usize), (1, 2), (2, 4), (3, 8)] {
++            for counter in [0u64, u32::MAX as u64 - 3, u64::MAX - 3] {
++                let mut want = [0u8; 32 * OUT_LEN];
++                for (i, chunk) in data[..32].iter().enumerate() {
++                    let mut cv = key;
++                    let c = counter.wrapping_add((i % modulus) as u64);
++                    for (b, block) in chunk.chunks_exact(BLOCK_LEN).enumerate() {
++                        crate::platform::Platform::SSE41.compress_in_place(
++                            &mut cv,
++                            block.try_into().unwrap(),
++                            BLOCK_LEN as u8,
++                            c,
++                            16 | if b == 0 { 1 } else { 0 } | if b + 1 == 16 { 2 } else { 0 },
++                        );
++                    }
++                    for w in 0..8 {
++                        want[i * OUT_LEN + 4 * w..][..4].copy_from_slice(&cv[w].to_le_bytes());
++                    }
++                }
++                let mut got = [0xa5u8; 32 * OUT_LEN + 1];
++                // Sound: `ptrs` names 32 full chunks inside `data`, `key` is 8 words, `got` has 32 CVs + canary.
++                unsafe {
++                    hash32_raw(ptrs.as_ptr(), 16, &key, counter, IncrementCounter::Yes, table, 16, 1, 2, got.as_mut_ptr());
++                }
++                assert_eq!(&got[..32 * OUT_LEN], &want, "k32 table={table} counter={counter}");
++                assert_eq!(got[32 * OUT_LEN], 0xa5, "output canary");
++                // Also test packed_flags bit 34 (cross-tile prefetch) set alongside bits 33:32 (mod table)
++                // to verify masking isolates table index from bit 34 on both k32 and p16.
++                let packed_pf = 16u64 | (1 << 8) | (2 << 16) | ((BLOCK_LEN as u64) << 24) | ((table as u64) << 32) | (1u64 << 34);
++                let mut got_pf = [0xa5u8; 32 * OUT_LEN + 1];
++                // Sound: `ptrs` names 32 full chunks inside `data` (64 chunks allocated so +32000 prefetch stays in-bounds).
++                unsafe {
++                    blake3_servil_avx512_k32(ptrs.as_ptr(), 16, key.as_ptr(), counter, packed_pf, got_pf.as_mut_ptr());
++                }
++                assert_eq!(&got_pf[..32 * OUT_LEN], &want, "k32+pf table={table} counter={counter}");
++                assert_eq!(got_pf[32 * OUT_LEN], 0xa5, "k32+pf output canary");
++                if counter == 0 {
++                    for extra in [0u64, 1u64 << 34] {
++                        let packed16 = 16u64 | (1 << 8) | (2 << 16) | ((BLOCK_LEN as u64) << 24) | ((table as u64) << 32) | extra;
++                        let mut got16 = [0xa5u8; 16 * OUT_LEN + 1];
++                        // Sound: `ptrs` names 16 full chunks, `key` is 8 words, `got16` has 16 CVs + canary.
++                        unsafe {
++                            blake3_servil_avx512_p16(ptrs.as_ptr(), 16, key.as_ptr(), 0, packed16, got16.as_mut_ptr());
++                        }
++                        if table > 0 {
++                            assert_eq!(&got16[..16 * OUT_LEN], &want[..16 * OUT_LEN], "p16 table={table} extra={extra:#x}");
++                        }
++                        assert_eq!(got16[16 * OUT_LEN], 0xa5, "p16 output canary");
++                    }
++                    if table > 0 {
++                        let mut got16 = [0xa5u8; 16 * OUT_LEN + 1];
++                        // Sound: `ptrs` names 16 full chunks, `key` is 8 words, `got16` has 16 CVs + canary.
++                        unsafe {
++                            hash16_raw(ptrs.as_ptr(), 16, &key, 0, table, 16, 1, 2, got16.as_mut_ptr());
++                        }
++                        assert_eq!(&got16[..16 * OUT_LEN], &want[..16 * OUT_LEN], "hash16_raw table={table}");
++                        assert_eq!(got16[16 * OUT_LEN], 0xa5, "hash16_raw output canary");
++                    }
++                }
++            }
++        }
++    }
++
+     include!("ffi_avx512_32_guard_tests.rs");
+ }
+diff --git a/src/ffi_avx512_32_guard_tests.rs b/src/ffi_avx512_32_guard_tests.rs
+index c702371b..b8ee2888 100644
+--- a/src/ffi_avx512_32_guard_tests.rs
++++ b/src/ffi_avx512_32_guard_tests.rs
+@@ -63,25 +63,28 @@ fn guarded_kernel_bounds(width: usize) {
+                             want[i * OUT_LEN + 4 * w..][..4].copy_from_slice(&cv[w].to_le_bytes());
+                         }
+                     }
+-                    out.bytes().fill(0xa5);
+-                    unsafe {
+-                        let kernel = if width == 16 {
+-                            blake3_servil_avx512_p16
+-                        } else if inc {
+-                            blake3_servil_avx512_k32
+-                        } else {
+-                            blake3_servil_avx512_p32
+-                        };
+-                        kernel(
+-                            table.as_bytes().as_ptr().cast(),
+-                            blocks as u64,
+-                            key.as_bytes().as_ptr().cast(),
+-                            counter,
+-                            packed,
+-                            out.bytes().as_mut_ptr(),
+-                        );
++                    let pf_bits: &[u64] = if width == 32 && inc { &[0u64, 1u64 << 34] } else { &[0u64] };
++                    for &pf_bit in pf_bits {
++                        out.bytes().fill(0xa5);
++                        unsafe {
++                            let kernel = if width == 16 {
++                                blake3_servil_avx512_p16
++                            } else if inc {
++                                blake3_servil_avx512_k32
++                            } else {
++                                blake3_servil_avx512_p32
++                            };
++                            kernel(
++                                table.as_bytes().as_ptr().cast(),
++                                blocks as u64,
++                                key.as_bytes().as_ptr().cast(),
++                                counter,
++                                packed | pf_bit,
++                                out.bytes().as_mut_ptr(),
++                            );
++                        }
++                        assert_eq!(out.bytes(), &want, "width={width} at_end={at_end} blocks={blocks} last_len={last_len} increment={inc} pf={pf_bit:#x}");
+                     }
+-                    assert_eq!(out.as_bytes(), &want, "width={width} at_end={at_end} blocks={blocks} last_len={last_len} increment={inc}");
+                 }
+             }
+         }
+diff --git a/src/ffi_chunk_root.rs b/src/ffi_chunk_root.rs
+index 3517492b..b616a9bd 100644
+--- a/src/ffi_chunk_root.rs
++++ b/src/ffi_chunk_root.rs
+@@ -119,6 +119,45 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
+     }
+ }
+ 
++/// Multi-block single-chunk entry (`1..=15` prefix blocks + final block, i.e.
++/// `65..=1024 B`) for `Platform::AVX512`, matching `blake3_servil_avx512_chunk_root`'s
++/// exact 5-argument `sysv64` ABI so the 1-block (`<= 64 B`) hot path in
++/// `hash_serial_on` carries zero extra register saves, zero `DETECTED` load,
++/// and zero stack frame growth.
++///
++/// On AMD Zen 5 (`wide_avx512()`), runs the compact rolled-scalar + `vpermd`
++/// kernel; on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4), tail-calls
++/// `blake3_servil_avx512_chunk_root`.
++///
++/// # Safety
++/// Caller must have verified `Platform::AVX512`; `input` holds `(packed >> 16) * 64`
++/// readable bytes, `key` holds 8 `u32`s, `last` holds 64 readable bytes, and
++/// `out` holds 32 writable bytes.
++#[inline(never)]
++unsafe extern "sysv64" fn chunk_root_avx512_multi(input: *const u8, key: *const u32, last: *const u8, packed: u64, out: *mut u8) {
++    #[cfg(not(target_os = "none"))]
++    if (packed >> 16) > 1 && crate::platform::wide_avx512() {
++        crate::ran_kernel(chunk_root_avx512_multi as *const ());
++        let flags = packed as u8;
++        let last_len = (packed >> 8) as u8;
++        let prefix_blocks = (packed >> 16) as usize;
++        // Sound: caller verified `key` points to 8 `u32`s, `input` to `prefix_blocks`
++        // 64-byte blocks, `last` to 64 bytes, `out` to 32 bytes, and AVX-512F.
++        unsafe {
++            let mut cv = *(key as *const CVWords);
++            let prefix = core::slice::from_raw_parts(input.cast::<[u8; BLOCK_LEN]>(), prefix_blocks);
++            let last_ref = &*(last.cast::<[u8; BLOCK_LEN]>());
++            Platform::compress_x86_zen5_scalar_run(&mut cv, prefix, Some((last_ref, last_len, crate::CHUNK_END | crate::ROOT)), 0, flags, crate::CHUNK_START);
++            let bytes = crate::hasher::le_bytes(&cv);
++            core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, OUT_LEN);
++        }
++        return;
++    }
++    crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
++    // Sound: identical preconditions forwarded to the verified AVX-512 assembly kernel.
++    unsafe { ffi::blake3_servil_avx512_chunk_root(input, key, last, packed, out) };
++}
++
+ /// One kernel call: verifies `prefix` fits inside a chunk, packs
+ /// `flags + (last_len << 8) + (prefix.len() << 16)`, and invokes the assembly
+ /// entry point selected by `platform`.
+@@ -150,8 +189,12 @@ fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u
+     // `last` holds 64 readable bytes, and `out` has 32 writable bytes.
+     unsafe {
+         if matches!(platform, Platform::AVX512) {
+-            crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
+-            ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
++            if prefix.is_empty() {
++                crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
++                ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
++            } else {
++                chunk_root_avx512_multi(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
++            }
+         } else if matches!(platform, Platform::AVX2) {
+             crate::ran_kernel(ffi::blake3_servil_avx2_chunk_root as *const ());
+             ffi::blake3_servil_avx2_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+diff --git a/src/ffi_cortex_m.rs b/src/ffi_cortex_m.rs
+index 6276da2d..ce45c3bb 100644
+--- a/src/ffi_cortex_m.rs
++++ b/src/ffi_cortex_m.rs
+@@ -129,7 +129,6 @@ unsafe fn read_le_u32_unalign(ptr: *const u8) -> u32 {
+     }
+ }
+ 
+-#[cfg(blake3_cortex_m_mve)]
+ #[inline]
+ unsafe fn write_le_u32_unalign(ptr: *mut u8, word: u32) {
+     if (ptr as usize) & 3 == 0 {
+@@ -350,6 +349,9 @@ pub(crate) fn compress_merkle_paths_mve(
+         }
+         if let Some(lc) = leaf_counters {
+             msg4[..4].copy_from_slice(&cur4);
++            // Clear stale words 4..8 left by a prior quad's Merkle levels so
++            // `compress4_short_mve_at` upholds its zero-high-words precondition.
++            msg4[4..8].fill([0u32; 4]);
+             let c4 = [lc[idxs[0]], lc[idxs[1]], lc[idxs[2]], lc[idxs[3]]];
+             let cv4 = compress4_short_mve_at(&msg4, 16, c4, key, root_flags);
+             cur4.copy_from_slice(&cv4[..4]);
+diff --git a/src/ffi_neon_hybrid.rs b/src/ffi_neon_hybrid.rs
+index 0d556262..5f64026d 100644
+--- a/src/ffi_neon_hybrid.rs
++++ b/src/ffi_neon_hybrid.rs
+@@ -589,6 +589,7 @@ fn family() -> &'static Family {
+ /// bytes (under a chunk) runs on `fam`: derived directly from `fam`'s chunk
+ /// and parent kernel entries so prefetching can never drift from execution.
+ fn prefetch_tree_code_for(fam: &Family, whole: usize, partial: usize, parent_values: usize, mut sink: impl FnMut((usize, usize))) {
++    let whole = whole.min(GROUP);
+     if partial > 0 && fam.has_sha3 && partial_pays_for(whole, partial, fam.apple) {
+         if whole == 1 {
+             sink(fam.chunk_kernels[2].expect("chunk kernel 2 exists").code_range());
+@@ -604,11 +605,12 @@ fn prefetch_tree_code_for(fam: &Family, whole: usize, partial: usize, parent_val
+             sink(fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
+         }
+     }
+-    prefetch_parent_code_for(fam, parent_values.min(32), sink);
++    prefetch_parent_code_for(fam, parent_values, sink);
+ }
+ 
+ /// Prefetch the code that merges `values` chaining values to the root on `fam`.
+-fn prefetch_parent_code_for(fam: &Family, mut values: usize, mut sink: impl FnMut((usize, usize))) {
++fn prefetch_parent_code_for(fam: &Family, values: usize, mut sink: impl FnMut((usize, usize))) {
++    let mut values = values.min(32);
+     while values > 2 {
+         for &n in fam.parent_plans[values / 2] {
+             sink(fam.parent_kernels[n].expect("plan names an existing parent kernel").code_range());
+@@ -648,7 +650,7 @@ pub fn apple_cores() -> bool {
+     {
+         true
+     }
+-    #[cfg(any(target_os = "none", target_os = "windows"))]
++    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+     {
+         false
+     }
+@@ -716,7 +718,7 @@ fn ask_sha3() -> bool {
+ /// compile-time `target_feature = "sha3"` setting (safe default: `false`).
+ #[inline]
+ pub fn sha3_detected() -> bool {
+-    #[cfg(any(target_os = "none", target_os = "windows"))]
++    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+     {
+         cfg!(target_feature = "sha3")
+     }
+@@ -1082,7 +1084,7 @@ fn partial_pays_for(n: usize, len: usize, apple: bool) -> bool {
+ /// cold by `-1.5%` to `-14.3%` and on AmpereOne by `-7.0%` to `-17.5%`).
+ /// On non-Apple cores, `q2` covers `n == 2` while `3..=15` use `OTHER_PLANS`.
+ pub fn partial_pays(n: usize, len: usize) -> bool {
+-    partial_pays_for(n, len, apple_cores())
++    sha3_detected() && partial_pays_for(n, len, apple_cores())
+ }
+ 
+ /// The chaining values of `chunks` (whole, at `counter` on) and of
+@@ -1106,7 +1108,9 @@ pub unsafe fn hash_chunks_with_partial(
+ ) {
+     assert!(partial_covers(chunks.len()), "1 to 15 whole chunks but 10");
+     assert!(!partial.is_empty() && partial.len() < CHUNK_LEN, "a partial chunk holds 1 to 1023 bytes");
++    assert!(chunks.len() != 1 || partial.len() > BLOCK_LEN, "n == 1 requires a partial chunk of more than one block (> 64 B)");
+     assert!(out.len() >= (chunks.len() + 1) * OUT_LEN);
++    assert!(sha3_detected(), "hash_chunks_with_partial requires AArch64 SHA-3");
+     // Ten whole chunks and more: the first ones through the usual plans,
+     // so the q kernel takes the last nine or fewer.
+     let lead = chunks.len().saturating_sub(9);
+@@ -1125,7 +1129,6 @@ pub unsafe fn hash_chunks_with_partial(
+         // `k2` (2-lane NEON `xar` pair, zero duplicate lane and zero stack copy),
+         // then finish the whole chunk's remaining `16 - paired` blocks and the
+         // partial chunk's single final block on `c1`.
+-        assert!(partial.len() > BLOCK_LEN, "n == 1 requires a partial chunk of more than one block (> 64 B)");
+         let paired = partial.len().div_ceil(BLOCK_LEN) - 1;
+         let mut halfway = [0u8; 2 * OUT_LEN];
+         let table = [chunks[0].as_ptr(), partial.as_ptr()];
+@@ -1449,6 +1452,7 @@ pub unsafe fn hash_last_lanes(
+         }
+         return;
+     }
++    assert!(sha3_detected(), "hash_last_lanes with count > 1 requires AArch64 SHA-3");
+     let mut done = 0;
+     for &size in LAST_PLANS[count] {
+         let kernel = LAST_KERNELS[size].expect("an l kernel for every size a plan of two or more names");
+@@ -1984,4 +1988,17 @@ mod test {
+             }
+         }
+     }
++
++    #[test]
++    fn prefetch_helpers_clamp_out_of_range_counts_without_panicking() {
++        let mut count = 0usize;
++        prefetch_tree_code_for(&PLAIN, GROUP + 5, 100, 99, |_| count += 1);
++        assert!(count > 0);
++        let mut pcount = 0usize;
++        prefetch_parent_code_for(&PLAIN, 99, |_| pcount += 1);
++        assert!(pcount > 0);
++        if !sha3_detected() {
++            assert!(!partial_pays(2, 100), "partial_pays must require SHA-3");
++        }
++    }
+ }
+diff --git a/src/ffi_partial.rs b/src/ffi_partial.rs
+index 6e4abe1a..6140a4b3 100644
+--- a/src/ffi_partial.rs
++++ b/src/ffi_partial.rs
+@@ -41,19 +41,134 @@ unsafe extern "sysv64" {
+ /// The byte shuffle (pshufb) that rotates each 32-bit word right by `r`
+ /// bytes, as `W` little-endian words; each 16-byte lane of a ymm register
+ /// shuffles within itself, so the pattern repeats every four words.
+-fn rotation<const W: usize>(r: u32) -> [u32; W] {
+-    core::array::from_fn(|k| {
+-        let base = 4 * u32::from(u8::try_from(k % 4).expect("k % 4 < 4"));
+-        (0..4).map(|i| (base + (i + r) % 4) << (8 * i)).fold(0, |a, b| a | b)
+-    })
++const fn rotation<const W: usize>(r: u32) -> [u32; W] {
++    let mut out = [0u32; W];
++    let mut k = 0;
++    while k < W {
++        let base = 4 * ((k % 4) as u32);
++        let mut word = 0u32;
++        let mut i = 0u32;
++        while i < 4 {
++            word |= (base + (i + r) % 4) << (8 * i);
++            i += 1;
++        }
++        out[k] = word;
++        k += 1;
++    }
++    out
++}
++
++const ROT16_4: [u32; 4] = rotation::<4>(2);
++const ROT8_4: [u32; 4] = rotation::<4>(1);
++
++/// Fill `Params<W>`'s input fields in place for runtime lane width `w` in
++/// `{4, 8, 16}`, avoiding 3x unrolled monomorphized setup bloat (~12.1 KiB -> ~2 KiB)
++/// while writing 16-byte `[u32; 4]` vectors (since `w` is always a multiple of 4).
++#[inline(never)]
++unsafe fn fill_params_raw(
++    w: usize,
++    base: *mut u8,
++    whole: &[&[u8; CHUNK_LEN]],
++    padded_ptr: *const u8,
++    key: &CVWords,
++    counter: u64,
++    flags: u32,
++    last: usize,
++    last_len: u32,
++) {
++    let n = whole.len();
++    let w4 = w / 4;
++    // Debug-only: all instantiated widths `W in {4, 8, 16}` are exact multiples of 4.
++    debug_assert!(w % 4 == 0 && w4 >= 1);
++    // Sound: caller provides 64-byte-aligned `MaybeUninit<Params<W>>` matching
++    // `assert_params_layout!` (`msg`: `0..8*w`, then contiguous 16-byte-aligned `[u32; 4]`
++    // blocks for `key` `8*w4`, `iv` `4*w4`, `rot16` `w4`, `rot8` `w4`, `ctr` `2*w` u32s,
++    // `lens` `16*w4`, `flags` `16*w4`, `last` `16` u32s). Every input field is initialized
++    // via raw `.write()` without ever forming `&mut` over uninitialized memory.
++    unsafe {
++        let msg = base.cast::<*const u8>();
++        for lane in 0..w {
++            msg.add(lane).write(if lane < n { whole[lane].as_ptr() } else { padded_ptr });
++        }
++        let mut p4 = base.add(8 * w).cast::<[u32; 4]>();
++        for &kw in key {
++            let v = [kw; 4];
++            for k in 0..w4 {
++                p4.add(k).write(v);
++            }
++            p4 = p4.add(w4);
++        }
++        for &ivw in &IV[..4] {
++            let v = [ivw; 4];
++            for k in 0..w4 {
++                p4.add(k).write(v);
++            }
++            p4 = p4.add(w4);
++        }
++        for k in 0..w4 {
++            p4.add(k).write(ROT16_4);
++        }
++        p4 = p4.add(w4);
++        for k in 0..w4 {
++            p4.add(k).write(ROT8_4);
++        }
++        p4 = p4.add(w4);
++        let ctr = p4.cast::<u32>();
++        for lane in 0..w {
++            let c = counter.wrapping_add(lane as u64);
++            ctr.add(lane).write(c as u32);
++            ctr.add(w + lane).write((c >> 32) as u32);
++        }
++        p4 = p4.add(2 * w4);
++        let lens4 = p4;
++        for i in 0..16 * w4 {
++            lens4.add(i).write([BLOCK_LEN as u32; 4]);
++        }
++        lens4.cast::<u32>().add(last * w + n).write(last_len);
++        p4 = p4.add(16 * w4);
++        let fl4 = p4;
++        let f_start = [flags | u32::from(CHUNK_START); 4];
++        let f_mid = [flags; 4];
++        let f_end = [flags | u32::from(CHUNK_END); 4];
++        for k in 0..w4 {
++            fl4.add(k).write(f_start);
++        }
++        for i in w4..15 * w4 {
++            fl4.add(i).write(f_mid);
++        }
++        for k in 0..w4 {
++            fl4.add(15 * w4 + k).write(f_end);
++        }
++        let patch = fl4.cast::<u32>().add(last * w + n);
++        patch.write(patch.read() | u32::from(CHUNK_END));
++        let last_dst = p4.add(16 * w4).cast::<u32>();
++        last_dst.write(64 * (last as u32));
++        core::ptr::write_bytes(last_dst.add(1), 0, 15);
++    }
++}
++
++/// Extract `n` whole-chunk CVs from `Params<W>.h` and 1 partial-chunk CV from
++/// `Params<W>.snap` into `out` (compact single non-generic readback).
++#[inline(never)]
++unsafe fn readback_params_raw(w: usize, h: *const u32, snap: *const u32, n: usize, out: &mut [u8]) {
++    // Sound: caller verified `kernel` initialized all `8 * w` words of `h` and `snap`,
++    // `n < w`, and `out.len() >= (n + 1) * OUT_LEN`.
++    unsafe {
++        for lane in 0..=n {
++            let src = if lane < n { h } else { snap };
++            let dst = out.as_mut_ptr().add(lane * OUT_LEN);
++            for i in 0..8 {
++                let bytes = src.add(i * w + lane).read().to_le_bytes();
++                core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(4 * i), 4);
++            }
++        }
++    }
+ }
+ 
+ /// The chaining values of `whole.len()` whole chunks and one partial chunk
+ /// after them (1 to CHUNK_LEN - 1 bytes), at `counter` and the counters
+ /// after it, into `out`, `(whole.len() + 1) * OUT_LEN` bytes. Requires 1 to
+-/// `W - 1` whole chunks. Kept safe (using a non-generic function pointer `run`
+-/// so only `W` in `{4, 8, 16}` is monomorphized while `cargo-mutants` covers
+-/// all parameter/flag/output logic).
++/// `W - 1` whole chunks.
+ ///
+ /// Precondition: the live chunk counters `counter..=counter + whole.len()`
+ /// fit in `u64` (checked in debug builds); unused lanes past `whole.len()`
+@@ -68,56 +183,35 @@ unsafe fn hash_chunks_with_partial<const W: usize>(
+     flags: u8,
+     out: &mut [u8],
+ ) {
++    use core::mem::MaybeUninit;
+     let n = whole.len();
+     assert!((1..W).contains(&n) && (1..CHUNK_LEN).contains(&partial.len()) && out.len() >= (n + 1) * OUT_LEN);
+     // Debug-only: callers keep live chunk counters below 2^54 (BLAKE3's message limit); release pays nothing to re-check.
+     debug_assert!(counter.checked_add(n as u64).is_some(), "live chunk counters must fit in u64");
++
+     // The partial chunk zero-padded to a whole one, so its lane reads
+     // within bounds after its last block; the lanes past it read it too.
+-    let mut padded = [0u8; CHUNK_LEN];
+-    padded[..partial.len()].copy_from_slice(partial);
+-    let last = partial.len().div_ceil(64) - 1;
+-    let last_len = u32::from(u8::try_from(partial.len() - 64 * last).expect("partial tail <= 64"));
+-    let flags = flags as u32;
+-    let mut p = Params::<W> {
+-        msg: [padded.as_ptr(); W],
+-        key: core::array::from_fn(|i| [key[i]; W]),
+-        iv: core::array::from_fn(|i| [IV[i]; W]),
+-        rot16: rotation(2),
+-        rot8: rotation(1),
+-        ctr: [
+-            core::array::from_fn(|j| u32::from_le_bytes(counter.wrapping_add(j as u64).to_le_bytes()[..4].try_into().unwrap())),
+-            core::array::from_fn(|j| u32::from_le_bytes(counter.wrapping_add(j as u64).to_le_bytes()[4..].try_into().unwrap())),
+-        ],
+-        lens: [[64; W]; 16],
+-        flags: [[flags; W]; 16],
+-        last: core::array::from_fn(|i| if i == 0 { 64 * u32::from(u8::try_from(last).expect("last block index < 16")) } else { 0 }),
+-        h: [[0; W]; 8],
+-        snap: [[0; W]; 8],
+-    };
+-    // Every block is whole and carries `flags`, but for three places: each
+-    // lane's first block starts a chunk, its sixteenth ends one, and the
+-    // partial lane's last block holds `last_len` bytes and ends its chunk.
+-    // Filled whole and patched, not entry by entry: built entry by entry,
+-    // the 16-by-4 tables unrolled into 20 KB of code that a cold call
+-    // fetches (#119).
+-    for lane in 0..W {
+-        p.flags[0][lane] |= CHUNK_START as u32;
+-        p.flags[15][lane] |= CHUNK_END as u32;
+-    }
+-    p.lens[last][n] = last_len;
+-    p.flags[last][n] |= CHUNK_END as u32;
+-    for (lane, chunk) in whole.iter().enumerate() {
+-        p.msg[lane] = chunk.as_ptr();
++    let mut padded = MaybeUninit::<[u8; CHUNK_LEN]>::uninit();
++    let padded_ptr = padded.as_mut_ptr().cast::<u8>();
++    // Sound: `partial.len() < CHUNK_LEN`; copies `partial` and zeroes the remaining tail once without double-writing.
++    unsafe {
++        core::ptr::copy_nonoverlapping(partial.as_ptr(), padded_ptr, partial.len());
++        core::ptr::write_bytes(padded_ptr.add(partial.len()), 0, CHUNK_LEN - partial.len());
+     }
+-    crate::ran_kernel(kernel as *const ());
+-    // Sound: caller guarantees CPU support for `kernel`; every lane pointer and table entry in `p` is initialized.
+-    unsafe { kernel(&mut p) };
+-    for lane in 0..=n {
+-        let words = if lane < n { &p.h } else { &p.snap };
+-        for (i, word) in words.iter().enumerate() {
+-            out[lane * OUT_LEN + 4 * i..][..4].copy_from_slice(&word[lane].to_le_bytes());
+-        }
++
++    let last = partial.len().div_ceil(BLOCK_LEN) - 1;
++    let last_len = (partial.len() - BLOCK_LEN * last) as u32;
++
++    let mut p_slot = MaybeUninit::<Params<W>>::uninit();
++    let p = p_slot.as_mut_ptr();
++    // Sound: `p` points to aligned `MaybeUninit<Params<W>>` whose field layout is checked
++    // at compile time by `assert_params_layout!`; `fill_params_raw` initializes every input
++    // field before `kernel(p)`, and `kernel(p)` initializes `h` and `snap` before `readback_params_raw`.
++    unsafe {
++        fill_params_raw(W, p.cast::<u8>(), whole, padded_ptr.cast_const(), key, counter, u32::from(flags), last, last_len);
++        crate::ran_kernel(kernel as *const ());
++        kernel(p);
++        readback_params_raw(W, (&raw const (*p).h).cast::<u32>(), (&raw const (*p).snap).cast::<u32>(), n, out);
+     }
+ }
+ 
+diff --git a/src/ffi_scalar_tier2.rs b/src/ffi_scalar_tier2.rs
+index 201097d3..fb2410b7 100644
+--- a/src/ffi_scalar_tier2.rs
++++ b/src/ffi_scalar_tier2.rs
+@@ -10,6 +10,16 @@ pub fn compress_in_place(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u
+ pub fn compress_xof(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u8; 64] {
+     let out = compress_asm(cv, block, block_len, counter, flags);
+     let mut bytes = [0u8; 64];
++    #[cfg(target_arch = "arm")]
++    {
++        let ptr = bytes.as_mut_ptr();
++        for (i, &word) in out.iter().enumerate() {
++            // Sound: `bytes` is 64 writable bytes and `i * 4 + 4 <= 64`;
++            // alignment-safe store preserves `CCR.UNALIGN_TRP = 1` safety.
++            unsafe { write_le_u32_unalign(ptr.add(i * 4), word) };
++        }
++    }
++    #[cfg(not(target_arch = "arm"))]
+     for (i, word) in out.iter().enumerate() {
+         bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+     }
+@@ -69,6 +79,16 @@ pub fn hash_many<const N: usize>(
+             compress_in_place(&mut cv, block.try_into().expect("whole block"), blen, input_counter, block_flags);
+         }
+         let dest = &mut out[idx * OUT_LEN..(idx + 1) * OUT_LEN];
++        #[cfg(target_arch = "arm")]
++        {
++            let ptr = dest.as_mut_ptr();
++            for (i, &word) in cv.iter().enumerate() {
++                // Sound: `dest` is `OUT_LEN == 32` writable bytes and `i * 4 + 4 <= 32`;
++                // alignment-safe store preserves `CCR.UNALIGN_TRP = 1` safety.
++                unsafe { write_le_u32_unalign(ptr.add(i * 4), word) };
++            }
++        }
++        #[cfg(not(target_arch = "arm"))]
+         for (i, word) in cv.iter().enumerate() {
+             dest[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+         }
+diff --git a/src/ffi_sme2.rs b/src/ffi_sme2.rs
+index c081a923..c66669d5 100644
+--- a/src/ffi_sme2.rs
++++ b/src/ffi_sme2.rs
+@@ -257,16 +257,18 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
+         let declined = PLANTED_SME2_DECLINE.load(core::sync::atomic::Ordering::Relaxed);
+         #[cfg(not(test))]
+         let declined = false;
+-        // Sound: the kernel reads `full_groups * GROUP` blocks from the run's
+-        // first byte, through the run's own pointer, and writes as many values
+-        // from `out`'s first byte; the assertion above found both that long.
++        // Sound: the kernel reads `full_groups * GROUP` contiguous 64-byte blocks
++        // directly from `run`'s first byte (no 128 B stack pointer table), with
++        // counter 0 and `flags as u32` (bit 8 clear -> full 32-byte outputs),
++        // and writes `full_groups * GROUP` digests to `out`; verified by the
++        // assertion above and Z3-proved in `prove_packed_aarch64.py`.
+         let lanes = if declined {
+             0
+         } else {
+-            unsafe { ffi::blake3_servil_sme2_hash16_parents_512(run.as_ptr(), key.as_ptr(), 0, flags as u32, out.as_mut_ptr(), full_groups as u64) }
++            unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), flags as u32, out.as_mut_ptr(), full_groups as u64) }
+         };
+         if svl_ok(lanes) {
+-            crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
++            crate::ran_kernel(ffi::blake3_servil_sme2_packed64 as *const ());
+             done = full_groups * GROUP;
+         }
+     }
+@@ -567,7 +569,7 @@ pub fn flat_subtree_takes(len: usize) -> bool {
+ pub unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8, out: &mut [u8]) -> usize {
+     assert!(flat_subtree_takes(input.len()), "a whole subtree of 256 to 1024 chunks");
+     // Sound: caller verified SME2 support and `out` room for `DEGREE` CVs.
+-    unsafe { flat_walk(input, ahead, key, chunk_counter, flags, DEGREE, out) }
++    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, DEGREE, out) }
+ }
+ 
+ /// The flat walk down to the subtree's two children: what
+@@ -582,11 +584,58 @@ pub unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, c
+ ///
+ /// The CPU must support SME2 with 512-bit streaming vectors, and
+ /// [`flat_takes`]`(input.len())` must hold (32 to 1024 chunks, power of two).
++/// The flat walk down to the subtree's two children, with chunk 0 supplied
++/// out-of-band (`first`) followed contiguously by `rest` (`n - 1` chunks).
++///
++/// # Safety
++///
++/// The CPU must support SME2 with 512-bit streaming vectors, and
++/// [`flat_takes`]`(rest.len() + CHUNK_LEN)` must hold (32 to 1024 chunks,
++/// power of two).
++#[inline(never)]
++pub unsafe fn compress_subtree_flat_with_first_to_parent(
++    first: &[u8; CHUNK_LEN],
++    rest: &[u8],
++    ahead: usize,
++    key: &CVWords,
++    chunk_counter: u64,
++    flags: u8,
++) -> [u8; crate::BLOCK_LEN] {
++    let mut out = [0u8; crate::BLOCK_LEN];
++    // Sound: caller verified SME2 support; `out` holds 2 CVs (`BLOCK_LEN` bytes).
++    unsafe { flat_walk(Some(first), rest, ahead, key, chunk_counter, flags, 2, &mut out) };
++    out
++}
++
++/// The flat walk down to the subtree's own chaining value, with chunk 0
++/// supplied out-of-band (`first`) followed contiguously by `rest` (`n - 1`
++/// chunks), for a subtree that cannot be the root (more input follows).
++///
++/// # Safety
++///
++/// The CPU must support SME2 with 512-bit streaming vectors, and
++/// [`flat_takes`]`(rest.len() + CHUNK_LEN)` must hold (32 to 1024 chunks,
++/// power of two).
++#[inline(never)]
++pub unsafe fn compress_subtree_flat_with_first_to_cv(
++    first: &[u8; CHUNK_LEN],
++    rest: &[u8],
++    ahead: usize,
++    key: &CVWords,
++    chunk_counter: u64,
++    flags: u8,
++) -> crate::CVBytes {
++    let mut out = [0u8; OUT_LEN];
++    // Sound: caller verified SME2 support; `out` holds 1 CV (`OUT_LEN` bytes).
++    unsafe { flat_walk(Some(first), rest, ahead, key, chunk_counter, flags, 1, &mut out) };
++    out
++}
++
+ #[inline(never)]
+ pub unsafe fn compress_subtree_flat_to_parent(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8) -> [u8; crate::BLOCK_LEN] {
+     let mut out = [0u8; crate::BLOCK_LEN];
+     // Sound: caller verified SME2 support; `out` holds 2 CVs (`BLOCK_LEN` bytes).
+-    unsafe { flat_walk(input, ahead, key, chunk_counter, flags, 2, &mut out) };
++    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, 2, &mut out) };
+     out
+ }
+ 
+@@ -601,7 +650,7 @@ pub unsafe fn compress_subtree_flat_to_parent(input: &[u8], ahead: usize, key: &
+ pub unsafe fn compress_subtree_flat_to_cv(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8) -> crate::CVBytes {
+     let mut out = [0u8; OUT_LEN];
+     // Sound: caller verified SME2 support; `out` holds 1 CV (`OUT_LEN` bytes).
+-    unsafe { flat_walk(input, ahead, key, chunk_counter, flags, 1, &mut out) };
++    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, 1, &mut out) };
+     out
+ }
+ 
+@@ -615,14 +664,24 @@ pub unsafe fn compress_subtree_flat_to_cv(input: &[u8], ahead: usize, key: &CVWo
+ /// caller's input are never prefetched (a lone 1 MiB from DRAM ran 10%
+ /// slower so).
+ #[inline(always)]
+-unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8]) -> usize {
+-    assert!(flat_takes(input.len()), "a whole subtree of 32 to 1024 chunks");
++unsafe fn flat_walk(
++    first: Option<&[u8; CHUNK_LEN]>,
++    input: &[u8],
++    ahead: usize,
++    key: &CVWords,
++    chunk_counter: u64,
++    flags: u8,
++    keep: usize,
++    out: &mut [u8],
++) -> usize {
++    let total_len = if first.is_some() { input.len().checked_add(CHUNK_LEN).expect("flat subtree length overflow") } else { input.len() };
++    assert!(flat_takes(total_len), "a whole subtree of 32 to 1024 chunks");
+     assert!(keep == DEGREE || keep == 2 || keep == 1, "the flat walk keeps DEGREE, 2, or 1 chaining values");
+     assert!(out.len() >= keep * OUT_LEN, "room for the chaining values kept");
+-    assert!(keep < input.len() / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
+-    let n = input.len() / CHUNK_LEN;
++    assert!(keep < total_len / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
++    let n = total_len / CHUNK_LEN;
+     let mut line = input.as_ptr() as usize + input.len();
+-    let end = line + ahead.min(input.len());
++    let end = line + ahead.min(total_len);
+     while line < end {
+         // Sound: a prefetch never faults, whatever the address.
+         unsafe { core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) line, options(nostack, readonly, preserves_flags)) };
+@@ -632,7 +691,7 @@ unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u6
+         if let Some(base) = thread_scratch_ptr() {
+             // Sound: this thread's mapped block is 4 KiB-aligned (`SCRATCH` bytes),
+             // outlives the call, and the walk calls nothing that re-enters it.
+-            return unsafe { walk_in(input, key, chunk_counter, flags, keep, out, n, base, SCRATCH) };
++            return unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH) };
+         }
+     }
+     // Sound: `Platform::SME2` was selected at process startup, `input`/`out`
+@@ -641,7 +700,7 @@ unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u6
+     // back to NEON otherwise); `walk_on_stack` uses a call-local stack scratch
+     // during startup self-test (avoiding heap allocation under Once::call_once)
+     // or thread teardown after `SCRATCH_BLOCK` is gone.
+-    unsafe { walk_on_stack(input, key, chunk_counter, flags, keep, out, n) }
++    unsafe { walk_on_stack(first, input, key, chunk_counter, flags, keep, out, n) }
+ }
+ 
+ /// Bytes of the small flat-walk stack scratch (covers `n <= SMALL_SCRATCH_MAX_CHUNKS`
+@@ -677,7 +736,16 @@ unsafe fn zero_stack_cv_scratch(base: *mut u8, n: usize, scratch_len: usize) {
+ /// [`walk_in`] on an 8 KiB stack scratch for small subtrees (`n <= 64` chunks),
+ /// out of line so the 64 KiB frame stays off the small-walk path.
+ #[inline(never)]
+-unsafe fn walk_on_stack_small(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8], n: usize) -> usize {
++unsafe fn walk_on_stack_small(
++    first: Option<&[u8; CHUNK_LEN]>,
++    input: &[u8],
++    key: &CVWords,
++    chunk_counter: u64,
++    flags: u8,
++    keep: usize,
++    out: &mut [u8],
++    n: usize,
++) -> usize {
+     #[cfg(test)]
+     LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SMALL_SCRATCH));
+     let mut block = SmallScratch([core::mem::MaybeUninit::<u8>::uninit(); SMALL_SCRATCH]);
+@@ -686,14 +754,23 @@ unsafe fn walk_on_stack_small(input: &[u8], key: &CVWords, chunk_counter: u64, f
+     // buffers ensures padded SME2 parent lanes never read uninitialized bytes.
+     unsafe {
+         zero_stack_cv_scratch(base, n, SMALL_SCRATCH);
+-        walk_in(input, key, chunk_counter, flags, keep, out, n, base, SMALL_SCRATCH)
++        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SMALL_SCRATCH)
+     }
+ }
+ 
+ /// [`walk_in`] on the full 64 KiB stack scratch (`n > 64` chunks), out of line
+ /// so small subtrees and startup self-test never reserve 64 KiB on the stack.
+ #[inline(never)]
+-unsafe fn walk_on_stack_large(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8], n: usize) -> usize {
++unsafe fn walk_on_stack_large(
++    first: Option<&[u8; CHUNK_LEN]>,
++    input: &[u8],
++    key: &CVWords,
++    chunk_counter: u64,
++    flags: u8,
++    keep: usize,
++    out: &mut [u8],
++    n: usize,
++) -> usize {
+     #[cfg(test)]
+     LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SCRATCH));
+     let mut block = Scratch([core::mem::MaybeUninit::<u8>::uninit(); SCRATCH]);
+@@ -702,19 +779,28 @@ unsafe fn walk_on_stack_large(input: &[u8], key: &CVWords, chunk_counter: u64, f
+     // ensures padded SME2 parent lanes never read uninitialized bytes.
+     unsafe {
+         zero_stack_cv_scratch(base, n, SCRATCH);
+-        walk_in(input, key, chunk_counter, flags, keep, out, n, base, SCRATCH)
++        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH)
+     }
+ }
+ 
+ /// [`walk_in`] with the scratch on the stack, selecting the 8 KiB tier for
+ /// `n <= 64` chunks and the 64 KiB tier for larger subtrees.
+-unsafe fn walk_on_stack(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8], n: usize) -> usize {
++unsafe fn walk_on_stack(
++    first: Option<&[u8; CHUNK_LEN]>,
++    input: &[u8],
++    key: &CVWords,
++    chunk_counter: u64,
++    flags: u8,
++    keep: usize,
++    out: &mut [u8],
++    n: usize,
++) -> usize {
+     if n <= SMALL_SCRATCH_MAX_CHUNKS {
+         // Sound: `n <= SMALL_SCRATCH_MAX_CHUNKS` satisfies `walk_on_stack_small`'s contract.
+-        unsafe { walk_on_stack_small(input, key, chunk_counter, flags, keep, out, n) }
++        unsafe { walk_on_stack_small(first, input, key, chunk_counter, flags, keep, out, n) }
+     } else {
+         // Sound: caller's contract bounds `n <= FLAT_MAX_CHUNKS` for `walk_on_stack_large`.
+-        unsafe { walk_on_stack_large(input, key, chunk_counter, flags, keep, out, n) }
++        unsafe { walk_on_stack_large(first, input, key, chunk_counter, flags, keep, out, n) }
+     }
+ }
+ 
+@@ -847,7 +933,7 @@ fn thread_scratch_ptr() -> Option<*mut u8> {
+     {
+         tls_scratch::get_or_init()
+     }
+-    #[cfg(any(target_os = "none", target_os = "windows"))]
++    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+     {
+         None
+     }
+@@ -866,6 +952,7 @@ pub fn prepare_thread_scratch() {
+ /// also want 32-byte boundaries (VM, up to 21% slower off them).
+ #[inline(always)]
+ unsafe fn walk_in(
++    first: Option<&[u8; CHUNK_LEN]>,
+     input: &[u8],
+     key: &CVWords,
+     chunk_counter: u64,
+@@ -878,9 +965,18 @@ unsafe fn walk_in(
+ ) -> usize {
+     let (cvs_at, half_at) = scratch_layout(n, scratch_len);
+     let table = base as *mut *const u8;
+-    for i in 0..n {
+-        // Sound: `scratch_layout` reserves `8 * n` bytes at `base` for the pointer table and `input` holds `n * CHUNK_LEN` bytes.
+-        unsafe { table.add(i).write(input.as_ptr().add(i * CHUNK_LEN)) };
++    if let Some(c0) = first {
++        // Sound: `scratch_layout` reserves `8 * n` bytes at `base`; `c0` holds `CHUNK_LEN` bytes.
++        unsafe { table.write(c0.as_ptr()) };
++        for i in 1..n {
++            // Sound: `i < n` and `input` holds `(n - 1) * CHUNK_LEN` bytes.
++            unsafe { table.add(i).write(input.as_ptr().add((i - 1) * CHUNK_LEN)) };
++        }
++    } else {
++        for i in 0..n {
++            // Sound: `scratch_layout` reserves `8 * n` bytes at `base` for the pointer table and `input` holds `n * CHUNK_LEN` bytes.
++            unsafe { table.add(i).write(input.as_ptr().add(i * CHUNK_LEN)) };
++        }
+     }
+     let table = table as *const *const u8;
+     // Sound: `scratch_layout` asserted `cvs_at` and `half_at` and their working buffers fit inside `scratch_len`.
+@@ -895,7 +991,7 @@ unsafe fn walk_in(
+         if lane_groups > 0 {
+             let lanes = ffi::blake3_servil_sme2x2_hash_chunks_512(table, key.as_ptr(), chunk_counter, chunk_flags, src, lane_groups as u64);
+             if !svl_ok(lanes) {
+-                return walk_in_neon(input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
++                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+             }
+             crate::ran_kernel(ffi::blake3_servil_sme2x2_hash_chunks_512 as *const ());
+         }
+@@ -909,7 +1005,7 @@ unsafe fn walk_in(
+             plain_groups as u64,
+         );
+         if !svl_ok(lanes) {
+-            return walk_in_neon(input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
++            return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+         }
+         crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_512 as *const ());
+         // Parent levels: pairs of adjacent chaining values, contiguous, from
+@@ -927,7 +1023,7 @@ unsafe fn walk_in(
+             let groups = parents.div_ceil(GROUP);
+             let lanes = ffi::blake3_servil_sme2_hash16_parents_512(src, key.as_ptr(), 0, (flags | crate::PARENT) as u32, dst, groups as u64);
+             if !svl_ok(lanes) {
+-                return walk_in_neon(input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
++                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+             }
+             crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
+             count = parents;
+@@ -944,6 +1040,7 @@ unsafe fn walk_in(
+ #[cold]
+ #[inline(never)]
+ unsafe fn walk_in_neon(
++    first: Option<&[u8; CHUNK_LEN]>,
+     input: &[u8],
+     key: &CVWords,
+     chunk_counter: u64,
+@@ -966,19 +1063,29 @@ unsafe fn walk_in_neon(
+     let chunks = input.as_chunks::<CHUNK_LEN>().0;
+     // Sound: `src[..n * OUT_LEN]` was just zero-initialized above and is exclusively owned.
+     let src_bytes = unsafe { core::slice::from_raw_parts_mut(src, n * OUT_LEN) };
+-    for (g, group) in chunks.chunks(GROUP).enumerate() {
+-        let table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = group.iter().collect();
+-        // Sound: NEON is baseline on AArch64; `table` and `src_bytes` slice have matching `group.len()` entries.
++    for g in 0..(n / GROUP) {
++        let mut table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = crate::stack_vec::StackVec::new();
++        let start = g * GROUP;
++        for j in 0..GROUP {
++            let idx = start + j;
++            let chunk = match first {
++                Some(c0) if idx == 0 => c0,
++                Some(_) => &chunks[idx - 1],
++                None => &chunks[idx],
++            };
++            table.push(chunk);
++        }
++        // Sound: NEON is baseline on AArch64; `table` and `src_bytes` slice have matching `GROUP` entries.
+         unsafe {
+             crate::neon_hybrid::hash_many(
+                 &table,
+                 key,
+-                chunk_counter + (g * GROUP) as u64,
++                chunk_counter + start as u64,
+                 IncrementCounter::Yes,
+                 flags,
+                 crate::CHUNK_START,
+                 crate::CHUNK_END,
+-                &mut src_bytes[g * GROUP * OUT_LEN..][..group.len() * OUT_LEN],
++                &mut src_bytes[start * OUT_LEN..][..GROUP * OUT_LEN],
+             );
+         }
+     }
+@@ -1090,7 +1197,7 @@ mod scratch_layout_tests {
+             let mut out = [0u8; 2 * OUT_LEN];
+             LAST_STACK_SCRATCH_BYTES.with(|b| b.set(0));
+             // Sound: SME2 was detected, `chunks` is a valid flat-walk size, and `out` holds 2 CVs.
+-            let kept = unsafe { walk_on_stack(&data[..chunks * CHUNK_LEN], crate::IV, 0, 0, 2, &mut out, chunks) };
++            let kept = unsafe { walk_on_stack(None, &data[..chunks * CHUNK_LEN], crate::IV, 0, 0, 2, &mut out, chunks) };
+             assert_eq!(kept, 2);
+             assert_eq!(LAST_STACK_SCRATCH_BYTES.with(|b| b.get()), want_scratch, "chunks={chunks}");
+             let mut block = [0u8; crate::BLOCK_LEN];
+@@ -1144,6 +1251,7 @@ pub(crate) fn entries() -> std::vec::Vec<(&'static str, *const ())> {
+         ("hash16_chunks_at", ffi::blake3_servil_sme2_hash16_chunks_at_512 as *const ()),
+         ("hash16_messages", ffi::blake3_servil_sme2_hash16_messages_512 as *const ()),
+         ("hash16_parents", ffi::blake3_servil_sme2_hash16_parents_512 as *const ()),
++        ("packed64", ffi::blake3_servil_sme2_packed64 as *const ()),
+         ("xof16", ffi::blake3_servil_sme2_xof16_512 as *const ()),
+         ("sme2x2_chunks", ffi::blake3_servil_sme2x2_hash_chunks_512 as *const ()),
+     ]
+@@ -1208,6 +1316,11 @@ pub mod ffi {
+         /// `16 * groups` 32-byte chaining values to `out`. Returns the
+         /// streaming vector length in 32-bit lanes.
+         pub fn blake3_servil_sme2_hash16_parents_512(pairs: *const u8, key: *const u32, counter: u64, flags: u32, out: *mut u8, groups: u64) -> u64;
++
++        /// Sixteen contiguous 64-byte blocks per group (`groups` groups),
++        /// counter 0, direct-load without a stack pointer table (assembled in
++        /// `blake3_packed_sme2_aarch64.S`, Z3-proved in `prove_packed_aarch64.py`).
++        pub fn blake3_servil_sme2_packed64(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
+     }
+ }
+ 
+@@ -1246,8 +1359,13 @@ mod test {
+         for &(chunks, keep) in &[(32usize, 1usize), (32, 2), (64, 2), (256, DEGREE)] {
+             let input = &data[..chunks * CHUNK_LEN];
+             let mut out = std::vec![0u8; keep * OUT_LEN];
+-            let got_keep = unsafe { walk_in_neon(input, crate::IV, 0, 0, keep, &mut out, chunks, base, SCRATCH) };
++            let got_keep = unsafe { walk_in_neon(None, input, crate::IV, 0, 0, keep, &mut out, chunks, base, SCRATCH) };
+             assert_eq!(got_keep, keep);
++            let mut out_first = std::vec![0u8; keep * OUT_LEN];
++            let first_chunk: &[u8; CHUNK_LEN] = input[..CHUNK_LEN].try_into().unwrap();
++            let got_first = unsafe { walk_in_neon(Some(first_chunk), &input[CHUNK_LEN..], crate::IV, 0, 0, keep, &mut out_first, chunks, base, SCRATCH) };
++            assert_eq!(got_first, keep);
++            assert_eq!(out_first, out);
+             let sub_len = (chunks / keep) * CHUNK_LEN;
+             for i in 0..keep {
+                 let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain).on_this_core();
+

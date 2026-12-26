@@ -1,0 +1,163 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "v0.21.0-addendum",
+  "repository": "https://github.com/servil-software-factory/BLAKE3",
+  "base_ref": "db6038ea73c1f6182558020337d558ac26c8bc08",
+  "candidate_commit": "b3f068b86daf6fafe8d6077ddda70b85568633f5",
+  "candidate_bolt_id": "b3:101aqmwvb3kq1crqevhf1n366744nxnptjr4mxmyynnc9vg8g5zh",
+  "models": [
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "effort": "high"
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": null
+      }
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "max_tokens": 64000
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": null
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "name": "add-01-build-bsd-core-threads",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "Cargo.toml",
+        "threads/Cargo.toml",
+        "build/target.rs",
+        ".bolt/policy",
+        ".bolt/pins.lock",
+        ".github/workflows/ci.yml",
+        ".github/workflows/docs.yml",
+        "tools/ci-bsd.sh",
+        "tools/ci-tools.sh",
+        "src/lib.rs",
+        "src/os.rs",
+        "src/self_test.rs",
+        "src/block.rs",
+        "src/pair.rs",
+        "src/platform.rs",
+        "src/incremental.rs",
+        "src/throughput.rs",
+        "src/many.rs",
+        "threads/src/io.rs",
+        "threads/src/lanes.rs",
+        "threads/src/pipeline.rs",
+        "threads/src/pipeline_wire.rs",
+        "src/test.rs"
+      ],
+      "bytes": 99664,
+      "lines": 1873,
+      "sha256": "e8c17d94aa4b0eab52d57fc3f347d3b757d368304d68910ba52f7883518f6276",
+      "blake3": "0813decad8c5311e8f7cb8f179d5ecc3e3cd4c57f6596aeead6d9023d5107332"
+    },
+    {
+      "name": "add-02-ffi-packed-tweak",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/ffi_packed.rs",
+        "src/ffi_tweak.rs"
+      ],
+      "bytes": 61305,
+      "lines": 1118,
+      "sha256": "1fb1c05dc1924e49699bc5867d2e1ac4152ef8804bab44a867291f3cb4d74523",
+      "blake3": "4a83a52afb814f9ad9be1ee903e51a642b6ccb02f6dcc6b4b8fae1832542b982"
+    },
+    {
+      "name": "add-03-ffi-x86-arm",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/ffi_avx512_32.rs",
+        "src/ffi_avx512_32_guard_tests.rs",
+        "src/ffi_chunk_root.rs",
+        "src/ffi_partial.rs",
+        "src/ffi_cortex_m.rs",
+        "src/ffi_scalar_tier2.rs",
+        "src/ffi_neon_hybrid.rs",
+        "src/ffi_sme2.rs"
+      ],
+      "bytes": 55141,
+      "lines": 1089,
+      "sha256": "028a21b681e91326c7cd63e806ba1a940c876b1be116c0cb08c958e46a19b1f8",
+      "blake3": "259443b0d086b29b9e7dff6b62caa99ef135cad1dced1a0a0196e1564c474c41"
+    },
+    {
+      "name": "add-04-asm-generators-non-packed",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "tools/gen_avx512_32.py",
+        "tools/gen_output8.py",
+        "tools/gen_packed_neon.py",
+        "tools/gen_x86.py",
+        "tools/gen_x86_chunk_root.py",
+        "tools/test_gen_x86.py",
+        "tools/test_gen_x86_chunk_root.py",
+        "tools/test_gen_packed_x86.py"
+      ],
+      "bytes": 46958,
+      "lines": 1044,
+      "sha256": "d66a601012dbf09e4c175287c352e2cefaaf436f4a7e11c8e9e5b0a3560ba172",
+      "blake3": "fbf5cc648d2661058eadfc3b95ecce6f03a52da3af3c8c868fceeecff8005f55"
+    },
+    {
+      "name": "add-05-asm-gen-packed-x86",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "tools/gen_packed_x86.py"
+      ],
+      "bytes": 128192,
+      "lines": 2648,
+      "sha256": "6f7766e1224abc079c46a3c5d4438788c8e9c5aed82c94047f8d7c27bef9019d",
+      "blake3": "3628a3373359035624777933b22923aa2ebbe47c27a629c298d67f9d5f2c1078"
+    },
+    {
+      "name": "add-06-asm-hand-edited-x86",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "c/blake3_avx2_x86-64_unix.S",
+        "c/blake3_sse41_x86-64_unix.S",
+        "c/blake3_avx512_32.S"
+      ],
+      "bytes": 85115,
+      "lines": 2403,
+      "sha256": "d980f832a65e1fff797b99bebf74f71cdf046df6509b74462d750d4c712a30e0",
+      "blake3": "7fe5f1e51bea623b7e4dd847718b10c76bd17f6fa6bb5f4b7482bf024e7da172"
+    },
+    {
+      "name": "add-07-asm-hand-edited-avx512",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "c/blake3_avx512_x86-64_unix.S"
+      ],
+      "bytes": 188671,
+      "lines": 5404,
+      "sha256": "d296091a940c3ec3a04d2d8baaf53234e8b0ae6a87ccb6455f74ce852a1fd9ae",
+      "blake3": "931611a53c6b66796d82085a28b113717bb7516acb5915eedad4e70d0bb73dce"
+    }
+  ]
+}
