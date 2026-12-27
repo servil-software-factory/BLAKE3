@@ -117,6 +117,11 @@ fn tree_hasher_accepts_owning_batch_and_packed_and_computes_root_hash() {
     let right = tree.last_cv(1, &msg[1024..]);
     assert_eq!(tree.root_hash(&left, &right, msg.len() as u64), convenience::hash(&msg));
 
+    // Verify `Hasher::on_this_core` and `TreeHasher::hash_slices` through `blake3-servil` re-exports.
+    let mut pinned = Hasher::new(Mode::Plain, Some(10)).on_this_core();
+    pinned.update(b"alpha").update(b"beta");
+    assert_eq!(pinned.finalize(), tree.on_this_core().hash_slices(&[b"alpha", b"beta"]));
+
     // Verify `throughput::update_each` / `finalize_each` on `blake3_servil::convenience::Hasher`.
     let mut hashers = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
     throughput::update_each(&mut hashers, &[(0, b"alpha"), (1, b"beta")]);

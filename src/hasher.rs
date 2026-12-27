@@ -663,7 +663,7 @@ impl ChunkState {
         self.chunk_counter += chunks;
     }
 
-    #[cfg(test)]
+    #[inline(always)]
     pub(crate) fn set_platform(&mut self, platform: Platform) {
         self.platform = platform;
     }

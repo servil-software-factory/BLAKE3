@@ -87,6 +87,11 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
 /// same hashes over several cores, the crate `blake3-servil` has
 /// `hash_many_multithreaded`.
 ///
+/// Latency-sensitive callers that interleave small batches (`16..=32` lanes)
+/// with scalar or NEON work on Apple M4/M6 should prefer
+/// `TreeHasher::new(mode).on_this_core().hash_many(...)` to stay on NEON and
+/// avoid shared SME2 mode-switch overhead.
+///
 /// A borrowed `&[[u8; N]]` slice of 16-, 32-, or 64-byte messages is a batch
 /// too, hashed directly from contiguous caller memory on full SIMD groups with
 /// no copy into [`Block`]s (and `blake3-servil` provides heap-allocated
@@ -556,6 +561,11 @@ pub struct TreeHasher {
 /// [`Compressor::on_this_core`]) or derive one sharing the same prepared mode
 /// from a [`TreeHasher`] via [`TreeHasher::compressor`].
 ///
+/// Latency-sensitive callers that interleave `16..=32`-lane single-block
+/// batches with scalar or NEON work on Apple M4/M6 (such as hash-based
+/// signature verification) should prefer [`Compressor::on_this_core`] to stay
+/// on NEON and avoid shared SME2 mode-switch and frequency-transition overhead.
+///
 /// # Trait implementations
 ///
 /// - `Clone` prepares an independent compressor with the same key, mode, and
@@ -568,6 +578,10 @@ pub struct Compressor {
 
 impl Compressor {
     /// Prepare a single-block counter-tweak compressor in `mode`.
+    ///
+    /// Call [`crate::initialize`] once, before the first hash in a process;
+    /// calling a compression method before `initialize` panics on hosted
+    /// targets.
     #[inline]
     pub fn new(mode: Mode) -> Self {
         Self { domain: crate::Domain::from_mode(mode), on_this_core: false }
@@ -604,6 +618,18 @@ impl Compressor {
     pub fn compress_at(&self, input: &[u8], counter: u64) -> Hash {
         let bytes = crate::ffi_packed::compress_one_at::<OUT_LEN>(input, counter, self.domain.key(), self.domain.flags(), self.platform());
         Hash::from_bytes(bytes)
+    }
+
+    /// Compress one single-block (`0..=64` B) message at the given 64-bit
+    /// BLAKE3 counter in this `Compressor`'s mode (`CHUNK_START | CHUNK_END |
+    /// ROOT`), returning the first 16 bytes of the digest.
+    ///
+    /// Equivalent to `self.compress_at(input, counter).as_bytes()[..16]`,
+    /// matching the `_trunc16` family of batched [`Compressor`] methods.
+    /// Panics if `input.len() > BLOCK_LEN`.
+    #[inline]
+    pub fn compress_at_trunc16(&self, input: &[u8], counter: u64) -> [u8; 16] {
+        crate::ffi_packed::compress_one_at::<16>(input, counter, self.domain.key(), self.domain.flags(), self.platform())
     }
 
     /// Compress `inputs.len()` fixed-width (`N` in `{16, 32, 64}`) single-block
@@ -784,6 +810,9 @@ fn aarch64_parent_compress(key: &crate::CVWords, flags: u8, left: &crate::CVByte
 
 impl TreeHasher {
     /// The tree of messages hashed in `mode`.
+    ///
+    /// Call [`crate::initialize`] once, before the first hash in a process;
+    /// hashing before `initialize` panics on hosted targets.
     #[inline]
     pub fn new(mode: Mode) -> Self {
         Self { domain: crate::Domain::from_mode(mode), on_this_core: false }
@@ -958,6 +987,11 @@ impl TreeHasher {
     /// The hashes of a batch's messages, as [`hash_many`] gives them, in
     /// this `TreeHasher`'s mode: `out[i]` becomes the hash of message `i`.
     ///
+    /// Latency-sensitive callers that interleave small batches (`16..=32`
+    /// lanes) with scalar or NEON work on Apple M4/M6 should call
+    /// [`Self::on_this_core`] on this `TreeHasher` to stay on NEON and avoid
+    /// shared SME2 mode-switch overhead.
+    ///
     /// Requires one output a message.
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
         let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
@@ -969,6 +1003,69 @@ impl TreeHasher {
     #[inline]
     pub fn compressor(&self) -> Compressor {
         Compressor { domain: self.domain, on_this_core: self.on_this_core }
+    }
+
+    /// Start a streaming [`Hasher`](crate::convenience::Hasher) sharing this
+    /// `TreeHasher`'s prepared mode and core-selection policy
+    /// ([`Self::on_this_core`]).
+    #[inline(always)]
+    pub fn hasher(&self, length_hint: Option<u64>) -> crate::convenience::Hasher {
+        crate::convenience::Hasher::from_domain_platform(self.domain, self.platform(), length_hint)
+    }
+
+    /// Hash the concatenation of `slices` in this `TreeHasher`'s mode and
+    /// core-selection policy ([`Self::on_this_core`]).
+    ///
+    /// Designed for domain-framed callers (such as `prefix || body` or
+    /// `[tag, ctx_len, ctx, msg]`):
+    /// - A single slice dispatches directly to [`Self::hash`] with zero copy.
+    /// - Multi-slice totals up to one block (`<= 64 B`) or one chunk
+    ///   (`<= 1,024 B`) assemble into a small stack buffer and dispatch
+    ///   directly to [`Self::hash`], avoiding streaming `Hasher` staging.
+    /// - Larger totals stream through [`Self::hasher`] (honoring
+    ///   `self.on_this_core` and automatically engaging the framed prefix+body
+    ///   zero-copy bridge when short leading slices precede a large body).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the sum of `slices` lengths exceeds BLAKE3's `2^64 - 1` byte
+    /// message limit.
+    pub fn hash_slices(&self, slices: &[&[u8]]) -> Hash {
+        match slices {
+            [] => self.hash(&[]),
+            [only] => self.hash(only),
+            _ => {
+                let mut total = 0u64;
+                for s in slices {
+                    total = total.checked_add(s.len() as u64).expect("BLAKE3 messages contain at most 2^64 - 1 bytes");
+                }
+                if total <= BLOCK_LEN as u64 {
+                    let mut buf = [0u8; BLOCK_LEN];
+                    let mut off = 0usize;
+                    for s in slices {
+                        buf[off..off + s.len()].copy_from_slice(s);
+                        off += s.len();
+                    }
+                    self.hash(&buf[..off])
+                } else if total <= CHUNK_LEN as u64 {
+                    let mut buf = [0u8; CHUNK_LEN];
+                    let mut off = 0usize;
+                    for s in slices {
+                        buf[off..off + s.len()].copy_from_slice(s);
+                        off += s.len();
+                    }
+                    self.hash(&buf[..off])
+                } else {
+                    let mut h = self.hasher(Some(total));
+                    for s in slices {
+                        if !s.is_empty() {
+                            h.update(s);
+                        }
+                    }
+                    h.finalize()
+                }
+            }
+        }
     }
 
     /// Try the whole-block lanes with separate readable inputs. Returns
@@ -2080,6 +2177,112 @@ mod tree_test {
         let tree = Compressor::new(Mode::Plain);
         let mut out = [[0u8; 16]; 2];
         tree.compress_counter_range_trunc16(&[0u8; 65], 0, &mut out);
+    }
+
+    #[test]
+    fn compress_at_trunc16_matches_compress_at_across_modes_lengths_and_counters() {
+        crate::initialize();
+        let key = [0x5Au8; 32];
+        let ctx_key = context_key("compress_at_trunc16 context");
+        let input = painted(BLOCK_LEN);
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("compress_at_trunc16 context"), Mode::DeriveKeyWith(&ctx_key)];
+        let counters = [0u64, 1, 7, u64::from(u32::MAX), u64::from(u32::MAX) + 1, (1u64 << 58) - 1, u64::MAX];
+        for mode in modes {
+            for comp in [Compressor::new(mode), Compressor::new(mode).on_this_core()] {
+                for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 48, 63, 64] {
+                    for &ctr in &counters {
+                        let got16 = comp.compress_at_trunc16(&input[..len], ctr);
+                        let want32 = comp.compress_at(&input[..len], ctr);
+                        assert_eq!(got16, want32.as_bytes()[..16], "len={len} ctr={ctr:#x}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn compress_at_trunc16_panics_above_64_bytes() {
+        crate::initialize();
+        let comp = Compressor::new(Mode::Plain);
+        let _ = comp.compress_at_trunc16(&[0u8; 65], 0);
+    }
+
+    #[test]
+    fn tree_hasher_hasher_and_hasher_on_this_core_match_hash() {
+        crate::initialize();
+        let key = [0x6Cu8; 32];
+        let ctx_key = context_key("tree_hasher_hasher context");
+        let input = painted(65 * CHUNK_LEN + 13);
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("tree_hasher_hasher context"), Mode::DeriveKeyWith(&ctx_key)];
+        for mode in modes {
+            let tree = TreeHasher::new(mode);
+            let pinned = TreeHasher::new(mode).on_this_core();
+            assert_eq!(pinned.hasher(None).platform(), crate::platform::Platform::own_core());
+            assert_eq!(crate::convenience::Hasher::new(mode, None).on_this_core().platform(), crate::platform::Platform::own_core());
+            for len in [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 16 * 1024, 16 * 1024 + 1, 65 * CHUNK_LEN + 13] {
+                let msg = &input[..len];
+                let expected = tree.hash(msg);
+                let mut h1 = tree.hasher(Some(len as u64));
+                h1.update(msg);
+                assert_eq!(h1.finalize(), expected, "tree.hasher len={len}");
+                let mut h2 = pinned.hasher(Some(len as u64));
+                h2.update(msg);
+                assert_eq!(h2.finalize(), expected, "pinned.hasher len={len}");
+                let mut h3 = crate::convenience::Hasher::new(mode, Some(len as u64)).on_this_core();
+                h3.update(msg);
+                assert_eq!(h3.finalize(), expected, "Hasher::on_this_core len={len}");
+            }
+        }
+    }
+
+    #[test]
+    fn tree_hasher_hash_slices_matches_contiguous_across_tiers_modes_and_bridge() {
+        crate::initialize();
+        let key = [0x7Du8; 32];
+        let ctx_key = context_key("hash_slices context");
+        let input = painted(66 * CHUNK_LEN + 7);
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("hash_slices context"), Mode::DeriveKeyWith(&ctx_key)];
+        for mode in modes {
+            for tree in [TreeHasher::new(mode), TreeHasher::new(mode).on_this_core()] {
+                // 0-slice and 1-slice edge cases.
+                assert_eq!(tree.hash_slices(&[]), tree.hash(&[]));
+                for len in [0usize, 1, 64, 1024, 2048, 20 * CHUNK_LEN + 3] {
+                    assert_eq!(tree.hash_slices(&[&input[..len]]), tree.hash(&input[..len]), "single slice len={len}");
+                }
+                // Multi-slice domain framing (e.g. BLINCS D_SALT `[zeros(8), &[0, ctx_len], ctx, msg]`).
+                let zeros = [0u8; 8];
+                let ctx = b"blincs-opt3-ctx";
+                let tag = [0x00u8, ctx.len() as u8];
+                for body_len in [0usize, 1, 38, 39, 40, 998, 999, 1000, 1024, 2048, 16 * 1024 - 25, 16 * 1024, 33 * 1024 + 5, 65 * CHUNK_LEN] {
+                    let body = &input[..body_len];
+                    let mut concat = std::vec::Vec::with_capacity(zeros.len() + tag.len() + ctx.len() + body_len);
+                    concat.extend_from_slice(&zeros);
+                    concat.extend_from_slice(&tag);
+                    concat.extend_from_slice(ctx);
+                    concat.extend_from_slice(body);
+                    let expected = tree.hash(&concat);
+                    assert_eq!(tree.hash_slices(&[&zeros, &tag, ctx, body]), expected, "4-slice body_len={body_len}");
+                    assert_eq!(tree.hash_slices(&[&[], &zeros, &[], &tag, ctx, &[], body, &[]]), expected, "empty-interspersed body_len={body_len}");
+                }
+            }
+        }
+        // Verify large framed calls take the zero-copy prefix+body bridge (#782) without copying a 16 KiB stage.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let tree = TreeHasher::new(Mode::Keyed(&key)).on_this_core();
+            let prefix = b"framed-prefix";
+            let body = &input[..32 * CHUNK_LEN + 17];
+            crate::COUNTED.with(|c| c[crate::Counted::Staged as usize].set(0));
+            let got = tree.hash_slices(&[prefix, body]);
+            let staged_calls = crate::COUNTED.with(|c| c[crate::Counted::Staged as usize].get());
+            let mut concat = std::vec::Vec::with_capacity(prefix.len() + body.len());
+            concat.extend_from_slice(prefix);
+            concat.extend_from_slice(body);
+            assert_eq!(got, tree.hash(&concat));
+            // 1 stage write for the short prefix + at most 1 for the 17-byte tail (never 16 KiB stage fill).
+            assert!(staged_calls <= 2, "expected framed prefix bridge, saw {staged_calls} Staged writes");
+        }
     }
 
     #[cfg(target_arch = "x86_64")]

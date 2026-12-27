@@ -120,6 +120,15 @@ impl Hasher {
         Self(blake3_servil_core::convenience::Hasher::new(mode, length_hint))
     }
 
+    /// Keep this `Hasher`'s single-threaded updates and finalization on the
+    /// calling core's own SIMD kernels (avoiding shared SME2 matrix contention
+    /// on Apple M4/M6 or AArch64 SME2 hosts, matching
+    /// [`TreeHasher::on_this_core`](crate::throughput::TreeHasher::on_this_core)).
+    #[inline]
+    pub fn on_this_core(self) -> Self {
+        Self(self.0.on_this_core())
+    }
+
     /// Add the message's next piece, of any length, on the calling thread.
     #[inline]
     pub fn update(&mut self, input: &[u8]) -> &mut Self {
