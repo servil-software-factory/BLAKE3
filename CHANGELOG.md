@@ -1,4 +1,4 @@
-# blake3-servil 0.21.0+dev, against blake3-servil 0.20.0
+# blake3-servil 0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph, against blake3-servil 0.20.0
 
 Pre-1.0 release with breaking API refinements in batch and counter-tweak calls
 (listed under **Changed / Breaking** below); ordinary `convenience::hash`,
