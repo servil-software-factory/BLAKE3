@@ -1,0 +1,119 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "v0.21.0-addendum",
+  "repository": "https://github.com/servil-software-factory/BLAKE3",
+  "base_ref": "db6038ea73c1f6182558020337d558ac26c8bc08",
+  "candidate_commit": "b3f068b86daf6fafe8d6077ddda70b85568633f5",
+  "candidate_bolt_id": "b3:101aqmwvb3kq1crqevhf1n366744nxnptjr4mxmyynnc9vg8g5zh",
+  "models": [
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    }
+  ],
+  "partitions": [
+    {
+      "name": "add-01-build-bsd-core-threads",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "Cargo.toml",
+        "threads/Cargo.toml",
+        "build/target.rs",
+        ".bolt/policy",
+        ".bolt/pins.lock",
+        ".github/workflows/ci.yml",
+        ".github/workflows/docs.yml",
+        "tools/ci-bsd.sh",
+        "tools/ci-tools.sh",
+        "src/lib.rs",
+        "src/os.rs",
+        "src/self_test.rs",
+        "src/block.rs",
+        "src/pair.rs",
+        "src/platform.rs",
+        "src/incremental.rs",
+        "src/throughput.rs",
+        "src/many.rs",
+        "threads/src/io.rs",
+        "threads/src/lanes.rs",
+        "threads/src/pipeline.rs",
+        "threads/src/pipeline_wire.rs",
+        "src/test.rs"
+      ]
+    },
+    {
+      "name": "add-02-ffi-packed-tweak",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/ffi_packed.rs",
+        "src/ffi_tweak.rs"
+      ]
+    },
+    {
+      "name": "add-03-ffi-x86-arm",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/ffi_avx512_32.rs",
+        "src/ffi_avx512_32_guard_tests.rs",
+        "src/ffi_chunk_root.rs",
+        "src/ffi_partial.rs",
+        "src/ffi_cortex_m.rs",
+        "src/ffi_scalar_tier2.rs",
+        "src/ffi_neon_hybrid.rs",
+        "src/ffi_sme2.rs"
+      ]
+    },
+    {
+      "name": "add-04-asm-generators-non-packed",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "tools/gen_avx512_32.py",
+        "tools/gen_output8.py",
+        "tools/gen_packed_neon.py",
+        "tools/gen_x86.py",
+        "tools/gen_x86_chunk_root.py",
+        "tools/test_gen_x86.py",
+        "tools/test_gen_x86_chunk_root.py",
+        "tools/test_gen_packed_x86.py"
+      ]
+    },
+    {
+      "name": "add-05-asm-gen-packed-x86",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "allow_oversized_partition": true,
+      "paths": [
+        "tools/gen_packed_x86.py"
+      ]
+    },
+    {
+      "name": "add-06-asm-hand-edited-x86",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "c/blake3_avx2_x86-64_unix.S",
+        "c/blake3_sse41_x86-64_unix.S",
+        "c/blake3_avx512_32.S"
+      ]
+    },
+    {
+      "name": "add-07-asm-hand-edited-avx512",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "allow_oversized_partition": true,
+      "paths": [
+        "c/blake3_avx512_x86-64_unix.S"
+      ]
+    }
+  ]
+}

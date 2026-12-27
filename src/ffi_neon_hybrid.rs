@@ -52,7 +52,7 @@
 //! 396-399), a cost Zooko accepted for top speed where most work runs.
 //! One quad was 14% slower on the VM.
 //!
-//! The scalar kernel also serves every single-chunk job: `hash_chunk` runs
+//! The scalar kernel also serves every single-chunk job: `hash_chunk_with` runs
 //! a whole input of one chunk or less, root compression included, in one
 //! call; `compress_blocks` is `ChunkState::update`'s inner loop; and
 //! `compress_in_place` is one compression of any block length, which the
@@ -75,6 +75,10 @@ mod asm {
         /// Unrolled seven-round scalar sibling of `c1` for hot call-after-call
         /// `TreeHasher` paths.
         pub fn blake3_servil_hybrid_c1u(input: *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8, last: *const u8);
+        /// Minimal-frame (16 B) unrolled single-block root scalar kernel (0..=64 B, counter 0).
+        pub fn blake3_servil_hybrid_b1(block: *const u8, key: *const u32, len: u64, flags: u64, out: *mut u8);
+        /// Minimal-frame unrolled 32-byte root scalar kernel (reads only 32 B, m[8..15]==0 elided).
+        pub fn blake3_servil_hybrid_b1_32(input32: *const u8, key: *const u32, flags: u64, out: *mut u8);
         pub fn blake3_servil_hybrid_k1(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
         pub fn blake3_servil_hybrid_k2(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
         pub fn blake3_servil_hybrid_k3(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
@@ -252,22 +256,124 @@ pub fn xof_tail(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u
 /// packed_flags, out)`. See the contract in that file.
 type Kernel = unsafe extern "C" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8);
 
+/// A kernel function paired with the end label of its `.text` code, so
+/// execution and instruction-cache prefetching share one single source of truth.
+#[derive(Clone, Copy)]
+struct KernelEntry {
+    run: Kernel,
+    end: *const u8,
+}
+
+// Sound: `end` points to an immutable `.text` assembly end label.
+unsafe impl Sync for KernelEntry {}
+
+impl KernelEntry {
+    #[inline(always)]
+    fn code_range(self) -> (usize, usize) {
+        (self.run as *const () as usize, self.end as usize)
+    }
+}
+
+/// A `q<n>` partial-chunk kernel paired with its `.text` end label.
+#[derive(Clone, Copy)]
+struct PartialKernelEntry {
+    run: PartialKernel,
+    end: *const u8,
+}
+
+// Sound: `end` points to an immutable `.text` assembly end label.
+unsafe impl Sync for PartialKernelEntry {}
+
+impl PartialKernelEntry {
+    #[inline(always)]
+    fn code_range(self) -> (usize, usize) {
+        (self.run as *const () as usize, self.end as usize)
+    }
+}
+
+/// Where each kernel's code ends (labels the generator puts after each).
+mod ends {
+    unsafe extern "C" {
+        pub static blake3_servil_hybrid_p2_end: u8;
+        pub static blake3_servil_hybrid_p3_end: u8;
+        pub static blake3_servil_hybrid_p4_end: u8;
+        pub static blake3_servil_hybrid_p5_end: u8;
+        pub static blake3_servil_hybrid_p7_end: u8;
+        pub static blake3_servil_hybrid_p8_end: u8;
+        pub static blake3_servil_hybrid_p9_end: u8;
+        pub static blake3_servil_hybrid_pn2_end: u8;
+        pub static blake3_servil_hybrid_pn4_end: u8;
+        pub static blake3_servil_hybrid_pn5_end: u8;
+        pub static blake3_servil_hybrid_pn6_end: u8;
+        pub static blake3_servil_hybrid_pn10_end: u8;
+        pub static blake3_servil_hybrid_k1_end: u8;
+        pub static blake3_servil_hybrid_k2_end: u8;
+        pub static blake3_servil_hybrid_k3_end: u8;
+        pub static blake3_servil_hybrid_k4_end: u8;
+        pub static blake3_servil_hybrid_k5_end: u8;
+        pub static blake3_servil_hybrid_k6_end: u8;
+        pub static blake3_servil_hybrid_k7_end: u8;
+        pub static blake3_servil_hybrid_k8_end: u8;
+        pub static blake3_servil_hybrid_k9_end: u8;
+        pub static blake3_servil_hybrid_k10_end: u8;
+        pub static blake3_servil_hybrid_kn2_end: u8;
+        pub static blake3_servil_hybrid_kn4_end: u8;
+        pub static blake3_servil_hybrid_kn5_end: u8;
+        pub static blake3_servil_hybrid_kn6_end: u8;
+        pub static blake3_servil_hybrid_kn8_end: u8;
+        pub static blake3_servil_hybrid_q2_end: u8;
+        pub static blake3_servil_hybrid_q3_end: u8;
+        pub static blake3_servil_hybrid_q4_end: u8;
+        pub static blake3_servil_hybrid_q5_end: u8;
+        pub static blake3_servil_hybrid_q6_end: u8;
+        pub static blake3_servil_hybrid_q7_end: u8;
+        pub static blake3_servil_hybrid_q8_end: u8;
+        pub static blake3_servil_hybrid_q9_end: u8;
+    }
+}
+
+macro_rules! kentry {
+    ($kernel:ident, $end:ident) => {
+        Some(KernelEntry { run: asm::$kernel, end: &raw const ends::$end })
+    };
+}
+
+macro_rules! qentry {
+    ($kernel:ident, $end:ident) => {
+        Some(PartialKernelEntry { run: asm::$kernel, end: &raw const ends::$end })
+    };
+}
+
 /// Most inputs one `hash_many` call hands to the kernels at once.
 const GROUP: usize = 16;
 
 /// Chunk kernel per exact input count.
-const CHUNK_KERNELS: [Option<Kernel>; 11] = [
+const CHUNK_KERNELS: [Option<KernelEntry>; 11] = [
     None,
-    Some(asm::blake3_servil_hybrid_k1),
-    Some(asm::blake3_servil_hybrid_k2),
-    Some(asm::blake3_servil_hybrid_k3),
-    Some(asm::blake3_servil_hybrid_k4),
-    Some(asm::blake3_servil_hybrid_k5),
-    Some(asm::blake3_servil_hybrid_k6),
-    Some(asm::blake3_servil_hybrid_k7),
-    Some(asm::blake3_servil_hybrid_k8),
-    Some(asm::blake3_servil_hybrid_k9),
-    Some(asm::blake3_servil_hybrid_k10),
+    kentry!(blake3_servil_hybrid_k1, blake3_servil_hybrid_k1_end),
+    kentry!(blake3_servil_hybrid_k2, blake3_servil_hybrid_k2_end),
+    kentry!(blake3_servil_hybrid_k3, blake3_servil_hybrid_k3_end),
+    kentry!(blake3_servil_hybrid_k4, blake3_servil_hybrid_k4_end),
+    kentry!(blake3_servil_hybrid_k5, blake3_servil_hybrid_k5_end),
+    kentry!(blake3_servil_hybrid_k6, blake3_servil_hybrid_k6_end),
+    kentry!(blake3_servil_hybrid_k7, blake3_servil_hybrid_k7_end),
+    kentry!(blake3_servil_hybrid_k8, blake3_servil_hybrid_k8_end),
+    kentry!(blake3_servil_hybrid_k9, blake3_servil_hybrid_k9_end),
+    kentry!(blake3_servil_hybrid_k10, blake3_servil_hybrid_k10_end),
+];
+
+/// Partial-chunk `q<n>` kernels (`n = 2..=9`) with their code ranges.
+const PARTIAL_KERNELS: [Option<PartialKernelEntry>; 10] = [
+    None,
+    None,
+    qentry!(blake3_servil_hybrid_q2, blake3_servil_hybrid_q2_end),
+    qentry!(blake3_servil_hybrid_q3, blake3_servil_hybrid_q3_end),
+    qentry!(blake3_servil_hybrid_q4, blake3_servil_hybrid_q4_end),
+    qentry!(blake3_servil_hybrid_q5, blake3_servil_hybrid_q5_end),
+    qentry!(blake3_servil_hybrid_q6, blake3_servil_hybrid_q6_end),
+    qentry!(blake3_servil_hybrid_q7, blake3_servil_hybrid_q7_end),
+    qentry!(blake3_servil_hybrid_q8, blake3_servil_hybrid_q8_end),
+    qentry!(blake3_servil_hybrid_q9, blake3_servil_hybrid_q9_end),
 ];
 
 /// Kernel sizes per chunk count 1..=16, largest first. Each count's plan is
@@ -285,18 +391,18 @@ const CHUNK_PLANS: [&[usize]; 17] =
 /// messages stay on `[3, 3]` (`p3 + p3` uses SHA-3 `eor3` with independent
 /// registers, whereas `pn6` serialized its two scalar lanes on Apple M6 and
 /// slowed `ManyMessages|6` by +55.6%). `pn6` stays active in `PLAIN` (no SHA-3).
-const PARENT_KERNELS: [Option<Kernel>; 11] = [
+const PARENT_KERNELS: [Option<KernelEntry>; 11] = [
     None,
-    Some(asm::blake3_servil_hybrid_k1),
-    Some(asm::blake3_servil_hybrid_p2),
-    Some(asm::blake3_servil_hybrid_p3),
-    Some(asm::blake3_servil_hybrid_p4),
-    Some(asm::blake3_servil_hybrid_p5),
+    kentry!(blake3_servil_hybrid_k1, blake3_servil_hybrid_k1_end),
+    kentry!(blake3_servil_hybrid_p2, blake3_servil_hybrid_p2_end),
+    kentry!(blake3_servil_hybrid_p3, blake3_servil_hybrid_p3_end),
+    kentry!(blake3_servil_hybrid_p4, blake3_servil_hybrid_p4_end),
+    kentry!(blake3_servil_hybrid_p5, blake3_servil_hybrid_p5_end),
     None,
-    Some(asm::blake3_servil_hybrid_p7),
-    Some(asm::blake3_servil_hybrid_p8),
-    Some(asm::blake3_servil_hybrid_p9),
-    Some(asm::blake3_servil_hybrid_pn10),
+    kentry!(blake3_servil_hybrid_p7, blake3_servil_hybrid_p7_end),
+    kentry!(blake3_servil_hybrid_p8, blake3_servil_hybrid_p8_end),
+    kentry!(blake3_servil_hybrid_p9, blake3_servil_hybrid_p9_end),
+    kentry!(blake3_servil_hybrid_pn10, blake3_servil_hybrid_pn10_end),
 ];
 
 /// The l kernels (#247), per exact input count, beside the parent plans
@@ -329,32 +435,32 @@ const LAST_PLANS: [&[usize]; 17] =
 
 /// The kernels without SHA-3 per exact input count: scalars and quads
 /// alone (k1, k9, k10, p8, and p9 among them).
-const PLAIN_CHUNK_KERNELS: [Option<Kernel>; 11] = [
+const PLAIN_CHUNK_KERNELS: [Option<KernelEntry>; 11] = [
     None,
-    Some(asm::blake3_servil_hybrid_k1),
-    Some(asm::blake3_servil_hybrid_kn2),
+    kentry!(blake3_servil_hybrid_k1, blake3_servil_hybrid_k1_end),
+    kentry!(blake3_servil_hybrid_kn2, blake3_servil_hybrid_kn2_end),
     None,
-    Some(asm::blake3_servil_hybrid_kn4),
-    Some(asm::blake3_servil_hybrid_kn5),
-    Some(asm::blake3_servil_hybrid_kn6),
+    kentry!(blake3_servil_hybrid_kn4, blake3_servil_hybrid_kn4_end),
+    kentry!(blake3_servil_hybrid_kn5, blake3_servil_hybrid_kn5_end),
+    kentry!(blake3_servil_hybrid_kn6, blake3_servil_hybrid_kn6_end),
     None,
-    Some(asm::blake3_servil_hybrid_kn8),
-    Some(asm::blake3_servil_hybrid_k9),
-    Some(asm::blake3_servil_hybrid_k10),
+    kentry!(blake3_servil_hybrid_kn8, blake3_servil_hybrid_kn8_end),
+    kentry!(blake3_servil_hybrid_k9, blake3_servil_hybrid_k9_end),
+    kentry!(blake3_servil_hybrid_k10, blake3_servil_hybrid_k10_end),
 ];
 
-const PLAIN_PARENT_KERNELS: [Option<Kernel>; 11] = [
+const PLAIN_PARENT_KERNELS: [Option<KernelEntry>; 11] = [
     None,
-    Some(asm::blake3_servil_hybrid_k1),
-    Some(asm::blake3_servil_hybrid_pn2),
+    kentry!(blake3_servil_hybrid_k1, blake3_servil_hybrid_k1_end),
+    kentry!(blake3_servil_hybrid_pn2, blake3_servil_hybrid_pn2_end),
     None,
-    Some(asm::blake3_servil_hybrid_pn4),
-    Some(asm::blake3_servil_hybrid_pn5),
-    Some(asm::blake3_servil_hybrid_pn6),
+    kentry!(blake3_servil_hybrid_pn4, blake3_servil_hybrid_pn4_end),
+    kentry!(blake3_servil_hybrid_pn5, blake3_servil_hybrid_pn5_end),
+    kentry!(blake3_servil_hybrid_pn6, blake3_servil_hybrid_pn6_end),
     None,
-    Some(asm::blake3_servil_hybrid_p8),
-    Some(asm::blake3_servil_hybrid_p9),
-    Some(asm::blake3_servil_hybrid_pn10),
+    kentry!(blake3_servil_hybrid_p8, blake3_servil_hybrid_p8_end),
+    kentry!(blake3_servil_hybrid_p9, blake3_servil_hybrid_p9_end),
+    kentry!(blake3_servil_hybrid_pn10, blake3_servil_hybrid_pn10_end),
 ];
 
 /// Kernel sizes per count 1..=16 without SHA-3, chunks and parents alike:
@@ -363,28 +469,43 @@ const PLAIN_PLANS: [&[usize]; 17] =
     [&[], &[1], &[2], &[2, 1], &[4], &[5], &[6], &[6, 1], &[8], &[9], &[10], &[10, 1], &[10, 2], &[9, 4], &[10, 4], &[10, 5], &[10, 6]];
 
 /// A set of kernels and the plans that compose them, for chunks and for
-/// parents: one with SHA-3, one without.
+/// parents: one with SHA-3 (Apple), one with SHA-3 (non-Apple), one without.
 struct Family {
+    has_sha3: bool,
+    apple: bool,
     chunk_plans: &'static [&'static [usize]; 17],
-    chunk_kernels: &'static [Option<Kernel>],
+    chunk_kernels: &'static [Option<KernelEntry>],
     parent_plans: &'static [&'static [usize]; 17],
-    parent_kernels: &'static [Option<Kernel>],
+    parent_kernels: &'static [Option<KernelEntry>],
 }
 
-static WITH_SHA3: Family = Family { chunk_plans: &CHUNK_PLANS, chunk_kernels: &CHUNK_KERNELS, parent_plans: &PARENT_PLANS, parent_kernels: &PARENT_KERNELS };
-static PLAIN: Family =
-    Family { chunk_plans: &PLAIN_PLANS, chunk_kernels: &PLAIN_CHUNK_KERNELS, parent_plans: &PLAIN_PLANS, parent_kernels: &PLAIN_PARENT_KERNELS };
+static WITH_SHA3: Family = Family {
+    has_sha3: true,
+    apple: true,
+    chunk_plans: &CHUNK_PLANS,
+    chunk_kernels: &CHUNK_KERNELS,
+    parent_plans: &PARENT_PLANS,
+    parent_kernels: &PARENT_KERNELS,
+};
+static PLAIN: Family = Family {
+    has_sha3: false,
+    apple: false,
+    chunk_plans: &PLAIN_PLANS,
+    chunk_kernels: &PLAIN_CHUNK_KERNELS,
+    parent_plans: &PLAIN_PLANS,
+    parent_kernels: &PLAIN_PARENT_KERNELS,
+};
 
 /// The kernels of a core with SHA-3 that is not Apple's, per exact input
 /// count: the pair alone and beside one scalar, the quad alone and beside
 /// one scalar.
-const OTHER_CHUNK_KERNELS: [Option<Kernel>; 6] = [
+const OTHER_CHUNK_KERNELS: [Option<KernelEntry>; 6] = [
     None,
-    Some(asm::blake3_servil_hybrid_k1),
-    Some(asm::blake3_servil_hybrid_k2),
-    Some(asm::blake3_servil_hybrid_k3),
-    Some(asm::blake3_servil_hybrid_kn4),
-    Some(asm::blake3_servil_hybrid_kn5),
+    kentry!(blake3_servil_hybrid_k1, blake3_servil_hybrid_k1_end),
+    kentry!(blake3_servil_hybrid_k2, blake3_servil_hybrid_k2_end),
+    kentry!(blake3_servil_hybrid_k3, blake3_servil_hybrid_k3_end),
+    kentry!(blake3_servil_hybrid_kn4, blake3_servil_hybrid_kn4_end),
+    kentry!(blake3_servil_hybrid_kn5, blake3_servil_hybrid_kn5_end),
 ];
 
 /// Kernel sizes per chunk count 1..=16 on a core with SHA-3 that is not
@@ -405,7 +526,14 @@ const OTHER_CHUNK_KERNELS: [Option<Kernel>; 6] = [
 const OTHER_PLANS: [&[usize]; 17] =
     [&[], &[1], &[2], &[3], &[4], &[5], &[3, 3], &[5, 2], &[5, 3], &[5, 4], &[5, 5], &[5, 3, 3], &[5, 5, 2], &[5, 5, 3], &[5, 5, 4], &[5, 5, 5], &[5, 5, 3, 3]];
 
-static OTHER: Family = Family { chunk_plans: &OTHER_PLANS, chunk_kernels: &OTHER_CHUNK_KERNELS, parent_plans: &PARENT_PLANS, parent_kernels: &PARENT_KERNELS };
+static OTHER: Family = Family {
+    has_sha3: true,
+    apple: false,
+    chunk_plans: &OTHER_PLANS,
+    chunk_kernels: &OTHER_CHUNK_KERNELS,
+    parent_plans: &PARENT_PLANS,
+    parent_kernels: &PARENT_KERNELS,
+};
 
 /// Compile-time validation of every NEON plan table against its kernel table:
 /// every row `i` in `0..=16` must sum to `i`, every step must be positive and
@@ -457,110 +585,39 @@ fn family() -> &'static Family {
     }
 }
 
-/// Where each kernel's code ends (labels the generator puts after each).
-mod ends {
-    unsafe extern "C" {
-        pub static blake3_servil_hybrid_p2_end: u8;
-        pub static blake3_servil_hybrid_p3_end: u8;
-        pub static blake3_servil_hybrid_p4_end: u8;
-        pub static blake3_servil_hybrid_p5_end: u8;
-        pub static blake3_servil_hybrid_p7_end: u8;
-        pub static blake3_servil_hybrid_p8_end: u8;
-        pub static blake3_servil_hybrid_p9_end: u8;
-        pub static blake3_servil_hybrid_pn10_end: u8;
-        pub static blake3_servil_hybrid_k1_end: u8;
-        pub static blake3_servil_hybrid_k2_end: u8;
-        pub static blake3_servil_hybrid_k3_end: u8;
-        pub static blake3_servil_hybrid_k4_end: u8;
-        pub static blake3_servil_hybrid_k5_end: u8;
-        pub static blake3_servil_hybrid_k6_end: u8;
-        pub static blake3_servil_hybrid_k7_end: u8;
-        pub static blake3_servil_hybrid_k8_end: u8;
-        pub static blake3_servil_hybrid_k9_end: u8;
-        pub static blake3_servil_hybrid_k10_end: u8;
-        pub static blake3_servil_hybrid_kn4_end: u8;
-        pub static blake3_servil_hybrid_kn5_end: u8;
-        pub static blake3_servil_hybrid_q2_end: u8;
-        pub static blake3_servil_hybrid_q3_end: u8;
-        pub static blake3_servil_hybrid_q4_end: u8;
-        pub static blake3_servil_hybrid_q5_end: u8;
-        pub static blake3_servil_hybrid_q6_end: u8;
-        pub static blake3_servil_hybrid_q7_end: u8;
-        pub static blake3_servil_hybrid_q8_end: u8;
-        pub static blake3_servil_hybrid_q9_end: u8;
+/// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
+/// bytes (under a chunk) runs on `fam`: derived directly from `fam`'s chunk
+/// and parent kernel entries so prefetching can never drift from execution.
+fn prefetch_tree_code_for(fam: &Family, whole: usize, partial: usize, parent_values: usize, mut sink: impl FnMut((usize, usize))) {
+    let whole = whole.min(GROUP);
+    if partial > 0 && fam.has_sha3 && partial_pays_for(whole, partial, fam.apple) {
+        if whole == 1 {
+            sink(fam.chunk_kernels[2].expect("chunk kernel 2 exists").code_range());
+        } else {
+            let lead = whole.saturating_sub(9);
+            for &n in fam.chunk_plans[lead] {
+                sink(fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
+            }
+            sink(PARTIAL_KERNELS[whole - lead].expect("q kernel exists").code_range());
+        }
+    } else {
+        for &n in fam.chunk_plans[whole] {
+            sink(fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
+        }
     }
+    prefetch_parent_code_for(fam, parent_values, sink);
 }
 
-/// The code of the chunk kernel for `n` whole chunks (1 to 10), and of
-/// the q kernel for `n` whole chunks and a partial one (2 to 9): start
-/// and end addresses.
-fn chunk_code(n: usize, partial: bool) -> (usize, usize) {
-    if !apple_cores() && !partial && (4..=5).contains(&n) {
-        return other_code(n);
+/// Prefetch the code that merges `values` chaining values to the root on `fam`.
+fn prefetch_parent_code_for(fam: &Family, values: usize, mut sink: impl FnMut((usize, usize))) {
+    let mut values = values.min(32);
+    while values > 2 {
+        for &n in fam.parent_plans[values / 2] {
+            sink(fam.parent_kernels[n].expect("plan names an existing parent kernel").code_range());
+        }
+        values = values / 2 + values % 2;
     }
-    macro_rules! code {
-        ($kernel:ident, $end:ident) => {
-            (asm::$kernel as *const () as usize, &raw const ends::$end as usize)
-        };
-    }
-    match (n, partial) {
-        (1, false) => code!(blake3_servil_hybrid_k1, blake3_servil_hybrid_k1_end),
-        (2, false) => code!(blake3_servil_hybrid_k2, blake3_servil_hybrid_k2_end),
-        (3, false) => code!(blake3_servil_hybrid_k3, blake3_servil_hybrid_k3_end),
-        (4, false) => code!(blake3_servil_hybrid_k4, blake3_servil_hybrid_k4_end),
-        (5, false) => code!(blake3_servil_hybrid_k5, blake3_servil_hybrid_k5_end),
-        (6, false) => code!(blake3_servil_hybrid_k6, blake3_servil_hybrid_k6_end),
-        (7, false) => code!(blake3_servil_hybrid_k7, blake3_servil_hybrid_k7_end),
-        (8, false) => code!(blake3_servil_hybrid_k8, blake3_servil_hybrid_k8_end),
-        (9, false) => code!(blake3_servil_hybrid_k9, blake3_servil_hybrid_k9_end),
-        (10, false) => code!(blake3_servil_hybrid_k10, blake3_servil_hybrid_k10_end),
-        (2, true) => code!(blake3_servil_hybrid_q2, blake3_servil_hybrid_q2_end),
-        (3, true) => code!(blake3_servil_hybrid_q3, blake3_servil_hybrid_q3_end),
-        (4, true) => code!(blake3_servil_hybrid_q4, blake3_servil_hybrid_q4_end),
-        (5, true) => code!(blake3_servil_hybrid_q5, blake3_servil_hybrid_q5_end),
-        (6, true) => code!(blake3_servil_hybrid_q6, blake3_servil_hybrid_q6_end),
-        (7, true) => code!(blake3_servil_hybrid_q7, blake3_servil_hybrid_q7_end),
-        (8, true) => code!(blake3_servil_hybrid_q8, blake3_servil_hybrid_q8_end),
-        (9, true) => code!(blake3_servil_hybrid_q9, blake3_servil_hybrid_q9_end),
-        _ => unreachable!("no kernel for {n} whole chunks (partial: {partial})"),
-    }
-}
-
-/// The code of the quad kernels that cores not Apple's run for four and
-/// five chunks, kn4 and kn5, where Apple's run a hybrid
-/// (OTHER_CHUNK_KERNELS; its other sizes are the kernels Apple's run).
-fn other_code(n: usize) -> (usize, usize) {
-    macro_rules! code {
-        ($kernel:ident, $end:ident) => {
-            (asm::$kernel as *const () as usize, &raw const ends::$end as usize)
-        };
-    }
-    match n {
-        4 => code!(blake3_servil_hybrid_kn4, blake3_servil_hybrid_kn4_end),
-        5 => code!(blake3_servil_hybrid_kn5, blake3_servil_hybrid_kn5_end),
-        _ => unreachable!("no quad kernel of its own for {n} chunks"),
-    }
-}
-
-/// The code of the parent kernel for `n` parents (PARENT_KERNELS).
-fn parent_code(n: usize) -> (usize, usize) {
-    macro_rules! code {
-        ($kernel:ident, $end:ident) => {
-            (asm::$kernel as *const () as usize, &raw const ends::$end as usize)
-        };
-    }
-    match n {
-        1 => code!(blake3_servil_hybrid_k1, blake3_servil_hybrid_k1_end),
-        2 => code!(blake3_servil_hybrid_p2, blake3_servil_hybrid_p2_end),
-        3 => code!(blake3_servil_hybrid_p3, blake3_servil_hybrid_p3_end),
-        4 => code!(blake3_servil_hybrid_p4, blake3_servil_hybrid_p4_end),
-        5 => code!(blake3_servil_hybrid_p5, blake3_servil_hybrid_p5_end),
-        7 => code!(blake3_servil_hybrid_p7, blake3_servil_hybrid_p7_end),
-        8 => code!(blake3_servil_hybrid_p8, blake3_servil_hybrid_p8_end),
-        9 => code!(blake3_servil_hybrid_p9, blake3_servil_hybrid_p9_end),
-        10 => code!(blake3_servil_hybrid_pn10, blake3_servil_hybrid_pn10_end),
-        _ => unreachable!("no parent kernel for {n} parents"),
-    }
+    sink(fam.parent_kernels[1].expect("root scalar kernel exists").code_range());
 }
 
 /// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
@@ -569,35 +626,14 @@ fn parent_code(n: usize) -> (usize, usize) {
 /// them from the same plans), then [`prefetch_parent_code`] once for
 /// `parent_values` chaining values (clamped to `2..=32`).
 pub fn prefetch_tree_code(whole: usize, partial: usize, parent_values: usize) {
-    if partial > 0 && partial_pays(whole, partial) {
-        if whole == 1 {
-            crate::platform::prefetch_code(chunk_code(2, false));
-        } else {
-            let lead = whole.saturating_sub(9);
-            for &n in family().chunk_plans[lead] {
-                crate::platform::prefetch_code(chunk_code(n, false));
-            }
-            crate::platform::prefetch_code(chunk_code(whole - lead, true));
-        }
-    } else {
-        for &n in family().chunk_plans[whole] {
-            crate::platform::prefetch_code(chunk_code(n, false));
-        }
-    }
-    prefetch_parent_code(parent_values.min(32));
+    prefetch_tree_code_for(family(), whole, partial, parent_values, crate::platform::prefetch_code);
 }
 
 /// Prefetch the code that merges `values` chaining values to the root:
 /// each level's parent plan (`compress_parents_parallel`), then the scalar
 /// kernel that compresses the root. Requires 2 to 32 values.
-pub fn prefetch_parent_code(mut values: usize) {
-    while values > 2 {
-        for &n in PARENT_PLANS[values / 2] {
-            crate::platform::prefetch_code(parent_code(n));
-        }
-        values = values / 2 + values % 2;
-    }
-    crate::platform::prefetch_code(parent_code(1));
+pub fn prefetch_parent_code(values: usize) {
+    prefetch_parent_code_for(family(), values, crate::platform::prefetch_code);
 }
 
 /// Whether this CPU's cores are Apple's: the cores the hybrid kernels
@@ -614,7 +650,7 @@ pub fn apple_cores() -> bool {
     {
         true
     }
-    #[cfg(any(target_os = "none", target_os = "windows"))]
+    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     {
         false
     }
@@ -648,24 +684,31 @@ fn ask_cores() -> bool {
 #[cfg(target_os = "linux")]
 fn midr_implementer() -> Option<u8> {
     use core::ffi::c_ulong;
-    #[cfg_attr(all(target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
-    #[cfg_attr(not(all(target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
-    unsafe extern "C" {
-        fn getauxval(kind: c_ulong) -> c_ulong;
+    // AT_HWCAP from <elf.h>, HWCAP_CPUID from <asm/hwcap.h>.
+    const AT_HWCAP: c_ulong = 16;
+    const HWCAP_CPUID: c_ulong = 1 << 11;
+    // Sound: getauxval reads the process's own vector.
+    if unsafe { crate::os::getauxval(AT_HWCAP) } & HWCAP_CPUID == 0 {
+        return None;
     }
-    {
-        // AT_HWCAP from <elf.h>, HWCAP_CPUID from <asm/hwcap.h>.
-        const AT_HWCAP: c_ulong = 16;
-        const HWCAP_CPUID: c_ulong = 1 << 11;
-        // Sound: getauxval reads the process's own vector.
-        if unsafe { getauxval(AT_HWCAP) } & HWCAP_CPUID == 0 {
-            return None;
-        }
-        let midr: u64;
-        // Sound: with HWCAP_CPUID the kernel answers this read at EL0.
-        unsafe { core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack, preserves_flags)) };
-        Some(u8::try_from((midr >> 24) & 0xff).expect("masked to 8 bits"))
-    }
+    let midr: u64;
+    // Sound: with HWCAP_CPUID the kernel answers this read at EL0.
+    unsafe { core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack, preserves_flags)) };
+    Some(u8::try_from((midr >> 24) & 0xff).expect("masked to 8 bits"))
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+const SHA3_YES: u16 = 1 << 10;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+const SHA3_ASKED: u16 = 1 << 11;
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cold]
+#[inline(never)]
+fn ask_sha3() -> bool {
+    let detected = sha3_detect_uncached();
+    crate::platform::set_high_bits(SHA3_ASKED | if detected { SHA3_YES } else { 0 });
+    detected
 }
 
 /// True when the CPU has the SHA-3 extension that provides `xar`. Every
@@ -675,57 +718,41 @@ fn midr_implementer() -> Option<u8> {
 /// compile-time `target_feature = "sha3"` setting (safe default: `false`).
 #[inline]
 pub fn sha3_detected() -> bool {
-    #[cfg(any(target_os = "none", target_os = "windows"))]
+    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     {
         cfg!(target_feature = "sha3")
     }
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     {
-        use core::sync::atomic::{AtomicU8, Ordering};
-
-        // 0 = unknown, 1 = no, 2 = yes.
-        static CACHE: AtomicU8 = AtomicU8::new(0);
-        match CACHE.load(Ordering::Relaxed) {
-            2 => true,
-            1 => false,
-            _ => {
-                let detected = sha3_detect_uncached();
-                CACHE.store(if detected { 2 } else { 1 }, Ordering::Relaxed);
-                detected
-            }
+        let detected = crate::platform::high_bits();
+        if detected & SHA3_ASKED == 0 {
+            return ask_sha3();
         }
+        detected & SHA3_YES != 0
     }
 }
 
 #[cfg(target_vendor = "apple")]
 fn sha3_detect_uncached() -> bool {
-    use core::ffi::{c_char, c_int, c_void};
-    #[link(name = "c")]
-    unsafe extern "C" {
-        fn sysctlbyname(name: *const c_char, oldp: *mut c_void, oldlenp: *mut usize, newp: *mut c_void, newlen: usize) -> c_int;
-    }
+    use core::ffi::c_void;
     let mut value: u32 = 0;
     let mut size = core::mem::size_of::<u32>();
     // Sound: `c"hw.optional.arm.FEAT_SHA3"` is NUL-terminated, `value` and
     // `size` are live writable stack storage for a 4-byte sysctl query, and
     // `newp` is null with length 0.
-    let rc = unsafe { sysctlbyname(c"hw.optional.arm.FEAT_SHA3".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
+    let rc =
+        unsafe { crate::os::sysctlbyname(c"hw.optional.arm.FEAT_SHA3".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
     rc == 0 && value != 0
 }
 
 #[cfg(target_os = "linux")]
 fn sha3_detect_uncached() -> bool {
     use core::ffi::c_ulong;
-    #[cfg_attr(all(target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
-    #[cfg_attr(not(all(target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
-    unsafe extern "C" {
-        fn getauxval(kind: c_ulong) -> c_ulong;
-    }
     // AT_HWCAP from <elf.h> and HWCAP_SHA3 from <asm/hwcap.h>.
     const AT_HWCAP: c_ulong = 16;
     const HWCAP_SHA3: c_ulong = 1 << 17;
     // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
-    let hwcap = unsafe { getauxval(AT_HWCAP) };
+    let hwcap = unsafe { crate::os::getauxval(AT_HWCAP) };
     (hwcap & HWCAP_SHA3) != 0
 }
 
@@ -777,7 +804,13 @@ fn compress_in_place_with<const UNROLLED: bool>(cv: &mut CVWords, block: &[u8; B
     // The one block is both first and last: the kernel ORs flags_start
     // into the first block and flags_end into the last, so the flags go
     // in as the base and the two per-position fields stay zero.
-    let packed = flags as u64 | (block_len as u64) << 24;
+    let packed = flags as u64 | (block_len as u64) << 24u32;
+    call_in_place::<UNROLLED>(cv, block, counter, packed);
+}
+
+// The one-block C1/C1u call. Packing stays in the caller; key and output coincide.
+#[inline(always)]
+fn call_in_place<const UNROLLED: bool>(cv: &mut CVWords, block: &[u8; BLOCK_LEN], counter: u64, packed: u64) {
     // `cv` is key and output at once; see compress_blocks.
     let cv_ptr = cv.as_mut_ptr();
     let kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u64, u64, *mut u8, *const u8) =
@@ -802,42 +835,10 @@ fn compress_in_place_with<const UNROLLED: bool>(cv: &mut CVWords, block: &[u8; B
 ///
 /// Unsafe because `input` must hold `(blocks - 1) * 64` readable bytes and
 /// `blocks` must be in 1..=16.
-pub unsafe fn hash_chunk(
-    input: *const u8,
-    blocks: usize,
-    last: &[u8; BLOCK_LEN],
-    last_len: u8,
-    key: &CVWords,
-    counter: u64,
-    flags: u8,
-    flags_start: u8,
-    flags_end: u8,
-    out: &mut [u8; OUT_LEN],
-) {
-    // Sound: forwarded directly to `hash_chunk_with::<false>` with identical preconditions.
-    unsafe { hash_chunk_with::<false>(input, blocks, last, last_len, key, counter, flags, flags_start, flags_end, out) }
-}
-
-/// Unrolled `c1u` variant of [`hash_chunk`] for hot call-after-call `TreeHasher`
-/// paths. Unsafe with the exact same preconditions as [`hash_chunk`].
-pub unsafe fn hash_chunk_unrolled(
-    input: *const u8,
-    blocks: usize,
-    last: &[u8; BLOCK_LEN],
-    last_len: u8,
-    key: &CVWords,
-    counter: u64,
-    flags: u8,
-    flags_start: u8,
-    flags_end: u8,
-    out: &mut [u8; OUT_LEN],
-) {
-    // Sound: forwarded directly to `hash_chunk_with::<true>` with identical preconditions.
-    unsafe { hash_chunk_with::<true>(input, blocks, last, last_len, key, counter, flags, flags_start, flags_end, out) }
-}
-
+/// `UNROLLED` selects the unrolled `c1u` (hot call-after-call `TreeHasher`
+/// paths) or the rolled `c1`.
 #[inline(always)]
-unsafe fn hash_chunk_with<const UNROLLED: bool>(
+pub unsafe fn hash_chunk_with<const UNROLLED: bool>(
     input: *const u8,
     blocks: usize,
     last: &[u8; BLOCK_LEN],
@@ -852,6 +853,18 @@ unsafe fn hash_chunk_with<const UNROLLED: bool>(
     // Debug-only: hot single-chunk root wrapper; `hash_one_chunk_root` asserts `input.len() <= CHUNK_LEN` in release.
     debug_assert!((1..=16).contains(&blocks));
     debug_assert!(last_len as usize <= BLOCK_LEN);
+    if UNROLLED && blocks == 1 && counter == 0 && flags_start == crate::CHUNK_START && flags_end == (crate::CHUNK_END | crate::ROOT) {
+        if last_len == 32 {
+            crate::ran_kernel(asm::blake3_servil_hybrid_b1_32 as *const ());
+            // Sound: `last` holds 64 readable bytes (hence 32), `key` holds 8 u32s, `out` holds 32 writable bytes.
+            unsafe { asm::blake3_servil_hybrid_b1_32(last.as_ptr(), key.as_ptr(), u64::from(flags), out.as_mut_ptr()) };
+            return;
+        }
+        crate::ran_kernel(asm::blake3_servil_hybrid_b1 as *const ());
+        // Sound: `last` holds 64 readable bytes, `key` holds 8 u32s, `out` holds 32 writable bytes.
+        unsafe { asm::blake3_servil_hybrid_b1(last.as_ptr(), key.as_ptr(), u64::from(last_len), u64::from(flags), out.as_mut_ptr()) };
+        return;
+    }
     let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (last_len as u64) << 24;
     let kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u64, u64, *mut u8, *const u8) =
         if UNROLLED { asm::blake3_servil_hybrid_c1u } else { asm::blake3_servil_hybrid_c1 };
@@ -862,36 +875,70 @@ unsafe fn hash_chunk_with<const UNROLLED: bool>(
     }
 }
 
-/// Safe single-chunk (`0..=1024 B`) hash on unrolled `c1u` for `TreeHasher`.
-pub fn hash_chunk_slice_unrolled(input: &[u8], key: &CVWords, counter: u64, flags: u8, end_flags: u8, out: &mut [u8; OUT_LEN]) {
+/// Safe single-chunk (`0..=1024 B`) hash, in one kernel call: the whole
+/// blocks are read in place, the final one too when it is full; a short
+/// final block (and the empty block of the empty input) is copied into a
+/// zero-padded stack block on the short arm only, so exact
+/// 64/128/.../1024-byte inputs skip the zero-fill stores. `UNROLLED` selects
+/// `c1u` (hot call-after-call paths) or the rolled `c1`.
+#[inline(always)]
+pub fn hash_chunk_slice<const UNROLLED: bool>(input: &[u8], key: &CVWords, counter: u64, flags: u8, end_flags: u8, out: &mut [u8; OUT_LEN]) {
     assert!(input.len() <= CHUNK_LEN, "one chunk or less");
     let blocks = core::cmp::max(1, input.len().div_ceil(BLOCK_LEN));
     let whole = (blocks - 1) * BLOCK_LEN;
     let tail = &input[whole..];
-    let mut padded;
-    let last: &[u8; BLOCK_LEN] = match tail.try_into() {
-        Ok(full) => full,
+    match tail.try_into() {
+        Ok(last) => hash_chunk_tail::<UNROLLED>(input, blocks, last, tail.len(), key, counter, flags, end_flags, out),
         Err(_) => {
-            padded = [0u8; BLOCK_LEN];
+            let mut padded = [0u8; BLOCK_LEN];
             padded[..tail.len()].copy_from_slice(tail);
-            &padded
+            hash_chunk_tail::<UNROLLED>(input, blocks, &padded, tail.len(), key, counter, flags, end_flags, out)
         }
-    };
-    // Sound: `blocks` is in 1..=16, `last` holds 64 initialized bytes, and `input` holds `(blocks - 1) * 64` bytes before `tail`.
-    unsafe {
-        hash_chunk_unrolled(
-            input.as_ptr(),
-            blocks,
-            last,
-            u8::try_from(tail.len()).expect("tail block <= 64"),
-            key,
-            counter,
-            flags,
-            crate::CHUNK_START,
-            end_flags,
-            out,
-        );
     }
+}
+
+// [`hash_chunk_slice`]'s kernel call, with the final block `last` in hand:
+// `input`'s tail itself, or its zero-padded copy.
+#[inline(always)]
+fn hash_chunk_tail<const UNROLLED: bool>(
+    input: &[u8],
+    blocks: usize,
+    last: &[u8; BLOCK_LEN],
+    tail_len: usize,
+    key: &CVWords,
+    counter: u64,
+    flags: u8,
+    end_flags: u8,
+    out: &mut [u8; OUT_LEN],
+) {
+    let last_len = u8::try_from(tail_len).expect("tail block <= 64");
+    // Sound: `blocks` is in 1..=16, `last` holds 64 initialized bytes, and
+    // `input` holds `(blocks - 1) * 64` bytes before its tail; when
+    // `blocks == 1` the kernel selects `last` before loading and never reads
+    // `input.as_ptr()`.
+    unsafe { hash_chunk_with::<UNROLLED>(input.as_ptr(), blocks, last, last_len, key, counter, flags, crate::CHUNK_START, end_flags, out) }
+}
+
+/// Safe single-chunk (`0..=1024 B`) hash of zero-padded [`Blocks`], reading
+/// every block (including a partial final block) directly in place with zero
+/// stack copy or zero-fill.
+#[inline(always)]
+pub fn hash_chunk_blocks<const UNROLLED: bool>(
+    input: crate::throughput::Blocks<'_>,
+    key: &CVWords,
+    counter: u64,
+    flags: u8,
+    end_flags: u8,
+    out: &mut [u8; OUT_LEN],
+) {
+    assert!(input.len() <= CHUNK_LEN, "blocks input fits in one chunk");
+    let (prefix, last, last_len) = input.split_last_block();
+    hash_chunk_tail::<UNROLLED>(input.as_bytes(), prefix.len() + 1, last, usize::from(last_len), key, counter, flags, end_flags, out);
+}
+
+/// [`hash_chunk_slice`] on unrolled `c1u` for `TreeHasher`.
+pub fn hash_chunk_slice_unrolled(input: &[u8], key: &CVWords, counter: u64, flags: u8, end_flags: u8, out: &mut [u8; OUT_LEN]) {
+    hash_chunk_slice::<true>(input, key, counter, flags, end_flags, out);
 }
 
 /// Safe two-chunk (`1025..=2048 B`) child-CV pair on unrolled `c1u` (+ `k2`
@@ -927,7 +974,18 @@ pub fn hash_two_chunks_unrolled(input: &[u8], key: &CVWords, counter: u64, flags
         let last_whole: &[u8; BLOCK_LEN] = c0[CHUNK_LEN - BLOCK_LEN..].try_into().unwrap();
         // Sound: `rest_blocks` is in 1..=15 and `c0` holds `rest_blocks * 64` bytes ending at `last_whole`.
         unsafe {
-            hash_chunk_unrolled(rest_ptr, rest_blocks, last_whole, u8::try_from(BLOCK_LEN).unwrap(), &cv0, counter, flags, 0, crate::CHUNK_END, &mut out[0]);
+            hash_chunk_with::<true>(
+                rest_ptr,
+                rest_blocks,
+                last_whole,
+                u8::try_from(BLOCK_LEN).unwrap(),
+                &cv0,
+                counter,
+                flags,
+                0,
+                crate::CHUNK_END,
+                &mut out[0],
+            );
         }
         let cv1 = crate::platform::words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
         let last_slice = &rest[paired * BLOCK_LEN..];
@@ -942,7 +1000,7 @@ pub fn hash_two_chunks_unrolled(input: &[u8], key: &CVWords, counter: u64, flags
         };
         // Sound: `blocks == 1` and `last_block` holds 64 initialized bytes.
         unsafe {
-            hash_chunk_unrolled(
+            hash_chunk_with::<true>(
                 last_block.as_ptr(),
                 1,
                 last_block,
@@ -974,12 +1032,12 @@ pub(crate) fn entries() -> std::vec::Vec<(std::string::String, *const ())> {
     let family = family();
     for (size, k) in family.chunk_kernels.iter().enumerate() {
         if let Some(k) = k {
-            out.push((std::format!("k{size}"), *k as *const ()));
+            out.push((std::format!("k{size}"), k.run as *const ()));
         }
     }
     for (size, k) in family.parent_kernels.iter().enumerate() {
         if let Some(k) = k {
-            out.push((std::format!("p{size}"), *k as *const ()));
+            out.push((std::format!("p{size}"), k.run as *const ()));
         }
     }
     if sha3_detected() {
@@ -989,6 +1047,8 @@ pub(crate) fn entries() -> std::vec::Vec<(std::string::String, *const ())> {
     }
     out.push(("c1".into(), asm::blake3_servil_hybrid_c1 as *const ()));
     out.push(("c1u".into(), asm::blake3_servil_hybrid_c1u as *const ()));
+    out.push(("b1".into(), asm::blake3_servil_hybrid_b1 as *const ()));
+    out.push(("b1_32".into(), asm::blake3_servil_hybrid_b1_32 as *const ()));
     out.push(("x1".into(), asm::blake3_servil_hybrid_x1 as *const ()));
     out.push(("x4".into(), asm::blake3_servil_hybrid_x4 as *const ()));
     out.push(("x8".into(), asm::blake3_servil_hybrid_x8 as *const ()));
@@ -997,17 +1057,7 @@ pub(crate) fn entries() -> std::vec::Vec<(std::string::String, *const ())> {
 
 /// The q kernel for `n` whole chunks plus a partial chunk, `n` in 2..=9.
 fn partial_kernel(n: usize) -> PartialKernel {
-    match n {
-        2 => asm::blake3_servil_hybrid_q2,
-        3 => asm::blake3_servil_hybrid_q3,
-        4 => asm::blake3_servil_hybrid_q4,
-        5 => asm::blake3_servil_hybrid_q5,
-        6 => asm::blake3_servil_hybrid_q6,
-        7 => asm::blake3_servil_hybrid_q7,
-        8 => asm::blake3_servil_hybrid_q8,
-        9 => asm::blake3_servil_hybrid_q9,
-        _ => panic!("no q kernel for {n} whole chunks"),
-    }
+    PARTIAL_KERNELS[n].expect("no q kernel for chunk count").run
 }
 
 /// Whether [`hash_chunks_with_partial`] takes `n` whole chunks: 1 through
@@ -1015,6 +1065,11 @@ fn partial_kernel(n: usize) -> PartialKernel {
 /// chunks).
 fn partial_covers(n: usize) -> bool {
     (1..GROUP).contains(&n) && n != 10
+}
+
+#[inline(always)]
+fn partial_pays_for(n: usize, len: usize, apple: bool) -> bool {
+    partial_covers(n) && (n > 1 || len > BLOCK_LEN) && (n <= 2 || apple)
 }
 
 /// Whether `n` whole chunks and a partial chunk of `len` bytes hash
@@ -1029,7 +1084,7 @@ fn partial_covers(n: usize) -> bool {
 /// cold by `-1.5%` to `-14.3%` and on AmpereOne by `-7.0%` to `-17.5%`).
 /// On non-Apple cores, `q2` covers `n == 2` while `3..=15` use `OTHER_PLANS`.
 pub fn partial_pays(n: usize, len: usize) -> bool {
-    partial_covers(n) && (n > 1 || len > BLOCK_LEN) && (n <= 2 || apple_cores())
+    sha3_detected() && partial_pays_for(n, len, apple_cores())
 }
 
 /// The chaining values of `chunks` (whole, at `counter` on) and of
@@ -1053,7 +1108,9 @@ pub unsafe fn hash_chunks_with_partial(
 ) {
     assert!(partial_covers(chunks.len()), "1 to 15 whole chunks but 10");
     assert!(!partial.is_empty() && partial.len() < CHUNK_LEN, "a partial chunk holds 1 to 1023 bytes");
+    assert!(chunks.len() != 1 || partial.len() > BLOCK_LEN, "n == 1 requires a partial chunk of more than one block (> 64 B)");
     assert!(out.len() >= (chunks.len() + 1) * OUT_LEN);
+    assert!(sha3_detected(), "hash_chunks_with_partial requires AArch64 SHA-3");
     // Ten whole chunks and more: the first ones through the usual plans,
     // so the q kernel takes the last nine or fewer.
     let lead = chunks.len().saturating_sub(9);
@@ -1072,7 +1129,6 @@ pub unsafe fn hash_chunks_with_partial(
         // `k2` (2-lane NEON `xar` pair, zero duplicate lane and zero stack copy),
         // then finish the whole chunk's remaining `16 - paired` blocks and the
         // partial chunk's single final block on `c1`.
-        assert!(partial.len() > BLOCK_LEN, "n == 1 requires a partial chunk of more than one block (> 64 B)");
         let paired = partial.len().div_ceil(BLOCK_LEN) - 1;
         let mut halfway = [0u8; 2 * OUT_LEN];
         let table = [chunks[0].as_ptr(), partial.as_ptr()];
@@ -1152,7 +1208,7 @@ pub unsafe fn hash_chunks_with_partial(
 /// Run the kernels of `plan` over `inputs`.
 unsafe fn run_plan(
     plan: &[usize],
-    kernels: &[Option<Kernel>],
+    kernels: &[Option<KernelEntry>],
     inputs: *const *const u8,
     blocks: usize,
     key: &CVWords,
@@ -1163,7 +1219,7 @@ unsafe fn run_plan(
 ) {
     let mut done = 0;
     for &size in plan {
-        let kernel = kernels[size].expect("plan names an existing kernel");
+        let kernel = kernels[size].expect("plan names an existing kernel").run;
         crate::ran_kernel(kernel as *const ());
         // Sound: caller guarantees `inputs` has `plan.sum()` valid `blocks`-block pointers and `out` has matching `OUT_LEN` room.
         unsafe {
@@ -1197,7 +1253,6 @@ pub unsafe fn hash_many<const N: usize>(
 /// [`hash_many`] with each input's last block `last_len` bytes long (1 to
 /// 64; its bytes past that zero): separate messages in slots of whole
 /// blocks. Unsafe because the CPU must have NEON.
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn hash_many_last_len<const N: usize>(
     inputs: &[&[u8; N]],
     key: &CVWords,
@@ -1225,7 +1280,6 @@ pub unsafe fn hash_many_last_len<const N: usize>(
 /// pointers each reaching `blocks * 64` readable bytes disjoint from `out` for
 /// the duration of the call (with bytes past `last_len` in the final block
 /// zeroed for the digest).
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 unsafe fn hash_many_in_raw(
     family: &Family,
@@ -1244,7 +1298,7 @@ unsafe fn hash_many_in_raw(
     assert!(total <= out.len() / OUT_LEN);
     assert!((1..=16).contains(&blocks), "1 to 16 whole blocks");
     assert!((1..=BLOCK_LEN).contains(&last_len), "a last block of 1 to 64 bytes");
-    let (plans, kernels, counter_step): (&[&[usize]; 17], &[Option<Kernel>], u64) = if increment_counter.yes() {
+    let (plans, kernels, counter_step): (&[&[usize]; 17], &[Option<KernelEntry>], u64) = if increment_counter.yes() {
         assert_eq!(blocks, CHUNK_LEN / BLOCK_LEN, "incrementing counters hash whole chunks");
         (family.chunk_plans, family.chunk_kernels, 1)
     } else {
@@ -1274,7 +1328,6 @@ unsafe fn hash_many_in_raw(
 }
 
 /// [`hash_many_last_len`] on the kernels of `family`.
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 unsafe fn hash_many_in<const N: usize>(
     family: &Family,
@@ -1318,7 +1371,6 @@ unsafe fn hash_many_in<const N: usize>(
 /// detected on this CPU); every pointer in `lanes` must reach `blocks * 64`
 /// readable bytes disjoint from `out` for the duration of the call, and `out`
 /// must hold `lanes.len() * OUT_LEN` bytes.
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub unsafe fn hash_many_raw(lanes: &[*const u8], blocks: usize, key: &CVWords, flags: u8, flags_start: u8, flags_end: u8, last_len: usize, out: &mut [u8]) {
     // Sound: caller verified NEON and that every pointer in `lanes` reaches `blocks * 64` readable bytes.
@@ -1331,7 +1383,6 @@ pub unsafe fn hash_many_raw(lanes: &[*const u8], blocks: usize, key: &CVWords, f
 ///
 /// # Safety
 /// Same as [`hash_many_raw`] with `blocks == 1`.
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub unsafe fn hash_many_one_block_raw(lanes: &[*const u8], key: &CVWords, flags: u8, flags_start: u8, flags_end: u8, last_len: usize, out: &mut [u8]) {
     // Sound: caller verified NEON and that every pointer in `lanes` reaches 64 readable bytes.
@@ -1345,7 +1396,6 @@ pub unsafe fn hash_many_one_block_raw(lanes: &[*const u8], key: &CVWords, flags:
 /// [`hash_many_last_len`] runs them for inputs of a const length, `flags`
 /// on every block. Unsafe because the CPU must have NEON and every pointer
 /// must reach `blocks` blocks.
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn hash_messages_raw(
     table: *const *const u8,
     count: usize,
@@ -1377,7 +1427,6 @@ pub unsafe fn hash_messages_raw(
 /// Unsafe because the CPU must have NEON and SHA-3 (`sha3_detected`), each
 /// input must reach `blocks - 1` whole blocks, and each last block 64 bytes.
 /// The output must be separate from every input prefix and last block.
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn hash_last_lanes(
     inputs: &[*const u8],
     lasts: &[*const u8],
@@ -1403,6 +1452,7 @@ pub unsafe fn hash_last_lanes(
         }
         return;
     }
+    assert!(sha3_detected(), "hash_last_lanes with count > 1 requires AArch64 SHA-3");
     let mut done = 0;
     for &size in LAST_PLANS[count] {
         let kernel = LAST_KERNELS[size].expect("an l kernel for every size a plan of two or more names");
@@ -1632,32 +1682,113 @@ mod test {
 
     #[test]
     fn test_kernel_code_ranges() {
-        // Each kernel's code runs from its symbol to its end label: present,
-        // in order, and under a kernel's size (the largest, q6, is 20 KB).
-        for partial in [false, true] {
-            let start_n = if partial { 2 } else { 1 };
-            for n in start_n..=if partial { 9 } else { 10 } {
-                let (start, end) = chunk_code(n, partial);
-                assert!(start < end && end - start < 32 * 1024, "kernel {n} (partial {partial}): {start:#x}..{end:#x}");
+        // Every registered kernel across all three families (`WITH_SHA3`, `OTHER`,
+        // `PLAIN`) and `PARTIAL_KERNELS` has a valid non-empty `.text` span.
+        for fam in [&WITH_SHA3, &OTHER, &PLAIN] {
+            for (n, entry) in fam.chunk_kernels.iter().enumerate() {
+                if let Some(entry) = entry {
+                    let (start, end) = entry.code_range();
+                    assert!(start < end && end - start < 32 * 1024, "chunk kernel {n}: {start:#x}..{end:#x}");
+                }
             }
-        }
-        for n in [1, 2, 3, 4, 5, 7, 8, 9] {
-            let (start, end) = parent_code(n);
-            assert!(start < end && end - start < 32 * 1024, "parent kernel {n}: {start:#x}..{end:#x}");
-        }
-        for n in [4, 5] {
-            let (start, end) = other_code(n);
-            assert!(start < end && (1024..32 * 1024).contains(&(end - start)), "the quad kernel for {n} chunks: {start:#x}..{end:#x}");
-        }
-        // The plans' mirror takes every shape compress_chunks_parallel does
-        // (where it runs: the families with SHA-3).
-        if sha3_detected() {
-            for whole in 1..=16 {
-                for partial in [0, 1, 63, 64, 65, 500, 1023] {
-                    prefetch_tree_code(whole, if whole == 16 { 0 } else { partial }, whole + usize::from(partial > 0));
+            for (n, entry) in fam.parent_kernels.iter().enumerate() {
+                if let Some(entry) = entry {
+                    let (start, end) = entry.code_range();
+                    assert!(start < end && end - start < 32 * 1024, "parent kernel {n}: {start:#x}..{end:#x}");
                 }
             }
         }
+        for (n, entry) in PARTIAL_KERNELS.iter().enumerate() {
+            if let Some(entry) = entry {
+                let (start, end) = entry.code_range();
+                assert!(start < end && end - start < 32 * 1024, "partial kernel q{n}: {start:#x}..{end:#x}");
+            }
+        }
+        for whole in 1..=16 {
+            for partial in [0, 1, 63, 64, 65, 500, 1023] {
+                prefetch_tree_code(whole, if whole == 16 { 0 } else { partial }, whole + usize::from(partial > 0));
+            }
+        }
+    }
+
+    /// Regression test for the non-SHA3 (`PLAIN`) AArch64 prefetch bug: every
+    /// prefetched code range across `PLAIN`, `OTHER`, and `WITH_SHA3` must match
+    /// the exact kernels that family executes (never prefetching SHA-3 `k2/k6/k8`,
+    /// `p2..p7`, or `q2..q9` on `PLAIN`).
+    #[test]
+    fn test_prefetch_matches_executed_kernels_across_all_families() {
+        let sha3_only_starts: std::vec::Vec<usize> = [
+            asm::blake3_servil_hybrid_k2 as *const () as usize,
+            asm::blake3_servil_hybrid_k3 as *const () as usize,
+            asm::blake3_servil_hybrid_k4 as *const () as usize,
+            asm::blake3_servil_hybrid_k5 as *const () as usize,
+            asm::blake3_servil_hybrid_k6 as *const () as usize,
+            asm::blake3_servil_hybrid_k7 as *const () as usize,
+            asm::blake3_servil_hybrid_k8 as *const () as usize,
+            asm::blake3_servil_hybrid_p2 as *const () as usize,
+            asm::blake3_servil_hybrid_p3 as *const () as usize,
+            asm::blake3_servil_hybrid_p4 as *const () as usize,
+            asm::blake3_servil_hybrid_p5 as *const () as usize,
+            asm::blake3_servil_hybrid_p7 as *const () as usize,
+            asm::blake3_servil_hybrid_q2 as *const () as usize,
+            asm::blake3_servil_hybrid_q3 as *const () as usize,
+            asm::blake3_servil_hybrid_q4 as *const () as usize,
+            asm::blake3_servil_hybrid_q5 as *const () as usize,
+            asm::blake3_servil_hybrid_q6 as *const () as usize,
+            asm::blake3_servil_hybrid_q7 as *const () as usize,
+            asm::blake3_servil_hybrid_q8 as *const () as usize,
+            asm::blake3_servil_hybrid_q9 as *const () as usize,
+        ]
+        .to_vec();
+
+        // 1. PLAIN (non-SHA3): must prefetch kn2/kn4/kn5/kn6/kn8 and pn2/pn4/pn5/pn6,
+        // never any SHA-3-only chunk, parent, or partial `q` kernel.
+        for whole in 1..=16 {
+            for partial in [0, 1, 64, 65, 500, 1023] {
+                let p = if whole == 16 { 0 } else { partial };
+                let mut got = std::vec::Vec::new();
+                prefetch_tree_code_for(&PLAIN, whole, p, whole + usize::from(p > 0), |r| got.push(r));
+                for &(start, end) in &got {
+                    assert!(start < end, "PLAIN range invalid for whole={whole} p={p}");
+                    assert!(!sha3_only_starts.contains(&start), "PLAIN prefetched SHA-3-only kernel {start:#x} for whole={whole} p={p}");
+                }
+            }
+        }
+        // Spot-check exact PLAIN chunk & parent spans for sizes 2, 6, 8 and 12 CVs (6 parents).
+        let mut p2 = std::vec::Vec::new();
+        prefetch_tree_code_for(&PLAIN, 2, 0, 2, |r| p2.push(r.0));
+        assert_eq!(p2, std::vec![asm::blake3_servil_hybrid_kn2 as *const () as usize, asm::blake3_servil_hybrid_k1 as *const () as usize]);
+        let mut p6 = std::vec::Vec::new();
+        prefetch_tree_code_for(&PLAIN, 6, 0, 12, |r| p6.push(r.0));
+        assert_eq!(
+            p6,
+            std::vec![
+                asm::blake3_servil_hybrid_kn6 as *const () as usize,
+                asm::blake3_servil_hybrid_pn6 as *const () as usize,
+                asm::blake3_servil_hybrid_pn2 as *const () as usize,
+                asm::blake3_servil_hybrid_k1 as *const () as usize,
+                asm::blake3_servil_hybrid_k1 as *const () as usize,
+                asm::blake3_servil_hybrid_k1 as *const () as usize,
+            ]
+        );
+        let mut p8 = std::vec::Vec::new();
+        prefetch_tree_code_for(&PLAIN, 8, 500, 9, |r| p8.push(r.0));
+        assert_eq!(p8[0], asm::blake3_servil_hybrid_kn8 as *const () as usize);
+
+        // 2. OTHER (non-Apple SHA-3): sizes 4 & 5 must prefetch kn4 & kn5; partial n=2 prefetches q2.
+        let mut o4 = std::vec::Vec::new();
+        prefetch_tree_code_for(&OTHER, 4, 0, 4, |r| o4.push(r.0));
+        assert_eq!(o4[0], asm::blake3_servil_hybrid_kn4 as *const () as usize);
+        let mut o2p = std::vec::Vec::new();
+        prefetch_tree_code_for(&OTHER, 2, 500, 3, |r| o2p.push(r.0));
+        assert_eq!(o2p[0], asm::blake3_servil_hybrid_q2 as *const () as usize);
+
+        // 3. WITH_SHA3 (Apple): size 6 prefetches k6 + p3 + p3 for 12 CVs.
+        let mut a6 = std::vec::Vec::new();
+        prefetch_tree_code_for(&WITH_SHA3, 6, 0, 12, |r| a6.push(r.0));
+        assert_eq!(a6[0], asm::blake3_servil_hybrid_k6 as *const () as usize);
+        assert_eq!(a6[1], asm::blake3_servil_hybrid_p3 as *const () as usize);
+        assert_eq!(a6[2], asm::blake3_servil_hybrid_p3 as *const () as usize);
     }
 
     /// The groups of four against fixed values (crate::test::xof_groups_sweep).
@@ -1855,6 +1986,19 @@ mod test {
                     .chaining_value();
                 assert_eq!(&g_out.as_bytes()[2 * OUT_LEN..], &want_p, "guard n=2 partial plen={plen} at_end={at_end}");
             }
+        }
+    }
+
+    #[test]
+    fn prefetch_helpers_clamp_out_of_range_counts_without_panicking() {
+        let mut count = 0usize;
+        prefetch_tree_code_for(&PLAIN, GROUP + 5, 100, 99, |_| count += 1);
+        assert!(count > 0);
+        let mut pcount = 0usize;
+        prefetch_parent_code_for(&PLAIN, 99, |_| pcount += 1);
+        assert!(pcount > 0);
+        if !sha3_detected() {
+            assert!(!partial_pays(2, 100), "partial_pays must require SHA-3");
         }
     }
 }

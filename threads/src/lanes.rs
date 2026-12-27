@@ -301,11 +301,7 @@ pub(crate) fn hash_over_pool(tree: &TreeHasher, input: &[u8]) -> Hash {
 /// available; the same budget cuts the pieces and asks for the wakes.
 /// Other kernels and work kinds keep their policy (experiment, #125).
 fn tree_threads(len: usize, available: usize, degree: usize) -> usize {
-    if cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))) && degree >= 16 {
-        len.div_ceil(MAX_PIECE_LEN).max(2).min(available)
-    } else {
-        available
-    }
+    if cfg!(target_arch = "x86_64") && degree >= 16 { len.div_ceil(MAX_PIECE_LEN).max(2).min(available) } else { available }
 }
 
 fn spare_pool() -> Option<(&'static Pool, Caller<'static>)> {
@@ -430,7 +426,7 @@ pub(crate) fn subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &
 
 enum RangeInput<'a> {
     Messages(crate::throughput::Part<'a>),
-    Each(&'a [(&'a [crate::throughput::Block], usize)]),
+    Each(&'a [crate::throughput::Blocks<'a>]),
 }
 
 /// Run a range-cut batch job (`Work::Messages` or `Work::Each`) over the pool,
@@ -480,10 +476,11 @@ pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::P
 /// [`next_piece_len`] of the bytes that remain, each range hashed by one
 /// thread. An item of MIN_SPLIT_LEN or more is skipped here (its output slot
 /// left untouched) and hashed by the caller over the whole pool after.
-pub(crate) fn hash_each(tree: &TreeHasher, items: &[(&[crate::throughput::Block], usize)], small_bytes: u128, out: &mut [[u8; crate::OUT_LEN]]) {
+pub(crate) fn hash_each(tree: &TreeHasher, items: &[crate::throughput::Blocks<'_>], small_bytes: u128, out: &mut [[u8; crate::OUT_LEN]]) {
+    assert_eq!(items.len(), out.len(), "one output per item");
     run_ranges(tree, places::Kind::Each, usize::try_from(small_bytes).unwrap_or(usize::MAX), RangeInput::Each(items), out, |pieces, threads| {
         cut_items(pieces, items, small_bytes, threads, |item| {
-            let n = crate::throughput::Block::bytes(item.0)[..item.1].len();
+            let n = item.len();
             if n >= MIN_SPLIT_LEN { 0 } else { n }
         })
     });
@@ -493,9 +490,9 @@ pub(crate) fn hash_each(tree: &TreeHasher, items: &[(&[crate::throughput::Block]
 /// thread, in `tree`'s mode: each run of them between the longer items
 /// is a collection of its own. An item of MIN_SPLIT_LEN or more is left
 /// as it was: the caller hashes it over the pool after.
-pub(crate) fn hash_each_small(tree: &TreeHasher, items: &[(&[crate::throughput::Block], usize)], out: &mut [[u8; crate::OUT_LEN]]) {
+pub(crate) fn hash_each_small(tree: &TreeHasher, items: &[crate::throughput::Blocks<'_>], out: &mut [[u8; crate::OUT_LEN]]) {
     let mut start = 0;
-    for run in items.split(|item| item.1 >= MIN_SPLIT_LEN) {
+    for run in items.split(|item| item.len() >= MIN_SPLIT_LEN) {
         tree.hash_each(run, &mut out[start..start + run.len()]);
         // Past the run and the longer item that ended it.
         start += run.len() + 1;
@@ -659,7 +656,7 @@ enum Work<'a> {
     Messages { batch: crate::throughput::Part<'a>, tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
     /// Ranges of a collection's items (`offset` and `len` count items),
     /// each under MIN_SPLIT_LEN; one digest each.
-    Each { items: &'a [(&'a [crate::throughput::Block], usize)], tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
+    Each { items: &'a [crate::throughput::Blocks<'a>], tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
 }
 
 use crate::aligned::Aligned128;
@@ -878,7 +875,7 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
 fn hash_mt(input: &[u8], mode: crate::Mode) -> Hash {
     let mut blocks = std::vec![crate::throughput::Block([0; 64]); input.len().div_ceil(64)];
     crate::throughput::Block::bytes_mut(&mut blocks)[..input.len()].copy_from_slice(input);
-    crate::throughput::hash_multithreaded(mode, &blocks, input.len())
+    crate::throughput::hash_multithreaded(mode, crate::throughput::Blocks::from_mut(&mut blocks, input.len()))
 }
 
 /// The tests' way to the pool for a batch: the public call, on `input`'s
@@ -1291,26 +1288,37 @@ pub(crate) mod places {
         pub(crate) threads: usize,
         /// Active batches in flight when this plan was created (`1` for sync calls).
         pub(crate) in_flight: usize,
+        /// Whether this job stays within the caller's L3 cache place.
+        near: bool,
         learning: Option<(Kind, usize, Reach, std::time::Instant)>,
     }
 
     impl Plan {
         /// The plan for a job of `len` bytes of `kind` in a pool of `all`
         /// threads: all of them, where the workers have no places, where
-        /// the caller's place has none, and from FAR_LEN up.
+        /// the caller's place has none, and from FAR_LEN up. On well-staffed
+        /// multi-CCX places (`>= 8` threads sharing one L3), single-message
+        /// trees fitting inside `L3 / 4` stay local (`Reach::Near`), avoiding
+        /// cross-CCX coherence bounce on caller-written buffers after gaps
+        /// where `Learned` cannot observe the caller's write time.
         pub(crate) fn new(kind: Kind, len: usize, all: usize) -> Plan {
-            let Some(near) = near_workers() else { return Plan { threads: all, in_flight: 1, learning: None } };
+            let Some((near, near_tree_cap)) = near_info() else {
+                return Plan { threads: all, in_flight: 1, near: false, learning: None };
+            };
             if len >= FAR_LEN {
-                return Plan { threads: all, in_flight: 1, learning: None };
+                return Plan { threads: all, in_flight: 1, near: false, learning: None };
+            }
+            if kind == Kind::Tree && near_tree_cap != 0 && len <= near_tree_cap {
+                return Plan { threads: (near + 1).min(all), in_flight: 1, near: true, learning: None };
             }
             let reach = LEARNED.with(|l| l[kind as usize][class(len)].get().choose());
             let threads = if reach == Reach::Near { (near + 1).min(all) } else { all };
-            Plan { threads, in_flight: 1, learning: Some((kind, len, reach, now())) }
+            Plan { threads, in_flight: 1, near: reach == Reach::Near, learning: Some((kind, len, reach, now())) }
         }
 
         /// Whether the job stays with the caller's place.
         pub(crate) fn near(&self) -> bool {
-            matches!(self.learning, Some((_, _, Reach::Near, _)))
+            self.near
         }
 
         /// The job is done: the thread learns from it.
@@ -1368,6 +1376,10 @@ pub(crate) mod places {
         beside: Box<[Box<[u64]>]>,
         /// How many workers each place has.
         count: Box<[usize]>,
+        /// Maximum single-message tree length kept on each place directly
+        /// (`L3 / 4` where the place has at least 7 workers, i.e. 8+ threads
+        /// including the caller; `0` otherwise).
+        near_tree_cap: Box<[usize]>,
     }
 
     impl Places {
@@ -1375,6 +1387,39 @@ pub(crate) mod places {
         fn near_of(&self, place: usize) -> Option<usize> {
             self.count.get(place).copied().filter(|&near| near > 0)
         }
+
+        /// `(near_workers, near_tree_cap)` for `place`, where it has workers.
+        fn info_of(&self, place: usize) -> Option<(usize, usize)> {
+            let near = self.near_of(place)?;
+            let cap = self.near_tree_cap.get(place).copied().unwrap_or(0);
+            Some((near, cap))
+        }
+    }
+
+    /// Parse a Linux sysfs cache size string (e.g. `"32768K"`, `"32M"`, `"1G"`,
+    /// or plain bytes) into bytes.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn parse_cache_size(s: &str) -> Option<usize> {
+        let s = s.trim();
+        let (digits, mult) = if let Some(n) = s.strip_suffix('K').or_else(|| s.strip_suffix('k')) {
+            (n, 1024usize)
+        } else if let Some(n) = s.strip_suffix('M').or_else(|| s.strip_suffix('m')) {
+            (n, 1024 * 1024)
+        } else if let Some(n) = s.strip_suffix('G').or_else(|| s.strip_suffix('g')) {
+            (n, 1024 * 1024 * 1024)
+        } else {
+            (s, 1usize)
+        };
+        digits.parse::<usize>().ok()?.checked_mul(mult)
+    }
+
+    /// Single-message tree length threshold kept on a place directly (`L3 / 4`,
+    /// leaving room for both source and destination buffers inside half of one
+    /// CCX L3) when the place has at least 7 workers (`>= 8` threads with the
+    /// caller). Returns `0` for smaller places or undersized/unknown caches.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) const fn near_tree_cap_for(near_workers: usize, l3_bytes: usize) -> usize {
+        if near_workers >= 7 && l3_bytes >= 4 * MIN_SPLIT_LEN { l3_bytes / 4 } else { 0 }
     }
 
     static PLACES: OnceLock<Places> = OnceLock::new();
@@ -1412,6 +1457,7 @@ pub(crate) mod places {
             near: std::vec![std::vec![0u64; words].into_boxed_slice(); caches.len()].into(),
             beside: std::vec![std::vec![0u64; words].into_boxed_slice(); caches.len()].into(),
             count: std::vec![0usize; caches.len()].into(),
+            near_tree_cap: std::vec![0usize; caches.len()].into(),
         };
         let mut socket_of = std::vec![0usize; caches.len()];
         for &(place, c) in &order {
@@ -1714,21 +1760,42 @@ pub(crate) mod places {
         #[cfg(target_os = "linux")]
         if let Some(cpus) = read()
             // Sound: no arguments, no memory.
-            && let Some(places) = assign(&cpus, usize::try_from(unsafe { sched_getcpu() }).unwrap_or(0), workers)
-            && PLACES.set(places).is_ok()
+            && let Some(mut places) = assign(&cpus, usize::try_from(unsafe { sched_getcpu() }).unwrap_or(0), workers)
         {
-            let places = PLACES.get().expect("just set");
-            let park = &pool().park;
-            park.set_places(places.near.clone(), places.beside.clone(), here);
-            SETTLED.store(true, Ordering::SeqCst);
-            park.wake_all();
+            #[cfg(test)]
+            let real_sysfs = test::PRETENDED.get().is_none();
+            #[cfg(not(test))]
+            let real_sysfs = true;
+            if real_sysfs {
+                for (place, cap) in places.near_tree_cap.iter_mut().enumerate() {
+                    if let Some(cpu) = places.cpus[place].iter().enumerate().find_map(|(w, &bits)| (bits != 0).then(|| w * 64 + bits.trailing_zeros() as usize))
+                        && let Ok(text) = std::fs::read_to_string(std::format!("/sys/devices/system/cpu/cpu{cpu}/cache/index3/size"))
+                        && let Some(l3_bytes) = parse_cache_size(&text)
+                    {
+                        *cap = near_tree_cap_for(places.count[place], l3_bytes);
+                    }
+                }
+            }
+            if PLACES.set(places).is_ok() {
+                let places = PLACES.get().expect("just set");
+                let park = &pool().park;
+                park.set_places(places.near.clone(), places.beside.clone(), here);
+                SETTLED.store(true, Ordering::SeqCst);
+                park.wake_all();
+            }
         }
         let _ = workers;
         SETTLED.store(true, Ordering::SeqCst);
     }
 
+    /// `(near_workers, near_tree_cap)` for the calling thread's place.
+    fn near_info() -> Option<(usize, usize)> {
+        PLACES.get()?.info_of(here())
+    }
+
     /// The workers of the calling thread's place, where workers have
     /// places and its place has any.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn near_workers() -> Option<usize> {
         PLACES.get()?.near_of(here())
     }
@@ -2607,7 +2674,11 @@ pub(crate) mod places {
             let each_before_1m = learned(Kind::Each, 1 << 20);
             let tree_before_512k = learned(Kind::Tree, 512 << 10);
             let mut outs = [[0u8; crate::OUT_LEN]; 3];
-            crate::throughput::hash_each_multithreaded(crate::Mode::Plain, &[(small_a, 256 << 10), (big, 512 << 10), (small_b, 256 << 10)], &mut outs);
+            crate::throughput::hash_each_multithreaded(
+                crate::Mode::Plain,
+                &[crate::throughput::Blocks::from(small_a), crate::throughput::Blocks::from(big), crate::throughput::Blocks::from(small_b)],
+                &mut outs,
+            );
             assert_eq!(outs[0], *crate::convenience::hash(crate::throughput::Block::bytes(small_a)).as_bytes());
             assert_eq!(outs[1], *crate::convenience::hash(crate::throughput::Block::bytes(big)).as_bytes());
             assert_eq!(outs[2], *crate::convenience::hash(crate::throughput::Block::bytes(small_b)).as_bytes());
@@ -2840,6 +2911,22 @@ pub(crate) mod places {
             assert_eq!(cost(us(100), Some(us(6400)), 1), 100_000, "CLOSE times the job: a gap");
             assert_eq!(cost(us(100), Some(us(5_000_000)), 1), 100_000);
             assert_eq!(cost(us(0), Some(us(0)), 1), 0);
+        }
+
+        #[test]
+        fn cache_size_parsing_and_near_tree_cap_thresholds() {
+            assert_eq!(parse_cache_size("32768K\n"), Some(32 * 1024 * 1024));
+            assert_eq!(parse_cache_size("25600k"), Some(25_600 * 1024));
+            assert_eq!(parse_cache_size("32M"), Some(32 * 1024 * 1024));
+            assert_eq!(parse_cache_size("1G"), Some(1024 * 1024 * 1024));
+            assert_eq!(parse_cache_size("4096"), Some(4096));
+            assert_eq!(parse_cache_size(""), None);
+            assert_eq!(parse_cache_size("badK"), None);
+            assert_eq!(near_tree_cap_for(15, 32 * 1024 * 1024), 8 * 1024 * 1024);
+            assert_eq!(near_tree_cap_for(7, 32 * 1024 * 1024), 8 * 1024 * 1024);
+            assert_eq!(near_tree_cap_for(6, 32 * 1024 * 1024), 0, "places under 8 threads keep learning");
+            assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN - 1), 0, "undersized L3 keeps learning");
+            assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN), MIN_SPLIT_LEN);
         }
 
         /// On every system the pool settles (with places or without), and
@@ -3151,6 +3238,9 @@ impl Pool {
     /// thread's prefix; the workers' pieces start after it). A caller that
     /// finds no source slot free hashes every piece itself.
     fn run_job(&self, work: Work, pieces: usize, own: usize, threads: usize, near: bool) {
+        if pieces == 0 {
+            return;
+        }
         crate::ran(crate::Ran::Pool);
         #[cfg(test)]
         WAKES_WANTED.with(|w| w.set(None));
@@ -3172,7 +3262,7 @@ impl Pool {
             // A worker for each piece past the caller's first (none for a
             // job of one past its own: a wake for none is nothing); for a
             // tree, within the wide kernel's thread budget.
-            let wanted = (pieces - own - 1).min(threads.saturating_sub(1));
+            let wanted = pieces.saturating_sub(own + 1).min(threads.saturating_sub(1));
             #[cfg(test)]
             WAKES_WANTED.with(|w| w.set(Some(wanted)));
             if near {
@@ -3591,8 +3681,13 @@ pub(crate) mod sources {
     struct Held(&'static Source);
 
     impl Drop for Held {
-        /// A thread's exit gives its source back, never freed.
+        /// A thread's exit gives its source back, never freed. In a forked
+        /// child, skip locking `FREE_JOBS` so an exiting thread cannot deadlock
+        /// if the parent held the mutex across `fork()`.
         fn drop(&mut self) {
+            if super::FORKED.load(core::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
             FREE_JOBS.lock().unwrap().push(self.0);
         }
     }
@@ -3607,11 +3702,16 @@ pub(crate) mod sources {
         MINE.try_with(|_| ()).is_ok()
     }
 
-    /// This thread's source for its one-shot jobs, or `None` during TLS teardown.
+    /// This thread's source for its one-shot jobs, or `None` during TLS teardown
+    /// or in a forked child (where `FREE_JOBS` could be inherited locked).
     pub(crate) fn try_job_source() -> Option<&'static Source> {
+        if super::FORKED.load(core::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         MINE.try_with(|mine| {
             mine.get_or_init(|| {
-                let source = FREE_JOBS.lock().unwrap().pop().unwrap_or_else(|| Box::leak(Box::new(Source::new())));
+                let reused = FREE_JOBS.lock().unwrap().pop();
+                let source = reused.unwrap_or_else(|| Box::leak(Box::new(Source::new())));
                 source.finish.own();
                 Held(source)
             })
@@ -4467,7 +4567,11 @@ mod test {
         let pool = pool();
         let input = std::vec![0x3Cu8; MIN_SPLIT_LEN];
         crate::RAN.with(|r| r.set(0));
-        assert_eq!(crate::throughput::hash_multithreaded(crate::Mode::Plain, &crate::test::message(&input), input.len()), crate::convenience::hash(&input));
+        let input_blocks = crate::test::message(&input);
+        assert_eq!(
+            crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from_zero_padded(&input_blocks, input.len()).unwrap()),
+            crate::convenience::hash(&input)
+        );
         assert_past_the_split("the call");
         assert_eq!(pool.callers.load(Ordering::SeqCst), 0, "the caller's place given back");
     }
@@ -4587,7 +4691,7 @@ mod test {
 
     #[test]
     fn test_tree_thread_budget() {
-        let enabled = cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")));
+        let enabled = cfg!(target_arch = "x86_64");
         for degree in [1, 8, 16, 32] {
             for (len, available, budget) in [
                 (512 * CHUNK_LEN, 48, 4),
@@ -4802,12 +4906,12 @@ mod test {
             let blocks = std::vec![crate::throughput::Block([7u8; 64]); (1 << 20) / 64];
             let bytes: std::vec::Vec<u8> = blocks.iter().flat_map(|b| b.0).collect();
             let want = crate::convenience::hash(&bytes);
-            assert_eq!(crate::throughput::hash_multithreaded(crate::Mode::Plain, &blocks, bytes.len()), want);
+            assert_eq!(crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&blocks[..])), want);
             assert!(!is_forked());
             let _fork_guard = mark_forked_for_test();
             assert!(is_forked());
             assert_eq!(crate::convenience::hash(&bytes), want, "single-threaded hash must work when FORKED is set");
-            let err = std::panic::catch_unwind(|| crate::throughput::hash_multithreaded(crate::Mode::Plain, &blocks, bytes.len()))
+            let err = std::panic::catch_unwind(|| crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&blocks[..])))
                 .expect_err("multithreaded hash must panic when FORKED is set");
             let msg = err.downcast_ref::<&str>().copied().or_else(|| err.downcast_ref::<std::string::String>().map(|s| s.as_str())).unwrap_or("");
             assert!(msg.contains("forked"), "unexpected fork panic message: {msg}");
@@ -5652,13 +5756,13 @@ mod test {
                 let data = vec![crate::throughput::Block([0x5Au8; 64]); (MIN_SPLIT_LEN + 1024) / 64];
                 let bytes = crate::throughput::Block::bytes(&data);
                 let expected = *blake3::hash(bytes).as_bytes();
-                let got_whole = crate::throughput::hash_multithreaded(crate::Mode::Plain, &data, bytes.len());
+                let got_whole = crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&data[..]));
                 let batch = crate::throughput::Batch::from_blocks(&data, 64);
                 let mut batch_out = vec![[0u8; 32]; batch.len()];
                 crate::throughput::hash_many_multithreaded(crate::Mode::Plain, &batch, &mut batch_out);
                 let expected_block = *blake3::hash(&[0x5Au8; 64]).as_bytes();
                 let item_blocks = vec![crate::throughput::Block([0x3Cu8; 64]); 32];
-                let items = vec![(&item_blocks[..], 2048); 300];
+                let items = vec![crate::throughput::Blocks::from(&item_blocks[..]); 300];
                 let mut each_out = vec![[0u8; 32]; items.len()];
                 crate::throughput::hash_each_multithreaded(crate::Mode::Plain, &items, &mut each_out);
                 let expected_item = *blake3::hash(&[0x3Cu8; 2048]).as_bytes();
@@ -5678,7 +5782,7 @@ mod test {
             EARLIER.with(|slot| *slot.borrow_mut() = Some(OnExit { ran: ran_c, ok: ok_c }));
             crate::initialize_multithreaded(None);
             let warmup = vec![crate::throughput::Block([0x11u8; 64]); (MIN_SPLIT_LEN + 1024) / 64];
-            let _ = crate::throughput::hash_multithreaded(crate::Mode::Plain, &warmup, crate::throughput::Block::bytes(&warmup).len());
+            let _ = crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&warmup[..]));
         })
         .join()
         .expect("pool calls during TLS teardown must not panic");

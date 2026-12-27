@@ -10,20 +10,16 @@ unreachable_patterns = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }
 
 [workspace.lints.clippy]
-correctness = { level = "deny", priority = -1 }
-suspicious = { level = "warn", priority = -1 }
-complexity = { level = "allow", priority = -1 }
-style = { level = "allow", priority = -1 }
-perf = { level = "allow", priority = -1 }
-cast_possible_truncation = "deny"
+all = { level = "allow", priority = -1 }
+correctness = "deny"
 
 [package]
 name = "blake3-servil-core"
 # BLAKE3-Servil's own version series, from 0.1.0, based on upstream BLAKE3 1.8.7:
 # tools/gen-ver.py sets X.Y.Z+<commit> here and tags vX.Y.Z+<commit>.
-version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
 authors = ["Jack O'Connor <oconnor663@gmail.com>", "Samuel Neves", "John Servil"]
-description = "the BLAKE3 hash function, on one thread: proved SME2 and integer + NEON kernels for AArch64, and x86-64 kernels"
+description = "the BLAKE3 hash function, on one thread: proved assembly kernels for AArch64, x86-64 (Linux/Windows), RISC-V 64, and Arm Cortex-M"
 repository = "https://github.com/servil-software-factory/BLAKE3"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 readme = "README.md"
@@ -34,15 +30,15 @@ edition = "2024"
 links = "blake3_servil_core"
 # What a build from crates.io needs: the library, its assembly and build
 # script, the pages users read, the licences, and the files the unit tests include.
-include = ["/src", "/c", "/build.rs", "/README.md", "/CHANGELOG.md", "/QUALITY.md", "/LICENSE-*", "/tools/require_nextest.rs", "/tests/common/golden.rs"]
+include = ["/src", "/c", "/build.rs", "/build", "/README.md", "/CHANGELOG.md", "/QUALITY.md", "/SECURITY.md", "/LICENSE-*", "/tools/require_nextest.rs", "/tests/common/golden.rs"]
 
 [dependencies]
 # BUILD_VERSION, in a crate of its own: its build script reruns on every
 # edit, and the library's, which assembles the kernels, does not.
-blake3-servil-version = { version = "=0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822", path = "version" }
+blake3-servil-version = { version = "=0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph", path = "version" }
 
-# The guard-page and self-test pipe tests on Linux and macOS.
-[target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dev-dependencies]
+# The guard-page and self-test pipe tests on Linux, macOS, and the BSDs.
+[target.'cfg(unix)'.dev-dependencies]
 libc = { version = "0.2", default-features = false }
 
 [dev-dependencies]

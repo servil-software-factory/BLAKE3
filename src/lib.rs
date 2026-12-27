@@ -1,7 +1,8 @@
 //! `blake3-servil-core` is BLAKE3-Servil on one thread: a fast [BLAKE3]
-//! implementation for 64-bit Arm and x86-64, its assembly kernels (each
-//! proved against the specification) and every call that hashes on the
-//! thread that makes it. It produces the same digests as official BLAKE3.
+//! implementation with machine-checked assembly kernels for AArch64, x86-64
+//! (Linux, Windows, bare-metal), RISC-V 64 (Tier 2), and Arm Cortex-M (Tier 2),
+//! and every call that hashes on the thread that makes it. It produces the same
+//! digests as official BLAKE3.
 //! It starts no thread and uses no other core: the crate `blake3-servil`
 //! is this one, whole, with the calls that do.
 //!
@@ -203,12 +204,15 @@
 //! heap-allocated batch helpers (`Batch::new`, `Packed<N>`), and
 //! multithreading live in `blake3-servil`.
 //!
-//! It runs on 64-bit little-endian x86-64 (Linux GNU/musl and bare-metal
-//! `x86_64-unknown-none`) and AArch64 (Linux GNU/musl, macOS, and bare-metal
-//! `aarch64-unknown-none`). All kernels are assembled directly by `rustc` via
-//! `core::arch::global_asm!` (no external C compiler or `cc` build dependency
-//! is required). This crate runs its assembly or not at all: for portable Rust
-//! or other targets, use official BLAKE3.
+//! It runs on 64-bit little-endian x86-64 (Linux GNU/musl, macOS, Windows,
+//! and bare-metal `x86_64-unknown-none`), AArch64 (Linux GNU/musl, macOS,
+//! Windows, and bare-metal `aarch64-unknown-none`), and RISC-V 64-bit (Linux
+//! and bare-metal), plus 32-bit Arm Cortex-M (`thumbv8m.main-none-eabi` and
+//! `thumbv8m.main-none-eabihf`, e.g. M33/M52/M55/M85). All kernels are
+//! assembled directly by `rustc` via `core::arch::global_asm!` (no external C
+//! compiler or `cc` build dependency is required). This crate runs its
+//! assembly or not at all: for portable Rust or other targets, use official
+//! BLAKE3.
 //!
 //! [BLAKE3]: https://blake3.io
 
@@ -252,6 +256,7 @@ mod ffi_output;
 #[path = "ffi_output_aarch64.rs"]
 mod ffi_output;
 mod ffi_packed;
+mod ffi_tweak;
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_neon_hybrid.rs"]
 mod neon_hybrid;
@@ -273,6 +278,8 @@ mod riscv;
 mod sse41;
 
 mod many;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+mod os;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod output_common;
 #[cfg(target_arch = "x86_64")]
@@ -770,7 +777,6 @@ mod x86_round {
 
     #[cold]
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn hash_many_rounded_slow<const N: usize>(
         platform: Platform,
         inputs: &[&[u8; N]],
@@ -822,7 +828,6 @@ use x86_round::*;
 
 /// directly with no extra branch.
 #[inline]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn hash_many_rounded<const N: usize>(
     platform: Platform,
     inputs: &[&[u8; N]],
@@ -844,20 +849,6 @@ pub(crate) fn hash_many_rounded<const N: usize>(
     platform.hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out);
 }
 
-/// Intentional low-byte extraction for test byte patterns (wrapping is
-/// the point, unlike length/count narrowing which uses `u8::try_from`).
-#[cfg(test)]
-#[inline(always)]
-pub(crate) const fn low_byte(x: usize) -> u8 {
-    x.to_le_bytes()[0]
-}
-
-/// Intentional low-byte extraction from `platform::DETECTED`'s packed `u16`.
-#[inline(always)]
-pub(crate) const fn low_byte_u16(x: u16) -> u8 {
-    x.to_le_bytes()[0]
-}
-
 // Use SIMD parallelism to hash up to MAX_SIMD_DEGREE chunks at the same time
 // on a single thread. Write out the chunk chaining values and return the
 // number of chunks hashed. These chunks are never the root and never empty;
@@ -866,10 +857,10 @@ fn compress_chunks_parallel(input: &[u8], key: &CVWords, chunk_counter: u64, fla
     assert!(!input.is_empty(), "empty chunks below the root");
     assert!(input.len() <= MAX_SIMD_DEGREE * CHUNK_LEN, "compress_chunks_parallel exceeds MAX_SIMD_DEGREE chunks");
 
-    let mut chunks_exact = input.chunks_exact(CHUNK_LEN);
+    let (whole, partial) = input.as_chunks::<CHUNK_LEN>();
     let mut chunks_array = StackVec::<&[u8; CHUNK_LEN], MAX_SIMD_DEGREE>::new();
-    for chunk in &mut chunks_exact {
-        chunks_array.push(chunk.try_into().unwrap());
+    for chunk in whole {
+        chunks_array.push(chunk);
     }
     // A whole chunk and a partial one, on AVX2 or AVX-512: their first
     // blocks side by side (pair.rs).
@@ -881,17 +872,17 @@ fn compress_chunks_parallel(input: &[u8], key: &CVWords, chunk_counter: u64, fla
     // Whole chunks that leave a lane spare, and a partial one: one pass,
     // the partial chunk in the spare lane.
     #[cfg(target_arch = "x86_64")]
-    if ffi_partial::try_hash_chunks_with_partial(platform, &chunks_array, chunks_exact.remainder(), key, chunk_counter, flags, out) {
+    if ffi_partial::try_hash_chunks_with_partial(platform, &chunks_array, partial, key, chunk_counter, flags, out) {
         return chunks_array.len() + 1;
     }
     // Whole chunks and a partial one, on the NEON hybrids: where a q kernel
     // covers the count, the partial chunk runs on the scalar units beside
     // the whole chunks rather than after them.
     #[cfg(target_arch = "aarch64")]
-    if !chunks_exact.remainder().is_empty() && neon_hybrid::partial_pays(chunks_array.len(), chunks_exact.remainder().len()) && neon_hybrid::sha3_detected() {
+    if !partial.is_empty() && neon_hybrid::partial_pays(chunks_array.len(), partial.len()) && neon_hybrid::sha3_detected() {
         // Sound: `partial_pays` verified the chunk count and `sha3_detected()` verified SHA-3 support; `out` holds enough room for `chunks_array.len() + 1` CVs.
         unsafe {
-            neon_hybrid::hash_chunks_with_partial(&chunks_array, chunks_exact.remainder(), key, chunk_counter, flags, CHUNK_START, CHUNK_END, out);
+            neon_hybrid::hash_chunks_with_partial(&chunks_array, partial, key, chunk_counter, flags, CHUNK_START, CHUNK_END, out);
         }
         return chunks_array.len() + 1;
     }
@@ -900,10 +891,10 @@ fn compress_chunks_parallel(input: &[u8], key: &CVWords, chunk_counter: u64, fla
     // Hash the remaining partial chunk, if there is one. Note that the empty
     // chunk (meaning the empty message) is a different codepath.
     let chunks_so_far = chunks_array.len();
-    if !chunks_exact.remainder().is_empty() {
+    if !partial.is_empty() {
         let counter = chunk_counter + chunks_so_far as u64;
         let mut chunk_state = ChunkState::new(key, counter, flags, platform);
-        chunk_state.update(chunks_exact.remainder());
+        chunk_state.update(partial);
         *<&mut [u8; OUT_LEN]>::try_from(&mut out[chunks_so_far * OUT_LEN..][..OUT_LEN]).unwrap() = chunk_state.output().chaining_value();
         chunks_so_far + 1
     } else {
@@ -983,45 +974,51 @@ pub(crate) fn compress_subtree_to_parent_node(input: &[u8], ahead: usize, key: &
 #[inline]
 pub(crate) fn hash_one_block_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
     assert!(input.len() <= BLOCK_LEN, "one block or less");
-    let mut padded;
-    let last: &[u8; BLOCK_LEN] = match input.try_into() {
-        Ok(full) => full,
+    match input.try_into() {
+        Ok(last) => one_block_root(last, input.len(), key, flags),
         Err(_) => {
-            padded = [0u8; BLOCK_LEN];
+            let mut padded = [0u8; BLOCK_LEN];
             padded[..input.len()].copy_from_slice(input);
-            &padded
+            one_block_root(&padded, input.len(), key, flags)
         }
-    };
+    }
+}
+
+// The root hash of the one block `last`, zero-padded past `len`.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn one_block_root(last: &[u8; BLOCK_LEN], len: usize, key: &CVWords, flags: u8) -> Hash {
+    let last_len = u8::try_from(len).expect("block <= 64");
     let mut out = [0u8; OUT_LEN];
-    // Sound: `blocks == 1`, so `c1u` selects `last` before loading and reads
-    // only the 64-byte `last` block and `key`, writing 32 bytes to `out`.
+    // Sound: `blocks == 1`, so `hash_chunk_with` selects the single-block root
+    // leaf kernel (`b1` / `b1_32`) and reads only `last` and `key`, writing 32
+    // bytes to `out`.
     unsafe {
-        neon_hybrid::hash_chunk_unrolled(
-            last.as_ptr(),
-            1,
-            last,
-            u8::try_from(input.len()).expect("block <= 64"),
-            key,
-            0,
-            flags,
-            CHUNK_START,
-            CHUNK_END | ROOT,
-            &mut out,
-        );
+        neon_hybrid::hash_chunk_with::<true>(last.as_ptr(), 1, last, last_len, key, 0, flags, CHUNK_START, CHUNK_END | ROOT, &mut out);
     }
     Hash(out)
 }
 
-// The root hash of an input of one chunk or less, in one kernel call. The
-// whole blocks are read in place, the final one too when it is full; a
-// short final block (and the empty block for the empty input) is copied
-// into a zero-padded stack buffer only on the short-tail arm (so exact
-// 64/128/.../1024-byte dynamic slices avoid unnecessary zero-fill stores).
-// Kept out of line so general cold callers (`convenience::hash` and
+// The root hash of an input of one chunk or less, in one kernel call
+// (`neon_hybrid::hash_chunk_slice`, on the rolled `c1`). Kept out of line so
+// general cold callers (`convenience::hash` and
 // `throughput::hash_multithreaded`) keep their small frames and I-cache
 // footprint. The scalar kernel runs on every AArch64 core, so this path
 // needs no platform check (#589).
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
+    let mut out = [0u8; OUT_LEN];
+    neon_hybrid::hash_chunk_slice::<false>(input, key, 0, flags, CHUNK_END | ROOT, &mut out);
+    Hash(out)
+}
+
+// The root hash of an input of one chunk or less. The whole blocks are read
+// in place, the final one too when it is full; a short final block (and the
+// empty block for the empty input) is copied into a zero-padded stack
+// buffer only on the short-tail arm (so exact 64/128/.../1024-byte dynamic
+// slices avoid unnecessary zero-fill stores). Kept out of line as on AArch64.
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline(never)]
 fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
     assert!(input.len() <= CHUNK_LEN, "one chunk or less");
@@ -1037,40 +1034,47 @@ fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
             &padded
         }
     };
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let platform = crate::platform::Platform::detect_unchecked();
-        let mut cv = *key;
-        if blocks > 1 {
-            platform.compress_blocks(&mut cv, &input[..whole], blocks - 1, 0, flags, CHUNK_START);
-        }
-        let last_flags = flags | if blocks == 1 { CHUNK_START } else { 0 } | CHUNK_END | ROOT;
-        platform.compress_in_place(&mut cv, last, u8::try_from(tail.len()).expect("tail block <= 64"), 0, last_flags);
-        return Hash(crate::hasher::le_bytes(&cv));
+    let platform = crate::platform::Platform::detect_unchecked();
+    let mut cv = *key;
+    if blocks > 1 {
+        platform.compress_blocks(&mut cv, &input[..whole], blocks - 1, 0, flags, CHUNK_START);
     }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let mut out = [0u8; OUT_LEN];
-        // Sound: `blocks` is in 1..=16 and `last` is 64 readable bytes; when
-        // `blocks == 1`, `c1` selects `last` before loading and never reads
-        // `input.as_ptr()`; when `blocks >= 2`, `input` holds `(blocks - 1) * BLOCK_LEN`
-        // readable bytes before `tail`.
-        unsafe {
-            neon_hybrid::hash_chunk(
-                input.as_ptr(),
-                blocks,
-                last,
-                u8::try_from(tail.len()).expect("tail block <= 64"),
-                key,
-                0,
-                flags,
-                CHUNK_START,
-                CHUNK_END | ROOT,
-                &mut out,
-            );
-        }
-        Hash(out)
+    let last_flags = flags | if blocks == 1 { CHUNK_START } else { 0 } | CHUNK_END | ROOT;
+    platform.compress_in_place(&mut cv, last, u8::try_from(tail.len()).expect("tail block <= 64"), 0, last_flags);
+    Hash(crate::hasher::le_bytes(&cv))
+}
+
+// Zero-copy single-chunk root hash for zero-padded [`Blocks`]: reads the
+// final block directly in place without stack padding or `copy_from_slice`.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn hash_one_chunk_root_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
+    Hash(chunk_root::chunk_root_blocks(Platform::detect(), input, key, flags))
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn hash_one_chunk_root_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
+    let _ = Platform::detect();
+    let mut out = [0u8; OUT_LEN];
+    let end_flags = CHUNK_END | ROOT;
+    neon_hybrid::hash_chunk_blocks::<false>(input, key, 0, flags, end_flags, &mut out);
+    Hash(out)
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[inline(never)]
+fn hash_one_chunk_root_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
+    assert!(input.len() <= CHUNK_LEN, "one chunk or less");
+    let platform = Platform::detect();
+    let (prefix, last, last_len) = input.split_last_block();
+    let mut cv = *key;
+    if !prefix.is_empty() {
+        platform.compress_blocks(&mut cv, prefix.as_flattened(), prefix.len(), 0, flags, CHUNK_START);
     }
+    let last_flags = flags | if prefix.is_empty() { CHUNK_START } else { 0 } | CHUNK_END | ROOT;
+    platform.compress_in_place(&mut cv, last, last_len, 0, last_flags);
+    Hash(crate::hasher::le_bytes(&cv))
 }
 
 /// Run the startup self-test and detect the CPU: every program calls this
@@ -1233,6 +1237,19 @@ pub mod __private {
         unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) }
     }
 
+    /// Borrow a single already-validated zero-padded batch slot as
+    /// [`crate::throughput::Blocks`] with zero copy and zero trailing-zero scan
+    /// (used by `blake3-servil`'s `OwnedBatch::message_blocks`).
+    ///
+    /// # Safety
+    ///
+    /// Every byte past `len` in the final block of `blocks[..len.div_ceil(64)]`
+    /// must be zero.
+    #[inline]
+    pub unsafe fn blocks_from_trusted_slot(blocks: &[crate::throughput::Block], len: usize) -> crate::throughput::Blocks<'_> {
+        crate::throughput::Blocks::from_trusted_slot(blocks, len)
+    }
+
     /// Checked subtree CV under an already-held [`Sme2Turn`].
     #[inline]
     pub fn tree_subtree_cv_under(tree: &crate::throughput::TreeHasher, turn: &Sme2Turn, level: u32, index: u64, input: &[u8]) -> crate::throughput::Cv {
@@ -1267,6 +1284,26 @@ pub mod __private {
         output: impl FnMut(usize, [u8; crate::OUT_LEN]),
     ) -> bool {
         tree.try_hash_group(count, input, output)
+    }
+
+    /// Hash `count` independent single-block (`0..=64` B) messages, each under
+    /// its own prepared [`TreeHasher`](crate::throughput::TreeHasher), using
+    /// per-lane independent-CV SIMD (`output16`/`output8` on x86-64,
+    /// `neon_output8` on AArch64) with zero key comparisons.
+    #[inline]
+    pub fn hash_independent_one_block<'a>(
+        count: usize,
+        tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
+        input: impl Fn(usize) -> &'a [u8],
+        mut output: impl FnMut(usize, [u8; crate::OUT_LEN]),
+    ) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let done = crate::ffi_output::hash_independent_one_block(count, &tree, &input, &mut output, crate::platform::Platform::detect());
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let done = 0usize;
+        for i in done..count {
+            output(i, *tree(i).hash(input(i)).as_bytes());
+        }
     }
 
     /// Whether this process's detected platform uses a shared SME2 unit.
@@ -1453,6 +1490,16 @@ impl Mode<'_> {
 #[inline]
 pub(crate) fn hash_serial(input: &[u8], key: &CVWords, flags: u8) -> Hash {
     hash_serial_from(Platform::detect(), input, key, flags, false)
+}
+
+/// [`hash_serial`] for zero-padded [`Blocks`]: single-chunk inputs skip
+/// stack padding copies (`chunk_root_blocks` / `hash_chunk_blocks`).
+#[inline]
+pub(crate) fn hash_serial_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
+    if input.len() <= CHUNK_LEN {
+        return hash_one_chunk_root_blocks(input, key, flags);
+    }
+    hash_serial(input.as_bytes(), key, flags)
 }
 
 /// [`hash_serial`] for occasional cold calls (`convenience`): prefetches the

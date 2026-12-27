@@ -54,14 +54,23 @@ blake3_servil_avx512_p32:
     vmovdqa32 zmm6, zmm1
     test r10d, r10d
     jz .Lcounter32
-    vpaddd zmm2, zmm0, ZMMWORD PTR [rip + .Lindices32]
-    vpaddd zmm3, zmm0, ZMMWORD PTR [rip + .Lindices32 + 64]
+    mov rax, rbx
+    shr rax, 32
+    and eax, 3
+    shl rax, 7
+    lea r11, [rip + .Lindices32]
+    add r11, rax
+    vpaddd zmm2, zmm0, ZMMWORD PTR [r11]
+    vpaddd zmm3, zmm0, ZMMWORD PTR [r11 + 64]
     vpcmpud k1, zmm2, zmm0, 1
     vpcmpud k2, zmm3, zmm0, 1
     vpbroadcastd zmm4, r10d
     vpaddd zmm5 {k1}, zmm1, zmm4
     vpaddd zmm6 {k2}, zmm1, zmm4
 .Lcounter32:
+    mov r10, rbx
+    shr r10, 34
+    and r10d, 1
     vmovdqa32 ZMMWORD PTR [rsp + 2048], zmm2
     vmovdqa32 ZMMWORD PTR [rsp + 2112], zmm5
     vmovdqa32 ZMMWORD PTR [rsp + 2176], zmm3
@@ -86,54 +95,61 @@ blake3_servil_avx512_p32:
     mov rsi, rsp
 .Lblock32:
     vmovdqa32 ZMMWORD PTR [rsp + 2304], zmm15
+    lea r8, [r14 + 192]
+    lea rdx, [r14 + 256]
+    lea rcx, [r14 + 32000]
+    cmp r14, 768
+    cmovae rdx, rcx
+    test r10d, r10d
+    cmovnz r8, rdx
     mov rax, QWORD PTR [r12 + 0]
     vmovdqu32 zmm16, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 8]
     vmovdqu32 zmm17, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 16]
     vmovdqu32 zmm18, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 24]
     vmovdqu32 zmm19, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 32]
     vmovdqu32 zmm20, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 40]
     vmovdqu32 zmm21, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 48]
     vmovdqu32 zmm22, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 56]
     vmovdqu32 zmm23, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 64]
     vmovdqu32 zmm24, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 72]
     vmovdqu32 zmm25, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 80]
     vmovdqu32 zmm26, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 88]
     vmovdqu32 zmm27, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 96]
     vmovdqu32 zmm28, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 104]
     vmovdqu32 zmm29, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 112]
     vmovdqu32 zmm30, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 120]
     vmovdqu32 zmm31, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     vpunpckldq zmm15, zmm16, zmm17
     vpunpckhdq zmm16, zmm16, zmm17
     vpunpckldq zmm17, zmm18, zmm19
@@ -216,52 +232,52 @@ blake3_servil_avx512_p32:
     vmovdqa32 ZMMWORD PTR [rsi + 960], zmm16
     mov rax, QWORD PTR [r12 + 128]
     vmovdqu32 zmm16, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 136]
     vmovdqu32 zmm17, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 144]
     vmovdqu32 zmm18, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 152]
     vmovdqu32 zmm19, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 160]
     vmovdqu32 zmm20, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 168]
     vmovdqu32 zmm21, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 176]
     vmovdqu32 zmm22, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 184]
     vmovdqu32 zmm23, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 192]
     vmovdqu32 zmm24, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 200]
     vmovdqu32 zmm25, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 208]
     vmovdqu32 zmm26, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 216]
     vmovdqu32 zmm27, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 224]
     vmovdqu32 zmm28, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 232]
     vmovdqu32 zmm29, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 240]
     vmovdqu32 zmm30, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     mov rax, QWORD PTR [r12 + 248]
     vmovdqu32 zmm31, ZMMWORD PTR [rax + r14]
-    prefetcht0 BYTE PTR [rax + r14 + 192]
+    prefetcht0 BYTE PTR [rax + r8]
     vpunpckldq zmm15, zmm16, zmm17
     vpunpckhdq zmm16, zmm16, zmm17
     vpunpckldq zmm17, zmm18, zmm19
@@ -911,12 +927,22 @@ blake3_servil_avx512_p16:
     vpbroadcastd zmm10, DWORD PTR [rip + .Liv32 + 4]
     vpbroadcastd zmm11, DWORD PTR [rip + .Liv32 + 8]
     vpbroadcastd zmm12, DWORD PTR [rip + .Liv32 + 12]
+    vpbroadcastd zmm15, edx
+    vpbroadcastd zmm24, eax
     vpbroadcastd zmm13, r9d
     mov rcx, r9
     shr rcx, 32
     vpbroadcastd zmm14, ecx
-    vpbroadcastd zmm15, edx
-    vpbroadcastd zmm24, eax
+    mov rcx, rbx
+    shr rcx, 32
+    and ecx, 3
+    test rcx, rcx
+    jz .Lctr16_done
+    shl rcx, 7
+    lea rax, [rip + .Lindices32]
+    add rax, rcx
+    vpaddd zmm13, zmm13, ZMMWORD PTR [rax]
+.Lctr16_done:
     mov r11d, 7
 .p2align 5
 .Lround16:
@@ -1252,6 +1278,9 @@ blake3_servil_avx512_p16:
 .p2align 6
 .Lindices32:
 .long 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+.long 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1
+.long 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3
+.long 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7
 .p2align 6
 .Lschedule32:
 .long 0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960

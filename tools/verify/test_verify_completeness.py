@@ -131,6 +131,31 @@ class VerifyCompletenessTests(unittest.TestCase):
         for g in gens:
             self.assertIn(g, land.PROOF_INPUTS, f"{g} missing from land.PROOF_INPUTS")
 
+    def test_api_proofs_are_wired_into_ci_and_docs(self):
+        """Every Rust-to-C2SP Lean 4 API proof driver under tools/verify/api/
+        must be wired into the one-command user runner, CI, README.md, and
+        QUALITY.md so formal verification never rots into maintainer-only tooling."""
+        api_dir = VERIFY / "api"
+        check_drivers = sorted(p.name for p in api_dir.glob("*check.py"))
+        self.assertTrue(check_drivers, "expected at least one tools/verify/api/*check.py driver")
+        runner = (api_dir / "run.py").read_text()
+        for drv in check_drivers:
+            self.assertIn(f'"{drv}"', runner, f"tools/verify/api/{drv} missing from tools/verify/api/run.py")
+        # threads_isa includes core changes; core_isa alone skips threads-only PRs.
+        job = self.ci.split("\n  api_proofs:\n", 1)[1]
+        job = re.split(r"\n  [\w-]+:", job, maxsplit=1)[0]
+        self.assertIn("if: needs.scope.outputs.threads_isa == 'true'", job)
+        invocation, = [line for line in job.splitlines() if 'tools/verify/api/run.py --suite all' in line]
+        self.assertIn('--arm-chunk', invocation.split())
+        self.assertIn("github.event_name == 'schedule' && '--controls'", job)
+        budgets = re.search(r"timeout-minutes: .*'schedule' && (\d+) \|\| (\d+)", job)
+        self.assertIsNotNone(budgets, "the weekly controls need a separate CI budget")
+        self.assertGreater(int(budgets[1]), int(budgets[2]))
+        readme = (REPO / "README.md").read_text()
+        quality = (REPO / "QUALITY.md").read_text()
+        self.assertIn("tools/verify/api/run.py", readme, "README.md must document one-command tools/verify/api/run.py")
+        self.assertIn("tools/verify/api/run.py", quality, "QUALITY.md must document one-command tools/verify/api/run.py")
+
 
 if __name__ == "__main__":
     unittest.main()

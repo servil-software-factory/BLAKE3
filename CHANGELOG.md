@@ -1,3 +1,122 @@
+# blake3-servil 0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph, against blake3-servil 0.20.0
+
+Pre-1.0 release with breaking API refinements in batch and counter-tweak calls
+(listed under **Changed / Breaking** below); ordinary `convenience::hash`,
+`Hasher`, `OutputReader`, and `Pipeline` callers upgrade smoothly.
+
+## Changed / Breaking (pre-1.0 API refinements)
+
+- **Separated single-block counter-tweak `Compressor` from `TreeHasher` (`6ceea8b4`, `65ab3990`):**
+  - Counter-tweak single-block compression (`compress_at`, `compress_many_at`,
+    `compress_counter_range`, `compress_chains_16_trunc16`,
+    `compress_merkle_path_trunc16`, `compress_merkle_paths_trunc16`, and
+    the Option 3 tweak-batch APIs) now lives on dedicated `Compressor` while
+    `TreeHasher` focuses strictly on BLAKE3 Merkle trees. Added
+    `throughput::hash_many_keyed_one` for single-key multi-message hashing.
+- **Tightened `(&[Block], usize)` to zero-padded `Blocks<'a>` (`e8b3a32d`):**
+  - Throughput batch APIs now accept typed `Blocks<'a>` slices with
+    construction-time zero-padding invariants instead of raw `(&[Block], usize)`
+    pairs, eliminating redundant runtime length checks on hot SIMD paths.
+
+## Added
+
+- **Rust-to-C2SP Lean 4.36.0 formal verification suites (`411a730e`, `e852e962`, `431be9ba`, `68ec9cab`, `f95876c6`, `4dbb99cd`):**
+  - Added eight Lean 4 API proof suites (Charon + Aeneas + `leanchecker` +
+    `leanchecker-paranoid`, 328 statements, plus 163 weekly planted Rust fault
+    controls) proving `Hasher` lifecycle, `TreeHasher::hash`, `OutputReader`
+    seek/read histories, `Hasher::update_reader` error-byte retention,
+    `Batch`/`Part`/`Prepared` slots, `Compressor::compress_many_at` + SME2
+    overlap, AArch64 dispatch, and multi-threaded `blake3-servil` coordination
+    against the C2SP BLAKE3 specification.
+- **Tier 2 Intel macOS (`x86_64-apple-darwin`) and Tier 2 FreeBSD, OpenBSD, and NetBSD (`1a200a34`, `e9bff986`):**
+  - Added Tier 2 Intel macOS (natively CI-tested on GitHub Actions Intel macOS)
+    and Tier 2 FreeBSD, OpenBSD, and NetBSD on x86-64 and AArch64 (contributed
+    by David Stainton; FreeBSD x86-64 natively VM-tested in CI, OpenBSD and
+    NetBSD cross-build-verified).
+- **Pre-registered two-family security & correctness audits (`91df8277`, `b2b933dd`, `audits/v0.21.0/`, `audits/v0.21.0-addendum/`):**
+  - Published the complete 54-run primary `v0.21.0` audit (`db6038ea`) and the
+    14-run post-`db6038ea` delta addendum (`db6038ea..b3f068b8`, 68 total
+    Wayback-archived runs across OpenAI and Anthropic model families with
+    verbatim prompts, raw transcripts, wall-clock duration, token counts, and
+    USD cost): 0 Critical, 0 High remaining; all confirmed Medium/Low findings
+    remediated (`362e8b83`, `03b69364`).
+- **`git-bolt` 6.1.0 (`b31`) digest-bound tags and CI workflow pins (`1fc1a30a`, `35d1742b`, `5e540d7b`, `d9af32ba`):**
+  - Upgraded release tags and CI verification to `git-bolt` 6.1.0 (`+b3-<52-crockford>`)
+    and pinned all GitHub Actions workflows via `.bolt/pins.lock`.
+
+## Faster & Smaller
+
+- **`-298.2 KiB` x86-64 cold `.text` reduction & Zen 5 / AVX-512 / AVX2 speedups (`#783`, `6d1ad7d8`, `e7730c6e`, `15f954e9`, `6bbb1b9b`, `e822f402`, `b3f068b8`):**
+  - Reduced x86-64 assembly and wrapper `.text` by `298.2 KiB` across 17
+    Z3-proved PRs (`4cda412e` through `b3f068b8`) with zero full-gate
+    regressions across quiet AMD Zen 5 (`9700X`, `EPYC 9255`), Intel Ice Lake,
+    and AVX2 (`EPYC 7443`) timing machines.
+  - Constructed `Hasher` in one literal inside `#[inline(always)] Hasher::new`
+    (`6bbb1b9b`: incremental 4 KiB `-11%..-22%`, incremental 64 B `-47%..-62%`,
+    max core stack `-9.7 KiB`).
+  - Added AMD Zen 5 compact rolled scalar + AVX-512 `vpermd` multi-block chunk
+    compression (`6d1ad7d8`), 2-block (`<=128 B`) routing to compact `576 B`
+    `avx512_chunk_root` (`e822f402`, `-21.8%..-26.3%` on 128 B), `k32`/`p16`
+    lane-modulo tables with zero-copy 2/4/8 KiB batches (`e7730c6e`), and
+    zero-gap `b+4` cross-tile DRAM prefetch (`15f954e9`), raising AMD EPYC 9255
+    single-core 128 MiB throughput from `8.55 GB/s` to `10 GB/s` (`30 GB/s`
+    multi-core) while closing cold/incremental Windows 11 gaps.
+- **Apple Silicon (M6 / M4) NEON + SME2 and multi-threaded `Pipeline` speedups (`ddc01b4f`, `5f76f042`, `4dbb99cd`, `784792cc`, `a50e22e8`, `a4d42be6`, `db6038ea`, `38334f7d`):**
+  - Added a compact `1.45 KiB` rolled 4-lane NEON kernel (`x4`) covering
+    one-block batches `n = 3..=15` (`ddc01b4f`, `5f76f042`), SME2 counter-tweak
+    tail overlap (up to `4.8×`, `4dbb99cd`), direct-load `sme2_packed64`
+    (`784792cc`), single-block `<=32 B` specialization (`a50e22e8`), framed
+    prefix+body bridge skipping 16 KiB stage fill (`a4d42be6`), custom-mode
+    `Pipeline` coalescing (`db6038ea`), and caller-CCX locality for L3-resident
+    single-message trees (`38334f7d`).
+- **Unrolled 32 B / 64 B one-shot kernels, 32-lane AVX-512 XOF, and `update_reader` `length_hint` (`ac7e9654`, `50144d0e`):**
+  - Added unrolled 32 B / 64 B one-shot kernels, 32-lane AVX-512 `xof_many`,
+    and `length_hint` buffer sizing up to 256 KiB on x86-64 `update_reader`.
+
+## Documented Performance Trade-offs
+
+Several size-and-latency trade-offs were weighed case by case and accepted for
+`0.21.0`:
+
+- **Apple Silicon NEON `x4` for `n = 3..=15` (NEON-over-SME2 tie-breaker, `#786` `ddc01b4f` & `#793` `5f76f042`):**
+  - Gains: cold `ManyMessages 3/4/6/8` `-45%..-70.2%`, `IdleManyMessages`
+    `-6.8%..-39.6%`, `Compressor 3..5` `-30%..-41.5%`, M6
+    `BriefIdleManyMessages | 12` `-29.0%` (`-37.0%` cycles), and M4 Max
+    `BriefIdleManyMessages | 12` `-36.7%` / `ManyMessages | 12` `-18.9%` while
+    eliminating sub-16 SME2 contention.
+  - Trade-off: `+41..71 ns` on warm-L1i `BriefIdleManyMessages 3/6/8` (where
+    `3/4/8` still beat official and Commonware), `+19.9%` ST / `+20.4%` MT on
+    M6 5 ms deep-idle `IdleManyMessages | 12` (`-15.9%..-17.4%` cycles), and
+    `+5.9%` on M6 cold `ManyMessages | 12` (`-13.2%` cycles, still >2× faster
+    than official).
+- **Rolled x86-64 AVX-512 and AVX2 loops (`#800` `c57b830b`, `#802` `9cdd7bae`, `#803` `8a75491d`, `#804` `8ef2cf0c`, `#806` `b3f068b8`):**
+  - Gains: `-148.6 KiB` cold `.text` across these five PRs (part of the
+    `-298.2 KiB` total) with `no cell slower` across every 64-pair full fleet
+    gate, `-4.2%` pipeline lifecycle (`#804`), `-1.2%..-1.5%` Zen 5 `packed32`
+    (`#803`), and `-9.2%` warm `avx2_tweak_seq32_p9` (`#806`).
+  - Trade-off: small warm microbenchmark overheads (`#800`: `+1.5%..+2.8%` hot
+    64-message; `#802`: `-0.4%..+3.4%` Zen 5 and `+3.6%..+9.5%` Ice Lake warm
+    tweak kernels; `#803`: `+2.8%..+2.9%` warm `merkle16` and `+2.1%..+6.1%`
+    Ice Lake warm `tweak{16,32}`; `#804`: `-0.27%..+2.96%` warm AVX2; `#806`:
+    `+2.8%..+5.7%` warm `tweak{32,16}_p9`, still `-6.3%..-7.3%` faster than
+    8-lane).
+
+## Fixed & Hardened
+
+- **Pre-registered `v0.21.0` & `v0.21.0-addendum` security audit fixes (`362e8b83`, `03b69364`):**
+  - Promoted `hash16_raw` (`table == 0 || counter == 0`), `hash32_raw`, and
+    `hash_pow2_chunks_zen5` bounds invariants from `debug_assert!` to release
+    `assert!`; applied Linux `PR_RISCV_V_GET_CONTROL` on the RISC-V `AT_HWCAP`
+    fallback path; fixed SME2 guard-page counter slice testing and declined
+    h19 overlap NEON fallback; restored `compress_subtree_flat_to_parent`
+    safety docs; hardened BSD CI (`persist-credentials: false`, pinned
+    `ubuntu-24.04`); and updated Win64 SEH tests after `#803`.
+- **AArch64 non-SHA3 prefetch fix, `length_hint` rollback, and typed state hardening (`002d2339`, `10796b6b`, `49b3e0a1`, `3101852e`):**
+  - Fixed a non-SHA3 AArch64 prefetch dispatch bug by unifying the NEON kernel
+    registry, preserved `Hasher` `length_hint` on `finalize_each` rollback,
+    replaced `Platform` transmutes with checked `from_code`, enforced `SeqCst`
+    via `SeqAtomic` wrappers, and split monolithic `build.rs` and `pipeline.rs`.
+
 # blake3-servil 0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822, against blake3-servil 0.19.0
 
 No public API changes from `0.19.0`. Drop-in upgrade for callers of `0.19.0`.

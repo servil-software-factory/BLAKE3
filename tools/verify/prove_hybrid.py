@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(__file__))
 from z3 import BitVec, BitVecVal, Concat, Extract, ZeroExt, simplify, eq, Solver, unsat
@@ -24,6 +25,7 @@ import aarch64
 from aarch64 import Machine, Region, Ptr, Unproved
 import lean_spec as spec
 import canon
+import c1
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STACK = 1 << 16
@@ -63,14 +65,28 @@ def same(a, b):
     return s.check() == unsat
 
 
+class Image(NamedTuple):
+    """One kernel's instructions and readable text from an already built object."""
+    symbols: dict
+    text: dict
+    code: dict
+
+    def __repr__(self):
+        return f'Image({self.symbols})'
+
+
 class Setup:
     """A machine at a kernel's entry: symbolic junk in every register, the
     stack, the return address, and the regions the caller gives."""
     def __init__(self, obj, entry_name, stop_name, regions, start_name=None):
-        syms = aarch64.symbols(obj)
-        text = aarch64.text_bytes(obj)
+        if isinstance(obj, Image):
+            syms, text, code = obj
+            assert min(code) == syms[start_name or entry_name] and max(code) < syms[stop_name]
+        else:
+            syms = aarch64.symbols(obj)
+            text = aarch64.text_bytes(obj)
+            code = aarch64.disassemble(obj, syms[start_name or entry_name], syms[stop_name])
         self.entry = syms[entry_name]
-        code = aarch64.disassemble(obj, syms[start_name or entry_name], syms[stop_name])
         regions = dict(regions)
         regions["text"] = Region("text", max(text) + 1, False, lambda o: BitVecVal(text[o], 8))
         regions["stack"] = Region("stack", STACK, True, None)
@@ -109,12 +125,35 @@ def byte_symbols(name, n):
     return [BitVec(f"{name}{i}", 8) for i in range(n)]
 
 
-def prove_c1(obj, blocks, alias, entry="blake3_servil_hybrid_c1", end="blake3_servil_hybrid_k1_end"):
+def c1_args(inp, blocks, last, last_len, key, counter, flags, start, end, out):
+    """x0..x6 at entry. Also the postcondition of the Rust chunk shim."""
+    return inp, blocks, key, counter, ZeroExt(32, Concat(last_len, end, start, flags)), out, last
+
+
+def c1_value(program, inp, last, key, counter, flags, start, end, last_len):
+    """Evaluate the same compression steps as ChunkProgram.run in Lean."""
+    cv = spec.words(key)
+    zero = BitVecVal(0, 8)
+    for offset, length, first, final in program:
+        block = spec.words(last if offset is None else inp[offset:offset + 64])
+        f = ZeroExt(24, flags | (start if first else zero) | (end if final else zero))
+        n = ZeroExt(24, last_len) if length is None else BitVecVal(length, 32)
+        cv = spec.compress(cv, block, counter, n, f)[:8]
+    return cv
+
+
+def prove_c1(obj, blocks, alias, entry="blake3_servil_hybrid_c1", end="blake3_servil_hybrid_k1_end", *, input_is_last=False):
     """c1/c1u(input, blocks, key, counter, packed, out, last): the chaining
     value of `blocks` blocks, the first blocks-1 from `input`, the last
     from `last`, every block at `counter`, the first with flags | start,
     the last with flags | end and block length last_len (packed =
-    flags | start << 8 | end << 16 | last_len << 24); out may be key."""
+    flags | start << 8 | end << 16 | last_len << 24); out may be key.
+    At count one the input and last pointers may coincide, independently
+    of whether the output overwrites the key."""
+    if input_is_last and blocks != 1:
+        raise ValueError("input = last requires exactly one block")
+    if not 1 <= blocks <= len(c1.PROGRAMS):
+        raise ValueError("c1 needs one to sixteen blocks")
     inp = byte_symbols("in", 64 * (blocks - 1))
     last = byte_symbols("last", 64)
     key = byte_symbols("key", 32)
@@ -129,17 +168,13 @@ def prove_c1(obj, blocks, alias, entry="blake3_servil_hybrid_c1", end="blake3_se
     counter = BitVec("counter", 64)
     flags, start, end, last_len = (BitVec(n, 8) for n in ("flags", "start", "end", "last_len"))
     m = s.m
-    m.x[0], m.x[1], m.x[2], m.x[3] = Ptr("input", 0), BitVecVal(blocks, 64), Ptr("key", 0), counter
-    m.x[4] = ZeroExt(32, Concat(last_len, end, start, flags))
-    m.x[5] = Ptr("key" if alias else "out", 0)
-    m.x[6] = Ptr("last", 0)
+    args = c1_args(Ptr("last" if input_is_last else "input", 0), BitVecVal(blocks, 64),
+                   Ptr("last", 0), last_len, Ptr("key", 0), counter, flags, start, end,
+                   Ptr("key" if alias else "out", 0))
+    m.x.update(enumerate(args))
     s.run_and_check_abi()
-    cv = spec.words(key)
-    for i in range(blocks):
-        block = spec.words(inp[64 * i:64 * i + 64] if i < blocks - 1 else last)
-        f = ZeroExt(24, flags | (start if i == 0 else BitVecVal(0, 8)) | (end if i == blocks - 1 else BitVecVal(0, 8)))
-        length = ZeroExt(24, last_len) if i == blocks - 1 else BitVecVal(64, 32)
-        cv = spec.compress(cv, block, counter, length, f)[:8]
+    program = c1.PROGRAMS[blocks - 1]
+    cv = c1_value(program, inp, last, key, counter, flags, start, end, last_len)
     out = m.regions["key" if alias else "out"]
     if any(i not in out.bytes for i in range(32)):
         raise Unproved("the output is not wholly written")
@@ -147,7 +182,7 @@ def prove_c1(obj, blocks, alias, entry="blake3_servil_hybrid_c1", end="blake3_se
     for i in range(8):
         if not same(got[i], cv[i]):
             raise Unproved(f"output word {i} differs from the specification")
-    return m.steps
+    return m.steps, program
 
 
 def table_cvs(inputs, key, counters, flags, start, end, last_len, blocks):
@@ -344,27 +379,77 @@ def prove_last(obj, n, blocks):
     return m.steps
 
 
+def prove_b1(obj, is_32b=False, entry=None, end=None):
+    """Minimal-frame unrolled single-block root scalar kernel:
+    - b1(block, key, len, flags, out): 0..=64 B zero-padded block, counter = 0
+    - b1_32(input32, key, flags, out): exact 32 B input (m[8..15]==0 elided), counter = 0."""
+    name = "blake3_servil_hybrid_b1_32" if is_32b else "blake3_servil_hybrid_b1"
+    entry = entry or name
+    end = end or f"{name}_end"
+    nbytes = 32 if is_32b else 64
+    inp = byte_symbols(f"{name}_in", nbytes)
+    last = inp + [BitVecVal(0, 8)] * (64 - nbytes)
+    key = byte_symbols(f"{name}_key", 32)
+    flags = BitVec(f"{name}_flags", 8)
+    regions = {
+        "in": Region("in", nbytes, False, lambda o: inp[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", 32, True, None),
+    }
+    s = Setup(obj, entry, end, regions)
+    if is_32b:
+        args = [Ptr("in", 0), Ptr("key", 0), ZeroExt(56, flags), Ptr("out", 0)]
+        blen_byte = BitVecVal(32, 8)
+    else:
+        blen = BitVec(f"{name}_len", 8)
+        args = [Ptr("in", 0), Ptr("key", 0), ZeroExt(56, blen), ZeroExt(56, flags), Ptr("out", 0)]
+        blen_byte = blen
+    s.m.x.update(enumerate(args))
+    s.run_and_check_abi()
+    out = s.m.regions["out"]
+    if any(i not in out.bytes for i in range(32)):
+        raise Unproved("the output is not wholly written")
+    program = c1.PROGRAMS[0]
+    want = c1_value(program, [], last, key, BitVecVal(0, 64), flags, BitVecVal(1, 8), BitVecVal(10, 8), blen_byte)
+    got = spec.words([out.bytes[i] for i in range(32)])
+    for w in range(8):
+        if not same(got[w], want[w]):
+            raise Unproved(f"output word {w} differs from the specification")
+    return s.m.steps, program
+
+
+class Case(NamedTuple):
+    name: str
+    blocks: int
+    out_is_key: bool = False
+    input_is_last: bool = False
+
+
 def cases(only):
-    """Every (kernel, block count) case: c1 apart from and equal to key,
+    """Every (kernel, block count) case: c1/c1u with both alias patterns,
     the k and p kernels, the q kernels at every partial chunk, and the l
     kernels at every block count with independent last blocks and lengths."""
     out = []
     for blocks in range(1, 17):
         for alias in (False, True):
-            out.append(("c1", blocks, alias))
-            out.append(("c1u", blocks, alias))
+            out.append(Case("c1", blocks, alias))
+            out.append(Case("c1u", blocks, alias))
+    for name in ("c1", "c1u"):
+        for alias in (False, True):
+            out.append(Case(name, 1, out_is_key=alias, input_is_last=True))
     for name in ([f"k{n}" for n in range(2, 11)] + [f"p{n}" for n in (2, 3, 4, 5, 7, 8, 9)]
                  + [f"kn{n}" for n in (2, 4, 5, 6, 8)] + [f"pn{n}" for n in (2, 4, 5, 6, 10)]):
         for blocks in (range(1, 17) if name[0] == "k" or name in ("pn6", "pn10") else [1]):
-            out.append((name, blocks, False))
+            out.append(Case(name, blocks))
     for n in range(2, 10):
         for pblocks in range(1, 17):
-            out.append((f"q{n}", pblocks, False))
-    out += [("x1", 1, False), ("x4", 1, False), ("x8", 1, False)]
+            out.append(Case(f"q{n}", pblocks))
+    out += [Case("x1", 1), Case("x4", 1), Case("x8", 1)]
+    out += [Case("b1", 1), Case("b1_32", 1)]
     for n in (2, 3, 4, 5, 7, 8, 9):
         for blocks in range(1, 17):
-            out.append((f"l{n}", blocks, False))
-    return [c for c in out if not only or c[0] in only]
+            out.append(Case(f"l{n}", blocks))
+    return [c for c in out if not only or c.name in only]
 
 
 OBJ = None
@@ -374,13 +459,15 @@ def prove_case(case):
     global OBJ
     if OBJ is None:
         OBJ = assemble()
-    name, blocks, alias = case
+    name, blocks, alias, same_block = case
     t = time.time()
     try:
         if name == "c1":
-            steps = prove_c1(OBJ, blocks, alias)
+            steps, _ = prove_c1(OBJ, blocks, alias, input_is_last=same_block)
         elif name == "c1u":
-            steps = prove_c1(OBJ, blocks, alias, "blake3_servil_hybrid_c1u", "blake3_servil_hybrid_k1u_end")
+            steps, _ = prove_c1(OBJ, blocks, alias, "blake3_servil_hybrid_c1u", "blake3_servil_hybrid_k1u_end", input_is_last=same_block)
+        elif name in ("b1", "b1_32"):
+            steps, _ = prove_b1(OBJ, is_32b=(name == "b1_32"))
         elif name[0] == "q":
             steps = prove_partial(OBJ, int(name[1:]), blocks)
         elif name[0] == "x":
@@ -392,6 +479,8 @@ def prove_case(case):
     except Unproved as e:
         return case, f"NOT PROVED: {e}"
     what = f"partial chunk of {blocks} blocks" if name[0] == "q" else f"{blocks} blocks" + (", out = key" if alias else "")
+    if same_block:
+        what += ", input = last"
     return case, f"proved ({what}, {steps} instructions, {time.time() - t:.1f} s)"
 
 
@@ -402,11 +491,11 @@ def main():
     aarch64.symbols(OBJ)
     aarch64.text_bytes(OBJ)
     todo = sorted(cases(set(sys.argv[1:])),
-                  key=lambda c: -(int("".join(ch for ch in c[0] if ch.isdigit()) or 1) * (16 if c[0][0] == "q" else c[1])))
+                  key=lambda c: -(int("".join(ch for ch in c.name if ch.isdigit()) or 1) * (16 if c.name[0] == "q" else c.blocks)))
     failed = 0
     # Every CPU: a case holds under 400 MB (CPython, October 22).
-    for (name, _, _), verdict in workers.each(prove_case, todo, len(todo)):
-        print(f"{name}: {verdict}", flush=True)
+    for case, verdict in workers.each(prove_case, todo, len(todo)):
+        print(f"{case.name}: {verdict}", flush=True)
         failed += verdict.startswith("NOT")
     print(f"{len(todo) - failed} of {len(todo)} cases proved")
     sys.exit(1 if failed else 0)

@@ -2,9 +2,12 @@
 //! independent counter-zero compression kernels (`ffi_output` on x86-64 and
 //! `ffi_output_aarch64` on AArch64).
 
-#[cfg(test)]
 use crate::OUT_LEN;
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, Hasher, ROOT};
+
+pub(crate) const FINALIZE_BATCH: usize = 128;
+
+const _: () = assert!(FINALIZE_BATCH <= u8::MAX as usize);
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -55,6 +58,90 @@ pub(crate) fn input(hasher: &Hasher) -> Option<Input<'_>> {
         .then(|| Input::new(hasher.stage_first_block(), c.cv(), u8::try_from(staged).expect("staged length <= 64"), hasher.domain().flags() + WHOLE_ROOT_FLAGS))
 }
 
+/// Zero-cost descriptor over one level of `held_groups` parent inputs (`16 >> (depth + 1)`
+/// parents per staged message), eliminating indirect `dyn Fn` dispatch in hot SIMD loops.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldParents<'a> {
+    hashers: &'a [Hasher],
+    held: &'a [usize],
+    level: &'a [[u8; OUT_LEN]],
+    per_message: usize,
+    count: usize,
+}
+
+impl<'a> HeldParents<'a> {
+    #[inline(always)]
+    pub(crate) fn len(&self) -> usize {
+        self.count
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(&self, j: usize) -> Input<'a> {
+        let h = &self.hashers[self.held[j / self.per_message]];
+        let domain = h.domain();
+        Input::new(
+            self.level.as_flattened()[j * BLOCK_LEN..(j + 1) * BLOCK_LEN].try_into().unwrap(),
+            domain.key(),
+            u8::try_from(BLOCK_LEN).unwrap(),
+            domain.flags() | crate::PARENT,
+        )
+    }
+}
+
+/// Shared 4-level parent-node reduction and commit driver for `held_groups` on
+/// x86-64 and AArch64. `level` holds the `16 * held.len()` leaf CVs; `simd_level`
+/// hashes a prefix `0..done` of each level's parent inputs into `next` and returns
+/// `done`, while any trailing `done..count` parents fall back to
+/// `scalar_platform.compress_in_place`.
+#[inline(always)]
+pub(crate) fn reduce_held_parents<'a>(
+    hashers: &mut [Hasher],
+    held: &[usize],
+    mut level: &'a mut [[u8; OUT_LEN]],
+    mut next: &'a mut [[u8; OUT_LEN]],
+    scalar_platform: crate::platform::Platform,
+    mut simd_level: impl FnMut(HeldParents<'_>, &mut [[u8; OUT_LEN]]) -> usize,
+) {
+    const PER: usize = crate::STAGE_LEN / crate::CHUNK_LEN;
+    const { assert!(PER == 16) };
+    let n = held.len();
+    for depth in 0..4 {
+        let per_message = PER >> (depth + 1);
+        let count = n * per_message;
+        let parents = HeldParents { hashers, held, level, per_message, count };
+        let done = simd_level(parents, &mut next[..count]);
+        for (j, out) in next.iter_mut().enumerate().take(count).skip(done) {
+            let inp = parents.get(j);
+            let mut cv = *inp.cv;
+            scalar_platform.compress_in_place(&mut cv, inp.block, inp.len, 0, inp.flags);
+            *out = crate::hasher::le_bytes(&cv);
+        }
+        core::mem::swap(&mut level, &mut next);
+    }
+    crate::each::commit_held_groups(hashers, held, level, next);
+}
+
+/// Shared `hash_by_blocks` batch finalizer for staged single-chunk plain messages
+/// in a `FINALIZE_BATCH` window (used by both x86-64 and AArch64 `finalize_each`).
+#[inline(always)]
+pub(crate) fn finalize_staged_plain_by_blocks(
+    hashers: &[Hasher],
+    w_chunk: &[usize],
+    indices: &[u8],
+    o_chunk: &mut [[u8; OUT_LEN]],
+    platform: crate::platform::Platform,
+) {
+    for part in indices.chunks(crate::each::BY_BLOCKS_AT_ONCE) {
+        let bytes: crate::stack_vec::StackVec<&[u8], { crate::each::BY_BLOCKS_AT_ONCE }> =
+            part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes()).collect();
+        let mut digests = [[0u8; OUT_LEN]; crate::each::BY_BLOCKS_AT_ONCE];
+        crate::each::hash_by_blocks(&bytes, crate::IV, 0, &mut digests[..part.len()], platform);
+        for (&k, digest) in part.iter().zip(&digests) {
+            o_chunk[usize::from(k)] = *digest;
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) const SELF_TEST_EXPECTED: u64 = 0x153e0dfbeac2bb44;
 
@@ -75,8 +162,7 @@ pub(crate) fn self_test_shape(mut hash: impl FnMut(&[Input<'_>; 16], &mut [[u8; 
             (0x1234abcdu32.wrapping_add(i * 0x9e37).wrapping_add(w * 0x1020304)).wrapping_mul(0x85ebca6b)
         })
     });
-    let blocks: [[u8; 64]; 16] =
-        core::array::from_fn(|i| core::array::from_fn(|j| if j < lens[i] as usize { crate::low_byte((i * 37 + j * 17) ^ 0x5a) } else { 0 }));
+    let blocks: [[u8; 64]; 16] = core::array::from_fn(|i| core::array::from_fn(|j| if j < lens[i] as usize { ((i * 37 + j * 17) ^ 0x5a) as u8 } else { 0 }));
     let inputs = core::array::from_fn(|i| Input::new(&blocks[i], &cvs[i], lens[i], flags[i] + if (i / 4) % 2 == 0 { ROOT } else { 0 }));
     let mut out = [[0u8; OUT_LEN]; 16];
     hash(&inputs, &mut out);

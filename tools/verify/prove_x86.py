@@ -29,7 +29,7 @@ from z3 import And, BitVec, BitVecVal, Concat, Extract, UGE, ULE, ZeroExt, simpl
 import aarch64
 import x86
 from aarch64 import Ptr, Region, Unproved
-from prove_hybrid import byte_symbols, same, table_cvs
+from prove_hybrid import Image, byte_symbols, c1, c1_value, same, table_cvs
 import lean_spec as spec
 
 ROOT_DIR = os.path.join(os.path.dirname(__file__), "..", "..")
@@ -74,10 +74,16 @@ class Setup:
             assert stack in ENTRY_STACKS, "a legal ABI entry-stack residue modulo 64"
             entry_stack = BitVecVal(stack, 64)
             entry_assumptions = []
-        syms = x86.symbols(so)
-        self.entry = syms[entry]
-        code = x86.disassemble(so, self.entry, x86.text_end(so))
-        img = x86.image(so)
+        if isinstance(so, Image):
+            # An isolated, relocation-free kernel in a Cargo archive. The
+            # machine cannot run into an adjacent routine or read its data.
+            syms, img, code = so
+            self.entry = syms[entry]
+            assert self.entry == min(code) == min(img)
+        else:
+            self.entry = x86.symbols(so)[entry]
+            code = x86.disassemble(so, self.entry, x86.text_end(so))
+            img = x86.image(so)
         regions = dict(regions)
         regions["image"] = Region("image", max(img) + 1, False, lambda o: BitVecVal(img[o], 8), alignment=4096)
         regs = SYSV_ARGS
@@ -235,13 +241,14 @@ def wide_workers():
 
 
 
-def prove_wide(so, kernel, blocks):
+def prove_wide(so, kernel, blocks, cross_tile_pf=False, mod_table=0):
     """blake3_servil_avx512_{k32,p32,p16}(inputs, blocks, key, counter,
     packed, out), the AArch64 kernel family's ABI (tools/gen_avx512_32.py):
-    input i, at inputs[i], is `blocks` blocks hashed from key at counter + i
-    (k32) or counter (p32, p16), the first block with flags | start, the
-    last with flags | end and block length last_len; its chaining value to
-    out[32 i..]. For every input byte, key, counter, flags and last_len."""
+    input i, at inputs[i], is `blocks` blocks hashed from key at counter + off(i)
+    (k32: i for table 0 or i % {2,4,8} for table 1..=3; p16: 0 for table 0 or
+    i % {2,4,8} with counter == 0 for table 1..=3; p32: 0), the first block with
+    flags | start, the last with flags | end and block length last_len; its
+    chaining value to out[32 i..]. For every input byte, key, counter, flags and last_len."""
     n, increment = WIDE[kernel]
     inputs = [byte_symbols(f"in{i}_", 64 * blocks) for i in range(n)]
     key = byte_symbols("key", 32)
@@ -253,19 +260,26 @@ def prove_wide(so, kernel, blocks):
         for j in range(8):
             table.bytes[8 * i + j] = (Ptr(f"input{i}", 0), j)
     regions["table"] = table
-    counter = BitVec("counter", 64)
+    counter = BitVecVal(0, 64) if (mod_table > 0 and not increment) else BitVec("counter", 64)
     flags, start, end, last_len = u8("flags"), u8("start"), u8("end"), u8("last_len")
     packed = ZeroExt(32, Concat(last_len, end, start, flags))
+    if mod_table:
+        packed = packed | BitVecVal(mod_table << 32, 64)
+    if cross_tile_pf:
+        packed = packed | BitVecVal(1 << 34, 64)
     args = [Ptr("table", 0), BitVecVal(blocks, 64), Ptr("key", 0), counter, packed, Ptr("out", 0)]
     s = Setup(so, f"blake3_servil_avx512_{kernel}", regions, args)
-    d_row_facts(s.m, counter, n if increment else 1,
+    modulus = (None, 2, 4, 8)[mod_table]
+    span = modulus if mod_table else (n if increment else 1)
+    d_row_facts(s.m, counter, span,
                 [ZeroExt(24, flags | start | end), ZeroExt(24, flags | start), ZeroExt(24, flags | end), ZeroExt(24, flags),
                  ZeroExt(24, last_len), BitVecVal(64, 32)])
     m = s.run()
     out = m.regions["out"]
     if set(out.bytes) != set(range(32 * n)):
         raise Unproved("the output is not exactly written")
-    cvs = table_cvs(inputs, key, [counter + i if increment else counter for i in range(n)], flags, start, end, last_len, blocks)
+    ctrs = [counter + (i % modulus) for i in range(n)] if mod_table else [counter + i if increment else counter for i in range(n)]
+    cvs = table_cvs(inputs, key, ctrs, flags, start, end, last_len, blocks)
     for i in range(n):
         got = spec.words([out.bytes[32 * i + j] for j in range(32)])
         for w in range(8):
@@ -277,20 +291,24 @@ def prove_wide(so, kernel, blocks):
 CHUNK_START, CHUNK_END, ROOT = 1, 2, 8
 
 
-def prove_chunk_root(so, isa, whole):
+def prove_chunk_root(so, isa, whole, *, input_is_last=False):
     """blake3_{isa}_chunk_root(input, key, last, packed, out): the root
     output of one chunk at counter 0, `whole` whole blocks at input and the
     last block (64 readable bytes, its length last_len) at last; packed =
     flags | last_len << 8 | whole << 16; out its 32 bytes. For every key,
-    message byte and last-block length, and mode flags with CHUNK_START
-    clear (the kernel's contract: it sets the chunk flags itself), no
-    alignment promised for any pointer."""
+    message byte, last-block length and flags byte, even when CHUNK_START
+    is already set in flags. No alignment promised for any pointer. With
+    no prefix, input and last may also be the same pointer."""
+    if input_is_last and whole != 0:
+        raise ValueError("input = last requires an empty prefix")
+    if not 0 <= whole < len(c1.PROGRAMS):
+        raise ValueError("chunk_root needs zero to fifteen prefix blocks")
     key, blocks, last = byte_symbols("key", 32), byte_symbols("in", 64 * whole), byte_symbols("last", 64)
-    last_len, flags = u8("last_len"), u8("flags") & 0xFE
+    last_len, flags = u8("last_len"), u8("flags")
     packed = ZeroExt(56, flags) | (ZeroExt(56, last_len) << 8) | BitVecVal(whole << 16, 64)
     regions = {"input": Region("input", 64 * whole, False, lambda o: blocks[o]), "key": Region("key", 32, False, lambda o: key[o]),
                "last": Region("last", 64, False, lambda o: last[o]), "out": Region("out", 32, True, None)}
-    args = [Ptr("input", 0), Ptr("key", 0), Ptr("last", 0), packed, Ptr("out", 0)]
+    args = [Ptr("last" if input_is_last else "input", 0), Ptr("key", 0), Ptr("last", 0), packed, Ptr("out", 0)]
     s = Setup(so, f"blake3_servil_{isa}_chunk_root", regions, args)
     # The last block's length and the mode flags are public, as lengths are.
     s.m.lengths |= {"last_len", "flags"}
@@ -298,12 +316,9 @@ def prove_chunk_root(so, isa, whole):
     d_row_facts(s.m, BitVecVal(0, 64), 1, [ZeroExt(24, last_len), BitVecVal(64, 32), f | (CHUNK_START | CHUNK_END | ROOT),
                                            f | CHUNK_START, f, f | (CHUNK_END | ROOT)])
     m = s.run()
-    cv = spec.words(key)
-    for b in range(whole):
-        cv = spec.compress(cv, spec.words(blocks[64 * b:64 * (b + 1)]), BitVecVal(0, 64), BitVecVal(64, 32),
-                           f | CHUNK_START if b == 0 else f)[:8]
-    want = spec.compress(cv, spec.words(last), BitVecVal(0, 64), ZeroExt(24, last_len),
-                         f | ((CHUNK_START if whole == 0 else 0) | CHUNK_END | ROOT))[:8]
+    program = c1.PROGRAMS[whole]
+    want = c1_value(program, blocks, last, key, BitVecVal(0, 64), flags,
+                    BitVecVal(CHUNK_START, 8), BitVecVal(CHUNK_END | ROOT, 8), last_len)
     out = m.regions["out"]
     if set(out.bytes) != set(range(32)):
         raise Unproved("the output is not exactly written")
@@ -311,6 +326,43 @@ def prove_chunk_root(so, isa, whole):
     for w in range(8):
         if not same(got[w], want[w]):
             raise Unproved(f"output word {w} differs from the specification")
+    return m.steps, program
+
+
+def prove_root32(so, isa):
+    """blake3_servil_{isa}_root32(input32, key, unused, flags, out): the root
+    output of a 32-byte input at counter 0, zero-padded in registers with no
+    stack touch, for every 32-byte key, 32-byte input, and flags byte."""
+    key, inp = byte_symbols("key", 32), byte_symbols("in", 32)
+    flags = u8("flags")
+    last = inp + [BitVecVal(0, 8)] * 32
+    regions = {
+        "input": Region("input", 32, False, lambda o: inp[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", 32, True, None),
+    }
+    args = [Ptr("input", 0), Ptr("key", 0), BitVecVal(0, 64), ZeroExt(56, flags), Ptr("out", 0)]
+    s = Setup(so, f"blake3_servil_{isa}_root32", regions, args)
+    s.m.lengths |= {"flags"}
+    f = ZeroExt(24, flags)
+    d_row_facts(s.m, BitVecVal(0, 64), 1, [BitVecVal(32, 32), f | (CHUNK_START | CHUNK_END | ROOT)])
+    stack_before = dict(s.m.regions["stack"].bytes)
+    m = s.run()
+    # Explicitly verify zero-stack-memory invariant (only the caller's pre-pushed
+    # 8-byte return address exists in stack memory; the kernel writes nothing).
+    if m.regions["stack"].bytes != stack_before:
+        raise Unproved(f"root32({isa}) modified stack memory")
+    program = c1.PROGRAMS[0]
+    want = c1_value(program, [], last, key, BitVecVal(0, 64), flags,
+                    BitVecVal(CHUNK_START, 8), BitVecVal(CHUNK_END | ROOT, 8), BitVecVal(32, 8))
+    out = m.regions["out"]
+    if set(out.bytes) != set(range(32)):
+        raise Unproved("the output is not exactly written")
+    got = spec.words([out.bytes[i] for i in range(32)])
+    for w in range(8):
+        if not same(got[w], want[w]):
+            raise Unproved(f"output word {w} differs from the specification")
+    return m.steps, program
 
 
 def prove_partial(so, kisa, last):
@@ -400,8 +452,13 @@ def cases(only):
             out.append((isa, "hash_many", (2, blocks, True)))
     for n in range(1, 33):
         out.append(("avx512", "xof_many", n))
-    out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx512") for whole in range(16)]
+    out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx2", "avx512") for whole in range(16)]
+    out += [(isa, "root32", None) for isa in ("sse41", "avx2", "avx512")]
     out += [("wide", "wide", (kernel, blocks)) for kernel in WIDE for blocks in range(1, 17)]
+    out.append(("wide", "wide", ("k32", 16, True)))
+    for t in (1, 2, 3):
+        out.append(("wide", "wide", ("k32", 16, True, t)))
+        out.append(("wide", "wide", ("p16", 16, False, t)))
     for kisa in ("sse41", "avx2", "avx512_4", "avx512_8", "avx512_16"):
         for last in range(16):
             out.append(("partial", "partial", (kisa, last)))
@@ -428,8 +485,13 @@ def representative_cases():
     for isa in ("avx2", "avx512"):
         out += [(isa, "hash_many", (2, blocks, True)) for blocks in range(1, 16)]
     out += [("avx512", "xof_many", n) for n in range(1, 33)]
-    out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx512") for whole in range(16)]
+    out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx2", "avx512") for whole in range(16)]
+    out += [(isa, "root32", None) for isa in ("sse41", "avx2", "avx512")]
     out += [("wide", "wide", (kernel, blocks)) for kernel in WIDE for blocks in range(1, 17)]
+    out.append(("wide", "wide", ("k32", 16, True)))
+    for t in (1, 2, 3):
+        out.append(("wide", "wide", ("k32", 16, True, t)))
+        out.append(("wide", "wide", ("p16", 16, False, t)))
     return out
 
 
@@ -438,16 +500,23 @@ OBJS = {}
 
 def prove_case(case):
     isa, kind, arg = case
-    so = assemble("chunk_root" if kind == "chunk_root" else isa)
+    so = assemble("chunk_root" if kind in ("chunk_root", "root32") else isa)
     try:
         if kind == "chunk_root":
-            steps, what = prove_chunk_root(so, isa, arg), f"chunk root, {arg} whole blocks and the last"
+            steps, _ = prove_chunk_root(so, isa, arg)
+            what = f"chunk root, {arg} whole blocks and the last"
+        elif kind == "root32":
+            steps, _ = prove_root32(so, isa)
+            what = "32-byte root (m[8..15]==0 elided, zero stack)"
         elif kind == "partial":
             kisa, last = arg
             steps, what = prove_partial(so, kisa, last), f"{kisa}, snapshot after block {last}"
         elif kind == "wide":
-            kernel, blocks = arg
-            steps, what = prove_wide(so, kernel, blocks), f"{kernel}, {WIDE[kernel][0]} inputs of {blocks} blocks"
+            kernel, blocks = arg[0], arg[1]
+            pf = arg[2] if len(arg) >= 3 else False
+            mod_table = arg[3] if len(arg) >= 4 else 0
+            suffix = (", cross-tile pf" if pf else "") + (f", table={mod_table}" if mod_table else "")
+            steps, what = prove_wide(so, kernel, blocks, cross_tile_pf=pf, mod_table=mod_table), f"{kernel}, {WIDE[kernel][0]} inputs of {blocks} blocks{suffix}"
         elif kind == "xof_many":
             steps, what = prove_xof_many(so, arg), f"xof_many, {arg} blocks"
         elif kind in ("compress", "xof"):
@@ -489,7 +558,9 @@ def main():
     # A 32-input wide case holds up to 22 GB (k32 at 16 blocks, the VM,
     # October 26): those run wide_workers() at a time, the rest `count`.
     failed = 0
-    for batch, n in (([c for c in todo if c[1] == "wide"], min(count, wide_workers())), ([c for c in todo if c[1] != "wide"], count)):
+    wide = [c for c in todo if c[1] == "wide"]
+    other = [c for c in todo if c[1] != "wide"]
+    for batch, n in ((wide, min(count, wide_workers()) if wide else count), (other, count)):
         for (isa, kind, arg), verdict in workers.each(prove_case, batch, n):
             print(f"{isa} {kind} {arg or ''}: {verdict}", flush=True)
             failed += verdict.startswith("NOT")

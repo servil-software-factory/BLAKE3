@@ -6,10 +6,13 @@ C ABI, matching the AArch64 kernel family:
   inputs: 32 readable pointers for k32/p32, 16 for p16, each to
   blocks*64 readable bytes; blocks: 1..=16; key: eight u32 words;
   out: 32 bytes per input;
-  packed_flags = flags | start << 8 | end << 16 | last_len << 24.
+  packed_flags = flags | start << 8 | end << 16 | last_len << 24 | cross_tile_pf << 34.
   last_len is 0..=64, recorded on the final block, which is read as 64
-  bytes and arrives zero-padded when short. All inputs are read before
-  any output is written, so input/output overlap is permitted.
+  bytes and arrives zero-padded when short. Bit 34 (`cross_tile_pf`, disjoint
+  from bits 33:32) selects zero-gap b+4 cross-tile DRAM prefetch for contiguous
+  k32 streams (`+256` on blocks 0..11, `+32000` on blocks 12..15 to warm blocks
+  0..3 of the next 32 KiB tile); bit 34 = 0 keeps baseline b+3 (`+192`). All
+  inputs are read before any output is written, so input/output overlap is permitted.
   k32 increments the u64 counter per input, wrapping; p32/p16 keep it fixed.
   Linux x86-64 SysV ABI; AVX-512F. No calls, no heap allocation.
 
@@ -45,9 +48,10 @@ input transpose; its other live registers determine the upper-state map.
 It has no input prefetches; production use is being tested for parents only.
 
 Start/end flags apply only to the first/last block (both for one block),
-and last_len only to the final block. The 32-input prefetches look three blocks ahead,
-as in the existing 16-way kernel; these hints perform no architectural
-reads. The contract above is what tools/verify/prove_x86.py proves (its
+and last_len only to the final block. The 32-input prefetches look three blocks
+ahead (`+192`) when `packed_flags` bit 34 is 0, or four blocks ahead (`+256` on
+blocks 0..11, wrapping to `+32000` for blocks 12..15 to warm blocks 0..3 of the
+next 32 KiB tile) when bit 34 is 1; these hints perform no architectural reads. The contract above is what tools/verify/prove_x86.py proves (its
 "wide" cases: each kernel at 1 to 16 blocks, for every input).
 
     python3 tools/gen_avx512_32.py > c/blake3_avx512_32.S
@@ -202,12 +206,22 @@ def parent16():
     print('.Lflags16:')
     for w in range(4):
         emit(f'vpbroadcastd zmm{registers[8+w]}, DWORD PTR [rip + .Liv32 + {4*w}]')
+    emit(f'vpbroadcastd zmm{registers[14]}, edx')
+    emit(f'vpbroadcastd zmm{registers[15]}, eax')
     emit(f'vpbroadcastd zmm{registers[12]}, r9d')
     emit('mov rcx, r9')
     emit('shr rcx, 32')
     emit(f'vpbroadcastd zmm{registers[13]}, ecx')
-    emit(f'vpbroadcastd zmm{registers[14]}, edx')
-    emit(f'vpbroadcastd zmm{registers[15]}, eax')
+    emit('mov rcx, rbx')
+    emit('shr rcx, 32')
+    emit('and ecx, 3')
+    emit('test rcx, rcx')
+    emit('jz .Lctr16_done')
+    emit('shl rcx, 7')
+    emit('lea rax, [rip + .Lindices32]')
+    emit('add rax, rcx')
+    emit(f'vpaddd zmm{registers[12]}, zmm{registers[12]}, ZMMWORD PTR [rax]')
+    print('.Lctr16_done:')
     emit('mov r11d, 7')
     print('.p2align 5\n.Lround16:')
     for permutation in (list(range(16)), PERM):
@@ -280,6 +294,8 @@ emit('mov BYTE PTR [rsp], 0')
 for dst,src in [('r12','rdi'),('r13','rsi'),('r14','rdx'),('r15','r9'),('rbx','r8')]:
     emit(f'mov {dst}, {src}')
 # Counter vectors, before loading CVs into the low registers.
+# packed_flags[33:32] selects the 128-byte lane-offset table at .Lindices32:
+#   0 => 0..31 (standard k32), 1 => i % 2, 2 => i % 4, 3 => i % 8.
 emit('vpbroadcastd zmm0, ecx')
 emit('shr rcx, 32')
 emit('vpbroadcastd zmm1, ecx')
@@ -289,14 +305,27 @@ emit('vmovdqa32 zmm5, zmm1')
 emit('vmovdqa32 zmm6, zmm1')
 emit('test r10d, r10d')
 emit('jz .Lcounter32')
-emit('vpaddd zmm2, zmm0, ZMMWORD PTR [rip + .Lindices32]')
-emit('vpaddd zmm3, zmm0, ZMMWORD PTR [rip + .Lindices32 + 64]')
+emit('mov rax, rbx')
+emit('shr rax, 32')
+emit('and eax, 3')
+emit('shl rax, 7')
+emit('lea r11, [rip + .Lindices32]')
+emit('add r11, rax')
+emit('vpaddd zmm2, zmm0, ZMMWORD PTR [r11]')
+emit('vpaddd zmm3, zmm0, ZMMWORD PTR [r11 + 64]')
 emit('vpcmpud k1, zmm2, zmm0, 1')
 emit('vpcmpud k2, zmm3, zmm0, 1')
 emit('vpbroadcastd zmm4, r10d')
 emit('vpaddd zmm5 {k1}, zmm1, zmm4')
 emit('vpaddd zmm6 {k2}, zmm1, zmm4')
 print('.Lcounter32:')
+# Bit 34 of packed_flags (rbx) requests zero-gap b+4 cross-tile DRAM prefetch
+# (blocks 0..11 -> +256 = blocks 4..15; blocks 12..15 -> +32000 = blocks 0..3
+# of the next 32 KiB tile); bit 34 = 0 keeps baseline b+3 (+192) for p32 and
+# <= 64 KiB messages.
+emit('mov r10, rbx')
+emit('shr r10, 34')
+emit('and r10d, 1')
 for off,reg in enumerate((2,5,3,6)):
     emit(f'vmovdqa32 ZMMWORD PTR [rsp + {COUNTERS+64*off}], zmm{reg}')
 for k in range(2):
@@ -306,11 +335,18 @@ emit('xor r14d, r14d')  # Byte offset into every input.
 emit('mov rsi, rsp')
 print('.Lblock32:')
 emit(f'vmovdqa32 ZMMWORD PTR [rsp + {SPILL}], zmm15')
+emit('lea r8, [r14 + 192]')
+emit('lea rdx, [r14 + 256]')
+emit('lea rcx, [r14 + 32000]')
+emit('cmp r14, 768')
+emit('cmovae rdx, rcx')
+emit('test r10d, r10d')
+emit('cmovnz r8, rdx')
 for k in range(2):
     for i in range(16):
         emit(f'mov rax, QWORD PTR [r12 + {8*(16*k+i)}]')
         emit(f'vmovdqu32 zmm{16+i}, ZMMWORD PTR [rax + r14]')
-        emit('prefetcht0 BYTE PTR [rax + r14 + 192]')
+        emit('prefetcht0 BYTE PTR [rax + r8]')
     rows = transpose(list(range(16,32)),15)
     for w in range(16):
         emit(f'vmovdqa32 ZMMWORD PTR [rsi + {64*(16*k+w)}], zmm{rows[WORD[w]]}')
@@ -378,6 +414,8 @@ for name in ('blake3_servil_avx512_k32','blake3_servil_avx512_p32'):
 parent16()
 print('.section .rodata\n.p2align 6\n.Liv32:\n.long ' + ', '.join(hex(w) for w in IV))
 print('.p2align 6\n.Lindices32:\n.long ' + ', '.join(str(i) for i in range(32)))
+for mod in (2, 4, 8):
+    print('.long ' + ', '.join(str(i % mod) for i in range(32)))
 print('.p2align 6\n.Lschedule32:')
 schedule = list(range(16))
 for _ in range(7):

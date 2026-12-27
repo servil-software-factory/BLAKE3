@@ -7,7 +7,7 @@ use crate::hasher;
 #[cfg(test)]
 use crate::output_common::self_test_shape;
 pub(crate) use crate::output_common::{Input, input};
-use crate::{BLOCK_LEN, CHUNK_LEN, Hasher, OUT_LEN, platform::Platform};
+use crate::{CHUNK_LEN, Hasher, OUT_LEN, platform::Platform};
 
 unsafe extern "C" {
     fn blake3_servil_neon_output8(inputs: *const Input<'_>, out: *mut u8, groups: u64);
@@ -47,6 +47,97 @@ pub(crate) fn hash_groups_arm(inputs: &[Input<'_>], out: &mut [[u8; OUT_LEN]]) -
     groups * 8
 }
 
+/// Hash `count` independent single-block (`0..=64` B) messages, each under its
+/// own prepared [`crate::throughput::TreeHasher`] (`key` and `flags` may differ
+/// per lane without ever comparing keys), using the AArch64 NEON 8-lane
+/// `neon_output8` kernel. Returns how many digests were written (leaving `0..4`
+/// trailing items for serial fallback).
+pub(crate) fn hash_independent_one_block<'a>(
+    count: usize,
+    tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
+    input: impl Fn(usize) -> &'a [u8],
+    mut output: impl FnMut(usize, [u8; OUT_LEN]),
+    _platform: Platform,
+) -> usize {
+    const PAD8_MIN: usize = 4;
+    let base_flags = crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
+    let mut done = 0usize;
+    let mut run_tile = |start: usize, n: usize| {
+        let mut out = [[0u8; OUT_LEN]; 8];
+        let all_full = (0..n).all(|j| input(start + j).len() == crate::BLOCK_LEN);
+        if all_full {
+            let descs: [Input<'_>; 8] = core::array::from_fn(|j| {
+                let idx = start + j.min(n - 1);
+                let d = tree(idx).domain();
+                let block: &[u8; crate::BLOCK_LEN] = input(idx).try_into().unwrap();
+                Input::new(block, d.key(), crate::BLOCK_LEN as u8, d.flags() | base_flags)
+            });
+            hash_groups_arm(&descs, &mut out);
+        } else {
+            let mut pad = [[0u8; crate::BLOCK_LEN]; 8];
+            let mut lens = [0u8; 8];
+            for j in 0..n {
+                let msg = input(start + j);
+                assert!(msg.len() <= crate::BLOCK_LEN, "an independent short message fits in one block");
+                pad[j][..msg.len()].copy_from_slice(msg);
+                lens[j] = msg.len() as u8;
+            }
+            let descs: [Input<'_>; 8] = core::array::from_fn(|j| {
+                let lane = j.min(n - 1);
+                let d = tree(start + lane).domain();
+                Input::new(&pad[lane], d.key(), lens[lane], d.flags() | base_flags)
+            });
+            hash_groups_arm(&descs, &mut out);
+        }
+        for (j, digest) in out[..n].iter().enumerate() {
+            output(start + j, *digest);
+        }
+    };
+    while count - done >= 8 {
+        run_tile(done, 8);
+        done += 8;
+    }
+    let rem = count - done;
+    if rem >= PAD8_MIN {
+        run_tile(done, rem);
+        done += rem;
+    }
+    done
+}
+
+/// Hash one single-block (`0..=64` B) message under `keys.len()` independent
+/// 32-byte keys (`KEYED_HASH | CHUNK_START | CHUNK_END | ROOT`, counter `0`)
+/// using the AArch64 NEON 8-lane `neon_output8` kernel, returning how many
+/// digests were written (leaving `0..4` trailing keys for serial fallback).
+pub(crate) fn hash_many_keyed_one_block(
+    keys: &[[u8; crate::KEY_LEN]],
+    block: &[u8; crate::BLOCK_LEN],
+    len: u8,
+    out: &mut [[u8; OUT_LEN]],
+    _platform: Platform,
+) -> usize {
+    assert_eq!(keys.len(), out.len(), "one digest per key");
+    const PAD8_MIN: usize = 4;
+    let flags = crate::KEYED_HASH | crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
+    let mut done = 0usize;
+    while out.len() - done >= 8 {
+        let cvs: [[u32; 8]; 8] = core::array::from_fn(|j| crate::platform::words_from_le_bytes_32(&keys[done + j]));
+        let descs: [Input<'_>; 8] = core::array::from_fn(|j| Input::new(block, &cvs[j], len, flags));
+        hash_groups_arm(&descs, &mut out[done..done + 8]);
+        done += 8;
+    }
+    let rem = out.len() - done;
+    if rem >= PAD8_MIN {
+        let cvs: [[u32; 8]; 8] = core::array::from_fn(|j| crate::platform::words_from_le_bytes_32(&keys[done + j.min(rem - 1)]));
+        let descs: [Input<'_>; 8] = core::array::from_fn(|j| Input::new(block, &cvs[j], len, flags));
+        let mut scratch = [[0u8; OUT_LEN]; 8];
+        hash_groups_arm(&descs, &mut scratch);
+        out[done..done + rem].copy_from_slice(&scratch[..rem]);
+        done += rem;
+    }
+    done
+}
+
 /// Hash complete held stages without grouping by their keys.
 ///
 /// Small turns (`<= 4` stages) use `HeldWorkspace<4>` (3 KiB) so worker
@@ -70,7 +161,7 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
     const { assert!(PER == 16 && MAX_PARENTS == S * (PER / 2)) };
     let n = held.len();
     let mut work = crate::each::HeldWorkspace::<S>::new();
-    let (mut level, mut next) = work.buffers(n);
+    let (level, next) = work.buffers(n);
 
     // 1. Leaf chunks: on SME2, one multi-group kernel entry hashes all `n`
     //    keyed/mixed stages together with zero key comparisons; on NEON (or if
@@ -120,31 +211,13 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
     }
 
     // 2. Four parent levels across all `n` stages (<= 128 parents per level) on NEON output8.
-    for depth in 0..4 {
-        let per_message = PER >> (depth + 1);
-        let count = n * per_message;
+    crate::output_common::reduce_held_parents(hashers, held, level, next, Platform::NEON, |parents, out| {
         let mut inputs = crate::stack_vec::StackVec::<Input<'_>, MAX_PARENTS>::new();
-        for j in 0..count {
-            let h = &hashers[held[j / per_message]];
-            let domain = h.domain();
-            inputs.push(Input::new(
-                level.as_flattened()[j * BLOCK_LEN..(j + 1) * BLOCK_LEN].try_into().unwrap(),
-                domain.key(),
-                u8::try_from(BLOCK_LEN).unwrap(),
-                domain.flags() | crate::PARENT,
-            ));
+        for j in 0..parents.len() {
+            inputs.push(parents.get(j));
         }
-        let done = hash_groups_arm(inputs.as_slice(), &mut next[..count]);
-        for j in done..count {
-            let inp = inputs.as_slice()[j];
-            let mut cv = *inp.cv;
-            Platform::NEON.compress_in_place(&mut cv, inp.block, inp.len, 0, inp.flags);
-            next[j] = crate::hasher::le_bytes(&cv);
-        }
-        core::mem::swap(&mut level, &mut next);
-    }
-
-    crate::each::commit_held_groups(hashers, held, level, next);
+        hash_groups_arm(inputs.as_slice(), out)
+    });
 }
 
 /// Out-of-line AArch64 batch finalizer called by `each::finalize_each` for
@@ -152,8 +225,7 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
 /// batch stack frame.
 #[inline(never)]
 pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
-    const FINALIZE_BATCH: usize = 128;
-    const { assert!(FINALIZE_BATCH <= u8::MAX as usize) };
+    use crate::output_common::FINALIZE_BATCH;
     let platform = Platform::detect();
     for (w_chunk, o_chunk) in which.chunks(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
         let mut plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
@@ -170,15 +242,7 @@ pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [
             }
         }
         if plain.len() >= 2 {
-            for part in plain.as_slice().chunks(crate::each::BY_BLOCKS_AT_ONCE) {
-                let bytes: crate::stack_vec::StackVec<&[u8], { crate::each::BY_BLOCKS_AT_ONCE }> =
-                    part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes()).collect();
-                let mut digests = [[0u8; OUT_LEN]; crate::each::BY_BLOCKS_AT_ONCE];
-                crate::each::hash_by_blocks(&bytes, crate::IV, 0, &mut digests[..part.len()], platform);
-                for (&k, digest) in part.iter().zip(&digests) {
-                    o_chunk[usize::from(k)] = *digest;
-                }
-            }
+            crate::output_common::finalize_staged_plain_by_blocks(hashers, w_chunk, plain.as_slice(), o_chunk, platform);
         } else {
             crate::each::finalize_indices_serial(hashers, w_chunk, plain.as_slice(), o_chunk);
         }
@@ -213,7 +277,7 @@ fn chunks_keyed_self_test_shape(mut hash: impl FnMut(&[[u8; CHUNK_LEN]; 32], &[u
     let mut chunks = [[0u8; CHUNK_LEN]; 32];
     for (c, chunk) in chunks.iter_mut().enumerate() {
         for (b, byte) in chunk.iter_mut().enumerate() {
-            *byte = crate::low_byte((c * 37 + b * 17 + (b >> 6)) ^ 0x5a);
+            *byte = ((c * 37 + b * 17 + (b >> 6)) ^ 0x5a) as u8;
         }
     }
     let counters = [u64::from(u32::MAX) - 5, 0x0000_0003_0000_0007];
@@ -258,7 +322,7 @@ pub(crate) unsafe fn call_sme2_chunks_keyed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CHUNK_END, CHUNK_START, output_common::SELF_TEST_EXPECTED};
+    use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, output_common::SELF_TEST_EXPECTED};
 
     #[test]
     fn startup_answers_match_independent_compression() {

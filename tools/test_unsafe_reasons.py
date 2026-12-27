@@ -49,8 +49,12 @@ class Reasons(unittest.TestCase):
             "src/self_test.rs",
             "src/lib.rs",
             "threads/src/pipeline.rs",
+            "threads/src/pipeline_wire.rs",
             "version/src/lib.rs",
             "build.rs",
+            "build/asm.rs",
+            "build/stage.rs",
+            "build/target.rs",
             "version/build.rs",
             "version/build_version.rs",
         ):

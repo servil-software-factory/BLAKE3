@@ -25,6 +25,16 @@ pub(crate) fn chunk_root(platform: Platform, input: &[u8], key: &CVWords, flags:
     call(platform, prefix, key, last, u8::try_from(BLOCK_LEN).unwrap(), flags)
 }
 
+/// `input`'s root output (its first 32 bytes), one chunk at counter 0,
+/// reading every block (including any partial final block) directly in place
+/// because [`Blocks`] guarantees trailing bytes in the final block are zero.
+#[inline(always)]
+pub(crate) fn chunk_root_blocks(platform: Platform, input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> [u8; OUT_LEN] {
+    assert!(input.len() <= CHUNK_LEN, "blocks input fits in one chunk");
+    let (prefix, last, last_len) = input.split_last_block();
+    call(platform, prefix, key, last, last_len, flags)
+}
+
 /// An input that ends in a partial block, or is empty: the final block
 /// zero-padded in a 64-byte-aligned copy on this function's own stack.
 #[cold]
@@ -35,20 +45,18 @@ fn chunk_root_partial(platform: Platform, input: &[u8], key: &CVWords, flags: u8
     #[repr(align(64))]
     struct Padded([MaybeUninit<u8>; BLOCK_LEN]);
     let mut padded = Padded([MaybeUninit::uninit(); BLOCK_LEN]);
-    pad_block(&mut padded.0, tail);
-    // Sound: `pad_block` initialized all 64 bytes of `padded.0`.
-    let last: &[u8; BLOCK_LEN] = unsafe { &*(padded.0.as_ptr().cast::<[u8; BLOCK_LEN]>()) };
+    let last = pad_block(&mut padded.0, tail);
     call(platform, prefix, key, last, u8::try_from(tail.len()).expect("tail < BLOCK_LEN"), flags)
 }
 
-/// `src` (at most 64 bytes) as a zero-padded block in `dst`, written in four
+/// Write and return `src` (at most 64 bytes) as a zero-padded block in `dst`, in four
 /// 16-byte stores at the offsets the kernel loads. A store narrower than the
 /// load that reads it back cannot be forwarded to it, and the kernel's first
 /// round waits for the stores to reach the cache: padded with a byte copy over
 /// zeros, `convenience::hash` of 1 to 63 bytes took 52 ns against 37 ns for 64
 /// bytes (one Zen 4 core, John, November 14, 2026). Reads stay inside `src`.
 #[inline(always)]
-pub(crate) fn pad_block(dst: &mut [MaybeUninit<u8>; BLOCK_LEN], src: &[u8]) {
+pub(crate) fn pad_block<'a>(dst: &'a mut [MaybeUninit<u8>; BLOCK_LEN], src: &[u8]) -> &'a [u8; BLOCK_LEN] {
     use core::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_set_epi64x, _mm_setzero_si128, _mm_storeu_si128};
     let n = src.len();
     // Debug-only: `pad_block` is called on every short message hot path; all
@@ -71,6 +79,9 @@ pub(crate) fn pad_block(dst: &mut [MaybeUninit<u8>; BLOCK_LEN], src: &[u8]) {
             _mm_storeu_si128(dst_ptr.add(piece) as *mut __m128i, v);
         }
     }
+    // Sound: the four stores initialized all 64 bytes. The shared view
+    // borrows the destination, not the source, for the rest of its loan.
+    unsafe { &*(dst.as_ptr().cast::<[u8; BLOCK_LEN]>()) }
 }
 
 /// The root of a message of a block or less: its `n` bytes start the block
@@ -108,6 +119,47 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
     }
 }
 
+/// Multi-block single-chunk entry (`1..=15` prefix blocks + final block, i.e.
+/// `65..=1024 B`) for `Platform::AVX512`, matching `blake3_servil_avx512_chunk_root`'s
+/// exact 5-argument `sysv64` ABI so the 1-block (`<= 64 B`) hot path in
+/// `hash_serial_on` carries zero extra register saves, zero `DETECTED` load,
+/// and zero stack frame growth.
+///
+/// On AMD Zen 5 (`wide_avx512()`), runs the compact rolled-scalar + `vpermd`
+/// kernel for `2..=15` prefix blocks (`129..=1024 B`) and tail-calls the
+/// compact `576 B` `blake3_servil_avx512_chunk_root` for `1` prefix block
+/// (`65..=128 B`, #801); on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4),
+/// tail-calls `blake3_servil_avx512_chunk_root` for all multi-block chunks.
+///
+/// # Safety
+/// Caller must have verified `Platform::AVX512`; `input` holds `(packed >> 16) * 64`
+/// readable bytes, `key` holds 8 `u32`s, `last` holds 64 readable bytes, and
+/// `out` holds 32 writable bytes.
+#[inline(never)]
+unsafe extern "sysv64" fn chunk_root_avx512_multi(input: *const u8, key: *const u32, last: *const u8, packed: u64, out: *mut u8) {
+    #[cfg(not(target_os = "none"))]
+    if (packed >> 16) > 1 && crate::platform::wide_avx512() {
+        crate::ran_kernel(chunk_root_avx512_multi as *const ());
+        let flags = packed as u8;
+        let last_len = (packed >> 8) as u8;
+        let prefix_blocks = (packed >> 16) as usize;
+        // Sound: caller verified `key` points to 8 `u32`s, `input` to `prefix_blocks`
+        // 64-byte blocks, `last` to 64 bytes, `out` to 32 bytes, and AVX-512F.
+        unsafe {
+            let mut cv = *(key as *const CVWords);
+            let prefix = core::slice::from_raw_parts(input.cast::<[u8; BLOCK_LEN]>(), prefix_blocks);
+            let last_ref = &*(last.cast::<[u8; BLOCK_LEN]>());
+            Platform::compress_x86_zen5_scalar_run(&mut cv, prefix, Some((last_ref, last_len, crate::CHUNK_END | crate::ROOT)), 0, flags, crate::CHUNK_START);
+            let bytes = crate::hasher::le_bytes(&cv);
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, OUT_LEN);
+        }
+        return;
+    }
+    crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
+    // Sound: identical preconditions forwarded to the verified AVX-512 assembly kernel.
+    unsafe { ffi::blake3_servil_avx512_chunk_root(input, key, last, packed, out) };
+}
+
 /// One kernel call: verifies `prefix` fits inside a chunk, packs
 /// `flags + (last_len << 8) + (prefix.len() << 16)`, and invokes the assembly
 /// entry point selected by `platform`.
@@ -115,15 +167,39 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
 fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u8; BLOCK_LEN], last_len: u8, flags: u8) -> [u8; OUT_LEN] {
     assert!(prefix.len() < CHUNK_LEN / BLOCK_LEN, "prefix blocks fit in one chunk");
     assert!(usize::from(last_len) <= BLOCK_LEN, "last block length <= 64");
-    let packed = u64::from(flags) + (u64::from(last_len) << 8) + ((prefix.len() as u64) << 16);
     let mut out = MaybeUninit::<[u8; OUT_LEN]>::uninit();
-    // Sound: `platform` verified SSE4.1 (and AVX-512F+VL for `Platform::AVX512`);
+    if prefix.is_empty() && last_len == 32 {
+        // Sound: `platform` verified SSE4.1 / AVX2 / AVX-512F+VL; `last` holds 64
+        // readable bytes (hence 32), `key` holds 8 u32s, `out` has 32 writable bytes.
+        unsafe {
+            if matches!(platform, Platform::AVX512) {
+                crate::ran_kernel(ffi::blake3_servil_avx512_root32 as *const ());
+                ffi::blake3_servil_avx512_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+            } else if matches!(platform, Platform::AVX2) {
+                crate::ran_kernel(ffi::blake3_servil_avx2_root32 as *const ());
+                ffi::blake3_servil_avx2_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+            } else {
+                crate::ran_kernel(ffi::blake3_servil_sse41_root32 as *const ());
+                ffi::blake3_servil_sse41_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+            }
+            return out.assume_init();
+        }
+    }
+    let packed = u64::from(flags) + (u64::from(last_len) << 8) + ((prefix.len() as u64) << 16);
+    // Sound: `platform` verified SSE4.1 / AVX2 / AVX-512F+VL;
     // `prefix` holds `prefix.len() * BLOCK_LEN` readable bytes,
     // `last` holds 64 readable bytes, and `out` has 32 writable bytes.
     unsafe {
         if matches!(platform, Platform::AVX512) {
-            crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
-            ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+            if prefix.is_empty() {
+                crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
+                ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+            } else {
+                chunk_root_avx512_multi(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+            }
+        } else if matches!(platform, Platform::AVX2) {
+            crate::ran_kernel(ffi::blake3_servil_avx2_chunk_root as *const ());
+            ffi::blake3_servil_avx2_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
         } else {
             crate::ran_kernel(ffi::blake3_servil_sse41_chunk_root as *const ());
             ffi::blake3_servil_sse41_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
@@ -135,7 +211,11 @@ fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u
 pub(crate) mod ffi {
     unsafe extern "sysv64" {
         pub fn blake3_servil_sse41_chunk_root(input: *const u8, key: *const u32, last: *const u8, packed: u64, out: *mut u8);
+        pub fn blake3_servil_avx2_chunk_root(input: *const u8, key: *const u32, last: *const u8, packed: u64, out: *mut u8);
         pub fn blake3_servil_avx512_chunk_root(input: *const u8, key: *const u32, last: *const u8, packed: u64, out: *mut u8);
+        pub fn blake3_servil_sse41_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
+        pub fn blake3_servil_avx2_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
+        pub fn blake3_servil_avx512_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
     }
 }
 
@@ -151,6 +231,10 @@ mod test {
     fn variants() -> Vec<Platform> {
         let mut v = Vec::new();
         if let Some(p) = Platform::sse41() {
+            v.push(p);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(p) = Platform::avx2() {
             v.push(p);
         }
         #[cfg(target_arch = "x86_64")]

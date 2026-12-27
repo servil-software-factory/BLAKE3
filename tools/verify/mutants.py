@@ -288,6 +288,39 @@ def jobs():
         code = dict(hbase)
         code[a] = ins
         out.append((f"integer-lane mutant, {what} at {a:#x}", code, prove))
+    # Compact rolled 4-lane NEON engine (#780): planted faults in the shared
+    # rolled round core (rotation shift + 8-cycle message permutation) for both
+    # `x4_one_block` and `x4_packed_tweak64`.
+    import prove_packed_aarch64 as pp
+    prev_objdump = aarch64.OBJDUMP
+    try:
+        pobj = pp.assemble("blake3_packed_neon_aarch64.S")
+    finally:
+        aarch64.OBJDUMP = prev_objdump
+    psyms = aarch64.symbols(pobj)
+    x4_end = psyms["blake3_servil_neon_x4_end"]
+    x4_ob = real(pobj, psyms["blake3_servil_neon_x4_one_block"], x4_end, llvm=True)
+    x4_t64 = real(pobj, psyms["blake3_servil_neon_x4_packed_tweak64"], x4_end, llvm=True)
+    ob_sri = next(a for a, (m, _) in sorted(x4_ob.items()) if m == "sri")
+    m_, o_ = x4_ob[ob_sri]
+    out.append((
+        f"x4_one_block mutant, an sri shift one bit off at {ob_sri:#x}",
+        {**x4_ob, ob_sri: (m_, o_[:2] + [f"#{aarch64.imm(o_[2]) - 1}"])},
+        lambda: pp.prove_neon_x4_one_block(pobj, 1, trunc16=False),
+    ))
+    ob_perm = next(a for a, (m, o) in sorted(x4_ob.items()) if m == "mov" and o == ["v16.16b", "v18.16b"])
+    out.append((
+        f"x4_one_block mutant, 8-cycle message permute dropped at {ob_perm:#x}",
+        {**x4_ob, ob_perm: ("nop", [])},
+        lambda: pp.prove_neon_x4_one_block(pobj, 1, trunc16=False),
+    ))
+    t64_sri = next(a for a, (m, _) in sorted(x4_t64.items()) if m == "sri")
+    m_, o_ = x4_t64[t64_sri]
+    out.append((
+        f"x4_packed_tweak64 mutant, an sri shift one bit off at {t64_sri:#x}",
+        {**x4_t64, t64_sri: (m_, o_[:2] + [f"#{aarch64.imm(o_[2]) - 1}"])},
+        lambda: pp.prove_neon_kernel(pobj, "blake3_servil_neon_x4_packed_tweak64", 64, 1, trunc16=False, tweak=True, lpg=4, end_name="blake3_servil_neon_x4_end"),
+    ))
     return out
 
 
@@ -384,19 +417,23 @@ def x86_memory_mutant_jobs():
 
 def chunk_root_mutant_jobs():
     """Assembled mutants of the chunk-root kernel's SSE4.1 entry (the first
-    of each line's two occurrences, the AVX-512 entry's the second)."""
+    occurrence of each line; AVX2 and AVX-512 entries follow in the file)."""
     import prove_x86 as p
     source = Path(p.ROOT_DIR, "c/blake3_chunk_root_x86-64_unix.S").read_text()
     edits = [
         ("input stride", 2, "        add rdi, 64\n", "        add rdi, 56\n", "differs from the specification"),
         ("CHUNK_START never set", 1, "        mov ecx, 1\n", "        mov ecx, 0\n", "differs from the specification"),
+        # A noninitial block distinguishes an arbitrary flags byte from
+        # modes whose low bit is always clear.
+        ("low flag lost", 1, "        movzx r11d, cl\n",
+         "        movzx r11d, cl\n        and r11d, 254\n", "differs from the specification"),
         ("CHUNK_END dropped", 0, "        or eax, 10\n", "        or eax, 8\n", "differs from the specification"),
         ("half the output unwritten", 0, "        movups xmmword ptr [r8+0x10], xmm1\n", "", "not exactly written"),
     ]
     root = Path(tempfile.mkdtemp(prefix="chunk-root-mutants-"))
     out = []
     for label, whole, before, after, reason in edits:
-        assert source.count(before) in (1, 2), (label, source.count(before))
+        assert source.count(before) in (1, 2, 3), (label, source.count(before))
         src, obj = root / (label.replace(" ", "-") + ".S"), root / (label.replace(" ", "-") + ".o")
         src.write_text(source.replace(before, after, 1))
         subprocess.run([p.CLANG, "-c", "--target=x86_64-linux-gnu", str(src), "-o", str(obj)], check=True)

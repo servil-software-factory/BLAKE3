@@ -59,10 +59,8 @@ pub(crate) fn parent(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8,
     #[repr(align(64))]
     struct Padded([core::mem::MaybeUninit<u8>; BLOCK_LEN]);
     let mut padded = Padded([core::mem::MaybeUninit::uninit(); BLOCK_LEN]);
-    crate::chunk_root::pad_block(&mut padded.0, last);
-    // Sound: `pad_block` initialized all 64 bytes of `padded.0`.
-    let block: &[u8; BLOCK_LEN] = unsafe { &*(padded.0.as_ptr().cast::<[u8; BLOCK_LEN]>()) };
-    platform.compress_in_place(&mut cv, block, u8::try_from(last.len()).expect("last block <= 64"), chunk_counter + 1, flags | CHUNK_END);
+    let block = crate::chunk_root::pad_block(&mut padded.0, last);
+    platform.compress_in_place(&mut cv, block, u8::try_from(last.len()).expect("last block <= 64"), chunk_counter.wrapping_add(1), flags | CHUNK_END);
     out[OUT_LEN..].copy_from_slice(&crate::hasher::le_bytes(&cv));
     out
 }
@@ -75,7 +73,6 @@ pub(crate) fn parent(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8,
 /// Each pointer in `inputs` must be valid for reads of `blocks * BLOCK_LEN`
 /// initialized bytes for the duration of this call, must not overlap `out`,
 /// and the CPU must support `platform`.
-#[allow(clippy::too_many_arguments)]
 // Out of line: inlined into Platform::hash_many once its portable arm went,
 // batches of one to three 64 B messages after other work ran 5-12% slower on
 // the i7, and level with it out of line (24 pairs each; data

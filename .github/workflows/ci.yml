@@ -2,11 +2,13 @@ name: tests
 
 on:
   # Started by hand for a promotion candidate that touches code for other
-  # targets (x86), and for every pull
+  # targets (x86), on a weekly schedule to prevent bitrot, and for every pull
   # request; the AArch64 builds and proofs run on the VM and the Mac
   # (CONTRIBUTING.md: tools/check-builds.sh, tools/verify/long-proofs.sh).
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * 0'
 
 # A newer run on a branch supersedes its running tests.
 concurrency:
@@ -72,7 +74,7 @@ jobs:
             emit(True, True, "fail-closed: empty diff")
             raise SystemExit(0)
 
-        core_prefixes = ("src/", "c/", "c2sp/", "tools/verify/", "tools/release/", ".config/")
+        core_prefixes = ("src/", "c/", "build/", "c2sp/", "tools/verify/", "tools/release/", ".config/")
         core_exact = {"Cargo.toml", "Cargo.lock", "build.rs", ".github/workflows/ci.yml"}
         core_isa = any(
             p in core_exact
@@ -112,9 +114,9 @@ jobs:
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
-        # tools/gen-ver.py --check reads HEAD^ on a stamped release commit.
-        fetch-depth: 2
-    - name: cargo-deny 0.22.0 and cargo-vet 0.10.4, by their hashes
+        # tools/gen-ver.py --check verifies HEAD^ via git-bolt on stamped +b3-... release commits.
+        fetch-depth: 0
+    - name: cargo-deny 0.22.0, cargo-vet 0.10.4, and git-bolt 6.1.0, by their hashes
       run: |
         curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/cargo-deny.tar.gz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.0/cargo-deny-0.22.0-x86_64-unknown-linux-musl.tar.gz
         echo "98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786  /tmp/cargo-deny.tar.gz" | sha256sum -c
@@ -124,7 +126,10 @@ jobs:
         echo "e367f8ac156208711511274abab0c309e19ed0f11ef2bbe8a7b0294f824cb032  /tmp/cargo-vet.tar.xz" | sha256sum -c
         tar Jxf /tmp/cargo-vet.tar.xz -C /tmp --strip-components=1 --wildcards '*/cargo-vet'
         install -m 755 /tmp/cargo-vet ~/.cargo/bin/cargo-vet
-        rm -f /tmp/cargo-deny.tar.gz /tmp/cargo-deny /tmp/cargo-vet.tar.xz /tmp/cargo-vet
+        curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/git-bolt https://github.com/servil-software-factory/git-bolt/releases/download/v6.1.0%2Bb3-3enznhvxfgcv3zge9jq2406sm8p9wrs0bkar4pyzad6hxxywatzh/git-bolt-x86_64-unknown-linux-gnu
+        echo "9d23db9fa44307c7872ca63eb99cf4873fecf4bddf5119a3a8c44a4c64f8e6c3  /tmp/git-bolt" | sha256sum -c
+        install -m 755 /tmp/git-bolt ~/.cargo/bin/git-bolt
+        rm -f /tmp/cargo-deny.tar.gz /tmp/cargo-deny /tmp/cargo-vet.tar.xz /tmp/cargo-vet /tmp/git-bolt
     - run: sh tools/ci-rust.sh stable
     - run: python3 tools/gen-ver.py --check
     - run: python3 tools/dependency_policy.py
@@ -195,6 +200,90 @@ jobs:
           bad=$(printf '%s\n' "$syms" \
             | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.)|^(memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)$' || true)
           test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target: $bad" >&2; exit 1; }
+        done
+
+  macos_x86_64_tier2:
+    # Tier 2: Intel macOS (`x86_64-apple-darwin`) full native test suite
+    # (core + threads + test_vectors + doctests) on GitHub's Intel macOS runner.
+    # Runs the exact same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 assembly via
+    # `core::arch::global_asm!` with zero C compiler; best-effort speed (no
+    # dedicated Intel Mac timing gate).
+    name: "macOS Intel Tier 2 (x86-64)"
+    needs: scope
+    if: needs.scope.outputs.threads_isa == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - run: sh tools/ci-rust.sh stable
+    - run: sh tools/ci-tools.sh nextest
+    - name: print compiler version and CPU features
+      run: |
+        rustc -vV
+        sysctl -n machdep.cpu.brand_string
+        sysctl -n hw.optional.sse4_1 hw.optional.avx2_0 hw.optional.avx512f 2>/dev/null || true
+    - run: sh tools/ci-locked.sh check -p blake3-servil-core --lib
+    - run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --no-fail-fast
+    - run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --release --no-fail-fast
+    - run: sh tools/ci-locked.sh test --doc -p blake3-servil-core
+    - name: threads
+      run: |
+        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast
+        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release
+        sh tools/ci-locked.sh test --doc -p blake3-servil
+    - name: test vectors
+      run: sh tools/ci-locked.sh nextest run -p test_vectors
+
+  bsd_tier2:
+    # Tier 2: FreeBSD x86-64, the full native suites (core + threads +
+    # test_vectors + doctests) in a FreeBSD virtual machine
+    # (tools/ci-bsd.sh). The BSDs are ELF with the System V calling
+    # convention, so they run the same Z3-proved x86-64 assembly as Linux;
+    # best-effort speed (no BSD timing gate). OpenBSD and NetBSD are built
+    # in bsd_tier2_builds: OpenBSD 7.8's packaged Rust (1.90) is older than
+    # this crate needs and rustup has none for it, and cargo-nextest does not
+    # build on NetBSD (nix 0.29 against libc).
+    name: "BSD Tier 2 (FreeBSD x86-64)"
+    needs: scope
+    if: needs.scope.outputs.threads_isa == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        persist-credentials: false
+    - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+      with:
+        release: "15.0"
+        envs: BLAKE3_CI RUSTFLAGS RUST_BACKTRACE
+        mem: 8192
+        copyback: false
+        run: sh tools/ci-bsd.sh
+
+  bsd_tier2_builds:
+    # Tier 2: the other BSD targets, compiled with -D warnings. NetBSD
+    # x86-64 has a rustup standard library: both libraries are checked (the
+    # tests' official-BLAKE3 oracle needs a NetBSD C compiler). AArch64 FreeBSD/OpenBSD/NetBSD and x86-64 OpenBSD have none,
+    # so the core (no_std) is built for each with -Zbuild-std=core, which
+    # assembles their ELF kernels. Their suites are not run here.
+    name: "BSD Tier 2 (NetBSD, OpenBSD, AArch64 builds)"
+    needs: scope
+    if: needs.scope.outputs.core_isa == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - name: NetBSD x86-64 (both libraries)
+      run: |
+        sh tools/ci-rust.sh stable
+        rustup target add x86_64-unknown-netbsd
+        sh tools/ci-locked.sh check -p blake3-servil-core -p blake3-servil --lib --target x86_64-unknown-netbsd
+        sh tools/ci-locked.sh build -p blake3-servil-core -p blake3-servil --release --lib --target x86_64-unknown-netbsd
+    - name: AArch64 BSDs and OpenBSD x86-64 (the core, -Zbuild-std=core)
+      run: |
+        sh tools/ci-rust.sh nightly rust-src
+        for target in aarch64-unknown-freebsd aarch64-unknown-openbsd aarch64-unknown-netbsd x86_64-unknown-openbsd; do
+          sh tools/ci-locked.sh build -Zbuild-std=core -p blake3-servil-core --release --lib --target "$target"
         done
 
   windows_tier2:
@@ -709,7 +798,8 @@ jobs:
         echo "$sha  $RUNNER_TEMP/pypy.tar.gz" | shasum -a 256 -c
         tar -xzf "$RUNNER_TEMP/pypy.tar.gz" -C "$RUNNER_TEMP"
         echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-    - name: z3-solver 5.4.1.0 wheel, by SHA-256 (unpacked directly, no pip)
+    - &z3_wheel
+      name: z3-solver 5.4.1.0 wheel, by SHA-256 (unpacked directly, no pip)
       run: |
         case "$(uname -sm)" in
           "Linux x86_64")
@@ -726,7 +816,7 @@ jobs:
         esac
         curl -sSfL -o "$RUNNER_TEMP/z3.whl" "$url"
         echo "$sha  $RUNNER_TEMP/z3.whl" | shasum -a 256 -c
-        ${{ matrix.python }} -m zipfile -e "$RUNNER_TEMP/z3.whl" "$RUNNER_TEMP/z3"
+        python3 -m zipfile -e "$RUNNER_TEMP/z3.whl" "$RUNNER_TEMP/z3"
     - name: Python tool test suites and unsafe-reasons check
       run: |
         set -eu
@@ -738,3 +828,51 @@ jobs:
         echo "=== tools/verify ==="
         PYTHONPATH="$RUNNER_TEMP/z3" ${{ matrix.python }} -W default -m unittest discover -s tools/verify -t tools/verify -p 'test_*.py' -v
         ${{ matrix.python }} -W default tools/unsafe_reasons.py
+
+  # Zero-Rust C99 + Z3-proved ASM SUPERCOP export hygiene: deterministic bundle
+  # layout, KATs, overlap safety, zero IFUNC/constructors/namespace leaks, and
+  # Linux SECCOMP_MODE_STRICT zero-syscall enforcement.
+  supercop_export:
+    name: SUPERCOP C99+ASM export hygiene (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - name: Verify SUPERCOP export scripts, KATs, binary hygiene, and SECCOMP_MODE_STRICT
+      run: |
+        set -eu
+        sh -n supercop/check.sh supercop/make-tarball.sh
+        python3 tools/supercop_export.py --verify --out "$RUNNER_TEMP/supercop-cc"
+        if [ "$(uname -s)" = "Linux" ] && command -v clang >/dev/null 2>&1; then
+          python3 tools/supercop_export.py --verify --cc clang --out "$RUNNER_TEMP/supercop-clang"
+        fi
+
+  # threads_isa covers both core changes and threads-only changes. Replay both
+  # profiles with the user runner; exercise all planted Rust faults weekly.
+  api_proofs:
+    name: Rust-to-C2SP Lean 4 API proofs
+    needs: scope
+    if: needs.scope.outputs.threads_isa == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # Only the weekly run also does a fresh extraction per fault. Keep
+    # one worker, the per-command limits and the PR budget unchanged.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 270 || 45 }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.cache/blake3-servil-api-verify
+        key: api-verify-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/verify/api/run.py', 'tools/release/Cargo.lock') }}
+        restore-keys: |
+          api-verify-v1-${{ runner.os }}-${{ runner.arch }}-
+    - *z3_wheel
+    - name: Run Rust-to-C2SP proofs, Arm64 Darwin chunk handoff and x86-64 Linux chunk kernels
+      run: |
+        python3 -m venv --without-pip "$RUNNER_TEMP/env"
+        py="$RUNNER_TEMP/env/bin/python"
+        echo "$RUNNER_TEMP/z3" > "$("$py" -c 'import sysconfig;print(sysconfig.get_path("purelib"))')/solver.pth"
+        "$py" -I -B tools/verify/api/run.py --suite all --jobs 1 --arm-chunk --guarantee ${{ github.event_name == 'schedule' && '--controls' || '' }}

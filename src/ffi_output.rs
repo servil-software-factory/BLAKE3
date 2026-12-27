@@ -6,7 +6,7 @@ use crate::hasher;
 #[cfg(test)]
 use crate::output_common::self_test_shape;
 pub(crate) use crate::output_common::{Input, input};
-use crate::{BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, Hasher, OUT_LEN, ROOT, platform::Platform};
+use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, Hasher, OUT_LEN, ROOT, platform::Platform};
 
 #[repr(C, align(64))]
 struct Params8 {
@@ -114,6 +114,97 @@ pub(crate) fn hash_padded_group<'a, const W: usize>(platform: Platform, count: u
     }
 }
 
+/// Hash `count` independent single-block (`0..=64` B) messages, each under its
+/// own prepared [`crate::throughput::TreeHasher`] (`key` and `flags` may differ
+/// per lane without ever comparing keys), using the x86-64 `output16` (AVX-512)
+/// / `output8` (AVX2) independent-CV kernels. Returns how many digests were
+/// written (leaving `0..4` trailing items for serial fallback).
+pub(crate) fn hash_independent_one_block<'a>(
+    count: usize,
+    tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
+    input: impl Fn(usize) -> &'a [u8],
+    mut output: impl FnMut(usize, [u8; OUT_LEN]),
+    platform: Platform,
+) -> usize {
+    let width = lanes(platform);
+    for_each_output_group(count, width, |start, n, lane_width| {
+        let all_full = (0..n).all(|j| input(start + j).len() == BLOCK_LEN);
+        if all_full {
+            let make = |j: usize| {
+                let d = tree(start + j).domain();
+                let block: &[u8; BLOCK_LEN] = input(start + j).try_into().unwrap();
+                packed(block, d.key(), BLOCK_LEN as u8, d.flags())
+            };
+            if lane_width == 16 {
+                let mut buf = [[0u8; OUT_LEN]; 16];
+                hash_padded_group_into::<16>(platform, n, make, &mut buf);
+                for (j, digest) in buf[..n].iter().enumerate() {
+                    output(start + j, *digest);
+                }
+            } else {
+                let mut buf = [[0u8; OUT_LEN]; 8];
+                hash_padded_group_into::<8>(platform, n, make, &mut buf);
+                for (j, digest) in buf[..n].iter().enumerate() {
+                    output(start + j, *digest);
+                }
+            }
+        } else {
+            let mut pad = [[0u8; BLOCK_LEN]; 16];
+            let mut lens = [0u8; 16];
+            for j in 0..n {
+                let msg = input(start + j);
+                assert!(msg.len() <= BLOCK_LEN, "an independent short message fits in one block");
+                pad[j][..msg.len()].copy_from_slice(msg);
+                lens[j] = msg.len() as u8;
+            }
+            let make = |j: usize| {
+                let d = tree(start + j).domain();
+                packed(&pad[j], d.key(), lens[j], d.flags())
+            };
+            if lane_width == 16 {
+                let mut buf = [[0u8; OUT_LEN]; 16];
+                hash_padded_group_into::<16>(platform, n, make, &mut buf);
+                for (j, digest) in buf[..n].iter().enumerate() {
+                    output(start + j, *digest);
+                }
+            } else {
+                let mut buf = [[0u8; OUT_LEN]; 8];
+                hash_padded_group_into::<8>(platform, n, make, &mut buf);
+                for (j, digest) in buf[..n].iter().enumerate() {
+                    output(start + j, *digest);
+                }
+            }
+        }
+    })
+}
+
+/// Hash one single-block (`0..=64` B) message under `keys.len()` independent
+/// 32-byte keys (`KEYED_HASH | CHUNK_START | CHUNK_END | ROOT`, counter `0`)
+/// using the x86-64 `output16` (AVX-512) / `output8` (AVX2) independent-CV
+/// kernels, returning how many digests were written.
+pub(crate) fn hash_many_keyed_one_block(
+    keys: &[[u8; crate::KEY_LEN]],
+    block: &[u8; BLOCK_LEN],
+    len: u8,
+    out: &mut [[u8; OUT_LEN]],
+    platform: Platform,
+) -> usize {
+    assert_eq!(keys.len(), out.len(), "one digest per key");
+    let width = lanes(platform);
+    for_each_output_group(out.len(), width, |start, count, lane_width| {
+        let mut cvs = [[0u32; 8]; 16];
+        for (j, key) in keys[start..start + count].iter().enumerate() {
+            cvs[j] = crate::platform::words_from_le_bytes_32(key);
+        }
+        let make = |j: usize| packed(block, &cvs[j], len, crate::KEYED_HASH);
+        if lane_width == 16 {
+            hash_padded_group::<16>(platform, count, make, &mut out[start..start + count]);
+        } else {
+            hash_padded_group::<8>(platform, count, make, &mut out[start..start + count]);
+        }
+    })
+}
+
 /// The whole and padded groups of `digests.len()` one-block messages (each
 /// `len` bytes of a 64-byte slot in `bytes`, zero past them: a batch's
 /// padding, or the remainder buffer `hash_packed` writes) that run on the
@@ -202,7 +293,6 @@ fn multi_block_short_last_tile<const TILE: usize>(
 /// `512 B` 8-lane tile and `9..=16` through the `1 KiB` 16-lane tile, and
 /// running trailing `1..3` messages serially.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn multi_block_short_last(
     input: &[u8],
     slot: usize,
@@ -243,9 +333,9 @@ pub(crate) fn pad_by_blocks_inputs<const GROUP: usize>(inputs: &mut crate::stack
 /// Finish counter-zero final blocks in `each::by_blocks_at_once` using
 /// 16-lane `output16` and 8-lane `output8` for chunks of `>= 4` items,
 /// returning how many leading entries of `order` were written into `out`.
-pub(crate) fn finish_last_blocks_order(
+pub(crate) fn finish_last_blocks_order<I: crate::each::Item>(
     order: &[u8],
-    items: &[&[u8]],
+    items: &[I],
     cvs: &[crate::CVWords],
     counter: u64,
     flags: u8,
@@ -260,21 +350,23 @@ pub(crate) fn finish_last_blocks_order(
     for_each_output_group(order.len(), width, |start, len, lane_width| {
         let chunk = &order[start..start + len];
         if lane_width == 16 {
-            finish_last_blocks_simd::<16>(platform, chunk, items, cvs, flags, flags_end, out);
+            finish_last_blocks_simd::<16, I>(platform, chunk, items, cvs, flags, flags_end, out);
         } else {
-            finish_last_blocks_simd::<8>(platform, chunk, items, cvs, flags, flags_end, out);
+            finish_last_blocks_simd::<8, I>(platform, chunk, items, cvs, flags, flags_end, out);
         }
     })
 }
 
 /// Compress `4..=W` (`W` in `{8, 16}`) counter-zero final blocks for
 /// `each::by_blocks_at_once` in a single `output8`/`output16` call, padding
-/// spare lanes by repeating the last item in `chunk`.
+/// spare lanes by repeating the last item in `chunk`. When `I::ZERO_PADDED`
+/// is true (`Blocks`), reads each item's aligned zero-padded final block
+/// directly in place with zero stack buffer or copy.
 #[inline(never)]
-fn finish_last_blocks_simd<const W: usize>(
+fn finish_last_blocks_simd<const W: usize, I: crate::each::Item>(
     platform: Platform,
     chunk: &[u8],
-    items: &[&[u8]],
+    items: &[I],
     cvs: &[crate::CVWords],
     flags: u8,
     flags_end: u8,
@@ -282,20 +374,37 @@ fn finish_last_blocks_simd<const W: usize>(
 ) {
     assert!((W == 8 && lanes(platform) >= 8) || (W == 16 && lanes(platform) == 16), "platform does not support {W}-lane output kernel");
     let count = chunk.len();
-    let mut blocks = [[0u8; BLOCK_LEN]; W];
     let mut lens = [0u8; W];
     let mut item_flags = [0u8; W];
-    for (j, &i) in chunk.iter().enumerate() {
-        let item = items[usize::from(i)];
-        let k = item.len().saturating_sub(1) / BLOCK_LEN;
-        let last = item.len() - k * BLOCK_LEN;
-        blocks[j][..last].copy_from_slice(&item[k * BLOCK_LEN..]);
-        lens[j] = u8::try_from(last).expect("last block <= 64");
-        let start = if k == 0 { CHUNK_START } else { 0 };
-        item_flags[j] = flags | start | flags_end;
-    }
     let mut scratch = [[0u8; OUT_LEN]; W];
-    hash_padded_group_into::<W>(platform, count, |idx| item_last(&blocks[idx], &cvs[usize::from(chunk[idx])], lens[idx], item_flags[idx]), &mut scratch);
+    if I::ZERO_PADDED {
+        for (j, &i) in chunk.iter().enumerate() {
+            let len = items[usize::from(i)].bytes().len();
+            let k = len.saturating_sub(1) / BLOCK_LEN;
+            let last = len - k * BLOCK_LEN;
+            lens[j] = u8::try_from(last).expect("last block <= 64");
+            let start = if k == 0 { CHUNK_START } else { 0 };
+            item_flags[j] = flags | start | flags_end;
+        }
+        hash_padded_group_into::<W>(
+            platform,
+            count,
+            |idx| item_last(items[usize::from(chunk[idx])].last_block_padded(), &cvs[usize::from(chunk[idx])], lens[idx], item_flags[idx]),
+            &mut scratch,
+        );
+    } else {
+        let mut blocks = [[0u8; BLOCK_LEN]; W];
+        for (j, &i) in chunk.iter().enumerate() {
+            let item = items[usize::from(i)].bytes();
+            let k = item.len().saturating_sub(1) / BLOCK_LEN;
+            let last = item.len() - k * BLOCK_LEN;
+            blocks[j][..last].copy_from_slice(&item[k * BLOCK_LEN..]);
+            lens[j] = u8::try_from(last).expect("last block <= 64");
+            let start = if k == 0 { CHUNK_START } else { 0 };
+            item_flags[j] = flags | start | flags_end;
+        }
+        hash_padded_group_into::<W>(platform, count, |idx| item_last(&blocks[idx], &cvs[usize::from(chunk[idx])], lens[idx], item_flags[idx]), &mut scratch);
+    }
     for (j, &i) in chunk.iter().enumerate() {
         out[usize::from(i)] = scratch[j];
     }
@@ -385,53 +494,33 @@ pub(crate) fn held_groups(hashers: &mut [Hasher], held: &[usize], platform: Plat
 fn held_groups_in(hashers: &mut [Hasher], held: &[usize], platform: Platform) {
     let width = lanes(platform);
     assert!(!held.is_empty() && width != 0, "held_groups_in requires non-empty held slice and SIMD width");
-    const PER: usize = crate::STAGE_LEN / CHUNK_LEN;
-    const { assert!(PER == 16) };
     let n = held.len();
     let mut work = crate::each::HeldWorkspace::<HELD_TILE>::new();
-    let (mut level, mut next) = work.buffers(n);
+    let (level, next) = work.buffers(n);
     crate::each::hash_held_leaves_serial(hashers, held, platform, level);
-    for depth in 0..4 {
-        let per_message = PER >> (depth + 1);
-        let count = n * per_message;
-        let input = |j: usize| {
-            let h = &hashers[held[j / per_message]];
-            let domain = h.domain();
-            Input::new(
-                level.as_flattened()[j * BLOCK_LEN..(j + 1) * BLOCK_LEN].try_into().unwrap(),
-                domain.key(),
-                u8::try_from(BLOCK_LEN).unwrap(),
-                domain.flags() | crate::PARENT,
-            )
-        };
+    crate::output_common::reduce_held_parents(hashers, held, level, next, platform, |parents, out| {
+        let count = parents.len();
         let mut full = count / width * width;
         for base in (0..full).step_by(width) {
             // Sound: width matches the detected ISA. All blocks and keys
-            // are readable; next supplies disjoint complete outputs.
+            // are readable; out supplies disjoint complete outputs.
             if width == 16 {
-                let inputs = core::array::from_fn(|j| input(base + j));
-                unsafe { hash_group::<16>(&inputs, &mut next[base..base + 16]) };
+                let inputs = core::array::from_fn(|j| parents.get(base + j));
+                unsafe { hash_group::<16>(&inputs, &mut out[base..base + 16]) };
             } else {
-                let inputs = core::array::from_fn(|j| input(base + j));
-                unsafe { hash_group::<8>(&inputs, &mut next[base..base + 8]) };
+                let inputs = core::array::from_fn(|j| parents.get(base + j));
+                unsafe { hash_group::<8>(&inputs, &mut out[base..base + 8]) };
             }
         }
         if width == 16 && count - full >= 8 {
-            let inputs = core::array::from_fn(|j| input(full + j));
+            let inputs = core::array::from_fn(|j| parents.get(full + j));
             // Sound: `width == 16` means `Platform::AVX512`, which implies AVX2;
-            // eight real parent blocks and keys remain, and next has disjoint room.
-            unsafe { hash_group::<8>(&inputs, &mut next[full..full + 8]) };
+            // eight real parent blocks and keys remain, and out has disjoint room.
+            unsafe { hash_group::<8>(&inputs, &mut out[full..full + 8]) };
             full += 8;
         }
-        for (j, out) in next.iter_mut().enumerate().take(count).skip(full) {
-            let input = input(j);
-            let mut cv = *input.cv;
-            platform.compress_in_place(&mut cv, input.block, input.len, 0, input.flags);
-            *out = crate::hasher::le_bytes(&cv);
-        }
-        core::mem::swap(&mut level, &mut next);
-    }
-    crate::each::commit_held_groups(hashers, held, level, next);
+        full
+    });
 }
 
 #[cfg(test)]
@@ -466,10 +555,9 @@ unsafe fn hash_on_platform(platform: Platform, inputs: &[Input<'_>; 16], out: &m
 /// empty/singleton `each::finalize_each` keeps a small stack frame.
 #[inline(never)]
 pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
-    const FINALIZE_BATCH: usize = 128;
+    use crate::output_common::FINALIZE_BATCH;
     const FULL_CHUNK_BATCH: usize = 32;
     const SHORT_PAIR_MIN_LEN: usize = 2 * BLOCK_LEN;
-    const { assert!(FINALIZE_BATCH <= u8::MAX as usize) };
     let platform = Platform::detect();
     let block_lanes = crate::pair::takes_platform(platform);
     let output_width = lanes(platform);
@@ -528,15 +616,7 @@ pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [
         // sorting/scattering through `hash_by_blocks`; 4+ or any >= 2-block
         // prefix (`> 128 B`) pays for SIMD prefix batching.
         if short_plain.len() >= 4 || (short_plain.len() >= 2 && short_plain_max_len > SHORT_PAIR_MIN_LEN) {
-            for part in short_plain.as_slice().chunks(crate::each::BY_BLOCKS_AT_ONCE) {
-                let bytes: crate::stack_vec::StackVec<&[u8], { crate::each::BY_BLOCKS_AT_ONCE }> =
-                    part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes()).collect();
-                let mut digests = [[0u8; OUT_LEN]; crate::each::BY_BLOCKS_AT_ONCE];
-                crate::each::hash_by_blocks(&bytes, crate::IV, 0, &mut digests[..part.len()], platform);
-                for (&k, digest) in part.iter().zip(&digests) {
-                    o_chunk[usize::from(k)] = *digest;
-                }
-            }
+            crate::output_common::finalize_staged_plain_by_blocks(hashers, w_chunk, short_plain.as_slice(), o_chunk, platform);
         } else {
             crate::each::finalize_indices_serial(hashers, w_chunk, short_plain.as_slice(), o_chunk);
         }
@@ -570,6 +650,7 @@ pub(crate) fn entry8() -> *const () {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CHUNK_LEN;
     use crate::output_common::SELF_TEST_EXPECTED;
     #[test]
     fn startup_answers_match_independent_compression() {

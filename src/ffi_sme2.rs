@@ -257,16 +257,18 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
         let declined = PLANTED_SME2_DECLINE.load(core::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
         let declined = false;
-        // Sound: the kernel reads `full_groups * GROUP` blocks from the run's
-        // first byte, through the run's own pointer, and writes as many values
-        // from `out`'s first byte; the assertion above found both that long.
+        // Sound: the kernel reads `full_groups * GROUP` contiguous 64-byte blocks
+        // directly from `run`'s first byte (no 128 B stack pointer table), with
+        // counter 0 and `flags as u32` (bit 8 clear -> full 32-byte outputs),
+        // and writes `full_groups * GROUP` digests to `out`; verified by the
+        // assertion above and Z3-proved in `prove_packed_aarch64.py`.
         let lanes = if declined {
             0
         } else {
-            unsafe { ffi::blake3_servil_sme2_hash16_parents_512(run.as_ptr(), key.as_ptr(), 0, flags as u32, out.as_mut_ptr(), full_groups as u64) }
+            unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), flags as u32, out.as_mut_ptr(), full_groups as u64) }
         };
         if svl_ok(lanes) {
-            crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
+            crate::ran_kernel(ffi::blake3_servil_sme2_packed64 as *const ());
             done = full_groups * GROUP;
         }
     }
@@ -306,7 +308,6 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
 /// not 512 bits); every pointer in `lanes` must reach `blocks * 64` readable
 /// bytes disjoint from `out` for the duration of the call (with bytes past
 /// `last_len` in the final block zeroed).
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub unsafe fn hash_messages_raw(lanes: &[*const u8], blocks: usize, key: &CVWords, flags: u8, flags_start: u8, flags_end: u8, last_len: usize, out: &mut [u8]) {
     assert!((1..=16).contains(&blocks), "slots of 1 to 16 whole blocks");
@@ -568,7 +569,7 @@ pub fn flat_subtree_takes(len: usize) -> bool {
 pub unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8, out: &mut [u8]) -> usize {
     assert!(flat_subtree_takes(input.len()), "a whole subtree of 256 to 1024 chunks");
     // Sound: caller verified SME2 support and `out` room for `DEGREE` CVs.
-    unsafe { flat_walk(input, ahead, key, chunk_counter, flags, DEGREE, out) }
+    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, DEGREE, out) }
 }
 
 /// The flat walk down to the subtree's two children: what
@@ -587,7 +588,54 @@ pub unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, c
 pub unsafe fn compress_subtree_flat_to_parent(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8) -> [u8; crate::BLOCK_LEN] {
     let mut out = [0u8; crate::BLOCK_LEN];
     // Sound: caller verified SME2 support; `out` holds 2 CVs (`BLOCK_LEN` bytes).
-    unsafe { flat_walk(input, ahead, key, chunk_counter, flags, 2, &mut out) };
+    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, 2, &mut out) };
+    out
+}
+
+/// The flat walk down to the subtree's two children, with chunk 0 supplied
+/// out-of-band (`first`) followed contiguously by `rest` (`n - 1` chunks).
+///
+/// # Safety
+///
+/// The CPU must support SME2 with 512-bit streaming vectors, and
+/// [`flat_takes`]`(rest.len() + CHUNK_LEN)` must hold (32 to 1024 chunks,
+/// power of two).
+#[inline(never)]
+pub unsafe fn compress_subtree_flat_with_first_to_parent(
+    first: &[u8; CHUNK_LEN],
+    rest: &[u8],
+    ahead: usize,
+    key: &CVWords,
+    chunk_counter: u64,
+    flags: u8,
+) -> [u8; crate::BLOCK_LEN] {
+    let mut out = [0u8; crate::BLOCK_LEN];
+    // Sound: caller verified SME2 support; `out` holds 2 CVs (`BLOCK_LEN` bytes).
+    unsafe { flat_walk(Some(first), rest, ahead, key, chunk_counter, flags, 2, &mut out) };
+    out
+}
+
+/// The flat walk down to the subtree's own chaining value, with chunk 0
+/// supplied out-of-band (`first`) followed contiguously by `rest` (`n - 1`
+/// chunks), for a subtree that cannot be the root (more input follows).
+///
+/// # Safety
+///
+/// The CPU must support SME2 with 512-bit streaming vectors, and
+/// [`flat_takes`]`(rest.len() + CHUNK_LEN)` must hold (32 to 1024 chunks,
+/// power of two).
+#[inline(never)]
+pub unsafe fn compress_subtree_flat_with_first_to_cv(
+    first: &[u8; CHUNK_LEN],
+    rest: &[u8],
+    ahead: usize,
+    key: &CVWords,
+    chunk_counter: u64,
+    flags: u8,
+) -> crate::CVBytes {
+    let mut out = [0u8; OUT_LEN];
+    // Sound: caller verified SME2 support; `out` holds 1 CV (`OUT_LEN` bytes).
+    unsafe { flat_walk(Some(first), rest, ahead, key, chunk_counter, flags, 1, &mut out) };
     out
 }
 
@@ -602,7 +650,7 @@ pub unsafe fn compress_subtree_flat_to_parent(input: &[u8], ahead: usize, key: &
 pub unsafe fn compress_subtree_flat_to_cv(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8) -> crate::CVBytes {
     let mut out = [0u8; OUT_LEN];
     // Sound: caller verified SME2 support; `out` holds 1 CV (`OUT_LEN` bytes).
-    unsafe { flat_walk(input, ahead, key, chunk_counter, flags, 1, &mut out) };
+    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, 1, &mut out) };
     out
 }
 
@@ -616,14 +664,24 @@ pub unsafe fn compress_subtree_flat_to_cv(input: &[u8], ahead: usize, key: &CVWo
 /// caller's input are never prefetched (a lone 1 MiB from DRAM ran 10%
 /// slower so).
 #[inline(always)]
-unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8]) -> usize {
-    assert!(flat_takes(input.len()), "a whole subtree of 32 to 1024 chunks");
+unsafe fn flat_walk(
+    first: Option<&[u8; CHUNK_LEN]>,
+    input: &[u8],
+    ahead: usize,
+    key: &CVWords,
+    chunk_counter: u64,
+    flags: u8,
+    keep: usize,
+    out: &mut [u8],
+) -> usize {
+    let total_len = if first.is_some() { input.len().checked_add(CHUNK_LEN).expect("flat subtree length overflow") } else { input.len() };
+    assert!(flat_takes(total_len), "a whole subtree of 32 to 1024 chunks");
     assert!(keep == DEGREE || keep == 2 || keep == 1, "the flat walk keeps DEGREE, 2, or 1 chaining values");
     assert!(out.len() >= keep * OUT_LEN, "room for the chaining values kept");
-    assert!(keep < input.len() / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
-    let n = input.len() / CHUNK_LEN;
+    assert!(keep < total_len / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
+    let n = total_len / CHUNK_LEN;
     let mut line = input.as_ptr() as usize + input.len();
-    let end = line + ahead.min(input.len());
+    let end = line + ahead.min(total_len);
     while line < end {
         // Sound: a prefetch never faults, whatever the address.
         unsafe { core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) line, options(nostack, readonly, preserves_flags)) };
@@ -633,7 +691,7 @@ unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u6
         if let Some(base) = thread_scratch_ptr() {
             // Sound: this thread's mapped block is 4 KiB-aligned (`SCRATCH` bytes),
             // outlives the call, and the walk calls nothing that re-enters it.
-            return unsafe { walk_in(input, key, chunk_counter, flags, keep, out, n, base, SCRATCH) };
+            return unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH) };
         }
     }
     // Sound: `Platform::SME2` was selected at process startup, `input`/`out`
@@ -642,7 +700,7 @@ unsafe fn flat_walk(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u6
     // back to NEON otherwise); `walk_on_stack` uses a call-local stack scratch
     // during startup self-test (avoiding heap allocation under Once::call_once)
     // or thread teardown after `SCRATCH_BLOCK` is gone.
-    unsafe { walk_on_stack(input, key, chunk_counter, flags, keep, out, n) }
+    unsafe { walk_on_stack(first, input, key, chunk_counter, flags, keep, out, n) }
 }
 
 /// Bytes of the small flat-walk stack scratch (covers `n <= SMALL_SCRATCH_MAX_CHUNKS`
@@ -678,7 +736,16 @@ unsafe fn zero_stack_cv_scratch(base: *mut u8, n: usize, scratch_len: usize) {
 /// [`walk_in`] on an 8 KiB stack scratch for small subtrees (`n <= 64` chunks),
 /// out of line so the 64 KiB frame stays off the small-walk path.
 #[inline(never)]
-unsafe fn walk_on_stack_small(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8], n: usize) -> usize {
+unsafe fn walk_on_stack_small(
+    first: Option<&[u8; CHUNK_LEN]>,
+    input: &[u8],
+    key: &CVWords,
+    chunk_counter: u64,
+    flags: u8,
+    keep: usize,
+    out: &mut [u8],
+    n: usize,
+) -> usize {
     #[cfg(test)]
     LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SMALL_SCRATCH));
     let mut block = SmallScratch([core::mem::MaybeUninit::<u8>::uninit(); SMALL_SCRATCH]);
@@ -687,14 +754,23 @@ unsafe fn walk_on_stack_small(input: &[u8], key: &CVWords, chunk_counter: u64, f
     // buffers ensures padded SME2 parent lanes never read uninitialized bytes.
     unsafe {
         zero_stack_cv_scratch(base, n, SMALL_SCRATCH);
-        walk_in(input, key, chunk_counter, flags, keep, out, n, base, SMALL_SCRATCH)
+        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SMALL_SCRATCH)
     }
 }
 
 /// [`walk_in`] on the full 64 KiB stack scratch (`n > 64` chunks), out of line
 /// so small subtrees and startup self-test never reserve 64 KiB on the stack.
 #[inline(never)]
-unsafe fn walk_on_stack_large(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8], n: usize) -> usize {
+unsafe fn walk_on_stack_large(
+    first: Option<&[u8; CHUNK_LEN]>,
+    input: &[u8],
+    key: &CVWords,
+    chunk_counter: u64,
+    flags: u8,
+    keep: usize,
+    out: &mut [u8],
+    n: usize,
+) -> usize {
     #[cfg(test)]
     LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SCRATCH));
     let mut block = Scratch([core::mem::MaybeUninit::<u8>::uninit(); SCRATCH]);
@@ -703,19 +779,28 @@ unsafe fn walk_on_stack_large(input: &[u8], key: &CVWords, chunk_counter: u64, f
     // ensures padded SME2 parent lanes never read uninitialized bytes.
     unsafe {
         zero_stack_cv_scratch(base, n, SCRATCH);
-        walk_in(input, key, chunk_counter, flags, keep, out, n, base, SCRATCH)
+        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH)
     }
 }
 
 /// [`walk_in`] with the scratch on the stack, selecting the 8 KiB tier for
 /// `n <= 64` chunks and the 64 KiB tier for larger subtrees.
-unsafe fn walk_on_stack(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, keep: usize, out: &mut [u8], n: usize) -> usize {
+unsafe fn walk_on_stack(
+    first: Option<&[u8; CHUNK_LEN]>,
+    input: &[u8],
+    key: &CVWords,
+    chunk_counter: u64,
+    flags: u8,
+    keep: usize,
+    out: &mut [u8],
+    n: usize,
+) -> usize {
     if n <= SMALL_SCRATCH_MAX_CHUNKS {
         // Sound: `n <= SMALL_SCRATCH_MAX_CHUNKS` satisfies `walk_on_stack_small`'s contract.
-        unsafe { walk_on_stack_small(input, key, chunk_counter, flags, keep, out, n) }
+        unsafe { walk_on_stack_small(first, input, key, chunk_counter, flags, keep, out, n) }
     } else {
         // Sound: caller's contract bounds `n <= FLAT_MAX_CHUNKS` for `walk_on_stack_large`.
-        unsafe { walk_on_stack_large(input, key, chunk_counter, flags, keep, out, n) }
+        unsafe { walk_on_stack_large(first, input, key, chunk_counter, flags, keep, out, n) }
     }
 }
 
@@ -746,17 +831,9 @@ std::thread_local! {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tls_scratch {
     use super::SCRATCH;
+    use crate::os::{AtomicPthreadKey, PthreadKey, mmap, munmap, pthread_getspecific, pthread_key_create, pthread_setspecific};
     use core::ffi::{c_int, c_void};
     use core::sync::atomic::{AtomicU8, Ordering};
-
-    #[cfg(target_os = "macos")]
-    type PthreadKey = usize;
-    #[cfg(target_os = "macos")]
-    type AtomicPthreadKey = core::sync::atomic::AtomicUsize;
-    #[cfg(target_os = "linux")]
-    type PthreadKey = u32;
-    #[cfg(target_os = "linux")]
-    type AtomicPthreadKey = core::sync::atomic::AtomicU32;
 
     const PROT_READ_WRITE: c_int = 0x3;
     #[cfg(target_os = "macos")]
@@ -764,22 +841,6 @@ mod tls_scratch {
     #[cfg(target_os = "linux")]
     const MAP_PRIVATE_ANON: c_int = 0x22;
     const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
-
-    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
-    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
-    unsafe extern "C" {
-        fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
-        fn munmap(addr: *mut c_void, len: usize) -> c_int;
-    }
-
-    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
-    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
-    #[cfg_attr(all(target_os = "linux", target_env = "gnu"), link(name = "pthread"))]
-    unsafe extern "C" {
-        fn pthread_key_create(key: *mut PthreadKey, destructor: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
-        fn pthread_getspecific(key: PthreadKey) -> *mut c_void;
-        fn pthread_setspecific(key: PthreadKey, value: *const c_void) -> c_int;
-    }
 
     // 0 = uninit, 1 = creating, 2 = ready, 3 = failed.
     static KEY_STATE: AtomicU8 = AtomicU8::new(0);
@@ -872,7 +933,7 @@ fn thread_scratch_ptr() -> Option<*mut u8> {
     {
         tls_scratch::get_or_init()
     }
-    #[cfg(any(target_os = "none", target_os = "windows"))]
+    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     {
         None
     }
@@ -889,9 +950,9 @@ pub fn prepare_thread_scratch() {
 /// [`scratch_layout`] puts them: 1 KiB and 3 KiB mod 4 KiB, so the three
 /// buffers never share an address mod 4 KiB. The kernels' 32-byte stores
 /// also want 32-byte boundaries (VM, up to 21% slower off them).
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 unsafe fn walk_in(
+    first: Option<&[u8; CHUNK_LEN]>,
     input: &[u8],
     key: &CVWords,
     chunk_counter: u64,
@@ -904,9 +965,18 @@ unsafe fn walk_in(
 ) -> usize {
     let (cvs_at, half_at) = scratch_layout(n, scratch_len);
     let table = base as *mut *const u8;
-    for i in 0..n {
-        // Sound: `scratch_layout` reserves `8 * n` bytes at `base` for the pointer table and `input` holds `n * CHUNK_LEN` bytes.
-        unsafe { table.add(i).write(input.as_ptr().add(i * CHUNK_LEN)) };
+    if let Some(c0) = first {
+        // Sound: `scratch_layout` reserves `8 * n` bytes at `base`; `c0` holds `CHUNK_LEN` bytes.
+        unsafe { table.write(c0.as_ptr()) };
+        for i in 1..n {
+            // Sound: `i < n` and `input` holds `(n - 1) * CHUNK_LEN` bytes.
+            unsafe { table.add(i).write(input.as_ptr().add((i - 1) * CHUNK_LEN)) };
+        }
+    } else {
+        for i in 0..n {
+            // Sound: `scratch_layout` reserves `8 * n` bytes at `base` for the pointer table and `input` holds `n * CHUNK_LEN` bytes.
+            unsafe { table.add(i).write(input.as_ptr().add(i * CHUNK_LEN)) };
+        }
     }
     let table = table as *const *const u8;
     // Sound: `scratch_layout` asserted `cvs_at` and `half_at` and their working buffers fit inside `scratch_len`.
@@ -921,7 +991,7 @@ unsafe fn walk_in(
         if lane_groups > 0 {
             let lanes = ffi::blake3_servil_sme2x2_hash_chunks_512(table, key.as_ptr(), chunk_counter, chunk_flags, src, lane_groups as u64);
             if !svl_ok(lanes) {
-                return walk_in_neon(input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
             }
             crate::ran_kernel(ffi::blake3_servil_sme2x2_hash_chunks_512 as *const ());
         }
@@ -935,7 +1005,7 @@ unsafe fn walk_in(
             plain_groups as u64,
         );
         if !svl_ok(lanes) {
-            return walk_in_neon(input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+            return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
         }
         crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_512 as *const ());
         // Parent levels: pairs of adjacent chaining values, contiguous, from
@@ -953,7 +1023,7 @@ unsafe fn walk_in(
             let groups = parents.div_ceil(GROUP);
             let lanes = ffi::blake3_servil_sme2_hash16_parents_512(src, key.as_ptr(), 0, (flags | crate::PARENT) as u32, dst, groups as u64);
             if !svl_ok(lanes) {
-                return walk_in_neon(input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
             }
             crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
             count = parents;
@@ -969,8 +1039,8 @@ unsafe fn walk_in(
 /// with zero additional heap or large stack allocation.
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 unsafe fn walk_in_neon(
+    first: Option<&[u8; CHUNK_LEN]>,
     input: &[u8],
     key: &CVWords,
     chunk_counter: u64,
@@ -993,19 +1063,29 @@ unsafe fn walk_in_neon(
     let chunks = input.as_chunks::<CHUNK_LEN>().0;
     // Sound: `src[..n * OUT_LEN]` was just zero-initialized above and is exclusively owned.
     let src_bytes = unsafe { core::slice::from_raw_parts_mut(src, n * OUT_LEN) };
-    for (g, group) in chunks.chunks(GROUP).enumerate() {
-        let table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = group.iter().collect();
-        // Sound: NEON is baseline on AArch64; `table` and `src_bytes` slice have matching `group.len()` entries.
+    for g in 0..(n / GROUP) {
+        let mut table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = crate::stack_vec::StackVec::new();
+        let start = g * GROUP;
+        for j in 0..GROUP {
+            let idx = start + j;
+            let chunk = match first {
+                Some(c0) if idx == 0 => c0,
+                Some(_) => &chunks[idx - 1],
+                None => &chunks[idx],
+            };
+            table.push(chunk);
+        }
+        // Sound: NEON is baseline on AArch64; `table` and `src_bytes` slice have matching `GROUP` entries.
         unsafe {
             crate::neon_hybrid::hash_many(
                 &table,
                 key,
-                chunk_counter + (g * GROUP) as u64,
+                chunk_counter + start as u64,
                 IncrementCounter::Yes,
                 flags,
                 crate::CHUNK_START,
                 crate::CHUNK_END,
-                &mut src_bytes[g * GROUP * OUT_LEN..][..group.len() * OUT_LEN],
+                &mut src_bytes[start * OUT_LEN..][..GROUP * OUT_LEN],
             );
         }
     }
@@ -1117,7 +1197,7 @@ mod scratch_layout_tests {
             let mut out = [0u8; 2 * OUT_LEN];
             LAST_STACK_SCRATCH_BYTES.with(|b| b.set(0));
             // Sound: SME2 was detected, `chunks` is a valid flat-walk size, and `out` holds 2 CVs.
-            let kept = unsafe { walk_on_stack(&data[..chunks * CHUNK_LEN], crate::IV, 0, 0, 2, &mut out, chunks) };
+            let kept = unsafe { walk_on_stack(None, &data[..chunks * CHUNK_LEN], crate::IV, 0, 0, 2, &mut out, chunks) };
             assert_eq!(kept, 2);
             assert_eq!(LAST_STACK_SCRATCH_BYTES.with(|b| b.get()), want_scratch, "chunks={chunks}");
             let mut block = [0u8; crate::BLOCK_LEN];
@@ -1171,6 +1251,7 @@ pub(crate) fn entries() -> std::vec::Vec<(&'static str, *const ())> {
         ("hash16_chunks_at", ffi::blake3_servil_sme2_hash16_chunks_at_512 as *const ()),
         ("hash16_messages", ffi::blake3_servil_sme2_hash16_messages_512 as *const ()),
         ("hash16_parents", ffi::blake3_servil_sme2_hash16_parents_512 as *const ()),
+        ("packed64", ffi::blake3_servil_sme2_packed64 as *const ()),
         ("xof16", ffi::blake3_servil_sme2_xof16_512 as *const ()),
         ("sme2x2_chunks", ffi::blake3_servil_sme2x2_hash_chunks_512 as *const ()),
     ]
@@ -1235,6 +1316,11 @@ pub mod ffi {
         /// `16 * groups` 32-byte chaining values to `out`. Returns the
         /// streaming vector length in 32-bit lanes.
         pub fn blake3_servil_sme2_hash16_parents_512(pairs: *const u8, key: *const u32, counter: u64, flags: u32, out: *mut u8, groups: u64) -> u64;
+
+        /// Sixteen contiguous 64-byte blocks per group (`groups` groups),
+        /// counter 0, direct-load without a stack pointer table (assembled in
+        /// `blake3_packed_sme2_aarch64.S`, Z3-proved in `prove_packed_aarch64.py`).
+        pub fn blake3_servil_sme2_packed64(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
     }
 }
 
@@ -1273,8 +1359,13 @@ mod test {
         for &(chunks, keep) in &[(32usize, 1usize), (32, 2), (64, 2), (256, DEGREE)] {
             let input = &data[..chunks * CHUNK_LEN];
             let mut out = std::vec![0u8; keep * OUT_LEN];
-            let got_keep = unsafe { walk_in_neon(input, crate::IV, 0, 0, keep, &mut out, chunks, base, SCRATCH) };
+            let got_keep = unsafe { walk_in_neon(None, input, crate::IV, 0, 0, keep, &mut out, chunks, base, SCRATCH) };
             assert_eq!(got_keep, keep);
+            let mut out_first = std::vec![0u8; keep * OUT_LEN];
+            let first_chunk: &[u8; CHUNK_LEN] = input[..CHUNK_LEN].try_into().unwrap();
+            let got_first = unsafe { walk_in_neon(Some(first_chunk), &input[CHUNK_LEN..], crate::IV, 0, 0, keep, &mut out_first, chunks, base, SCRATCH) };
+            assert_eq!(got_first, keep);
+            assert_eq!(out_first, out);
             let sub_len = (chunks / keep) * CHUNK_LEN;
             for i in 0..keep {
                 let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain).on_this_core();

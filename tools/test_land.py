@@ -17,7 +17,7 @@ class Gates(unittest.TestCase):
         base = ("CI", "check-builds", "causal", "tests aarch64", "tests arm64")
         shipped_perf = base + ("cells", "review")
         self.assertEqual(land.required(["src/lib.rs", "README.md"]), shipped_perf)
-        for path in ("threads/src/pipeline.rs", "build.rs", "Cargo.toml", "threads/Cargo.toml", "version/src/lib.rs"):
+        for path in ("threads/src/pipeline.rs", "build.rs", "build/target.rs", "Cargo.toml", "threads/Cargo.toml", "version/src/lib.rs"):
             self.assertEqual(land.required([path]), shipped_perf, path)
         self.assertEqual(land.required(["Cargo.lock"]), base + ("cells",), "perf lockfile only: Cargo.lock")
         for path in ("tools/land.py", "tools/runner/runner.py", ".github/workflows/ci.yml", "tests/lifecycle.rs"):
@@ -155,15 +155,10 @@ class Landable(unittest.TestCase):
         self.assertTrue(land.landable(base, []).endswith("*.md only"))
 
 
-class CountsRatchet(unittest.TestCase):
-    def test_missing_counts_script_fails_loudly(self):
-        orig_root = land.ROOT
-        try:
-            land.ROOT = "/nonexistent-land-root"
-            with self.assertRaises(SystemExit):
-                land.check_counts("HEAD~1", "HEAD")
-        finally:
-            land.ROOT = orig_root
+class CountsRetired(unittest.TestCase):
+    def test_counts_ratchet_is_retired(self):
+        self.assertFalse(hasattr(land, "check_counts"))
+        self.assertFalse(os.path.exists(os.path.join(land.ROOT, "tools", "counts.py")))
 
 
 class PushNextRetry(unittest.TestCase):

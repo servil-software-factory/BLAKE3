@@ -28,35 +28,26 @@ const fn checked_degree(d: usize) -> usize {
 /// crates (including `blake3-servil`) cannot name or forge a `Platform` (#460).
 pub(crate) enum Platform {
     #[cfg(target_arch = "x86_64")]
-    #[non_exhaustive]
     SSE41 = 3,
     #[cfg(target_arch = "x86_64")]
-    #[non_exhaustive]
     AVX2 = 4,
     #[cfg(target_arch = "x86_64")]
-    #[non_exhaustive]
     AVX512 = 5,
     #[cfg(target_arch = "aarch64")]
-    #[non_exhaustive]
     NEON = 6,
     #[cfg(target_arch = "aarch64")]
-    #[non_exhaustive]
     SME2 = 7,
     /// Tier 2 scalar RISC-V (#598): one chunk at a time (pure RV64I).
     #[cfg(target_arch = "riscv64")]
-    #[non_exhaustive]
     RISCV = 8,
     /// Tier 2 Arm Cortex-M (Armv8-M Mainline / Armv8.1-M scalar, #616).
     #[cfg(target_arch = "arm")]
-    #[non_exhaustive]
     CortexM = 9,
     /// Tier 2 RISC-V RVV 1.0 integer vectors (`Zve32x`, `VLEN >= 128`, #631).
     #[cfg(target_arch = "riscv64")]
-    #[non_exhaustive]
     RiscvZve32x = 10,
     /// Tier 2 RISC-V RVV 1.0 + Vector Bit-manipulation (`Zve32x + Zvkb`, `VLEN >= 128`, #631).
     #[cfg(target_arch = "riscv64")]
-    #[non_exhaustive]
     RiscvZvkb = 11,
 }
 
@@ -181,17 +172,18 @@ impl Drop for Sme2Turn {
 }
 
 /// What this process has detected. The low byte: the platform `initialize`
-/// detected, as its discriminant (1 and up), or 0 before it has run. Bits 8
-/// and 9: whether the cores are Apple's, and whether that has been asked
-/// (`neon_hybrid::apple_cores`: AArch64's kernel plans differ by it, the self-test's
-/// too, which runs before the platform is recorded). One word, private to this
-/// module so no other module can corrupt the low byte that licenses unsafe
-/// instructions, while keeping both answers on one cache line (#395).
+/// detected, as its discriminant (3 and up), or 0 before it has run. High
+/// byte (bits 8..15): on AArch64 Apple/Linux, bits 8..9 cache whether the
+/// cores are Apple's (`neon_hybrid::apple_cores`) and bits 10..11 cache
+/// `FEAT_SHA3` (`neon_hybrid::sha3_detected`); on x86-64, bits 8..15 cache the
+/// CPUID/XCR0 feature flags (`x86_bits`). One word, private to this module so
+/// no other module can corrupt the low byte that licenses unsafe instructions,
+/// while keeping platform and auxiliary flags on one cache line (#395).
 static DETECTED: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 
 /// Read the high-byte auxiliary cache bits (`bits 8..15`) of `DETECTED`
 /// without exposing the low platform byte.
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
 #[inline]
 pub(crate) fn high_bits() -> u16 {
     DETECTED.load(core::sync::atomic::Ordering::Relaxed) & 0xff00
@@ -199,7 +191,7 @@ pub(crate) fn high_bits() -> u16 {
 
 /// Set auxiliary cache bits inside the high byte (`bits 8..15`) of `DETECTED`
 /// without ever touching the low platform byte that licenses unsafe kernels.
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
 #[inline]
 pub(crate) fn set_high_bits(bits: u16) {
     assert_eq!(bits & 0x00ff, 0, "high-byte cache write must not touch low platform byte");
@@ -227,7 +219,7 @@ const fn with_platform(detected: u16, platform: u8) -> u16 {
 /// low byte, independent of any high-byte family/width cache bits.
 #[inline]
 pub(crate) const fn is_initialized_word(word: u16) -> bool {
-    crate::low_byte_u16(word) != 0
+    (word as u8) != 0
 }
 
 /// Whether [`crate::initialize`] has finished recording the process platform.
@@ -242,11 +234,12 @@ pub(crate) fn is_initialized() -> bool {
 /// own unit tests, many small programs in one, initialize here instead.
 #[cold]
 #[inline(never)]
-fn not_initialized() -> u8 {
+fn not_initialized() -> Platform {
     #[cfg(test)]
     {
         crate::initialize();
-        DETECTED.load(core::sync::atomic::Ordering::Relaxed) as u8
+        let code = DETECTED.load(core::sync::atomic::Ordering::Relaxed) as u8;
+        Platform::from_code(code).expect("initialize() must record a valid Platform discriminant")
     }
     #[cfg(not(test))]
     panic!("blake3-servil: call blake3_servil_core::initialize() once, before any other call: it runs the startup self-test and detects the CPU")
@@ -276,6 +269,33 @@ impl Platform {
             let _ = not_initialized();
         }
     }
+    /// Convert a recorded `repr(u8)` discriminant byte back to its `Platform`,
+    /// returning `None` for 0 (not yet initialized) or any tag invalid on this target.
+    #[inline(always)]
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            #[cfg(target_arch = "x86_64")]
+            3 => Some(Self::SSE41),
+            #[cfg(target_arch = "x86_64")]
+            4 => Some(Self::AVX2),
+            #[cfg(target_arch = "x86_64")]
+            5 => Some(Self::AVX512),
+            #[cfg(target_arch = "aarch64")]
+            6 => Some(Self::NEON),
+            #[cfg(target_arch = "aarch64")]
+            7 => Some(Self::SME2),
+            #[cfg(target_arch = "riscv64")]
+            8 => Some(Self::RISCV),
+            #[cfg(target_arch = "arm")]
+            9 => Some(Self::CortexM),
+            #[cfg(target_arch = "riscv64")]
+            10 => Some(Self::RiscvZve32x),
+            #[cfg(target_arch = "riscv64")]
+            11 => Some(Self::RiscvZvkb),
+            _ => None,
+        }
+    }
+
     /// The platform [`initialize`](crate::initialize) detected for this
     /// process. The caller must have called `initialize` (or
     /// `initialize_multithreaded`) before: a call before it panics, in every
@@ -283,12 +303,11 @@ impl Platform {
     /// which every call makes anyway.
     #[inline]
     pub fn detect() -> Self {
-        let mut code = crate::low_byte_u16(DETECTED.load(core::sync::atomic::Ordering::Relaxed));
-        if code == 0 {
-            code = not_initialized();
+        let code = DETECTED.load(core::sync::atomic::Ordering::Relaxed) as u8;
+        match Self::from_code(code) {
+            Some(platform) => platform,
+            None => not_initialized(),
         }
-        // Sound: DETECTED's low byte holds 0 or a Platform's discriminant (`record`).
-        unsafe { core::mem::transmute::<u8, Platform>(code) }
     }
 
     /// The detected platform's kernels that are a core's own: on a CPU
@@ -410,9 +429,14 @@ impl Platform {
         }
     }
 
+    /// Shared pure-Rust 7-round BLAKE3 state compression for zero-tail
+    /// `block_len <= 32` inputs (`m[8..16] == 0`), proved against C2SP
+    /// `Blake3.BLAKE3_COMPRESS` in `tools/verify/api/x86/ScalarCompress.lean`
+    /// with zero assembly hypotheses. Shared between `compress_in_place_x86_scalar_le32`
+    /// and `ffi_tweak::compress_merkle_path_x86_scalar`.
     #[cfg(target_arch = "x86_64")]
-    #[inline(never)]
-    fn compress_in_place_x86_scalar_le32(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+    #[inline(always)]
+    pub(crate) fn compress_x86_scalar_le32_state(cv: &CVWords, m8: &[u32; 8], block_len: u8, counter: u64, flags: u8) -> [u32; 16] {
         const MSG_SCHEDULE: [[usize; 16]; 7] = [
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
@@ -464,7 +488,21 @@ impl Platform {
             u32::from(block_len),
             u32::from(flags),
         ];
-        let m = [
+        let m = [m8[0], m8[1], m8[2], m8[3], m8[4], m8[5], m8[6], m8[7], 0, 0, 0, 0, 0, 0, 0, 0];
+        round(&mut s, &m, 0);
+        round(&mut s, &m, 1);
+        round(&mut s, &m, 2);
+        round(&mut s, &m, 3);
+        round(&mut s, &m, 4);
+        round(&mut s, &m, 5);
+        round(&mut s, &m, 6);
+        s
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    fn compress_in_place_x86_scalar_le32(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+        let m8 = [
             u32::from_le_bytes([block[0], block[1], block[2], block[3]]),
             u32::from_le_bytes([block[4], block[5], block[6], block[7]]),
             u32::from_le_bytes([block[8], block[9], block[10], block[11]]),
@@ -473,25 +511,18 @@ impl Platform {
             u32::from_le_bytes([block[20], block[21], block[22], block[23]]),
             u32::from_le_bytes([block[24], block[25], block[26], block[27]]),
             u32::from_le_bytes([block[28], block[29], block[30], block[31]]),
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
         ];
-        round(&mut s, &m, 0);
-        round(&mut s, &m, 1);
-        round(&mut s, &m, 2);
-        round(&mut s, &m, 3);
-        round(&mut s, &m, 4);
-        round(&mut s, &m, 5);
-        round(&mut s, &m, 6);
-        for i in 0..8 {
-            cv[i] = s[i] ^ s[i + 8];
-        }
+        let s = Self::compress_x86_scalar_le32_state(cv, &m8, block_len, counter, flags);
+        // Explicit 8-word feed-forward keeps the pure-Rust scalar compressor
+        // visible to Charon/Aeneas Lean 4 proofs (identical x86-64 codegen).
+        cv[0] = s[0] ^ s[8];
+        cv[1] = s[1] ^ s[9];
+        cv[2] = s[2] ^ s[10];
+        cv[3] = s[3] ^ s[11];
+        cv[4] = s[4] ^ s[12];
+        cv[5] = s[5] ^ s[13];
+        cv[6] = s[6] ^ s[14];
+        cv[7] = s[7] ^ s[15];
     }
 
     #[inline(always)]
@@ -530,6 +561,146 @@ impl Platform {
         self.compress_in_place_raw(cv, block, block_len, counter, flags);
     }
 
+    /// Compact rolled-round 7-round BLAKE3 scalar block compression for Zen 5
+    /// (`wide_avx512()`). Keeps the 7-round loop rolled (~200 asm lines, ~850 B
+    /// cold L1i footprint) while using one AVX-512 `vpermd` per round on the
+    /// otherwise-idle vector unit to double-buffer the next round's permuted
+    /// 16 message words at fixed stack offsets `[ptr + 4*k]` (zero indirect
+    /// schedule indexing and zero store-to-load forwarding stalls).
+    ///
+    /// # Safety
+    /// Caller must have verified AVX-512F support (`Platform::AVX512`).
+    #[cfg(all(target_arch = "x86_64", not(target_os = "none")))]
+    #[target_feature(enable = "avx512f")]
+    #[inline]
+    unsafe fn compress_x86_zen5_scalar_block(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+        use core::arch::x86_64::{_mm512_loadu_si512, _mm512_permutexvar_epi32, _mm512_setr_epi32, _mm512_storeu_si512};
+        use core::mem::MaybeUninit;
+
+        #[inline(always)]
+        fn g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(mx);
+            s[d] = (s[d] ^ s[a]).rotate_right(16);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(12);
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(my);
+            s[d] = (s[d] ^ s[a]).rotate_right(8);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(7);
+        }
+
+        let perm = _mm512_setr_epi32(2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8);
+        // Sound: `block` holds 64 readable bytes and AVX-512F is verified by the caller.
+        let mut m_vec = unsafe { _mm512_loadu_si512(block.as_ptr().cast()) };
+        let mut bufs = MaybeUninit::<[[u32; 16]; 2]>::uninit();
+        let buf_base: *mut u32 = bufs.as_mut_ptr().cast();
+        let mut s = [
+            cv[0],
+            cv[1],
+            cv[2],
+            cv[3],
+            cv[4],
+            cv[5],
+            cv[6],
+            cv[7],
+            crate::IV[0],
+            crate::IV[1],
+            crate::IV[2],
+            crate::IV[3],
+            counter as u32,
+            (counter >> 32) as u32,
+            u32::from(block_len),
+            u32::from(flags),
+        ];
+
+        // Round 0 reads directly from `block` while double-buffering Round 1's
+        // permuted words into `bufs[0]`; subsequent rounds alternate `bufs[0..2]`.
+        let mut cur_ptr: *const u32 = block.as_ptr().cast();
+        let mut rem = core::hint::black_box(7usize);
+        while rem != 0 {
+            rem -= 1;
+            m_vec = _mm512_permutexvar_epi32(perm, m_vec);
+            // Sound: `(rem & 1) * 16` selects one of the two 16-`u32` slots in `bufs`.
+            let next_ptr = unsafe { buf_base.add((rem & 1) << 4) };
+            // Sound: `next_ptr` points to 64 writable bytes inside `bufs` and AVX-512F is verified by the caller.
+            unsafe { _mm512_storeu_si512(next_ptr.cast(), m_vec) };
+            // Sound: `cur_ptr` points to 16 readable little-endian `u32` words
+            // (either `block` on round 0 or the previously stored `bufs` slot).
+            let m = unsafe {
+                [
+                    cur_ptr.add(0).read_unaligned().to_le(),
+                    cur_ptr.add(1).read_unaligned().to_le(),
+                    cur_ptr.add(2).read_unaligned().to_le(),
+                    cur_ptr.add(3).read_unaligned().to_le(),
+                    cur_ptr.add(4).read_unaligned().to_le(),
+                    cur_ptr.add(5).read_unaligned().to_le(),
+                    cur_ptr.add(6).read_unaligned().to_le(),
+                    cur_ptr.add(7).read_unaligned().to_le(),
+                    cur_ptr.add(8).read_unaligned().to_le(),
+                    cur_ptr.add(9).read_unaligned().to_le(),
+                    cur_ptr.add(10).read_unaligned().to_le(),
+                    cur_ptr.add(11).read_unaligned().to_le(),
+                    cur_ptr.add(12).read_unaligned().to_le(),
+                    cur_ptr.add(13).read_unaligned().to_le(),
+                    cur_ptr.add(14).read_unaligned().to_le(),
+                    cur_ptr.add(15).read_unaligned().to_le(),
+                ]
+            };
+            g(&mut s, 0, 4, 8, 12, m[0], m[1]);
+            g(&mut s, 1, 5, 9, 13, m[2], m[3]);
+            g(&mut s, 2, 6, 10, 14, m[4], m[5]);
+            g(&mut s, 3, 7, 11, 15, m[6], m[7]);
+            g(&mut s, 0, 5, 10, 15, m[8], m[9]);
+            g(&mut s, 1, 6, 11, 12, m[10], m[11]);
+            g(&mut s, 2, 7, 8, 13, m[12], m[13]);
+            g(&mut s, 3, 4, 9, 14, m[14], m[15]);
+            cur_ptr = next_ptr;
+        }
+        cv[0] = s[0] ^ s[8];
+        cv[1] = s[1] ^ s[9];
+        cv[2] = s[2] ^ s[10];
+        cv[3] = s[3] ^ s[11];
+        cv[4] = s[4] ^ s[12];
+        cv[5] = s[5] ^ s[13];
+        cv[6] = s[6] ^ s[14];
+        cv[7] = s[7] ^ s[15];
+    }
+
+    /// Compress `prefix` whole blocks (`64 B` each) followed by an optional
+    /// final block (`last`, `last_len`, `final_flags`) into `cv` using one
+    /// compact Zen 5 rolled-scalar + `vpermd` loop body.
+    ///
+    /// # Safety
+    /// Caller must have verified AVX-512F support (`Platform::AVX512`).
+    #[cfg(all(target_arch = "x86_64", not(target_os = "none")))]
+    #[target_feature(enable = "avx512f")]
+    #[inline(never)]
+    pub(crate) unsafe fn compress_x86_zen5_scalar_run(
+        cv: &mut CVWords,
+        prefix: &[[u8; BLOCK_LEN]],
+        last: Option<(&[u8; BLOCK_LEN], u8, u8)>,
+        counter: u64,
+        flags: u8,
+        flags_start: u8,
+    ) {
+        let mut cur = *cv;
+        let mut block_flags = flags | flags_start;
+        let total = prefix.len() + usize::from(last.is_some());
+        for idx in 0..total {
+            let (blk, blen, bflags) = if idx < prefix.len() {
+                (&prefix[idx], BLOCK_LEN as u8, block_flags)
+            } else if let Some((lb, ll, lf)) = last {
+                (lb, ll, block_flags | lf)
+            } else {
+                break;
+            };
+            // Sound: AVX-512F is verified by the caller and `blk` holds 64 readable bytes.
+            unsafe { Self::compress_x86_zen5_scalar_block(&mut cur, blk, blen, counter, bflags) };
+            block_flags = flags;
+        }
+        *cv = cur;
+    }
+
     /// Compress `count` whole blocks of one chunk into `cv`: the first block
     /// with `flags | flags_start`, the rest with `flags`, all with `counter`.
     /// `blocks` holds at least `count * BLOCK_LEN` bytes; `count` is 1..=16.
@@ -545,7 +716,22 @@ impl Platform {
                 crate::neon_hybrid::compress_blocks(cv, blocks.as_ptr(), count, counter, flags, flags_start);
             }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[cfg(not(target_os = "none"))]
+            if matches!(self, Platform::AVX512) && wide_avx512() {
+                let (whole, _) = blocks[..count * BLOCK_LEN].as_chunks::<BLOCK_LEN>();
+                // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
+                unsafe { Self::compress_x86_zen5_scalar_run(cv, whole, None, counter, flags, flags_start) };
+                return;
+            }
+            let mut block_flags = flags | flags_start;
+            for block in blocks[..count * BLOCK_LEN].chunks_exact(BLOCK_LEN) {
+                self.compress_in_place_raw(cv, block.try_into().unwrap(), u8::try_from(BLOCK_LEN).unwrap(), counter, block_flags);
+                block_flags = flags;
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             let mut block_flags = flags | flags_start;
             for block in blocks[..count * BLOCK_LEN].chunks_exact(BLOCK_LEN) {
@@ -644,15 +830,15 @@ impl Platform {
             // The current assembly implementation always outputs at least 1 block.
             return;
         }
+        #[cfg(target_arch = "aarch64")]
+        let turn = Sme2Turn::take(*self, out.len() >= 16 * BLOCK_LEN);
+        #[cfg(target_arch = "aarch64")]
+        let platform = turn.platform();
+        #[cfg(not(target_arch = "aarch64"))]
+        let platform = *self;
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let out = if block_len == 0 && out.len() >= 8 * BLOCK_LEN && *block == [0u8; BLOCK_LEN] {
-            #[cfg(target_arch = "aarch64")]
-            let done = {
-                let turn = Sme2Turn::take(*self, out.len() >= 16 * BLOCK_LEN);
-                crate::ffi_packed::xof_many_zero_on(cv, counter, flags, out, turn.platform())
-            };
-            #[cfg(target_arch = "x86_64")]
-            let done = crate::ffi_packed::xof_many_zero_on(cv, counter, flags, out, *self);
+            let done = crate::ffi_packed::xof_many_zero_on(cv, counter, flags, out, platform);
             counter = counter.wrapping_add((done / BLOCK_LEN) as u64);
             let rem = &mut out[done..];
             if rem.is_empty() {
@@ -662,7 +848,7 @@ impl Platform {
         } else {
             out
         };
-        match self {
+        match platform {
             // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
             #[cfg(target_arch = "x86_64")]
             Platform::AVX512 => unsafe { crate::avx512::xof_many(cv, block, block_len, counter, flags, out) },
@@ -674,8 +860,7 @@ impl Platform {
                 // output kernel, under the process's turn; the rest below.
                 #[cfg(target_arch = "aarch64")]
                 let out = {
-                    let turn = Sme2Turn::take(*self, out.len() >= 16 * BLOCK_LEN);
-                    let done = if matches!(turn.platform(), Platform::SME2) {
+                    let done = if matches!(platform, Platform::SME2) && out.len() >= 16 * BLOCK_LEN {
                         // Sound: startup verified FEAT_SME2; SME2 xof_many checks the calling thread's SVL at entry and declines if != 512 bits.
                         unsafe { crate::sme2::xof_many(cv, block, block_len, counter, flags, out) }
                     } else {
@@ -818,16 +1003,17 @@ mod x86_bits {
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-// Read by the x86 kernels' dispatch and the tests.
+// Read by the x86 kernels' dispatch and the tests. Cached in the high byte
+// (bits 8..15) of `DETECTED` so every x86-64 feature check shares one cache
+// line and one atomic word with `Platform::detect()`.
 fn x86_features() -> u8 {
-    use core::sync::atomic::{AtomicU8, Ordering};
-    static FEATURES: AtomicU8 = AtomicU8::new(0);
-    let features = FEATURES.load(Ordering::Relaxed);
-    if features != 0 {
+    use core::sync::atomic::Ordering;
+    let features = (DETECTED.load(Ordering::Relaxed) >> 8) as u8;
+    if features & x86_bits::READ != 0 {
         return features;
     }
     let features = read_x86_features();
-    FEATURES.store(features, Ordering::Relaxed);
+    DETECTED.fetch_or(u16::from(features) << 8, Ordering::Relaxed);
     features
 }
 
@@ -855,7 +1041,7 @@ struct CpuWords {
 /// (OSXSAVE): bits 26, 27 and 28.
 #[cfg(target_arch = "x86_64")]
 const fn os_saves_avx(leaf1_ecx: u32) -> bool {
-    let avx = (1 << 26) | (1 << 27) | (1 << 28);
+    let avx = (1u32 << 26u32) | (1u32 << 27u32) | (1u32 << 28u32);
     leaf1_ecx & avx == avx
 }
 
@@ -903,17 +1089,17 @@ fn read_cpu_words() -> CpuWords {
 const fn features_of(words: CpuWords) -> u8 {
     use x86_bits::*;
     let mut features = READ;
-    let sse41_bits = (1 << 9) | (1 << 19);
+    let sse41_bits = (1u32 << 9u32) | (1u32 << 19u32);
     let has_sse41 = words.leaf1_ecx & sse41_bits == sse41_bits;
     if has_sse41 {
         features |= SSE41;
     }
     if has_sse41 && os_saves_avx(words.leaf1_ecx) {
         let (ymm, zmm) = (0b110, 0b1110_0110);
-        let has_avx2 = words.xcr0 & ymm == ymm && words.leaf7_ebx & (1 << 5) != 0;
+        let has_avx2 = words.xcr0 & ymm == ymm && words.leaf7_ebx & (1u32 << 5u32) != 0;
         if has_avx2 {
             features |= AVX2;
-            let f_vl = (1 << 16) | (1 << 31);
+            let f_vl = (1u32 << 16u32) | (1u32 << 31u32);
             if words.xcr0 & zmm == zmm && words.leaf7_ebx & f_vl == f_vl {
                 features |= AVX512;
                 if wide_cpu(words.amd, family(words.leaf1_eax)) {
@@ -937,8 +1123,8 @@ fn read_x86_features() -> u8 {
 /// extended family where the base is 0xF.
 #[cfg(target_arch = "x86_64")]
 const fn family(eax: u32) -> u32 {
-    let base = (eax >> 8) & 0xF;
-    if base == 0xF { base + ((eax >> 20) & 0xFF) } else { base }
+    let base = (eax >> 8u32) & 0xF;
+    if base == 0xF { base + ((eax >> 20u32) & 0xFF) } else { base }
 }
 
 /// Whether the 32-input AVX-512 kernels pay on this CPU: AMD from family
@@ -1097,39 +1283,31 @@ fn sme2_detect_uncached() -> bool {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn sme2_reported() -> bool {
-    use core::ffi::{c_char, c_int, c_void};
-    #[link(name = "c")]
-    unsafe extern "C" {
-        fn sysctlbyname(name: *const c_char, oldp: *mut c_void, oldlenp: *mut usize, newp: *mut c_void, newlen: usize) -> c_int;
-    }
+    use core::ffi::c_void;
     let mut value: u32 = 0;
     let mut size = core::mem::size_of::<u32>();
     // Sound: `c"hw.optional.arm.FEAT_SME2"` is NUL-terminated, `value` and
     // `size` are live writable stack storage for a 4-byte sysctl query, and
     // `newp` is null with length 0.
-    let rc = unsafe { sysctlbyname(c"hw.optional.arm.FEAT_SME2".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
+    let rc =
+        unsafe { crate::os::sysctlbyname(c"hw.optional.arm.FEAT_SME2".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
     rc == 0 && value != 0
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 fn sme2_reported() -> bool {
     use core::ffi::c_ulong;
-    #[cfg_attr(all(target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
-    #[cfg_attr(not(all(target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
-    unsafe extern "C" {
-        fn getauxval(kind: c_ulong) -> c_ulong;
-    }
     // AT_HWCAP2 from <elf.h> and HWCAP2_SME2 from <asm/hwcap.h> (Linux 6.4+).
     const AT_HWCAP2: c_ulong = 26;
     const HWCAP2_SME2: c_ulong = 1 << 37;
     // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
-    let hwcap2 = unsafe { getauxval(AT_HWCAP2) };
+    let hwcap2 = unsafe { crate::os::getauxval(AT_HWCAP2) };
     hwcap2 & HWCAP2_SME2 != 0
 }
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "none", target_os = "windows")))]
+#[cfg(all(target_arch = "aarch64", any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 fn sme2_reported() -> bool {
     false
 }
@@ -1209,6 +1387,36 @@ fn riscv_rvv_reported() -> (bool, bool) {
             options(nostack),
         );
     }
+    // Check Linux 6.5+ per-process vector access control (`PR_RISCV_V_GET_CONTROL`):
+    // both `riscv_hwprobe` and `AT_HWCAP` report hardware capability even when
+    // `abi.riscv_v_default_allow=0` or `PR_RISCV_V_SET_CONTROL` disabled vector
+    // instructions for this process, in which case executing `csrr vlenb` would
+    // raise `SIGILL`. On pre-6.5 kernels `prctl` returns `-EINVAL`, in which
+    // case we keep the detected hardware capability.
+    let v_enabled = || -> bool {
+        const SYS_PRCTL: usize = 167;
+        const PR_RISCV_V_GET_CONTROL: usize = 70;
+        const PR_RISCV_V_VSTATE_CTRL_CUR_MASK: isize = 0x3;
+        const PR_RISCV_V_VSTATE_CTRL_OFF: isize = 1;
+        const EINVAL: isize = 22;
+        let vctrl: isize;
+        // Sound: Linux `prctl(PR_RISCV_V_GET_CONTROL, 0, 0, 0, 0)` takes no pointers and
+        // returns either a non-negative bitmask or a negative errno.
+        unsafe {
+            core::arch::asm!(
+                "ecall",
+                in("a7") SYS_PRCTL,
+                inout("a0") PR_RISCV_V_GET_CONTROL => vctrl,
+                in("a1") 0usize,
+                in("a2") 0usize,
+                in("a3") 0usize,
+                in("a4") 0usize,
+                options(nostack),
+            );
+        }
+        if vctrl < 0 { vctrl == -EINVAL } else { (vctrl & PR_RISCV_V_VSTATE_CTRL_CUR_MASK) != PR_RISCV_V_VSTATE_CTRL_OFF }
+    };
+
     if ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0 {
         // Per RISC-V Vector 1.0 spec §31.18, full `V` (`IMA_V`, bit 2) is strictly a
         // superset of `Zve32x` (bit 37). Linux 6.4–6.12 report only `IMA_V` before 6.13
@@ -1216,22 +1424,21 @@ fn riscv_rvv_reported() -> (bool, bool) {
         // `Zve32x` cores and full-`V` cores across Linux 6.4+. `vlenb >= 16` is checked
         // immediately afterward before advertising RVV capability.
         let has_zve32x = (pair.value & (RISCV_HWPROBE_IMA_V | RISCV_HWPROBE_EXT_ZVE32X)) != 0;
-        let has_zvkb = has_zve32x && (pair.value & RISCV_HWPROBE_EXT_ZVKB) != 0;
-        return (has_zve32x, has_zvkb);
+        if !has_zve32x || !v_enabled() {
+            return (false, false);
+        }
+        let has_zvkb = (pair.value & RISCV_HWPROBE_EXT_ZVKB) != 0;
+        return (true, has_zvkb);
     }
 
-    // Fallback for pre-6.4 Linux kernels lacking `riscv_hwprobe`: check AT_HWCAP 'V' bit.
+    // Fallback for pre-6.4 Linux kernels (or seccomp-filtered `riscv_hwprobe`): check AT_HWCAP 'V' bit
+    // and still respect `PR_RISCV_V_GET_CONTROL` when available.
     use core::ffi::c_ulong;
-    #[cfg_attr(all(target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
-    #[cfg_attr(not(all(target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
-    unsafe extern "C" {
-        fn getauxval(kind: c_ulong) -> c_ulong;
-    }
     const AT_HWCAP: c_ulong = 16;
     const HWCAP_V: c_ulong = 1 << 21;
     // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
-    let hwcap = unsafe { getauxval(AT_HWCAP) };
-    (hwcap & HWCAP_V != 0, false)
+    let hwcap = unsafe { crate::os::getauxval(AT_HWCAP) };
+    (hwcap & HWCAP_V != 0 && v_enabled(), false)
 }
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -1244,8 +1451,8 @@ fn riscv_rvv_reported() -> (bool, bool) {
 #[cfg(test)]
 mod detected_test {
     /// Recording a platform changes the word's low byte alone: the bits
-    /// above it (AArch64's answer about the cores) stay, whichever
-    /// platform was there before.
+    /// above it (AArch64's answer about the cores, x86-64's CPUID cache) stay,
+    /// whichever platform was there before.
     #[test]
     fn test_a_recorded_platform_keeps_the_words_other_bits() {
         crate::initialize();
@@ -1253,7 +1460,106 @@ mod detected_test {
         assert_eq!(super::with_platform(0, 3), 3);
         assert_eq!(super::with_platform(0x0300, 3), 0x0303);
         assert_eq!(super::with_platform(0x0305, 2), 0x0302, "the platform before goes");
+        assert_eq!(super::with_platform(0x0f00, 2), 0x0f02, "AArch64 apple_cores + FEAT_SHA3 cache bits stay");
         assert_eq!(super::with_platform(0x02ff, 0x41), 0x0241);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_compress_x86_scalar_le32_state_matches_official() {
+        let key: crate::CVWords = [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888, 0x9999_aaaa, 0xbbbb_cccc, 0xdddd_eeee, 0xffff_0001];
+        for block_len in [0u8, 1, 15, 16, 31, 32] {
+            let mut block = [0u8; crate::BLOCK_LEN];
+            for (i, b) in block[..usize::from(block_len)].iter_mut().enumerate() {
+                *b = (i.wrapping_mul(53) ^ 0xA7) as u8;
+            }
+            let m8 = [
+                u32::from_le_bytes(block[0..4].try_into().unwrap()),
+                u32::from_le_bytes(block[4..8].try_into().unwrap()),
+                u32::from_le_bytes(block[8..12].try_into().unwrap()),
+                u32::from_le_bytes(block[12..16].try_into().unwrap()),
+                u32::from_le_bytes(block[16..20].try_into().unwrap()),
+                u32::from_le_bytes(block[20..24].try_into().unwrap()),
+                u32::from_le_bytes(block[24..28].try_into().unwrap()),
+                u32::from_le_bytes(block[28..32].try_into().unwrap()),
+            ];
+            for counter in [0u64, 1, 0xFFFF_FFFF, 0x0000_0001_FFFF_FFFE, u64::MAX] {
+                for flags in [0u8, crate::CHUNK_START | crate::CHUNK_END | crate::ROOT | crate::KEYED_HASH] {
+                    let s = super::Platform::compress_x86_scalar_le32_state(&key, &m8, block_len, counter, flags);
+                    let mut got = [0u8; 32];
+                    for i in 0..8 {
+                        got[4 * i..4 * i + 4].copy_from_slice(&(s[i] ^ s[i + 8]).to_le_bytes());
+                    }
+                    let want = crate::test_support::official::compress_xof(&key, &block, block_len, counter, flags);
+                    assert_eq!(got, want[..32], "len={block_len} ctr={counter:#x} flags={flags:#x}");
+                }
+            }
+        }
+    }
+
+    /// `Platform::from_code` round-trips every discriminant valid on this
+    /// target and rejects 0 and every other `u8` tag without `unsafe`.
+    #[test]
+    fn test_platform_from_code_roundtrip_and_rejects_invalid() {
+        let valid: &[super::Platform] = &[
+            #[cfg(target_arch = "x86_64")]
+            super::Platform::SSE41,
+            #[cfg(target_arch = "x86_64")]
+            super::Platform::AVX2,
+            #[cfg(target_arch = "x86_64")]
+            super::Platform::AVX512,
+            #[cfg(target_arch = "aarch64")]
+            super::Platform::NEON,
+            #[cfg(target_arch = "aarch64")]
+            super::Platform::SME2,
+            #[cfg(target_arch = "riscv64")]
+            super::Platform::RISCV,
+            #[cfg(target_arch = "riscv64")]
+            super::Platform::RiscvZve32x,
+            #[cfg(target_arch = "riscv64")]
+            super::Platform::RiscvZvkb,
+            #[cfg(target_arch = "arm")]
+            super::Platform::CortexM,
+        ];
+        assert!(!valid.is_empty());
+        for code in 0u8..=u8::MAX {
+            let expected = valid.iter().copied().find(|&p| p as u8 == code);
+            assert_eq!(super::Platform::from_code(code), expected, "from_code({code})");
+        }
+    }
+
+    /// x86-64 feature flags live in the high byte of `DETECTED` (one atomic
+    /// word and one cache line with `Platform::detect`) and never pollute the
+    /// low platform byte. Runs in an isolated subprocess so mutating the
+    /// process-global `DETECTED` word cannot race parallel `cargo test` threads.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_x86_features_cached_in_detected_high_byte() {
+        const CHILD: &str = "BLAKE3_SERVIL_TEST_X86_DETECTED_CACHE";
+        if std::env::var_os(CHILD).is_some() {
+            let fresh = super::read_x86_features();
+            assert_ne!(fresh & super::x86_bits::READ, 0);
+            // A high-byte bit without READ (e.g. test seed 0x0200) must still trigger
+            // a full CPUID read rather than returning an incomplete feature mask.
+            super::seed_high_bits_for_test(0x0200);
+            assert_eq!(super::x86_features(), fresh);
+            assert_eq!((super::high_bits_for_test() >> 8) as u8, fresh);
+            assert!(!super::is_initialized(), "feature query must not set low platform byte");
+            // After initialize(), both the high feature byte and low platform byte are set.
+            crate::initialize();
+            assert!(super::is_initialized());
+            assert_eq!((super::high_bits_for_test() >> 8) as u8, fresh);
+            assert_eq!(super::x86_features(), fresh);
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .args(["--exact", "platform::detected_test::test_x86_features_cached_in_detected_high_byte", "--nocapture"])
+            .output()
+            .expect("spawn isolated x86 feature cache test");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "isolated x86 feature cache test failed: {out:?}");
+        assert!(stdout.contains("1 passed"), "isolated test filter matched zero tests: {stdout}");
     }
 
     /// `Platform::xof_many` rejects non-block-multiple output slices in every
@@ -1564,6 +1870,55 @@ mod compress_bounds_test {
         {
             assert!(!turn.is_sme2());
             assert!(!crate::__private::has_sme2());
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn compress_x86_zen5_scalar_run_matches_reference() {
+        if !super::avx512_detected() {
+            return;
+        }
+        let key = [0x12345678, 0x87654321, 2, 3, 4, 5, 6, 0xfedcba98];
+        let mut blocks = [[0u8; BLOCK_LEN]; 16];
+        for (i, blk) in blocks.iter_mut().enumerate() {
+            for (j, b) in blk.iter_mut().enumerate() {
+                *b = ((i * 53 + j * 17 + 11) & 0xff) as u8;
+            }
+        }
+        for count in [1usize, 2, 7, 15, 16] {
+            for counter in [0u64, u64::MAX] {
+                let mut got = key;
+                let mut want = key;
+                // Sound: `avx512_detected()` verified AVX-512F.
+                unsafe { Platform::compress_x86_zen5_scalar_run(&mut got, &blocks[..count], None, counter, 16, 1) };
+                let mut f = 16 | 1;
+                for blk in &blocks[..count] {
+                    Platform::SSE41.compress_in_place(&mut want, blk, BLOCK_LEN as u8, counter, f);
+                    f = 16;
+                }
+                assert_eq!(got, want, "prefix count={count} counter={counter}");
+            }
+        }
+        // Prefix + last block (matching single-chunk root 65..=1024 B).
+        for prefix_len in [1usize, 3, 15] {
+            for last_len in [1u8, 31, 32, 63, 64] {
+                let mut last = blocks[prefix_len];
+                last[usize::from(last_len)..].fill(0);
+                let mut got = key;
+                let mut want = key;
+                // Sound: `avx512_detected()` verified AVX-512F.
+                unsafe {
+                    Platform::compress_x86_zen5_scalar_run(&mut got, &blocks[..prefix_len], Some((&last, last_len, 2 | 8)), 0, 0, 1);
+                }
+                let mut f = 1u8;
+                for blk in &blocks[..prefix_len] {
+                    Platform::SSE41.compress_in_place(&mut want, blk, BLOCK_LEN as u8, 0, f);
+                    f = 0;
+                }
+                Platform::SSE41.compress_in_place(&mut want, &last, last_len, 0, 2 | 8);
+                assert_eq!(got, want, "prefix={prefix_len} last_len={last_len}");
+            }
         }
     }
 }

@@ -3,10 +3,19 @@
 These tools compare assembled kernels with the compression function of the
 Lean specification of BLAKE3 (`c2sp/BLAKE3/`). A completed case covers every
 input, key, counter, and flags value under its harness's contract.
+See [the Rust API check](api/README.md) for separate, offline Lean 4.36.0
+proofs of `throughput::left_len`, `tree::left_chunks`, `throughput::level_of`,
+the generic tree walk, `TreeHasher::compress_at`, `TreeHasher::root_hash`,
+the AArch64 and x86-64 serial tree adapters, the AArch64 per-lane
+`compress_many_at` and `compress_many_at_trunc16` callers and scalar suffix
+(under a [packed-prefix contract](api/Tweak.lean)), the pure-Rust
+`compress_in_place_x86_scalar_le32` BLAKE3 compressor (zero assembly
+premises), and the universal `2^{129}`-state x86-64 CPUID/XCR0 feature lattice.
 
 Commands:
 
-    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, k2-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (511 cases, about 6 minutes on 16 CPUs)
+    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, c1u, k2-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (577 cases)
+    python3 tools/verify/prove_hybrid.py c1 c1u        # 68 cases, all four one-block alias combinations per kernel
     python3 tools/verify/prove_sme2.py [KERNEL...]     # c/blake3_sme2_aarch64.S: chunks, chunks_at, messages, parents, xof, and the chunk and parent kernels at every group count (36 cases, minutes); c/blake3_sme2_hybrid_aarch64.S: chunks_x2 (2 cases, 2 min)
     python3 tools/verify/prove_sme2.py xof_every messages_every x2_every  # the other kernels at every group count (x2_every about 12 minutes)
     python3 tools/verify/lean/emit.py                   # the definition, from the Lean specification (needs Lean)
@@ -21,7 +30,7 @@ Commands:
     python3 tools/verify/prove_output8.py               # 8 independent AVX2 CV/root outputs; four fault controls
     python3 tools/verify/prove_output_aarch64.py        # independent NEON (8+3) & SME2 (16-lane) CV/root outputs + induction (23 cases)
     python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2 xof_many kernels on AVX2/AVX-512 (248 cases)
-    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, and xof0 kernels on NEON/SME2 (172 cases)
+    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, compress_at16/32, compact x4, and xof0 kernels on NEON/SME2 (200 cases)
     python3 tools/verify/prove_riscv.py                 # RISC-V scalar (c/blake3_scalar_riscv64.S) and RVV 1.0 Zve32x/Zvkb (c/blake3_rvv_riscv64.S) kernels
     python3 tools/verify/cross_check_riscv.py           # RISC-V scalar and RVV symbolic models against QEMU (qemu-riscv64)
     python3 tools/verify/prove_thumb.py                 # Arm Cortex-M Thumb-2 scalar (c/blake3_scalar_thumbv8m.S) and Helium MVE (c/blake3_mve_thumbv8m.S) kernels
@@ -165,10 +174,23 @@ inputs, pointers are (region, offset) pairs. The run checks:
   are outside it.
 - **objdump's disassembly** of the assembled object, and the assembler.
 - **The contracts as the harnesses state them**: the input buffers apart
-  from each other and from `out` (c1 also with `out` equal to `key`, as
-  `compress_in_place` calls it), `packed` with zero upper bits, and the
+  from each other and from `out`, except for the C1/C1u aliases below,
+  `packed` with zero upper bits, and the
   q kernels' table layout (`prove_partial`). A caller that breaks them
-  is outside the proof; the Rust callers are covered by tests.
+  is outside the proof. These cases check the kernels, not their Rust callers.
+
+For C1 and C1u, each block count is checked with `out` separate from
+`key` and with `out = key`, always against the original key. At count one,
+keep both cases with no bytes readable through `input`. Also run both with
+`input = last` (one readable 64-byte block): `hash_one_block_root` uses a
+separate `out` and a read-only key, while `call_in_place` also sets
+`key = out` (one writable 32-byte CV). The packed bytes remain symbolic,
+including the cases with start and end zero and with distinct start/end flags.
+Both Arm variants and both x86-64 chunk-root kernels use [the same 16
+programs](c1.py) for the prefix offsets, last block, lengths and flags in
+the reference calculation. The [Arm64 macOS](api/README.md#checking-the-arm64-macos-chunk-call)
+and [x86-64 Linux and macOS](api/README.md#one-chunk-on-x86-64) API checks
+relate these programs in Lean to the bytes the Rust callers need.
 
 **Induction** (`induction.py`): two successive arrivals at a loop's head are
 generalized into one state at a symbolic iteration K (positions equal in
@@ -218,8 +240,12 @@ kernels):
   makes;
 - the chunk-root kernel's SSE4.1 and AVX-512 entries
   (`c/blake3_chunk_root_x86-64_unix.S`) at 0 to 15 whole blocks before
-  the last, so every input of a chunk or less, for every last-block
-  length and mode flags with CHUNK_START clear, the kernel's contract.
+  the last. The last block is a separate 64-byte input. Both its length
+  byte and the flags byte are arbitrary, even with CHUNK_START already
+  set. The [Rust caller proof](api/README.md#one-chunk-on-x86-64) checks
+  the last-block selection and length. `--x86-chunk` checks the kernels
+  from a Cargo archive and also tests the one-block pointer alias. Padding
+  and the FFI shim are still contracts.
   From four blocks its output masks are selects whose condition the
   path's lengths settle; the normal form takes such a select as the arm
   it selects;
@@ -290,9 +316,10 @@ Lessons the tools were built on:
   in the AVX2 kernel, its strides, its counter's direction, a loop that
   never ends, and a read past an input; four x86 memory controls (a write
   into the caller's stack, an aligned load of an unaligned buffer, a
-  prefetch address derived from a secret, a masked store); and four
+  prefetch address derived from a secret, a masked store); and five
   chunk-root controls (a wrong input stride, CHUNK_START never set,
-  CHUNK_END dropped, half the output unwritten). The last-block kernels
+  low flag bit cleared, CHUNK_END dropped, half the output unwritten).
+  The last-block kernels
   have ten controls, in vector-only and scalar/vector kernels: another
   lane's length or last pointer, omitted end flags, a reversed prefix/last
   switch and x18 overwritten. Their unmodified domains run beside them.
