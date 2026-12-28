@@ -88,9 +88,9 @@ The [quality manual](docs/quality-manual.md#proofs) and [`tools/verify/api/READM
 | `unsafe` Rust | Every block carries a `// Sound:` comment giving its reason, enforced by `tools/unsafe_reasons.py`. | The script finds a missing reason; reviews and audits judge a weak one. |
 | Behavior | Tests check results against fixed golden test vectors (not an oracle implementation), and each bug fix brings a test that catches the bug on the old code. | The shapes the tests cover. |
 | Supply chain | The shipped libraries have no third-party runtime or build dependencies. Even constant-time comparison is our own, in [`src/ct.rs`](src/ct.rs). | The Rust compiler, the system C library, and development tools. |
-| Correctness & security audits | Every change gets an independent AI review from a different model family; before each release, multiple independent model families run [simplicity](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md) and [pre-registered security audits](https://github.com/servil-software-factory/.github/blob/main/manual/05-preregistered-audits.md) with prompts and raw transcripts published. | What the models notice with those prompts; audits work alongside tests and proofs. |
+| Correctness & security audits | Every change gets an independent AI review from a different model family; before each release, multiple independent model families run [simplicity](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md) and [pre-registered security audits](https://github.com/servil-software-factory/.github/blob/main/manual/07-preregistered-audits.md) with prompts and raw transcripts published. | What the models notice with those prompts; audits work alongside tests and proofs. |
 
-The assembly proofs cover kernels used on Linux and Windows x86-64, macOS and Linux AArch64, and bare-metal targets sharing those kernels; we tune the primary desktop and server targets on dedicated hardware. RISC-V 64 (RV64I and covered RVV VLEN 128/256 shapes) and Arm Cortex-M (Thumb-2 and Helium MVE) kernels also receive Z3 formal checks and CI/QEMU testing, with best-effort performance tuning.
+The assembly proofs cover kernels used on Linux and Windows x86-64, macOS and Linux AArch64, and bare-metal targets sharing those kernels; we tune the primary desktop and server targets on dedicated hardware. RISC-V 64 (RV64I and covered RVV VLEN 128/256 shapes) and Arm Cortex-M (Thumb-2 and Helium MVE) kernels meet the same Z3 formal-check and CI/QEMU correctness bar, without dedicated-hardware tuning.
 
 ## Audits you can read
 
@@ -121,8 +121,10 @@ A match shows that the published crates are, byte for byte, what the tagged sour
 The Servil manual explains the methods behind this page:
 
 1. [Philosophy](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)
-2. [Causal testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)
-3. [Supply chain](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md)
-4. [Compiler checks and lints](https://github.com/servil-software-factory/.github/blob/main/manual/04-compiler-checks-and-lints.md)
-5. [Pre-registered audits](https://github.com/servil-software-factory/.github/blob/main/manual/05-preregistered-audits.md)
-6. [Formal verification](https://github.com/servil-software-factory/.github/blob/main/manual/06-formal-verification.md)
+2. [Contracts, modes, and shifting obligation to callers](https://github.com/servil-software-factory/.github/blob/main/manual/02-contracts-and-caller-obligations.md)
+3. [Crash-only fault handling](https://github.com/servil-software-factory/.github/blob/main/manual/03-crash-only.md)
+4. [Causal testing](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md)
+5. [Supply chain](https://github.com/servil-software-factory/.github/blob/main/manual/05-supply-chain.md)
+6. [Compiler checks and lints](https://github.com/servil-software-factory/.github/blob/main/manual/06-compiler-checks-and-lints.md)
+7. [Pre-registered audits](https://github.com/servil-software-factory/.github/blob/main/manual/07-preregistered-audits.md)
+8. [Formal verification](https://github.com/servil-software-factory/.github/blob/main/manual/08-formal-verification.md)

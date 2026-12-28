@@ -1,6 +1,6 @@
 # blake3-servil
 
-A fast [BLAKE3](https://blake3.io) implementation with machine-checked assembly kernels for
+A fast [BLAKE3](https://c2sp.org/BLAKE3) implementation with machine-checked assembly kernels for
 AArch64 (macOS, Linux, Windows, bare-metal), x86-64 (Linux, Windows, bare-metal), RISC-V 64
 (Tier 2: RVV 1.0 + Zvkb), and Arm Cortex-M (Tier 2: Armv8-M / Helium MVE), from the
 [Servil Software Factory](https://github.com/servil-software-factory).
@@ -10,6 +10,35 @@ and loyally; [its page](https://github.com/servil-software-factory) says how, an
 promises for a project it supports. It counts a project as supported from version 1.0.
 [SECURITY.md](SECURITY.md) says what we do
 about a vulnerability today, and the API may still change between minor versions.
+
+## Contract
+
+What callers may rely on — and what stays internal. Full crate-level contracts live under
+`# Contract` in [`blake3-servil-core`](src/lib.rs) ([docs.rs](https://docs.rs/blake3-servil-core/#contract))
+and [`blake3-servil`](threads/src/lib.rs) ([docs.rs](https://docs.rs/blake3-servil/#contract)).
+
+- **BLAKE3 specification:** every call computes the BLAKE3 hash and XOF function as defined
+  mathematically in the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) (formalized in
+  Lean 4 in [`c2sp/BLAKE3/`](c2sp/BLAKE3/)), with zero third-party runtime or C-compiler build
+  dependencies.
+- **Explicit initialization (no silent lazy init):** call `initialize()` once before hashing (and
+  `initialize_multithreaded(...)` before multithreaded calls). Calling hashing APIs before
+  initialization completes panics loudly in every build.
+- **Strict `#![no_std]` / zero-`alloc` / zero-thread core:** `blake3-servil-core` never links
+  `std` or `alloc`, starts zero threads, and has zero Cargo feature flags. The worker pool,
+  `std::io` adapters, and owning batch helpers live in `blake3-servil`.
+- **Software-level key-independent timing:** secret key bytes (including derived keys) select
+  neither branches, memory-access addresses, nor kernels.
+- **Crash-only fail-stop & no memory wiping:** a startup self-test mismatch or internal pool
+  invariant failure terminates the process immediately with zero fail-stop I/O, threads, or timers
+  (`abort()` on Unix, `TerminateProcess` on Windows, architectural trap on bare-metal). Neither
+  crate wipes memory or provides `Zeroize`.
+- **Supported platforms:** Tier 1 (proved and native-tuned: x86-64 Linux/Windows, AArch64
+  Linux/macOS, plus bare-metal) and Tier 2 (proved and CI/emulated, without dedicated-hardware
+  tuning: 64-bit RISC-V, Arm Cortex-M). Unlisted targets fail at build time.
+- **What stays internal:** pre-1.0 Rust APIs may change between minor versions; internal kernel
+  selection, scratch mechanics, and panic message prose are internal implementation details rather
+  than compatibility guarantees.
 
 ## How fast
 
@@ -106,7 +135,7 @@ and the deprecated/experimental C API wrapper was split out into
 [`servil-software-factory/blake3-servil-c`](https://github.com/servil-software-factory/blake3-servil-c)
 (not supported).
 
-`blake3-servil-core` runs on Tier 1 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl, Windows `x86_64-pc-windows-msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, on a CPU with SSSE3 and SSE4.1: Intel since 2008, AMD since 2011 — using the exact same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 assembly via `core::arch::global_asm!` with zero C compiler required, Win64 COFF `.pdata`/`.xdata` SEH unwind tables for every non-leaf assembly frame, guard-page allocation tests, and native Windows 11 hardware benchmarks), plus Tier 2 Intel macOS (`x86_64-apple-darwin`, same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 Mach-O assembly via `core::arch::global_asm!` with zero C compiler, natively CI-tested on GitHub Actions Intel macOS), Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc` and `aarch64-pc-windows-gnu`, build-verified AArch64 NEON assembly via `core::arch::global_asm!`), Tier 2 FreeBSD, OpenBSD, and NetBSD (the Linux targets' System V ELF assembly; FreeBSD x86-64 natively CI-tested in a virtual machine, the others build-verified), Tier 2 64-bit RISC-V (`riscv64gc-unknown-linux-gnu` and bare-metal `riscv64gc-unknown-none-elf`), and Tier 2 Arm Cortex-M (`thumbv8m.main-none-eabi` and `thumbv8m.main-none-eabihf`: Thumb-2 scalar by default for Cortex-M33 and up, plus 4-lane Helium MVE when built with `-C target-cpu=cortex-m55`, `cortex-m85`, `cortex-m52`, or `+mve`; firmware targeting Helium MVE must enable `SCB->CPACR` CP10/CP11 before calling `initialize()`). Tier 2 targets meet the same formal-proof, cross-check, and CI-test correctness bar as Tier 1, with best-effort speed and no physical-board timing claims (silicon errata and board-specific quirks rely on community hardware reports). Builds use the latest stable Rust; `blake3-servil` runs on the OS-backed targets (Linux GNU/musl, macOS, Tier 1 Windows x86-64, Tier 2 Windows AArch64, and Tier 2 FreeBSD/OpenBSD/NetBSD); [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) serves other platforms and portable Rust.
+`blake3-servil-core` runs on Tier 1 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl, Windows `x86_64-pc-windows-msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, on a CPU with SSSE3 and SSE4.1: Intel since 2008, AMD since 2011 — using the exact same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 assembly via `core::arch::global_asm!` with zero C compiler required, Win64 COFF `.pdata`/`.xdata` SEH unwind tables for every non-leaf assembly frame, guard-page allocation tests, and native Windows 11 hardware benchmarks), plus Tier 2 Intel macOS (`x86_64-apple-darwin`, same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 Mach-O assembly via `core::arch::global_asm!` with zero C compiler, natively CI-tested on GitHub Actions Intel macOS), Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc` and `aarch64-pc-windows-gnu`, build-verified AArch64 NEON assembly via `core::arch::global_asm!`), Tier 2 FreeBSD, OpenBSD, and NetBSD (the Linux targets' System V ELF assembly; FreeBSD x86-64 natively CI-tested in a virtual machine, the others build-verified), Tier 2 64-bit RISC-V (`riscv64gc-unknown-linux-gnu` and bare-metal `riscv64gc-unknown-none-elf`), and Tier 2 Arm Cortex-M (`thumbv8m.main-none-eabi` and `thumbv8m.main-none-eabihf`: Thumb-2 scalar by default for Cortex-M33 and up, plus 4-lane Helium MVE when built with `-C target-cpu=cortex-m55`, `cortex-m85`, `cortex-m52`, or `+mve`; firmware targeting Helium MVE must enable `SCB->CPACR` CP10/CP11 before calling `initialize()`). Tier 2 targets meet the same formal-proof, cross-check, and CI-test correctness bar as Tier 1, without dedicated-hardware tuning or physical-board timing claims (silicon errata and board-specific quirks rely on community hardware reports). Builds use the latest stable Rust; `blake3-servil` runs on the OS-backed targets (Linux GNU/musl, macOS, Tier 1 Windows x86-64, Tier 2 Windows AArch64, and Tier 2 FreeBSD/OpenBSD/NetBSD); [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3) serves other platforms and portable Rust.
 
 ## About BLAKE3
 
@@ -117,13 +146,13 @@ gives the design and [C2SP](https://c2sp.org/BLAKE3) the specification. It is no
 password hash; for passwords, use [Argon2](https://github.com/P-H-C/phc-winner-argon2).
 
 Other implementations:
-- [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) in Rust and C (and its [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs), the clearest place to see how BLAKE3 works)
+- [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3) in Rust and C (and its [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs), the clearest place to see how BLAKE3 works)
 - [Commonware](https://github.com/commonwarexyz/monorepo) (`commonware-cryptography-blake3`) in Rust
 - [lukechampine.com/blake3](https://github.com/lukechampine/blake3) in Go and [zeebo/blake3](https://github.com/zeebo/blake3) in Go
 
-## What comes from official BLAKE3
+## What comes from `BLAKE3-team/BLAKE3`
 
-BLAKE3-Servil builds on official BLAKE3 1.8.7. On
+BLAKE3-Servil began as a fork of `BLAKE3-team/BLAKE3` 1.8.7. On
 x86-64, compression runs Samuel Neves' SSE4.1, AVX2 and AVX-512 assembly, renamed and
 with one fix, except where BLAKE3-Servil's own kernels below take over; the speed of a single
 message there is his, except on AMD Zen 5 and later. The API (`Hasher`, `update`,
@@ -139,7 +168,7 @@ Pipeline, the tree API, the proofs, and the tests of the tests.
 
 ## Thanks to our contributors
 
-Thank you to the external contributors who sent fixes, caught proof-tooling bugs, or reviewed designs and implementations on BLAKE3-Servil (in addition to the official BLAKE3 authors credited above):
+Thank you to the external contributors who sent fixes, caught proof-tooling bugs, or reviewed designs and implementations on BLAKE3-Servil (in addition to the `BLAKE3-team/BLAKE3` authors credited above):
 
 - [@kobizk](https://github.com/kobizk) — `clocks` polling fix (`70ddb676`) and Apple Silicon Metal CPU/GPU hashing ([#170](https://github.com/servil-software-factory/BLAKE3/pull/170)).
 - [@lcp2077](https://github.com/lcp2077) — independent Rust review and `ZAPITRA` audit against the streaming `Pipeline` API ([#356](https://github.com/servil-software-factory/BLAKE3/issues/356)).

@@ -1,10 +1,14 @@
 //! `blake3-servil-core` is BLAKE3-Servil on one thread: a fast [BLAKE3]
 //! implementation with machine-checked assembly kernels for AArch64, x86-64
 //! (Linux, Windows, bare-metal), RISC-V 64 (Tier 2), and Arm Cortex-M (Tier 2),
-//! and every call that hashes on the thread that makes it. It produces the same
-//! digests as official BLAKE3.
+//! and every call that hashes on the thread that makes it, implementing the
+//! mathematical [C2SP BLAKE3 specification][BLAKE3] (formalized in Lean 4 in
+//! `c2sp/BLAKE3/`).
 //! It starts no thread and uses no other core: the crate `blake3-servil`
 //! is this one, whole, with the calls that do.
+//!
+//! See [`# Contract`](#contract) below for everything this crate promises
+//! callers — and what stays internal.
 //!
 //! # Examples
 //!
@@ -108,7 +112,13 @@
 //! inputs at the same moment, one runs at full speed and the others at
 //! about two thirds of it.
 //!
-//! # Key-dependent timing
+//! # Contract
+//!
+//! Everything below states what callers may rely on from `blake3-servil-core`
+//! (preconditions, failure mode, timing, memory, and build boundaries),
+//! followed by what stays internal.
+//!
+//! ## Key-dependent timing
 //!
 //! Hashing code treats secret key bytes, including derived keys, as data:
 //! they select neither branches, memory-access addresses, nor kernels.
@@ -127,7 +137,7 @@
 //! callbacks and I/O have their own timing properties. Applications choose
 //! which lengths, modes, and operation patterns they expose to observers.
 //!
-//! # Memory
+//! ## Memory
 //!
 //! - **Strictly `#![no_std]`, zero `alloc`, zero threads**: this crate never
 //!   links `std` or `alloc`, never spawns threads, and never allocates from a
@@ -157,9 +167,10 @@
 //!   [`Hasher`] holds and the chaining values made from them stay in the
 //!   value, in the copies the kernels leave on the stack, and on SME2 hosts in
 //!   the static 64 KiB `.bss` flat-walk workspace, until something else
-//!   overwrites them. Official BLAKE3 offers `Zeroize` for its types.
+//!   overwrites them. The `BLAKE3-team/BLAKE3` `blake3` crate offers `Zeroize`
+//!   for its types.
 //!
-//! # Crash-only contract (no `catch_unwind`)
+//! ## Crash-only contract (no `catch_unwind`)
 //!
 //! In order to make `blake3-servil-core` as secure as possible, we support
 //! *only* abort/crash on fault or panic, and disallow any recovery or catch
@@ -181,7 +192,7 @@
 //! `catch_unwind` recovery after a fault, be advised that `blake3-servil-core`
 //! does not currently support that use case.
 //! Your options include using a different implementation of BLAKE3 — such as
-//! [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) (Rust/C), its
+//! [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3) (Rust/C), its
 //! [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs),
 //! [Commonware](https://github.com/commonwarexyz/monorepo)
 //! (`commonware-cryptography-blake3`), or Go implementations
@@ -189,7 +200,7 @@
 //! [`zeebo/blake3`](https://github.com/zeebo/blake3)) — or forking the source
 //! code to add support for `catch_unwind` yourself.
 //!
-//! # Startup self-test and initialization contract
+//! ## Startup self-test and initialization contract
 //!
 //! **Every program calls [`initialize`] once before hashing or constructing
 //! any prepared hasher**: any call that loads the detected platform (including
@@ -219,8 +230,8 @@
 //! (~5.5 KiB total input, shared across x86-64 and AArch64) exercises the
 //! scalar ALU, `.rodata` IV, active SIMD vector unit (NEON+SHA-3 / SSE4.1 /
 //! AVX2 / AVX-512), and on SME2 hosts the 512-bit streaming matrix unit plus
-//! live `rdsvl` check, comparing each folded result with reference values from
-//! official BLAKE3 1.8.7 (and checking compiled x86-64 `LZCNT`/`BMI1` features
+//! live `rdsvl` check, comparing each folded result with pinned BLAKE3
+//! specification test vectors (and checking compiled x86-64 `LZCNT`/`BMI1` features
 //! on the host CPU). Individual unrolled static assembly variants are proved by
 //! Z3 and verified by unit tests rather than exercised on every process start.
 //! A mismatch stops the process immediately and cannot be recovered via Rust
@@ -231,7 +242,7 @@
 //! trap (`ud2` / `brk #1` / `ebreak` / `udf #0`) on bare-metal targets
 //! (`target_os = "none"`).
 //!
-//! # Build requirements
+//! ## Build requirements
 //!
 //! This crate is strictly `#![no_std]` with zero `alloc` usage and zero Cargo
 //! features (no `std` or `alloc` feature flags). `std::io` adapters
@@ -246,10 +257,17 @@
 //! `thumbv8m.main-none-eabihf`, e.g. M33/M52/M55/M85). All kernels are
 //! assembled directly by `rustc` via `core::arch::global_asm!` (no external C
 //! compiler or `cc` build dependency is required). This crate runs its
-//! assembly or not at all: for portable Rust or other targets, use official
-//! BLAKE3.
+//! assembly or not at all: for portable Rust or other targets, use
+//! [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3).
 //!
-//! [BLAKE3]: https://blake3.io
+//! ## What stays internal
+//!
+//! Pre-1.0 Rust APIs may change between minor versions. Internal assembly
+//! kernel selection, dispatch thresholds, scratch buffer management, private
+//! modules, and panic message wording are internal implementation details
+//! rather than part of the caller contract.
+//!
+//! [BLAKE3]: https://c2sp.org/BLAKE3
 
 #![cfg_attr(not(test), no_std)]
 

@@ -121,7 +121,7 @@ coverage; the tests also check calls into them and the other platforms.
   semantic fault planting, where an independent reviewer plants realistic
   faults into `HEAD` and verifies that the tests kill them). This replaced
   the retired per-landing `tools/mutants/` workflow (see
-  [Servil Software Factory Manual — Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
+  [Servil Software Factory Manual — Chapter 4: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md)).
 
 **Contracts and hangs.** Types enforce preconditions first. Ordinary
 contract checks use `debug_assert!` (every shipped `debug_assert!` carries
@@ -1087,9 +1087,9 @@ immutable brief (`SHA-256 c6cd2f1c6db2487082c5156b39dc2de83f318195851557cf9c74f6
 ## BLAKE3-Servil supply-chain & wall-clock evidence
 
 The organization-wide standards for supply-chain risk mitigation live in
-[Servil Software Factory Manual — Chapter 3: Supply-Chain Defenses](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md),
+[Servil Software Factory Manual — Chapter 5: Supply chain](https://github.com/servil-software-factory/.github/blob/main/manual/05-supply-chain.md),
 alongside [Chapter 1](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)
-and [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md).
+and [Chapter 4: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md).
 BLAKE3-Servil's concrete checks and measured numbers:
 
 - **Dependency & lockfile policy (`#479`, `#487`):** `python3 tools/dependency_policy.py`
@@ -1115,7 +1115,7 @@ BLAKE3-Servil's concrete checks and measured numbers:
   retired `tools/mutants/` and replaced per-landing mutation lists with
   **Causal Testing** (`cargo-causal`: fast deterministic red→green
   split commit check + cross-family AI semantic fault planting in Rule 2;
-  see [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)),
+  see [Chapter 4: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md)),
   kept our low-daily-cost 1-in-10,000 tail-risk shields (kernel-only Z3
   proofs, Shuttle concurrency models + 17 planted faults, guard pages, zero
   runtime deps + reproducible builds, minimal startup self-test), and moved

@@ -1,6 +1,7 @@
 //! `blake3-servil` is a fast [BLAKE3] implementation for 64-bit Arm and
-//! x86-64. It produces the same digests as official BLAKE3, with a call
-//! for each way programs hash (the table below).
+//! x86-64, implementing the mathematical [C2SP BLAKE3 specification][BLAKE3]
+//! (formalized in Lean 4 in `c2sp/BLAKE3/`), with a call for each way
+//! programs hash (the table below).
 //!
 //! It is two crates in one: [`blake3_servil_core`], which hashes on the
 //! calling thread (the assembly kernels, each proved against the
@@ -8,6 +9,9 @@
 //! this crate's own part, a pool of threads and the multithreaded form of
 //! each call. A program that wants no thread started depends on the core
 //! alone.
+//!
+//! See [`# Contract`](#contract) below for everything this crate promises
+//! callers — and what stays internal.
 //!
 //! # Examples
 //!
@@ -122,7 +126,13 @@
 //! the cores themselves, so a program gets the most from one thread making
 //! them.
 //!
-//! # Key-dependent timing
+//! # Contract
+//!
+//! Everything below states what callers may rely on from `blake3-servil`
+//! (preconditions, failure mode, timing, memory, threading, and build
+//! boundaries), followed by what stays internal.
+//!
+//! ## Key-dependent timing
 //!
 //! Hashing code treats secret key bytes, including derived keys, as data:
 //! they select neither branches, memory-access addresses, nor kernels.
@@ -141,7 +151,7 @@
 //! callbacks and I/O have their own timing properties. Applications choose
 //! which lengths, modes, and operation patterns they expose to observers.
 //!
-//! # Memory
+//! ## Memory
 //!
 //! - **A [`Hasher`] is 26 KiB**; box it where that matters.
 //! - **These single-threaded calls allocate nothing and make zero OS syscalls
@@ -187,10 +197,10 @@
 //!   [`Hasher`] or a Pipeline holds and the chaining values made from
 //!   them stay in the value, in the copies the kernels leave on the
 //!   stacks, and in the pool's and the Pipelines' storage, until
-//!   something else overwrites them. Official BLAKE3 offers `Zeroize` for
-//!   its types.
+//!   something else overwrites them. The `BLAKE3-team/BLAKE3` `blake3` crate
+//!   offers `Zeroize` for its types.
 //!
-//! # Panics (crash-only contract)
+//! ## Panics (crash-only contract)
 //!
 //! `blake3-servil` inherits `blake3-servil-core`'s crash-only contract: both
 //! crates compile out of the box under `panic = "abort"` and Cargo's default
@@ -198,7 +208,7 @@
 //! and `catch_unwind` recovery is unsupported. A broken precondition panics
 //! (aborting immediately via `fail_stop` on any guarded post-preflight
 //! mutating path regardless of panic strategy), and this crate also ends the
-//! whole process immediately in the cases below:
+//! whole process immediately with zero fail-stop I/O in the cases below:
 //!
 //! - Two breaches, since worker threads may be reading memory that the
 //!   unwinding would free: a [`Pipeline`](throughput::Pipeline) dropped
@@ -219,7 +229,7 @@
 //!   workers hold that call's job: a fault of the crate's, which no
 //!   input is known to cause.
 //!
-//! # Startup self-test and initialization contract
+//! ## Startup self-test and initialization contract
 //!
 //! **Every program calls [`initialize`] (or [`initialize_multithreaded`])
 //! once before hashing or constructing prepared hashers**: any call that loads
@@ -241,8 +251,8 @@
 //! (~5.5 KiB total input, shared across x86-64 and AArch64) exercises the
 //! scalar ALU, `.rodata` IV, active SIMD vector unit (NEON+SHA-3 / SSE4.1 /
 //! AVX2 / AVX-512), and on SME2 hosts the 512-bit streaming matrix unit plus
-//! live `rdsvl` check, comparing each folded result with reference values from
-//! official BLAKE3 1.8.7 (and checking compiled x86-64 `LZCNT`/`BMI1` features
+//! live `rdsvl` check, comparing each folded result with pinned BLAKE3
+//! specification test vectors (and checking compiled x86-64 `LZCNT`/`BMI1` features
 //! on the host CPU). Individual unrolled static assembly variants are proved by
 //! Z3 and verified by unit tests rather than exercised on every process start.
 //! A mismatch stops the process immediately and cannot be recovered via Rust
@@ -251,7 +261,7 @@
 //! terminating via `abort()` (`SIGABRT`) on Unix or
 //! `TerminateProcess(..., 0xC000_0409)` on Windows.
 //!
-//! # Build requirements
+//! ## Build requirements
 //!
 //! `blake3-servil` requires the standard library (for its worker pool,
 //! `std::io` adapters, and owning `Batch`/`Packed` storage; it has no `std`
@@ -262,9 +272,17 @@
 //! All kernels are assembled directly by `rustc` via
 //! `core::arch::global_asm!` (no external C compiler or `cc` build dependency
 //! is required for the Rust libraries). This crate runs its assembly or not at
-//! all: for portable Rust or other targets, use official BLAKE3.
+//! all: for portable Rust or other targets, use
+//! [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3).
 //!
-//! [BLAKE3]: https://blake3.io
+//! ## What stays internal
+//!
+//! Pre-1.0 Rust APIs may change between minor versions. Internal worker
+//! scheduling heuristics, kernel selection, scratch buffer sizing, private
+//! modules, and panic message wording are internal implementation details
+//! rather than part of the caller contract.
+//!
+//! [BLAKE3]: https://c2sp.org/BLAKE3
 
 pub use blake3_servil_core::{BLOCK_LEN, BUILD_VERSION, CHUNK_LEN, ContextKey, Hash, KEY_LEN, Mode, OUT_LEN, initialize};
 
@@ -372,7 +390,7 @@ pub(crate) fn ran(kind: Ran) {
 /// threads of each core, and that is the faster default. On an EPYC 9255,
 /// the 16-input kernels leave much of a core waiting on its loads, and a
 /// core's second thread fills that time: two threads hash 1.4-1.7 times
-/// what one does, as with official BLAKE3. The 32-input AVX-512 kernel
+/// what one does, as with `BLAKE3-team/BLAKE3`. The 32-input AVX-512 kernel
 /// (Linux) keeps a core busier on its own, so a second thread adds less
 /// (1.1-1.3 times); even so, on 1 GiB 24 threads, one a core, took 4-14%
 /// longer than 48. A thread slowed by the other thread on its core, by an

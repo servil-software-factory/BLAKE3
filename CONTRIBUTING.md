@@ -68,7 +68,7 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
   [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum).
 - `tools/verify/`: the proofs (docs/quality-manual.md, "Proofs");
   `cargo-causal`: Causal Testing red→green split commit check
-  ([Servil Software Factory Manual, Chapter 2](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
+  ([Servil Software Factory Manual, Chapter 4](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md)).
 
 Each part's design, the measurements behind it, and the ideas tried and
 set aside sit in its own documentation: the module's, the generator's
@@ -134,7 +134,7 @@ and runs only the affected tests to verify they fail (**RED**) on `origin/next`
 and flip **GREEN** on `HEAD`. For pure refactors or pure speedups (where
 behavior is intentionally unchanged), declare `Causal-Mode: refactor` or
 `Causal-Mode: perf` in the commit message instead of writing fake tests. See
-[Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)
+[Chapter 4: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md)
 for the five TDD blind-spot rules and cross-family semantic fault planting.
 
 A survivor no test can kill is first a line to consider removing: an
