@@ -404,17 +404,38 @@ fn test_hash_many_multithreaded_whole_blocks() {
     }
 }
 
-/// `hash_multithreaded` across the AArch64 cold-prefetch window boundaries
-/// (`CHUNK_LEN + 1 .. 32 KiB`) matches `convenience::hash_with` in every mode.
+/// `hash_multithreaded` across the AArch64 cold-prefetch window and x86-64
+/// `< MIN_SPLIT_LEN` boundaries matches `convenience::hash_with` in every mode.
 #[test]
 fn test_hash_multithreaded_prefetch_window_boundaries() {
     crate::initialize_multithreaded(None);
     let key = [0x5Au8; 32];
     let ctx = "blake3-servil hash_multithreaded prefetch window test";
-    let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)];
-    let max_len: usize = 32 * 1024 + 65;
+    let ctx_key = throughput::context_key(ctx);
+    let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx), Mode::DeriveKeyWith(&ctx_key)];
+    let max_len: usize = crate::lanes::MIN_SPLIT_LEN + 65;
     let data: Vec<u8> = (0usize..max_len).map(|i| (i.wrapping_mul(37) ^ (i >> 7)) as u8).collect();
-    for len in [0usize, 64, 1024, 1025, 1536, 2048, 3072, 4096, 4470, 7935, 8192, 16384, 32767, 32768, 32769] {
+    for len in [
+        0usize,
+        32,
+        64,
+        1024,
+        1025,
+        1536,
+        2048,
+        3072,
+        4096,
+        4470,
+        7935,
+        8192,
+        16384,
+        32767,
+        32768,
+        32769,
+        65536,
+        crate::lanes::MIN_SPLIT_LEN - 1,
+        crate::lanes::MIN_SPLIT_LEN,
+    ] {
         let slice = &data[..len];
         for &mode in &modes {
             assert_eq!(throughput::hash_multithreaded(mode, slice), crate::convenience::hash_with(mode, slice), "len={len}");

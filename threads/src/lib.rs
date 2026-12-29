@@ -735,16 +735,21 @@ pub mod throughput {
         // The short path first and inline, so a small input costs what
         // hash costs; everything the pool needs is behind the call after.
         if input.len() < crate::lanes::MIN_SPLIT_LEN {
-            // On AArch64, inputs below 32 KiB route through
-            // `convenience::hash_with`, using its compact rolled single-chunk
-            // path (avoiding cold L1I cache misses on `<= 1 KiB` `OneMessage` /
-            // `IdleOneMessage`) and kernel-code prefetch for `1..32 KiB`, while
-            // keeping `>= 32 KiB` and x86-64 short paths warm.
+            // On AArch64, keep >= 32 KiB on `TreeHasher::hash` (no cold
+            // kernel-code prefetch); below that threshold (and for every
+            // `< MIN_SPLIT_LEN` input on x86-64, where `convenience` does no
+            // prefetch), delegate directly to `convenience::hash` / `hash_with`
+            // so `hash_multithreaded` shares the same compact cold entry point
+            // as single-threaded hashing with no `Domain` copy or duplicated
+            // inlined `chunk_root` code.
             #[cfg(target_arch = "aarch64")]
-            if input.len() < 32 * 1024 {
-                return blake3_servil_core::convenience::hash_with(mode, input);
+            if input.len() >= 32 * 1024 {
+                return TreeHasher::new(mode).hash(input);
             }
-            return TreeHasher::new(mode).hash(input);
+            return match mode {
+                Mode::Plain => blake3_servil_core::convenience::hash(input),
+                _ => blake3_servil_core::convenience::hash_with(mode, input),
+            };
         }
         let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
         crate::lanes::hash_in(kind, key, ctx_key, context, input)

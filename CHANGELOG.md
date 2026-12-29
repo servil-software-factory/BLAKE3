@@ -2,6 +2,9 @@
 
 ## Faster
 
+- **Route short `throughput::hash_multithreaded` (`< MIN_SPLIT_LEN`) through `convenience::hash` / `hash_with` on x86-64:**
+  - Gains: removes the divergent `TreeHasher::new(mode).hash(input)` path below `MIN_SPLIT_LEN` on x86-64 so `hash_multithreaded` tail-calls `convenience::hash` (`Mode::Plain`) / `hash_with` without copying `Domain` or duplicating inlined `chunk_root` code, cutting instructions by `-3.2%..-3.6%` and speeding up `LentMessages|64 B` by `-11.4%..-12.1%` on 2× EPYC 7443, `-5.4%` on Xeon Gold 6330, and `-2.8%..-2.9%` on EPYC 9255 / Ryzen 7 9700X (matching `blake3-servil-st`).
+  - Trade-off: none (`0` instructions changed on AArch64; net simplification of `hash_multithreaded`).
 - **Linux SMT-sibling avoidance for copying `Pipeline` producers (`BLAKE3#237`):**
   - Gains: detects physical-core SMT sibling topology once on Linux SMT hosts (zero `sched_setaffinity`, zero oversubscription), activates SMT-sibling worker deferral strictly when a `Pipeline` producer is copying full `64 KiB` rooms (`RoomPiece` and copied `Group >= ROOM_LEN`, leaving `< 64 KiB` rooms, zero-copy `ContinuousLentMessages`, batches, one-shots, and non-Linux/non-SMT hosts untouched), lets at most one worker on the producer's physical core yield via an exclusive `Aligned128` deferral slot, and prefers non-sibling cores in `Pipeline` wakes with unconditional progress fallback (`0` slower across full `--cells all` gates on all 4 x86-64 hosts; EPYC 9255 `solo|64 KiB -7.4%`, `shared-one-cache|16 MiB -8.4%`, `shared-two-caches|64 KiB..16 MiB -8.0%..-10.5%`, `pin0 1 MiB` median `+19.3%`; EPYC 7443 `shared-two-caches|64 KiB -19.2%`, `4–16 MiB -13.0%..-13.6%`; 9700X `pin0 1 MiB` `12/12` cliff-free).
   - Trade-off: adds one `Aligned128<AtomicU16>` per worker plus two `Aligned128` fields per `Source` and one `vDSO` `sched_getcpu()` on Linux SMT `>= 64 KiB` copied-room publishes.
