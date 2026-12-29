@@ -111,7 +111,10 @@ FAULTS = [
         "a room piece is published done before it is hashed",
         "        let slot = unsafe { *pnode.slot.get() } as usize;",
         "        pnode.done.swap(true, Ordering::SeqCst);\n        let slot = unsafe { *pnode.slot.get() } as usize;",
-        (Expect("panic", r"^a chaining value that was never set$"), Expect("panic", DIGEST_MISMATCH_RE)),
+        (
+            Expect("panic", r"^internal error: entered unreachable code: completed piece has a value$"),
+            Expect("panic", DIGEST_MISMATCH_RE),
+        ),
     ),
     (
         "a room piece gives its room back before it has read it",

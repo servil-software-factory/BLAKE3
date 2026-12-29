@@ -8,8 +8,8 @@ ROOTS = ['throughput::TreeHasher::new', 'throughput::TreeHasher::on_this_core',
          'throughput::Compressor::new', 'throughput::Compressor::on_this_core',
          'throughput::Compressor::compress_at', 'throughput::Compressor::compress_at_16', 'Hash::as_bytes',
          'throughput::Compressor::compress_many_at']
-EXTERNS = {'self_test.ensure_slow.' + n: n for n in ('getpid', 'usleep')}
 CUTS = {'self_test::run_checks': 'self_test.run_checks',
+        'self_test::fail_stop': 'self_test.fail_stop',
         'prefetch_cold': 'prefetch_cold',
         'neon_hybrid::call_in_place': 'neon_hybrid.call_in_place',
         'ffi_packed::compress_one_at_le32': 'ffi_packed.compress_one_at_le32'}
@@ -32,11 +32,12 @@ ENTRY_MODELS = {SLOT + '.write', SLOT + '.uninit', 'core.str.Str.as_bytes'}
 ATOMIC = 'core.sync.atomic.AtomicBoolAlign1U8.'
 OBSERVATIONS = {ATOMIC + 'load', ATOMIC + 'store'}
 WORD = 'core.sync.atomic.AtomicU16Align2U16.'
-LATCH = 'core.sync.atomic.AtomicU64Align8U64.'
-STARTUP = {WORD+'load', WORD+'compare_exchange_weak', LATCH+'compare_exchange', LATCH+'store', *EXTERNS}
+STARTUP = {WORD+'load', WORD+'compare_exchange_weak'}
 MODELS = ENTRY_MODELS | OBSERVATIONS | STARTUP | {
-          WORD+'new', LATCH+'new', 'core.mem.forget',
+          WORD+'new', 'core.mem.forget',
           ATOMIC+'new', 'core.ops.range.Range.contains',
+          'core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone',
+          'core.num.nonzero.NonZero.new', 'core.num.nonzero.NonZero.get',
           'core.slice.Slice.as_chunks', 'core.slice.Slice.chunks_exact_mut', 'core.slice.Slice.as_ptr',
           'core.slice.SliceArray.as_flattened', 'core.num.U64.trailing_zeros',
           CHUNKS+'.Insts.CoreIterTraitsIteratorIteratorMutASlice.next',
@@ -46,9 +47,9 @@ CLAIMS.update({
     'OneBlock.derive': ['Ready','C1','OneBlock.Short','context_key'],
     'OneBlock.xof': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete': ['Ready','C1','OneBlock.Short','DomainOf'],
     'OneBlock.xof_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'],
-    'OneBlock.compress_at': ['Ready','C1','OneBlock.Short'], 'OneBlock.too_long': ['Ready'],
-    'OneBlock.compress_at_16': ['Ready','C1','OneBlock.Short'], 'OneBlock.trunc16_too_long': ['Ready'],
-    'OneBlock.selected': ['Ready'], 'OneBlock.scalar': ['C1','OneBlock.Short'], 'OneBlock.rejected': [],
+    'OneBlock.compress_at': ['C1','OneBlock.Short'], 'OneBlock.too_long': [],
+    'OneBlock.compress_at_16': ['C1','OneBlock.Short'], 'OneBlock.trunc16_too_long': [],
+    'OneBlock.selected': [], 'OneBlock.scalar': ['C1','OneBlock.Short'], 'OneBlock.rejected': [],
     'OneBlock.packed': [], 'OneBlock.Encode.invalid_width': [], 'OneBlock.instance_exists': [],
 })
 
@@ -67,10 +68,10 @@ def entry_claims(arm):
     cold = regular + (['Serial.Prefetch'] if arm else [])
     # On x86 the hot and cold paths have identical external obligations.
     tree = ['HashAll.Inputs'] if arm else []
-    return {'HashRoute.start': [], 'OneBlock.load': ['DomainOf'], 'OneBlock.setup': ['DomainOf'],
+    return {'HashRoute.start': [], 'OneBlock.load': ['DomainOf'], 'OneBlock.setup': ['Ready','DomainOf'],
             'OneBlock.scratch': ['DomainOf'], 'Serial.realized': [], 'Serial.route': [],
             'Serial.from_platform': regular + (['Serial.Prefetch if cold'] if arm else []),
-            'Entry.first': [], 'Entry.regular': regular, 'Entry.cold': cold, 'Entry.context': regular,
+            'Entry.first': ['Ready'], 'Entry.regular': regular, 'Entry.cold': cold, 'Entry.context': regular,
             'Entry.mode': regular, 'Entry.hash_with': cold, 'Entry.plain': cold,
             'Entry.receiver': regular + tree, 'Entry.equivalent': cold + tree,
             'Entry.derive': cold + tree, 'Entry.window': regular + (['OneBlock.Short'] if arm else [])}
@@ -197,14 +198,23 @@ def source_files(crate, original, arm):
 
 
 def storage(raw, tr, *, arm=False):
-    # Arm64 also has the one-byte SME2 turn flag. Both families have the two startup cells.
-    names = [SLOT, CHUNKS]
-    names += ['core.sync.atomic.private.Align' + n for n in (('1', '2', '8') if arm else ('2', '8'))] + ['core.sync.atomic.Atomic']
-    assert names == [d['lean_name'] for d in tr['types'] if d['lean_file'] == 'TypesExternal_Template.lean']
-    expected = [n + ' (T : Type _) : Type' for n in names]
-    expected[-1] = names[-1] + ' (T : Type _) (Clause0_Storage : Type _) : Type'
+    # Arm64 also has the one-byte SME2 turn flag. Both families have DETECTED (u16) and NonZeroU64.
+    names = [SLOT, 'core.num.niche_types.NonZeroU64Inner', 'core.num.nonzero.NonZero', CHUNKS]
+    names += ['core.sync.atomic.private.Align' + n for n in (('1', '2') if arm else ('2',))] + ['core.sync.atomic.Atomic']
+    assert sorted(names) == sorted(d['lean_name'] for d in tr['types'] if d['lean_file'] == 'TypesExternal_Template.lean'), (
+        [d['lean_name'] for d in tr['types'] if d['lean_file'] == 'TypesExternal_Template.lean'])
+    expected = {
+        SLOT: SLOT + ' (T : Type _) : Type',
+        'core.num.niche_types.NonZeroU64Inner': 'core.num.niche_types.NonZeroU64Inner : Type',
+        'core.num.nonzero.NonZero': 'core.num.nonzero.NonZero (T : Type _) (Clause0_NonZeroInner : Type _) : Type',
+        CHUNKS: CHUNKS + ' (T : Type _) : Type',
+        'core.sync.atomic.private.Align1': 'core.sync.atomic.private.Align1 (T : Type _) : Type',
+        'core.sync.atomic.private.Align2': 'core.sync.atomic.private.Align2 (T : Type _) : Type',
+        'core.sync.atomic.Atomic': 'core.sync.atomic.Atomic (T : Type _) (Clause0_Storage : Type _) : Type',
+    }
     template = (raw/'TypesExternal_Template.lean').read_text()
-    assert re.findall(r'^axiom (.*)$', template, re.M) == expected
+    actual = [' '.join(m.split()) for m in re.findall(r'^axiom (.*?)(?=\n\n|\Z)', template, re.M | re.S)]
+    assert sorted(actual) == sorted(expected[n] for n in names), actual
 
 
 def services(funs, arm):
@@ -244,29 +254,15 @@ def services(funs, arm):
     return bound
 
 
-def bind_shift(funs, release):
-    """The release prelude's wrapping_shl requires a u32. Convert only
-    the literal i32 count on the PID tag; Lean checks its value in both profiles.
-    """
-    start = b'def self_test.ensure_slow : Result Unit := do\n'
-    shift = b'Std.U64.wrapping_shl 1#u64 32#i32'
-    cast = b'Std.U64.wrapping_shl 1#u64 (IScalar.hcast .U32 32#i32)'
-    assert funs.count(start) == 1 and cast not in funs
-    assert funs.count(shift) == funs.count(start + '  let i ← lift ('.encode() + shift + b')\n') == int(release)
-    bound = funs.replace(shift, cast)
-    assert bound.replace(cast, shift) == funs
-    return bound
-
-
 def check_local(opaque, bodies):
-    names = set(CUTS.values()) | EXTERNS.keys()
+    names = set(CUTS.values())
     assert set(opaque.values()) == names and len(opaque) == len(names)
-    assert bodies == {i: {'Extern': {'symbol': EXTERNS[name], 'definition': 'Unlinked'}}
-                      if name in EXTERNS else 'Opaque' for i, name in opaque.items()}
+    assert bodies == {i: 'Opaque' for i in opaque}
 
 
 def bind(raw, gen, tr, crate, diagnostics, models):
     """Check Runtime, Pending, TweakGroups and RootCalls in LLBC and Aeneas."""
+    import certificate
     opaque = {d['def_id']: d['lean_name'] for d in tr['functions'] if d['is_opaque'] and d['is_local']}
     check_local(opaque, {d['def_id']: d['body'] for d in crate['fun_decls']
                          if d and d['item_meta']['is_local'] and 'Structured' not in d['body']})
@@ -274,13 +270,16 @@ def bind(raw, gen, tr, crate, diagnostics, models):
     assert {p.name for p in raw.glob('*.lean')} == {
         'Funs.lean','Types.lean','FunsExternal_Template.lean','TypesExternal_Template.lean'}
     storage(raw, tr, arm=True)
-    funs = (raw/'Funs.lean').read_bytes()
+    raw_types = (raw/'Types.lean').read_text()
+    raw_funs = (raw/'Funs.lean').read_text()
+    raw_types, raw_funs = certificate.fix_nonzero_trait(raw_types, raw_funs)
+    funs = raw_funs.encode()
     warnings = iterator_models(diagnostics, funs)
     assert funs.count(b'Iterator.zip.trait_default') == 3
     assert funs.count(b'Zip.Insts.CoreIterTraitsIteratorIteratorPair.next') == 3
-    bound = bind_shift(services(funs, arm=True), not crate['runtime_checks']['overflow_checks'])
+    bound = services(funs, arm=True)
     (gen/'Api').mkdir()
-    (gen/'Api/Types.lean').write_bytes((raw/'Types.lean').read_bytes())
+    (gen/'Api/Types.lean').write_text(raw_types)
     (gen/'Api/Funs.lean').write_bytes(bind_prefix(bind_dispatch(bound)))
     template = (raw/'FunsExternal_Template.lean').read_text()
     (gen/'Signatures.lean').write_text(signatures(template, funs, models))

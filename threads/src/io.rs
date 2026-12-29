@@ -21,21 +21,22 @@ const MAX_HEAP_LEN: usize = 64 * 1024;
 #[cfg(not(target_arch = "aarch64"))]
 const HINTED_MAX_HEAP_LEN: usize = 256 * 1024;
 
-pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher) -> io::Result<()> {
-    // When the caller provided a length hint >= 8 KiB, `hasher.length_hint()`
-    // returns the pre-rounded page-multiple heap buffer capacity (12 KiB..1 MiB),
-    // so we skip the 8 KiB stack read/copy and intermediate resizes, reading
-    // straight into a right-sized heap buffer. On non-AArch64 targets, hints
-    // from 128 KiB upward align to 16 KiB (`STAGE_LEN`) multiples up to 256 KiB
-    // so large multi-read files never leave misaligned remainders in `Hasher.stage`.
+pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher, length_hint: Option<u64>) -> io::Result<()> {
+    // When the caller provided `length_hint >= 8 KiB`, allocate a single
+    // page-rounded heap buffer `(hint / 4096 + 1) * 4096` (skipping the 8 KiB
+    // stack read/copy and intermediate resizes). On non-AArch64 targets, hints
+    // above 64 KiB align to 16 KiB (`STAGE_LEN`) multiples up to 256 KiB so
+    // large multi-read files never leave misaligned remainders in `Hasher.stage`.
     // If a low hint is exceeded, grow progressively up to `MAX_HEAP_LEN` just like
     // the unhinted path.
-    if let Some(cap) = hasher.length_hint() {
+    if let Some(hint) = length_hint
+        && hint >= SMALL_STACK_LEN as u64
+    {
         #[cfg(target_arch = "aarch64")]
-        let cap = usize::try_from(cap).unwrap_or(MAX_HEAP_LEN).min(MAX_HEAP_LEN);
+        let cap = ((hint / 4096).min((MAX_HEAP_LEN / 4096 - 1) as u64) as usize + 1) * 4096;
         #[cfg(not(target_arch = "aarch64"))]
         let cap = {
-            let c = usize::try_from(cap).unwrap_or(HINTED_MAX_HEAP_LEN).min(HINTED_MAX_HEAP_LEN);
+            let c = ((hint / 4096).min((HINTED_MAX_HEAP_LEN / 4096 - 1) as u64) as usize + 1) * 4096;
             if c > MEDIUM_HEAP_LEN { ((c + STAGE_ALIGN - 1) & !(STAGE_ALIGN - 1)).min(HINTED_MAX_HEAP_LEN) } else { c }
         };
         let mut buffer = std::vec![0u8; cap];
@@ -147,8 +148,8 @@ mod test {
             }
         }
         let mut reader = FlakyReader { rest: &data, step: 0 };
-        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
-        while let Err(e) = hasher.update_reader(&mut reader) {
+        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
+        while let Err(e) = hasher.update_reader(&mut reader, None) {
             assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
         }
         assert_eq!(hasher.finalize(), crate::convenience::hash(&data));
@@ -159,8 +160,8 @@ mod test {
         crate::initialize();
         for len in [0usize, 1, 8192, 8193, 16_384, 65_536, 65_537, 262_144, 262_145, (1 << 20) + 1234] {
             let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(29) ^ (i >> 8)) as u8).collect();
-            let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
-            hasher.update_reader(&data[..]).unwrap();
+            let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
+            hasher.update_reader(&data[..], None).unwrap();
             assert_eq!(hasher.finalize(), crate::convenience::hash(&data), "len={len}");
         }
     }
@@ -185,8 +186,8 @@ mod test {
         // 16 KiB hint reads directly into a 20 KiB page-rounded buffer on read #1 (no 8 KiB stack read or 64 KiB/1 MiB alloc).
         let d16: Vec<u8> = (0..16_384usize).map(|i| (i.wrapping_mul(17) ^ 0x5a) as u8).collect();
         let mut r16 = RecordingReader { rest: &d16, read_caps: Vec::new() };
-        let mut h16 = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d16.len() as u64));
-        h16.update_reader(&mut r16).unwrap();
+        let mut h16 = crate::convenience::Hasher::new(crate::Mode::Plain);
+        h16.update_reader(&mut r16, Some(d16.len() as u64)).unwrap();
         assert_eq!(h16.finalize(), crate::convenience::hash(&d16));
         assert_eq!(r16.read_caps[0], 20_480, "16 KiB hint should request 20 KiB on first read: {:?}", r16.read_caps);
 
@@ -195,8 +196,8 @@ mod test {
         let expected_max = if cfg!(target_arch = "aarch64") { 1 << 20 } else { 256 * 1024 };
         let d1m: Vec<u8> = (0usize..(1 << 20)).map(|i| (i.wrapping_mul(13) ^ (i >> 7)) as u8).collect();
         let mut r1m = RecordingReader { rest: &d1m, read_caps: Vec::new() };
-        let mut h1m = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d1m.len() as u64));
-        h1m.update_reader(&mut r1m).unwrap();
+        let mut h1m = crate::convenience::Hasher::new(crate::Mode::Plain);
+        h1m.update_reader(&mut r1m, Some(d1m.len() as u64)).unwrap();
         assert_eq!(h1m.finalize(), crate::convenience::hash(&d1m));
         assert_eq!(r1m.read_caps[0], expected_max, "1 MiB hint should request full hinted heap cap on first read: {:?}", r1m.read_caps);
         assert!(r1m.read_caps.iter().all(|&c| c <= expected_max && c > 0), "unexpected subsequent read caps: {:?}", r1m.read_caps);
@@ -206,8 +207,8 @@ mod test {
         let expected_140k = if cfg!(target_arch = "aarch64") { 143_360 } else { 144 * 1024 };
         let d140k: Vec<u8> = (0usize..140_000).map(|i| (i.wrapping_mul(19) ^ 0x3c) as u8).collect();
         let mut r140k = RecordingReader { rest: &d140k, read_caps: Vec::new() };
-        let mut h140k = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d140k.len() as u64));
-        h140k.update_reader(&mut r140k).unwrap();
+        let mut h140k = crate::convenience::Hasher::new(crate::Mode::Plain);
+        h140k.update_reader(&mut r140k, Some(d140k.len() as u64)).unwrap();
         assert_eq!(h140k.finalize(), crate::convenience::hash(&d140k));
         assert_eq!(r140k.read_caps[0], expected_140k, "140_000 B hint read cap mismatch: {:?}", r140k.read_caps);
 
@@ -215,16 +216,16 @@ mod test {
         let expected_100k = if cfg!(target_arch = "aarch64") { 102_400 } else { 112 * 1024 };
         let d100k: Vec<u8> = (0usize..100_000).map(|i| (i.wrapping_mul(29) ^ 0x51) as u8).collect();
         let mut r100k = RecordingReader { rest: &d100k, read_caps: Vec::new() };
-        let mut h100k = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d100k.len() as u64));
-        h100k.update_reader(&mut r100k).unwrap();
+        let mut h100k = crate::convenience::Hasher::new(crate::Mode::Plain);
+        h100k.update_reader(&mut r100k, Some(d100k.len() as u64)).unwrap();
         assert_eq!(h100k.finalize(), crate::convenience::hash(&d100k));
         assert_eq!(r100k.read_caps[0], expected_100k, "100_000 B hint read cap mismatch: {:?}", r100k.read_caps);
 
         // Small hint (< 8 KiB) uses the zero-alloc 8 KiB stack buffer.
         let d100 = vec![0x42u8; 100];
         let mut r100 = RecordingReader { rest: &d100, read_caps: Vec::new() };
-        let mut h100 = crate::convenience::Hasher::new(crate::Mode::Plain, Some(100));
-        h100.update_reader(&mut r100).unwrap();
+        let mut h100 = crate::convenience::Hasher::new(crate::Mode::Plain);
+        h100.update_reader(&mut r100, Some(100)).unwrap();
         assert_eq!(h100.finalize(), crate::convenience::hash(&d100));
         assert_eq!(r100.read_caps[0], 8192);
 
@@ -241,8 +242,8 @@ mod test {
             (d_big.len(), Some(u64::MAX)),
         ] {
             let slice = &d_big[..actual_len];
-            let mut h = crate::convenience::Hasher::new(crate::Mode::Plain, hint);
-            h.update_reader(slice).unwrap();
+            let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
+            h.update_reader(slice, hint).unwrap();
             assert_eq!(h.finalize(), crate::convenience::hash(slice), "actual_len={actual_len} hint={hint:?}");
         }
     }
@@ -268,8 +269,8 @@ mod test {
         }
         let data = b"interrupted read keeps going";
         let mut reader = InterruptReader { rest: data, interrupted: false };
-        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
-        hasher.update_reader(&mut reader)?;
+        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
+        hasher.update_reader(&mut reader, None)?;
         assert_eq!(hasher.finalize(), crate::convenience::hash(data));
         Ok(())
     }

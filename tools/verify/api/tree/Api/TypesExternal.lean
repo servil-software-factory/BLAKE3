@@ -17,7 +17,6 @@ structure incremental.Hasher where
   key : Std.Array U32 8#usize
   flags : U8
   platform : platform.Platform
-  length_hint : Option U64
   absorbed : List U8
 
 /-- Abstract value carrier for `blake3_servil_core::platform::Sme2Turn`. -/
@@ -28,5 +27,8 @@ structure platform.Sme2Turn where
 
 /-- Standard-library model of `core::mem::MaybeUninit<T>` used by `Mode::key`. -/
 abbrev core.mem.maybe_uninit.MaybeUninit (T : Type _) := Option T
+
+abbrev core.num.niche_types.NonZeroU64Inner := Unit
+abbrev core.num.nonzero.NonZero (T : Type _) (_ : Type _) := T
 
 end tree_api

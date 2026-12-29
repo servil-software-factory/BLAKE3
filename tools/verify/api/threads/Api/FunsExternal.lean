@@ -67,12 +67,17 @@ def core.slice.Slice.split_first {T : Type _} (s : Slice T) : Result (Option (T 
       rw [h, List.length_cons] at hp
       omega)))
 
-def blake3_servil_core.throughput.Cv.unset : Result blake3_servil_core.throughput.Cv :=
-  ok ⟨Std.Array.repeat 32#usize 0#u8, 0#u64⟩
-
 def blake3_servil_core.throughput.Cv.Insts.CoreCloneClone.clone
     (c : blake3_servil_core.throughput.Cv) : Result blake3_servil_core.throughput.Cv :=
   ok c
+
+def core.option.Option.Insts.CoreCloneClone.clone
+    {T : Type _} (cl : core.clone.Clone T) (o : Option T) : Result (Option T) :=
+  match o with
+  | none => ok none
+  | some x => do
+    let y ← cl.clone x
+    ok (some y)
 
 def blake3_servil_core.throughput.TreeHasher.parent_cv [rt : ThreadsRuntime] := rt.parent_cv
 def blake3_servil_core.throughput.TreeHasher.last_parent_cv [rt : ThreadsRuntime] := rt.last_parent_cv

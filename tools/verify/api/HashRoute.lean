@@ -22,10 +22,10 @@ private theorem indices (l r : Key) :
 
 variable [host : Runtime] [pending : Pending] [hot : RootCalls]
 
-/-- 65 through 1024. The one-block cutoff, detection, key, counter,
-    exact count, final block and flags are all checked above the shim. -/
+/-- 65 through 1024. The one-block cutoff, key, counter, exact count,
+    final block and flags are all checked above the shim. -/
 theorem medium (s : TreeHasher) (x : Input) (over : 64 < x.val.length) (le : x.val.length ≤ 1024) :
-    s.hash x = Std.bind platform.Platform.detect fun _ =>
+    s.hash x =
       hot.chunk true ⟨x⟩ (word (ChunkInput.length x)) (ChunkInput.last x) (ChunkInput.used x)
         s.domain.key 0#u64 s.domain.flags 1#u8 10#u8 (Std.Array.repeat 32#usize 0#u8) := by
   have short : x.len ≤ CHUNK_LEN := by simp [UScalar.le_equiv,CHUNK_LEN,le]
@@ -40,7 +40,7 @@ theorem medium (s : TreeHasher) (x : Input) (over : 64 < x.val.length) (le : x.v
     result is presumed correct here. The two slots cannot be reversed. -/
 theorem children (s : TreeHasher) (x : Input) (over : 1024 < x.val.length) (le : x.val.length ≤ 2048)
     (l r : Key) (got : hot.pair x s.domain.key 0#u64 s.domain.flags = ok (Std.Array.make 2#usize [l,r])) :
-    s.hash x = Std.bind platform.Platform.detect fun _ => aarch64_parent_compress s.domain.key
+    s.hash x = aarch64_parent_compress s.domain.key
       (s.domain.flags ||| 4#u8 ||| 8#u8) l r := by
   have many : ¬ x.len ≤ CHUNK_LEN := by simp [UScalar.le_equiv,CHUNK_LEN,over]
   have two : x.len ≤ 2048#usize := (UScalar.le_equiv ..).mpr le
@@ -51,11 +51,9 @@ theorem children (s : TreeHasher) (x : Input) (over : 1024 < x.val.length) (le :
     show PARENT = ok 4#u8 by rw [PARENT]; rfl,show ROOT = ok 8#u8 by rw [ROOT]; rfl,Std.bind_pure]
 
 /-- Above 2048. At exactly 16 KiB the request bit changes to true.
-    Pinning names NEON even on an SME2 machine. The Rust return uses
-    the platform from the acquired turn. This is not a concurrency law. -/
-theorem serial (s : TreeHasher) (x : Input) (over : 2048 < x.val.length)
-    (p : platform.Platform) (detected : platform.Platform.detect = ok p) :
-    s.hash x = Std.bind (platform.Sme2Turn.take (if s.on_this_core then .NEON else p)
+    The Rust return uses the platform from the acquired turn on `s.platform`. -/
+theorem serial (s : TreeHasher) (x : Input) (over : 2048 < x.val.length) :
+    s.hash x = Std.bind (platform.Sme2Turn.take s.platform
       (decide (16384 ≤ x.val.length))) fun turn =>
         hash_serial_on x s.domain.key s.domain.flags turn.platform := by
   have many : ¬ x.len ≤ CHUNK_LEN := by
@@ -65,7 +63,7 @@ theorem serial (s : TreeHasher) (x : Input) (over : 2048 < x.val.length)
     rw [ge_iff_le,UScalar.le_equiv,lit]; rfl
   rw [Hot.route,ite_eq_right (by omega)]
   simp only [TreeHasher.hash_long,many,↓reduceIte,Std.lift,twice,bind_ok,more,
-    TreeHasher.turn,start,threshold,TreeHasher.turn_if,selected s p detected,
+    TreeHasher.turn,start,threshold,TreeHasher.turn_if,
     domain.Domain.impl.key,domain.Domain.impl.flags,platform.Sme2Turn.impl.platform]
 
 end HashRoute

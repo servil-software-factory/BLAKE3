@@ -42,15 +42,9 @@ theorem check (left : Cv) (right : LastCv) (len : U64) (l : U32) (i : U64)
 
 variable [host : Runtime]
 
-/-- An unset value stops before any kernel or even detection. -/
-theorem unset (s : TreeHasher) (right : LastCv) (n : U64) :
-    ∃ left, Cv.unset = ok left ∧ s.root_hash left right n = fail .assertionFailure := by
-  refine ⟨_,rfl,?_⟩
-  simp [TreeHasher.root_hash,TreeHasher.root_children,Cv.level,Cv.set,massert]
-
 /-- A public `root_hash` for any two labelled child values. Correct labels
     and length do not, by themselves, imply any message provenance. -/
-theorem join (ready : Ready host) (native : C1u host) (s : TreeHasher)
+theorem join (native : C1u host) (s : TreeHasher)
     (l : U32) (first size : U64) (a b : Words) (height : l.val ≤ 53)
     (start : first.val = 2^l.val) (pos : 0 < size.val) (short : size.val ≤ 1024*first.val)
     (fits : 1024*first.val + size.val < 2^64) :
@@ -67,7 +61,7 @@ theorem join (ready : Ready host) (native : C1u host) (s : TreeHasher)
     (fun _ => by rw [← start]; exact fits)
   simp only [TreeHasher.root_hash,valid,lit,← start,true_and,lv]
   split
-  · rw [bind_ok,bare ready native]
+  · rw [bind_ok,bare native]
   · rw [bind_fail]
 
 /-- The left height from C2SP, computed in mathematical integers. -/
@@ -76,7 +70,7 @@ def heightOf (x : Input) : Nat := (count x - 1).log2
 /-- For any message of more than one chunk, supply just the two reference
     child values. Both public constructors succeed; the hash and accessor
     give the reference digest. Every *other* declared byte length is refused. -/
-theorem rebuild (ready : Ready host) (native : C1u host) (s : TreeHasher) (x : Input)
+theorem rebuild (native : C1u host) (s : TreeHasher) (x : Input)
     (len : U64) (actual : len.val = x.val.length) (many : 1024 < x.val.length) :
     let d := domainOf s
     let a := chunks d x 0
@@ -103,7 +97,7 @@ theorem rebuild (ready : Ready host) (native : C1u host) (s : TreeHasher) (x : I
   have hl : l.val = heightOf x := wval (by rw [UScalarTy.U32_numBits_eq]; omega)
   have hf : first.val = p := wval (by rw [UScalarTy.U64_numBits_eq]; omega)
   have hs : size.val = len.val-1024*p := wval (by rw [UScalarTy.U64_numBits_eq]; omega)
-  obtain ⟨left,right,lc,rc,run⟩ := join ready native s l first size (node d a 0 p).cv
+  obtain ⟨left,right,lc,rc,run⟩ := join native s l first size (node d a 0 p).cv
     (node d a p (count x-p)).cv (by omega) (by rw [hf,hl]; rfl) (by omega) (by omega) (by omega)
   have total : 1024*first.val + size.val = len.val := by omega
   let parent := Blake3.parentNode d.key d.mode (node d a 0 p).cv (node d a p (count x-p)).cv
@@ -126,18 +120,21 @@ theorem configured (ready : Ready host) (native : C1u host) {m : Mode} {k : Word
     let p := Blake3.leftCount (count x)
     (do
       let s ← TreeHasher.new m
-      let s ← if own then TreeHasher.impl.on_this_core s else ok s
+      let s ← if own then TreeHasher.on_this_core s else ok s
       let left ← Cv.at (word (heightOf x)) 0#u64 (pack (node d a 0 p).cv)
       let right ← LastCv.at (word p) (word (len.val-1024*p)) (pack (node d a p (count x-p)).cv)
       let out ← s.root_hash left right len
       let result ← Hash.as_bytes out
       ok (result.val.map byte)) = ok (Blake3.blake3 k f (bytes x.val) 32).data.toList := by
   intro d a p
-  obtain ⟨domain,init,key,flags⟩ := setup mode
-  have useCore : (if own then TreeHasher.impl.on_this_core ⟨domain,false⟩ else ok ⟨domain,false⟩) =
-      ok ⟨domain,own⟩ := by cases own <;> rfl
-  have eq : domainOf ⟨domain,own⟩ = d := by simp only [domainOf,key,flags]; rfl
-  have h := rebuild ready native ⟨domain,own⟩ x len actual many
+  obtain ⟨plat,hp⟩ := ready
+  obtain ⟨domain,init,key,flags⟩ := setup hp mode
+  have useCore : (if own then TreeHasher.on_this_core ⟨domain,plat⟩ else ok ⟨domain,plat⟩) =
+      ok ⟨domain, if own then platform.Platform.NEON else plat⟩ := by
+    cases own <;> simp [TreeHasher.on_this_core, selected]
+  have eq : domainOf ⟨domain, if own then platform.Platform.NEON else plat⟩ = d := by
+    simp only [domainOf,key,flags]; rfl
+  have h := rebuild native ⟨domain, if own then platform.Platform.NEON else plat⟩ x len actual many
   rw [eq] at h
   obtain ⟨left,right,out,lc,rc,run,get,post,_⟩ := h
   simp only [a,p,init,bind_ok,useCore,lc,rc,run,get]

@@ -12,7 +12,7 @@ fn the_piece_fold_refuses_swapped_values() {
     let left = Cv::at(ROOM_LEVEL, 0, [1; OUT_LEN]);
     let next = Cv::at(ROOM_LEVEL, 1, [2; OUT_LEN]);
     let last = LastCv::at(2 * (ROOM_LEN / CHUNK_LEN) as u64, 1, [3; OUT_LEN]);
-    fold_multi_cvs(&tree, &[next, left], last, 2 * ROOM_LEN as u64 + 1);
+    fold_multi_cvs(&tree, &[Some(next), Some(left)], last, 2 * ROOM_LEN as u64 + 1);
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn the_piece_fold_checks_the_submitted_length() {
     let tree = TreeHasher::new(Mode::Plain);
     let left = Cv::at(ROOM_LEVEL, 0, [1; OUT_LEN]);
     let last = LastCv::at((ROOM_LEN / CHUNK_LEN) as u64, 1, [2; OUT_LEN]);
-    fold_multi_cvs(&tree, &[left], last, ROOM_LEN as u64 + 2);
+    fold_multi_cvs(&tree, &[Some(left)], last, ROOM_LEN as u64 + 2);
 }
 
 #[test]
@@ -2034,7 +2034,7 @@ fn per_message_modes_match_reference_across_all_paths() {
     let dk_b = crate::throughput::context_key(ctx_b);
 
     let ref_hash = |mode: Mode, data: &[u8]| -> [u8; 32] {
-        let mut h = blake3_servil_core::convenience::Hasher::new(mode, None);
+        let mut h = blake3_servil_core::convenience::Hasher::new(mode);
         h.update(data);
         *h.finalize().as_bytes()
     };

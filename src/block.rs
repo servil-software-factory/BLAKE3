@@ -535,6 +535,19 @@ impl<'a> Part<'a> {
         assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");
         Part { bytes, message_len, slot }
     }
+
+    /// Safe test-only constructor that checks both slot geometry and trailing
+    /// zero padding in every build so unit tests do not need `unsafe`.
+    #[cfg(test)]
+    pub(crate) fn from_test_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
+        let valid_layout = (blocks_per(message_len).checked_mul(BLOCK_LEN) == Some(slot)) || (slot == message_len && matches!(message_len, 16 | 32));
+        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "a slot is whole blocks or a packed message");
+        assert!(
+            message_len % BLOCK_LEN == 0 || slot == message_len || bytes.chunks_exact(slot).all(|s| s[message_len..].iter().all(|&b| b == 0)),
+            "every slot's bytes past its message are zero"
+        );
+        Part { bytes, message_len, slot }
+    }
 }
 
 impl Prepared for Part<'_> {

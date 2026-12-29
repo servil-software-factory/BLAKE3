@@ -18,7 +18,6 @@ theorem chunk_const : throughput.CHUNK = ok 1024#u64 := by
 
 theorem max_level_eq : throughput.MAX_LEVEL = 53#u32 := by unfold throughput.MAX_LEVEL; rfl
 theorem level_shift_eq : throughput.LEVEL_SHIFT = 56#u32 := by unfold throughput.LEVEL_SHIFT; rfl
-theorem unset_eq : throughput.UNSET = 0#u64 := by unfold throughput.UNSET; rfl
 
 theorem usize_to_u64_val (x : Usize) : (UScalar.cast .U64 x : U64).val = x.val := by
   have hlt : x.val < 2 ^ 64 := by
@@ -236,6 +235,12 @@ theorem validPlace_index_lt (l idx : Nat) (hv : ValidPlace l idx) : idx < 2 ^ 54
   have hdiv : (2 ^ 64 - 1) / 2 ^ (l + 10) ≤ (2 ^ 64 - 1) / 2 ^ 10 := Nat.div_le_div_left hpow (by decide)
   omega
 
+private theorem nonzero_u64_ok [TreeRuntime] (v : U64) (hne : v ≠ 0#u64) :
+    throughput.nonzero_u64 v = ok v := by
+  have hne_b : (v != 0#u64) = true := bne_iff_ne.mpr hne
+  simp only [throughput.nonzero_u64, massert, hne_b, ↓reduceIte,
+             core.num.nonzero.NonZero.new, core.option.Option.expect, ofOption, bind_ok]
+
 theorem place_exact [TreeRuntime] (level : U32) (index : U64)
     (hv : ValidPlace level.val index.val) :
     ∃ out : U64, throughput.place level index = ok out ∧ out.val = placeNat level.val index.val := by
@@ -259,9 +264,14 @@ theorem place_exact [TreeRuntime] (level : U32) (index : U64)
     exact Nat.mod_eq_of_lt (by omega)
   have hidx_lt : index.val < 2 ^ 54 := validPlace_index_lt _ _ ⟨hl, hi⟩
   obtain ⟨out, hout, houtv⟩ := add_u64_both sh index (by rw [hsh_eq]; omega)
+  have hout_nz : out ≠ 0#u64 := by
+    intro h0
+    have hz : out.val = 0 := congrArg UScalar.val h0
+    rw [houtv, hsh_eq] at hz; omega
   refine ⟨out, ?_, ?_⟩
   · unfold throughput.place
-    simp only [massert, hle, ↓reduceIte, bind_ok, hs, hlim, hlt, Std.lift, hlp1, hsh, hout]
+    simp only [massert, hle, ↓reduceIte, bind_ok, hs, hlim, hlt, Std.lift, hlp1, hsh, hout,
+               nonzero_u64_ok out hout_nz]
   · rw [houtv, hsh_eq]; rfl
 
 theorem subtree_place_exact [TreeRuntime] (level : U32) (index : U64) (len : Usize)
@@ -327,9 +337,19 @@ theorem half_places_exact [TreeRuntime] (level : U32) (index : U64)
   have ha_eq : a.val = level.val * 2 ^ 56 + 2 * index.val := by rw [hav, hs1_eq, hm2_eq]
   obtain ⟨b, hb, hbv⟩ := add_u64_both a 1#u64
     (by rw [ha_eq]; change level.val * 2 ^ 56 + 2 * index.val + 1 < 2 ^ 64; rcases hv with ⟨hl, _⟩; omega)
+  have hgt0 : level > 0#u32 := by change 0 < level.val; omega
+  have ha_nz : a ≠ 0#u64 := by
+    intro h0
+    have hz : a.val = 0 := congrArg UScalar.val h0
+    rw [ha_eq] at hz; omega
+  have hb_nz : b ≠ 0#u64 := by
+    intro h0
+    have hz : b.val = 0 := congrArg UScalar.val h0
+    rw [hbv, ha_eq] at hz; change _ + 1 = 0 at hz; omega
   refine ⟨a, b, ?_, ?_, ?_⟩
   · unfold throughput.half_places
-    simp only [Std.lift, bind_ok, hs1, hm2, ha, hb]
+    simp only [massert, hgt0, ↓reduceIte, Std.lift, bind_ok, hs1, hm2, ha, hb,
+               nonzero_u64_ok a ha_nz, nonzero_u64_ok b hb_nz]
   · rw [ha_eq, placeNat, Nat.sub_add_cancel (by omega)]
   · rw [hbv, ha_eq, placeNat, Nat.sub_add_cancel (by omega)]
     change level.val * 2 ^ 56 + 2 * index.val + 1 = level.val * 2 ^ 56 + (2 * index.val + 1); omega
@@ -339,13 +359,6 @@ theorem cv_level_index_exact [TreeRuntime] (c : throughput.Cv) (l idx : Nat)
     (∃ lv : U32, throughput.Cv.level c = ok lv ∧ lv.val = l) ∧
     (∃ ix : U64, throughput.Cv.index c = ok ix ∧ ix.val = idx) := by
   have hidx_lt : idx < 2 ^ 54 := validPlace_index_lt l idx hv
-  have hne : (c.place != throughput.UNSET) = true := by
-    simp only [bne_iff_ne, ne_eq]
-    intro e
-    have hv' := congrArg UScalar.val e
-    rw [hp, placeNat, unset_eq] at hv'
-    change (l + 1) * 2 ^ 56 + idx = 0 at hv'
-    omega
   constructor
   · obtain ⟨sh, hsh, hshv⟩ := shr_u64_both c.place throughput.LEVEL_SHIFT
       (by rw [level_shift_eq]; decide)
@@ -359,11 +372,11 @@ theorem cv_level_index_exact [TreeRuntime] (c : throughput.Cv) (l idx : Nat)
     obtain ⟨lv, hlv, hlvv⟩ := sub_u32_both (UScalar.cast .U32 sh) 1#u32
       (by rw [hcast]; change 1 ≤ l + 1; omega)
     refine ⟨lv, ?_, by rw [hlvv, hcast]; change l + 1 - 1 = l; omega⟩
-    unfold throughput.Cv.level throughput.Cv.set
-    simp only [massert, hne, ↓reduceIte, bind_ok, hsh, Std.lift, hlv]
+    unfold throughput.Cv.level
+    simp only [core.num.nonzero.NonZero.get, bind_ok, hsh, Std.lift, hlv]
   · refine ⟨c.place &&& mask56, ?_, ?_⟩
-    · unfold throughput.Cv.index throughput.Cv.set
-      simp only [massert, hne, ↓reduceIte, bind_ok, index_mask_const]
+    · unfold throughput.Cv.index
+      simp only [core.num.nonzero.NonZero.get, bind_ok, index_mask_const]
     · change (c.place.bv &&& BitVec.ofNat 64 (2 ^ 56 - 1)).toNat = idx
       rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by decide),
           Nat.and_two_pow_sub_one_eq_mod, show c.place.bv.toNat = placeNat l idx from hp, placeNat]

@@ -176,7 +176,13 @@ private theorem nat_and_high8_mask (hi lo : Nat) (hhi : hi < 256) (hlo : lo < 2 
         Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hlt64_2 hpow)
       rw [hb1, hb2]; rfl
 
-private theorem parent_place_exact (level index : Nat)
+private theorem nonzero_u64_ok [MerkleHost] (v : U64) (hne : v ≠ 0#u64) :
+    throughput.nonzero_u64 v = ok v := by
+  have hne_b : (v != 0#u64) = true := bne_iff_ne.mpr hne
+  simp only [throughput.nonzero_u64, massert, hne_b, ↓reduceIte,
+             core.num.nonzero.NonZero.new, core.option.Option.expect, ofOption, bind_ok]
+
+private theorem parent_place_exact [MerkleHost] (level index : Nat)
     (hl : level + 1 < 255) (hi : index < 2 ^ 56) :
     throughput.parent_place (packPlace level index) = ok (packPlace (level + 1) (index / 2)) := by
   have hpv := packPlace_val level index (by omega) hi
@@ -206,16 +212,18 @@ private theorem parent_place_exact (level index : Nat)
     apply UScalar.eq_of_val_eq
     have h256 : (mkU64 (2 ^ 56)).val = 2 ^ 56 := by decide
     omega
+  have hnz : packPlace (level + 1) (index / 2) ≠ 0#u64 := by
+    intro h0; have : (packPlace (level + 1) (index / 2)).val = 0 := by rw [h0]; rfl
+    omega
   unfold throughput.parent_place
-  simp only [him, Std.lift, shl_1_56_both.1, shl_1_56_both.2, hhi4.1, hhi4.2,
-             hhi6.1, hhi6.2, hhi7.1, hhi7.2, bind_ok, hfinal]
+  simp only [core.num.nonzero.NonZero.get, him, Std.lift, shl_1_56_both.1, shl_1_56_both.2,
+             hhi4.1, hhi4.2, hhi6.1, hhi6.2, hhi7.1, hhi7.2, hfinal, nonzero_u64_ok _ hnz, bind_ok]
 
-/-- `Platform::own_core` maps `SME2 -> NEON` and preserves `NEON -> NEON`. -/
-theorem platform_own_core_exact [host : MerkleHost] (p : platform.Platform)
-    (hdet : host.detect = ok p) :
-    platform.Platform.own_core = ok platform.Platform.NEON := by
-  unfold platform.Platform.own_core
-  cases p <;> simp only [platform.Platform.detect, hdet, Bool.false_eq_true, ↓reduceIte, bind_ok]
+/-- `Platform::to_own_core` maps `SME2 -> NEON` and preserves `NEON -> NEON`. -/
+theorem platform_to_own_core_exact [MerkleHost] (p : platform.Platform) :
+    platform.Platform.to_own_core p = ok platform.Platform.NEON := by
+  unfold platform.Platform.to_own_core
+  cases p <;> simp only [Bool.false_eq_true, ↓reduceIte, bind_ok]
 
 /-- `TreeHasher::parent_cv` accepts valid sibling `Cv`s (`left.level == right.level`,
     `left.index` even, `right.index == left.index + 1`), hashes with `flags | PARENT`,
@@ -224,7 +232,6 @@ theorem tree_hasher_parent_cv_exact [host : MerkleHost]
     (self : throughput.TreeHasher)
     (lv rv : Array U8 32#usize) (level index : Nat)
     (hl : level + 1 < 255) (hi : index + 1 < 2 ^ 56) (heven : index % 2 = 0)
-    (p : platform.Platform) (hdet : host.detect = ok p)
     (out : Array U8 32#usize)
     (hcomp : host.aarch64_parent_compress self.domain.key (self.domain.flags ||| 4#u8) lv rv = ok out) :
     throughput.TreeHasher.parent_cv self
@@ -233,13 +240,6 @@ theorem tree_hasher_parent_cv_exact [host : MerkleHost]
     ok { value := out, place := packPlace (level + 1) (index / 2) } := by
   have hpv := packPlace_val level index (by omega) (by omega)
   have hrv := packPlace_val level (index + 1) (by omega) hi
-  have hne0 : packPlace level index ≠ throughput.UNSET := by
-    unfold throughput.UNSET; intro h
-    have := congrArg UScalar.val h; simp at this; omega
-  have hset : throughput.Cv.set { value := lv, place := packPlace level index } =
-      ok (packPlace level index) := by
-    unfold throughput.Cv.set
-    simp [massert, hne0]
   have hand1 : (packPlace level index &&& 1#u64) = 0#u64 := by
     apply UScalar.eq_of_val_eq
     rw [u64_and_1_val, hpv]
@@ -249,18 +249,13 @@ theorem tree_hasher_parent_cv_exact [host : MerkleHost]
     have : (1#u64).val = 1 := rfl; omega)
   have hr_eq : packPlace level (index + 1) = r1 := by
     apply UScalar.eq_of_val_eq; have : (1#u64).val = 1 := rfl; omega
-  have hplat : throughput.TreeHasher.platform self =
-      ok (if self.on_this_core then platform.Platform.NEON else p) := by
-    unfold throughput.TreeHasher.platform
-    cases self.on_this_core
-    · simp [platform.Platform.detect, hdet]
-    · simp [platform_own_core_exact p hdet]
   have hbare : throughput.TreeHasher.bare_parent_cv self lv rv = ok out := by
     unfold throughput.TreeHasher.bare_parent_cv
-    simp only [hplat, domain.Domain.impl.key, domain.Domain.impl.flags, parent_flag_eval,
-               Std.lift, throughput.aarch64_parent_compress, hcomp, bind_ok]
+    cases self.platform <;>
+      simp only [domain.Domain.impl.key, domain.Domain.impl.flags, parent_flag_eval,
+                 Std.lift, throughput.aarch64_parent_compress, hcomp, bind_ok]
   unfold throughput.TreeHasher.parent_cv
-  simp only [hset, Std.lift, hand1, ↓reduceIte, hr1.1, hr1.2, hr_eq, hbare,
+  simp only [core.num.nonzero.NonZero.get, Std.lift, hand1, ↓reduceIte, hr1.1, hr1.2, hr_eq, hbare,
              parent_place_exact level index hl (by omega), bind_ok]
 
 private theorem panic_fmt_debug {T α : Type _} {I : core.fmt.Debug T} (x : T)
@@ -277,25 +272,24 @@ private theorem panic_fmt_new_p {N M : Usize} {α : Type _}
 theorem tree_hasher_parent_cv_refuses_non_siblings [host : MerkleHost]
     (self : throughput.TreeHasher)
     (left right : throughput.Cv)
-    (hset_l : left.place ≠ 0#u64)
     (hbad : left.place.val % 2 ≠ 0 ∨ (left.place.val + 1 < 2 ^ 64 ∧ right.place.val ≠ left.place.val + 1)) :
     throughput.TreeHasher.parent_cv self left right = fail .panic := by
-  have hset : throughput.Cv.set left = ok left.place := by
-    unfold throughput.Cv.set throughput.UNSET; simp [massert, hset_l]
   have hbit : (left.place &&& 1#u64).val = left.place.val % 2 := u64_and_1_val left.place
   unfold throughput.TreeHasher.parent_cv
   rcases hbad with hodd | ⟨hfit, hne⟩
   · have hne0 : (left.place &&& 1#u64) ≠ 0#u64 := fun h => by
       have := congrArg UScalar.val h; simp at this; omega
-    simp only [hset, Std.lift, hne0, ↓reduceIte, panic_fmt_debug, panic_fmt_new_p, bind_ok]
+    simp only [core.num.nonzero.NonZero.get, Std.lift, hne0, ↓reduceIte,
+               panic_fmt_debug, panic_fmt_new_p, bind_ok]
   · by_cases hbit0 : (left.place &&& 1#u64) = 0#u64
     · obtain ⟨r1, hr1, hr1v⟩ := add_u64_both left.place 1#u64 (by
         have : (1#u64).val = 1 := rfl; omega)
       have hne_r : right.place ≠ r1 := fun h => by
         have := congrArg UScalar.val h; have : (1#u64).val = 1 := rfl; omega
-      simp only [hset, Std.lift, hbit0, ↓reduceIte, hr1.1, hr1.2, hne_r,
+      simp only [core.num.nonzero.NonZero.get, Std.lift, hbit0, ↓reduceIte, hr1.1, hr1.2, hne_r,
                  panic_fmt_debug, panic_fmt_new_p, bind_ok]
-    · simp only [hset, Std.lift, hbit0, ↓reduceIte, panic_fmt_debug, panic_fmt_new_p, bind_ok]
+    · simp only [core.num.nonzero.NonZero.get, Std.lift, hbit0, ↓reduceIte,
+                 panic_fmt_debug, panic_fmt_new_p, bind_ok]
 
 /-- `TreeHasher::last_parent_cv` accepts a valid left sibling `Cv` and trailing `LastCv`
     (`left.index` even, `right.first_chunk == (left.index + 1) << left.level`), hashes with
@@ -305,7 +299,6 @@ theorem tree_hasher_last_parent_cv_exact [host : MerkleHost]
     (lv rv : Array U8 32#usize) (level index : Nat) (rlen : U64)
     (hl : level < 54) (hi : (index + 1) * 2 ^ level < 2 ^ 56) (heven : index % 2 = 0)
     (hlen_fit : 1024 * 2 ^ level + rlen.val < 2 ^ 64)
-    (p : platform.Platform) (hdet : host.detect = ok p)
     (out : Array U8 32#usize)
     (hcomp : host.aarch64_parent_compress self.domain.key (self.domain.flags ||| 4#u8) lv rv = ok out) :
     throughput.TreeHasher.last_parent_cv self
@@ -321,12 +314,6 @@ theorem tree_hasher_last_parent_cv_exact [host : MerkleHost]
     have : index + 1 ≤ (index + 1) * 2 ^ level := Nat.le_mul_of_pos_right _ (by omega)
     omega
   have hpv := packPlace_val level index (by omega) hi56
-  have hne0 : packPlace level index ≠ throughput.UNSET := by
-    unfold throughput.UNSET; intro h
-    have := congrArg UScalar.val h; simp at this; omega
-  have hset : throughput.Cv.set { value := lv, place := packPlace level index } =
-      ok (packPlace level index) := by
-    unfold throughput.Cv.set; simp [massert, hne0]
   have hlevel : throughput.Cv.level { value := lv, place := packPlace level index } =
       ok (mkU32 level) := by
     obtain ⟨sh, hsh, hshv⟩ := shr_u64_both (packPlace level index) throughput.LEVEL_SHIFT (by
@@ -345,7 +332,7 @@ theorem tree_hasher_last_parent_cv_exact [host : MerkleHost]
       rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
       have : (1#u32).val = 1 := rfl; omega
     unfold throughput.Cv.level
-    simp only [hset, hsh.1, hsh.2, Std.lift, hlv32.1, hlv32.2, bind_ok, hlv_eq]
+    simp only [core.num.nonzero.NonZero.get, hsh.1, hsh.2, Std.lift, hlv32.1, hlv32.2, bind_ok, hlv_eq]
   have hindex : throughput.Cv.index { value := lv, place := packPlace level index } =
       ok (mkU64 index) := by
     have him := index_mask_eval
@@ -359,7 +346,7 @@ theorem tree_hasher_last_parent_cv_exact [host : MerkleHost]
       rw [h2, Nat.and_two_pow_sub_one_eq_mod, hpv, Nat.mul_add_mod_self_right,
           Nat.mod_eq_of_lt hi56, hi_val]
     unfold throughput.Cv.index
-    simp only [hset, him, bind_ok, hand_eq]
+    simp only [core.num.nonzero.NonZero.get, him, bind_ok, hand_eq]
   have hlv32v : (mkU32 level).val = level := by
     change (BitVec.ofNat 32 level).toNat = level; rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have hidx64v : (mkU64 index).val = index := by
@@ -392,16 +379,11 @@ theorem tree_hasher_last_parent_cv_exact [host : MerkleHost]
     apply UScalar.eq_of_val_eq
     change tot.val = (BitVec.ofNat 64 (1024 * 2 ^ level + rlen.val)).toNat
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlen_fit, htotv, hclv']
-  have hplat : throughput.TreeHasher.platform self =
-      ok (if self.on_this_core then platform.Platform.NEON else p) := by
-    unfold throughput.TreeHasher.platform
-    cases self.on_this_core
-    · simp [platform.Platform.detect, hdet]
-    · simp [platform_own_core_exact p hdet]
   have hbare : throughput.TreeHasher.bare_parent_cv self lv rv = ok out := by
     unfold throughput.TreeHasher.bare_parent_cv
-    simp only [hplat, domain.Domain.impl.key, domain.Domain.impl.flags, parent_flag_eval,
-               Std.lift, throughput.aarch64_parent_compress, hcomp, bind_ok]
+    cases self.platform <;>
+      simp only [domain.Domain.impl.key, domain.Domain.impl.flags, parent_flag_eval,
+                 Std.lift, throughput.aarch64_parent_compress, hcomp, bind_ok]
   unfold throughput.TreeHasher.last_parent_cv
   simp only [hlevel, hindex, Std.lift, hand1, ↓reduceIte, hip1.1, hip1.2, hfc_r.1, hfc_r.2,
              hfc_req, hbare, hfc_l.1, hfc_l.2, chunk_eval, hcl.1, hcl.2, htot.1, htot.2,
@@ -421,12 +403,6 @@ theorem tree_hasher_last_parent_cv_refuses_non_siblings [host : MerkleHost]
     have : index + 1 ≤ (index + 1) * 2 ^ level := Nat.le_mul_of_pos_right _ (by omega)
     omega
   have hpv := packPlace_val level index (by omega) hi56
-  have hne0 : packPlace level index ≠ throughput.UNSET := by
-    unfold throughput.UNSET; intro h
-    have := congrArg UScalar.val h; simp at this; omega
-  have hset : throughput.Cv.set { value := lv, place := packPlace level index } =
-      ok (packPlace level index) := by
-    unfold throughput.Cv.set; simp [massert, hne0]
   have hlevel : throughput.Cv.level { value := lv, place := packPlace level index } =
       ok (mkU32 level) := by
     obtain ⟨sh, hsh, hshv⟩ := shr_u64_both (packPlace level index) throughput.LEVEL_SHIFT (by
@@ -445,7 +421,7 @@ theorem tree_hasher_last_parent_cv_refuses_non_siblings [host : MerkleHost]
       rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
       have : (1#u32).val = 1 := rfl; omega
     unfold throughput.Cv.level
-    simp only [hset, hsh.1, hsh.2, Std.lift, hlv32.1, hlv32.2, bind_ok, hlv_eq]
+    simp only [core.num.nonzero.NonZero.get, hsh.1, hsh.2, Std.lift, hlv32.1, hlv32.2, bind_ok, hlv_eq]
   have hindex : throughput.Cv.index { value := lv, place := packPlace level index } =
       ok (mkU64 index) := by
     have him := index_mask_eval
@@ -459,7 +435,7 @@ theorem tree_hasher_last_parent_cv_refuses_non_siblings [host : MerkleHost]
       rw [h2, Nat.and_two_pow_sub_one_eq_mod, hpv, Nat.mul_add_mod_self_right,
           Nat.mod_eq_of_lt hi56, hi_val]
     unfold throughput.Cv.index
-    simp only [hset, him, bind_ok, hand_eq]
+    simp only [core.num.nonzero.NonZero.get, him, bind_ok, hand_eq]
   have hlv32v : (mkU32 level).val = level := by
     change (BitVec.ofNat 32 level).toNat = level; rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have hidx64v : (mkU64 index).val = index := by

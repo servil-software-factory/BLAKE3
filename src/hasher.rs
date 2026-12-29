@@ -1195,7 +1195,7 @@ mod test {
             (&[5 * GROUP], "3daa2b89500252062203576296f88829dfca427b83719b49b0993edea9ae39de"),
             (&[GROUP; 64], "74cb441fd087764ca9c3694da742ebe30cbeb3060a17009ca81825c7a8d10343"),
         ] {
-            let mut hasher = std::boxed::Box::new(crate::convenience::Hasher::new(crate::Mode::Plain, None));
+            let mut hasher = std::boxed::Box::new(crate::convenience::Hasher::new(crate::Mode::Plain));
             let mut total = 0usize;
             for &len in pieces {
                 hasher.update(&input[total..total + len]);

@@ -39,7 +39,7 @@ fn update_each_aligned_16k_turns_cut_exact_rows() {
     let pieces_a: Vec<Vec<u8>> = (0..N).map(|h| (0..PIECE).map(|i| (i.wrapping_mul(31) ^ (h * 17 + 0x5A)) as u8).collect()).collect();
     let pieces_b: Vec<Vec<u8>> = (0..N).map(|h| (0..PIECE).map(|i| (i.wrapping_mul(17) ^ (h * 29 + 0xA5)) as u8).collect()).collect();
     let mut golden = crate::test::Golden::new("lifecycle_update_each_16k");
-    let mut hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain, None)).collect();
+    let mut hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain)).collect();
     let turn1: Vec<(usize, &[u8])> = (0..N).map(|i| (i, pieces_a[i].as_slice())).collect();
     let turn2: Vec<(usize, &[u8])> = (0..N).map(|i| (i, pieces_b[i].as_slice())).collect();
 
@@ -70,7 +70,7 @@ fn update_each_aligned_16k_turns_cut_exact_rows() {
     // Also test aligned 32 KiB turns with distinct per-hasher inputs (exercises SME2 flat_takes == 32 KiB).
     let big_a: Vec<Vec<u8>> = (0..N).map(|h| (0..(2 * PIECE)).map(|i| (i.wrapping_mul(13) ^ (h * 11 + 0x33)) as u8).collect()).collect();
     let big_b: Vec<Vec<u8>> = (0..N).map(|h| (0..(2 * PIECE)).map(|i| (i.wrapping_mul(29) ^ (h * 23 + 0xCC)) as u8).collect()).collect();
-    let mut big_hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain, None)).collect();
+    let mut big_hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain)).collect();
     let big_t1: Vec<(usize, &[u8])> = (0..N).map(|i| (i, big_a[i].as_slice())).collect();
     let big_t2: Vec<(usize, &[u8])> = (0..N).map(|i| (i, big_b[i].as_slice())).collect();
     throughput::update_each(&mut big_hashers, &big_t1);
@@ -109,7 +109,7 @@ fn streaming_hasher_work_counts_match_arithmetic() {
 
     // 1. Short <= 64 byte first update.
     clear_counts();
-    let mut small = Hasher::new(Mode::Plain, None);
+    let mut small = Hasher::new(Mode::Plain);
     small.update(&[0x42u8; 37]);
     #[cfg(target_arch = "x86_64")]
     {
@@ -132,7 +132,7 @@ fn streaming_hasher_work_counts_match_arithmetic() {
     all.extend_from_slice(&head);
     all.extend_from_slice(&tail_data);
 
-    let mut big = Hasher::new(Mode::Plain, None);
+    let mut big = Hasher::new(Mode::Plain);
     big.update(&head);
     clear_counts();
     big.update(&tail_data);

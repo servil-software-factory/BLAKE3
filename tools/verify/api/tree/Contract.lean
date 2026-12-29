@@ -340,7 +340,8 @@ structure TreeContract (rt : TreeRuntime) : Prop where
       cvWords d.key = modeKey m ∧
       u8ToWord d.flags = modeFlags m
   platform_detect_exact : rt.platform_detect = ok .detected
-  platform_own_core_exact : rt.platform_own_core = ok .ownCore
+  platform_to_own_core_exact : ∀ p : platform.Platform, rt.platform_to_own_core p = ok .ownCore
+  platform_is_sme2_exact : ∀ p : platform.Platform, rt.platform_is_sme2 p = ok (p != .ownCore)
   sme2_turn_take_exact : ∀ (p : platform.Platform) (sized : Bool),
     rt.sme2_turn_take p sized =
       ok { plat := if p = .ownCore then .ownCore else if sized then .sme2 else p
@@ -404,19 +405,18 @@ structure TreeContract (rt : TreeRuntime) : Prop where
       ∀ outLen : Nat,
         Blake3.output (outputToNode o) outLen =
           Blake3.output (c2spSubtreeNode (cvWords key) (u8ToWord flags) ctr.val (bytes inp.val)) outLen
-  hasher_new_exact : ∀ (m : Mode) (hint : Option U64),
+  hasher_new_exact : ∀ (m : Mode),
     ∃ h : incremental.Hasher,
-      rt.hasher_new m hint = ok h ∧
+      rt.hasher_new m = ok h ∧
       cvWords h.key = modeKey m ∧
       u8ToWord h.flags = modeFlags m ∧
       h.absorbed = []
-  hasher_new_with_domain_exact : ∀ (d : domain.Domain) (p : platform.Platform) (hint : Option U64),
+  hasher_new_with_domain_exact : ∀ (d : domain.Domain) (p : platform.Platform),
     ∃ h : incremental.Hasher,
-      rt.hasher_new_with_domain d p hint = ok h ∧
+      rt.hasher_new_with_domain d p = ok h ∧
       h.key = d.key ∧
       h.flags = d.flags ∧
       h.platform = p ∧
-      h.length_hint = hint ∧
       h.absorbed = []
   hasher_update_exact : ∀ (h : incremental.Hasher) (inp : Slice U8),
     ∃ (h' : incremental.Hasher) (back : incremental.Hasher → incremental.Hasher),
@@ -424,7 +424,6 @@ structure TreeContract (rt : TreeRuntime) : Prop where
       (back h').key = h.key ∧
       (back h').flags = h.flags ∧
       (back h').platform = h.platform ∧
-      (back h').length_hint = h.length_hint ∧
       (back h').absorbed = h.absorbed ++ inp.val
   hasher_finalize_xof_exact : ∀ h : incremental.Hasher,
     ∃ r : OutputReader,
@@ -467,7 +466,8 @@ private theorem outputToNode_nodeToOutput (n : Blake3.Node)
 def exampleRuntime : TreeRuntime where
   domain_from_mode m := ok { key := cvFromWords (modeKey m), flags := modeFlagsU8 m }
   platform_detect := ok .detected
-  platform_own_core := ok .ownCore
+  platform_to_own_core _ := ok .ownCore
+  platform_is_sme2 p := ok (p != .ownCore)
   sme2_turn_take p sized :=
     ok { plat := if p = .ownCore then .ownCore else if sized then .sme2 else p
          granted_sme2 := (p != .ownCore) && sized }
@@ -505,8 +505,8 @@ def exampleRuntime : TreeRuntime where
   prefetch_cold _ _ _ := ok ()
   subtree_output inp key ctr flags _ :=
     ok (nodeToOutput (c2spSubtreeNode (cvWords key) (u8ToWord flags) ctr.val (bytes inp.val)))
-  hasher_new m hint := ok { key := cvFromWords (modeKey m), flags := modeFlagsU8 m, platform := .detected, length_hint := hint, absorbed := [] }
-  hasher_new_with_domain d p hint := ok { key := d.key, flags := d.flags, platform := p, length_hint := hint, absorbed := [] }
+  hasher_new m := ok { key := cvFromWords (modeKey m), flags := modeFlagsU8 m, platform := .detected, absorbed := [] }
+  hasher_new_with_domain d p := ok { key := d.key, flags := d.flags, platform := p, absorbed := [] }
   hasher_update h inp := ok ({ h with absorbed := h.absorbed ++ inp.val }, fun h' => h')
   hasher_finalize_xof h :=
     let n := c2spSubtreeNode (cvWords h.key) (u8ToWord h.flags) 0 (bytes h.absorbed)
@@ -541,7 +541,7 @@ private theorem c2spSubtreeNode_t_zero (k : Vector Blake3.Word 8) (m : Blake3.Wo
 
 /-- **Theorem (`TreeVerify.runtime_consistent`):** `TreeContract` is constructively satisfiable. -/
 theorem runtime_consistent : ∃ rt : TreeRuntime, TreeContract rt := by
-  refine ⟨exampleRuntime, ⟨?_, rfl, rfl, fun _ _ => rfl, fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ _ _ => rfl, ?_, ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨exampleRuntime, ⟨?_, rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl, fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ _ _ => rfl, ?_, ?_, ?_, ?_, ?_⟩⟩
   · intro m; exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m⟩
   · intro key flags left right
     exact ⟨_, rfl, bytes_digestOf _ _⟩
@@ -590,9 +590,9 @@ theorem runtime_consistent : ∃ rt : TreeRuntime, TreeContract rt := by
       have hnode : outputToNode (nodeToOutput (c2spSubtreeNode k m ctr.val msg)) =
           c2spSubtreeNode k m ctr.val msg := outputToNode_nodeToOutput _ hbd.1 hbd.2
       rw [hnode]
-  · intro m hint; exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m, rfl⟩
-  · intro d p hint; exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · intro h inp; exact ⟨_, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · intro m; exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m, rfl⟩
+  · intro d p; exact ⟨_, rfl, rfl, rfl, rfl, rfl⟩
+  · intro h inp; exact ⟨_, _, rfl, rfl, rfl, rfl, rfl⟩
   · intro h
     refine ⟨_, rfl, rfl, rfl, ?_⟩
     intro outLen

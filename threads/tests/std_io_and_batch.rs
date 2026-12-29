@@ -11,7 +11,7 @@ use blake3_servil::{Mode, initialize};
 #[test]
 fn output_reader_read_and_seek_match_official() {
     initialize();
-    let mut h = Hasher::new(Mode::Plain, None);
+    let mut h = Hasher::new(Mode::Plain);
     h.update(b"foobarbaz");
     let mut full = [0u8; 1000];
     h.finalize_xof().fill(&mut full);
@@ -57,7 +57,7 @@ fn output_reader_clones_seek_and_read_independently() {
     mod golden;
     initialize();
     let key = [42u8; 32];
-    let mut h = Hasher::new(Mode::Keyed(&key), None);
+    let mut h = Hasher::new(Mode::Keyed(&key));
     h.update(b"reader");
     let mut a = h.finalize_xof();
     let mut g = golden::Golden::new("threads_std_io_reader_clones");
@@ -81,7 +81,7 @@ fn output_reader_clones_seek_and_read_independently() {
 #[test]
 fn hasher_write_and_update_reader_and_poison_refusal() {
     initialize();
-    let mut h = Hasher::new(Mode::Plain, None);
+    let mut h = Hasher::new(Mode::Plain);
     assert_eq!(h.write(b"hello ").unwrap(), 6);
     h.write_all(b"world").unwrap();
     h.flush().unwrap();
@@ -119,10 +119,10 @@ fn tree_hasher_accepts_owning_batch_and_packed_and_computes_root_hash() {
     assert_eq!(tree.root_hash(&left, &right, msg.len() as u64), convenience::hash(&msg));
 
     // Verify `throughput::update_each` / `finalize_each` on `blake3_servil::convenience::Hasher`.
-    let mut hashers = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+    let mut hashers = [Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
     throughput::update_each(&mut hashers, &[(0, b"alpha"), (1, b"beta")]);
     let mut fin = [[0u8; 32]; 2];
-    throughput::finalize_each(&mut hashers, &[0, 1], &mut fin);
+    throughput::finalize_each(&mut hashers, &mut fin);
     assert_eq!(fin[0], *convenience::hash(b"alpha").as_bytes());
     assert_eq!(fin[1], *convenience::hash(b"beta").as_bytes());
 }

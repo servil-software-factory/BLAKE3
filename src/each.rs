@@ -70,10 +70,10 @@ use crate::{CHUNK_END, CHUNK_LEN, CHUNK_START, CVBytes, CVWords, ChunkState, Has
 /// ```
 /// # blake3_servil_core::initialize();
 /// use blake3_servil_core::{convenience::Hasher, throughput};
-/// let mut hashers = vec![Hasher::new(blake3_servil_core::Mode::Plain, None), Hasher::new(blake3_servil_core::Mode::Plain, None)];
+/// let mut hashers = vec![Hasher::new(blake3_servil_core::Mode::Plain), Hasher::new(blake3_servil_core::Mode::Plain)];
 /// throughput::update_each(&mut hashers, &[(0, b"ab"), (1, b"xyz"), (0, b"c")]);
 /// let mut out = [[0u8; 32]; 2];
-/// throughput::finalize_each(&mut hashers, &[0, 1], &mut out);
+/// throughput::finalize_each(&mut hashers, &mut out);
 /// let hash = blake3_servil_core::convenience::hash;
 /// assert_eq!((&out[0], &out[1]), (hash(b"abc").as_bytes(), hash(b"xyz").as_bytes()));
 /// ```
@@ -81,15 +81,15 @@ pub fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
     update_turn(hashers, pieces);
 }
 
-/// The hash of each message `which` names: `out[k]` is what
-/// `hashers[which[k]].finalize()` would give, and that hasher is then
-/// reset for its next message (no length hint). Requires
-/// `out.len() == which.len()`, each index `< hashers.len()`, and distinct
-/// indices: length and range checks panic before mutating any hasher or
-/// writing any output, while a repeated index terminates immediately via
-/// `fail_stop` even under `panic = "unwind"` + `catch_unwind` (per the
-/// [crash-only contract](crate#crash-only-contract-no-catch_unwind), recovery
-/// after a panic is unsupported).
+/// The hash of each hasher in `hashers`: `out[k]` is what `hashers[k].borrow_mut().finalize()`
+/// would give, and each hasher is then reset for its next message. Requires
+/// `out.len() == hashers.len()`.
+///
+/// Accepts `&mut [Hasher]` (zero allocation for contiguous slices),
+/// `&mut [&mut Hasher]` (arbitrary subsets or reordered slices of disjoint
+/// hashers, with distinctness enforced at compile time by Rust's borrow
+/// checker), or `&mut [Box<Hasher>]`.
+///
 /// Messages that finish in one call hash side by side where the CPU has
 /// the lanes (with at least two eligible hashers in a 128-hasher window):
 /// on x86-64, staged plain 1 KiB chunks via `hash_many_rounded` (ceiling
@@ -105,57 +105,63 @@ pub fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
 ///
 /// # Panics
 ///
-/// Panics if `out.len() != which.len()`, an index is out of range, or an index
-/// is repeated. Under the crate's crash-only contract, callers must not rely on
-/// catching panics via `catch_unwind` to reuse mutated hashers.
+/// Panics if `out.len() != hashers.len()`. Under the crate's crash-only
+/// contract, callers must not rely on catching panics via `catch_unwind`.
 ///
 /// # Key-dependent timing
 ///
 /// Selected hashers may use different secret keys. Key values and key equality
 /// select neither the finalization path nor its amount of work.
 /// See the [key-independence contract](crate#key-dependent-timing).
-pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
-    assert_eq!(which.len(), out.len(), "one digest per message named");
-    for &i in which {
-        assert!(i < hashers.len(), "finalize_each names hasher {i} of {}", hashers.len());
-    }
-    if which.is_empty() {
+pub fn finalize_each<H: core::borrow::BorrowMut<Hasher>>(hashers: &mut [H], out: &mut [[u8; OUT_LEN]]) {
+    assert_eq!(hashers.len(), out.len(), "one digest per message named");
+    if hashers.is_empty() {
         return;
     }
-    // Any panic once `mark_finishing` mutates a hasher (such as a duplicate
-    // index) terminates immediately via `fail_stop` even under `panic = "unwind"`
-    // + `catch_unwind`, so no hasher can ever be observed stuck in `Finishing`.
-    let guard = crate::self_test::Failed;
-    for &i in which {
-        assert!(!hashers[i].mark_finishing(), "each finalized index is distinct");
+    if hashers.len() == 1 {
+        let h = hashers[0].borrow_mut();
+        out[0] = *h.take_root_hash().as_bytes();
+        h.reset();
+        return;
     }
-    for &i in which {
-        hashers[i].clear_finishing();
-    }
-    if which.len() == 1 {
-        let i = which[0];
-        out[0] = *hashers[i].take_root_hash().as_bytes();
-        hashers[i].reset();
-    } else {
-        // Delegate multi-hasher batching to an out-of-line architecture helper so
-        // empty and singleton calls never reserve the 128-slot batch stack frame.
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        crate::ffi_output::finalize_each(hashers, which, out);
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        for (k, &i) in which.iter().enumerate() {
-            out[k] = *hashers[i].take_root_hash().as_bytes();
-            hashers[i].reset();
+    // Delegate multi-hasher batching in 128-slot windows to one non-generic
+    // out-of-line architecture helper so empty/singleton calls stay small and
+    // generic `H` never duplicates the SIMD batching code.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        use crate::output_common::FINALIZE_BATCH;
+        use core::mem::MaybeUninit;
+        #[cfg(all(test, target_arch = "x86_64"))]
+        let mut counted_output_turn = false;
+        for (h_chunk, o_chunk) in hashers.chunks_mut(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
+            let n = h_chunk.len();
+            let mut refs: [MaybeUninit<&mut Hasher>; FINALIZE_BATCH] = [const { MaybeUninit::uninit() }; FINALIZE_BATCH];
+            for (slot, item) in refs[..n].iter_mut().zip(h_chunk.iter_mut()) {
+                slot.write(item.borrow_mut());
+            }
+            // Sound: every slot in `refs[..n]` was initialized above with a unique `&mut Hasher`
+            // borrowed from `h_chunk`, and `refs_slice` does not outlive `h_chunk`.
+            let refs_slice = unsafe { core::slice::from_raw_parts_mut(refs.as_mut_ptr().cast::<&mut Hasher>(), n) };
+            #[cfg(all(test, target_arch = "x86_64"))]
+            crate::ffi_output::finalize_each_window(refs_slice, o_chunk, &mut counted_output_turn);
+            #[cfg(not(all(test, target_arch = "x86_64")))]
+            crate::ffi_output::finalize_each_window(refs_slice, o_chunk);
         }
     }
-    core::mem::forget(guard);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    for (item, digest) in hashers.iter_mut().zip(out) {
+        let h = item.borrow_mut();
+        *digest = *h.take_root_hash().as_bytes();
+        h.reset();
+    }
 }
 
 #[inline]
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-pub(crate) fn finalize_indices_serial(hashers: &mut [Hasher], w_chunk: &[usize], slots: &[u8], o_chunk: &mut [[u8; OUT_LEN]]) {
+pub(crate) fn finalize_slots_serial(hashers: &mut [&mut Hasher], slots: &[u8], o_chunk: &mut [[u8; OUT_LEN]]) {
     for &k in slots {
         let k = usize::from(k);
-        o_chunk[k] = *hashers[w_chunk[k]].take_root_hash().as_bytes();
+        o_chunk[k] = *hashers[k].take_root_hash().as_bytes();
     }
 }
 
@@ -604,7 +610,8 @@ pub fn hash_each(mode: Mode, items: &[Blocks<'_>], out: &mut [[u8; OUT_LEN]]) {
     assert_eq!(items.len(), out.len(), "one digest per item");
     let mut room = core::mem::MaybeUninit::uninit();
     let (key, flags) = mode.key(&mut room);
-    hash_each_on(key, flags, items, out, Platform::detect(), |item| crate::hash_serial_blocks(item, key, flags));
+    let platform = Platform::detect();
+    hash_each_on(key, flags, items, out, platform, |item| crate::hash_serial_blocks_on(platform, item, key, flags));
 }
 
 /// The most items [`hash_by_blocks`] sorts at once: a stream task's
@@ -1245,7 +1252,7 @@ mod test {
     fn a_shared_cohort_refuses_a_keyed_stage() {
         crate::initialize();
         let key = [7; crate::KEY_LEN];
-        let mut hashers = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Keyed(&key), None)];
+        let mut hashers = [Hasher::new(Mode::Plain), Hasher::new(Mode::Keyed(&key))];
         for h in &mut hashers {
             h.stage(&[0; crate::STAGE_LEN]);
         }
@@ -1261,12 +1268,8 @@ mod test {
         let mut input = vec![0u8; 4 * crate::STAGE_LEN];
         crate::test::paint_test_input(&mut input);
         let key = [0x5a; 32];
-        let mut hashers = [
-            Hasher::new(Mode::Plain, None),
-            Hasher::new(Mode::Keyed(&key), None),
-            Hasher::new(Mode::Plain, None),
-            Hasher::new(Mode::DeriveKey("cohort separation"), None),
-        ];
+        let mut hashers =
+            [Hasher::new(Mode::Plain), Hasher::new(Mode::Keyed(&key)), Hasher::new(Mode::Plain), Hasher::new(Mode::DeriveKey("cohort separation"))];
         assert_eq!(hashers[0].domain().key(), crate::IV);
         assert_eq!(hashers[2].domain().key(), crate::IV);
         for piece in input.chunks(4096) {
@@ -1279,7 +1282,7 @@ mod test {
         golden.add(hashers[3].clone().finalize().as_bytes());
         // Exercise `hash_cohort` directly on a shared plain cohort as well
         // (independent lanes handle mixed x86 AVX2/AVX-512 turns above).
-        let mut plain_cohort = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        let mut plain_cohort = [Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
         for h in &mut plain_cohort {
             h.stage(&input[..crate::STAGE_LEN]);
         }
@@ -1315,15 +1318,15 @@ mod test {
         for n in [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
             let mut hashers: Vec<_> = (0..n)
                 .map(|_| {
-                    let mut h = Hasher::new(Mode::Plain, None);
+                    let mut h = Hasher::new(Mode::Plain);
                     h.update(b"output selector");
                     h
                 })
                 .collect();
-            let which: Vec<_> = (0..n).collect();
             let mut out = vec![[0u8; OUT_LEN]; n];
             crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].set(0));
-            finalize_each(&mut hashers, &which, &mut out);
+            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+            finalize_each(&mut refs, &mut out);
             let turns = crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].get());
             let expected_turns = u64::from(width != 0 && n >= 4);
             assert_eq!(turns, expected_turns, "output group dispatch n={n}");
@@ -1418,19 +1421,19 @@ mod test {
             for n in [2usize, 3, 4, 7, 8, 9, 15, 16, 19, 20, 24, 25, 32] {
                 let mut hashers: Vec<_> = (0..n)
                     .map(|i| {
-                        let mut h = Hasher::new(if i % 3 == 1 { Mode::Keyed(&[0x55; 32]) } else { Mode::Plain }, None);
+                        let mut h = Hasher::new(if i % 3 == 1 { Mode::Keyed(&[0x55; 32]) } else { Mode::Plain });
                         h.update(&vec![i as u8; 32 + (i % 32)]);
                         h
                     })
                     .collect();
-                let which: Vec<usize> = (0..n).collect();
                 let slots: Vec<u8> = (0..n).map(|i| i as u8).collect();
                 let mut out = vec![[0u8; OUT_LEN]; n];
                 crate::ffi_output::OUTPUT_CALLS.with(|c| c.borrow_mut().clear());
-                let done = crate::ffi_output::finalize_output_slots(&hashers, &which, &slots, &mut out, p);
+                let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+                let done = crate::ffi_output::finalize_output_slots(&refs, &slots, &mut out, p);
                 for &k in &slots[done..] {
                     let ku = usize::from(k);
-                    out[ku] = *hashers[ku].take_root_hash().as_bytes();
+                    out[ku] = *refs[ku].take_root_hash().as_bytes();
                 }
                 let calls = crate::ffi_output::OUTPUT_CALLS.with(|c| c.borrow().clone());
                 let mut want = Vec::new();
@@ -1468,56 +1471,6 @@ mod test {
         }
     }
 
-    /// Duplicate indices in `finalize_each` (same slot, across groups, or
-    /// interleaved) abort immediately via `fail_stop` (`SIGABRT` on Unix) even
-    /// when wrapped in `catch_unwind`, so no hasher can ever be observed left
-    /// in `HasherState::Finishing`.
-    #[test]
-    fn finalize_each_duplicate_aborts_fail_stop() {
-        const CHILD_ENV: &str = "BLAKE3_FINALIZE_EACH_ABORT_CASE";
-        if let Ok(case) = std::env::var(CHILD_ENV) {
-            crate::initialize();
-            let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| match case.as_str() {
-                "pair" => {
-                    let mut hashers = [Hasher::new(Mode::Plain, None)];
-                    finalize_each(&mut hashers, &[0, 0], &mut [[0; OUT_LEN]; 2]);
-                }
-                "across_groups" => {
-                    let mut hashers: Vec<_> = (0..16).map(|_| Hasher::new(Mode::Plain, None)).collect();
-                    let which: Vec<_> = (0..16).chain(0..16).collect();
-                    finalize_each(&mut hashers, &which, &mut [[0; OUT_LEN]; 32]);
-                }
-                "interleaved" => {
-                    let mut hashers = [Hasher::new(Mode::Plain, Some(65_536)), Hasher::new(Mode::Plain, Some(262_144))];
-                    update_each(&mut hashers, &[(0, b"abc"), (1, b"xyz")]);
-                    let mut out = [[0xAAu8; OUT_LEN]; 3];
-                    finalize_each(&mut hashers, &[0, 1, 0], &mut out);
-                }
-                other => panic!("unexpected child case: {other}"),
-            }));
-            std::process::exit(0);
-        }
-
-        let exe = std::env::current_exe().expect("test executable path");
-        for case in ["pair", "across_groups", "interleaved"] {
-            let output = std::process::Command::new(&exe)
-                .arg("--exact")
-                .arg("each::test::finalize_each_duplicate_aborts_fail_stop")
-                .arg("--nocapture")
-                .env(CHILD_ENV, case)
-                .output()
-                .expect("spawn crash-only child");
-            assert!(!output.status.success(), "{case}: child exited cleanly instead of aborting via fail_stop");
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt;
-                assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{case}: expected SIGABRT from fail_stop, got {:?}", output.status);
-            }
-            #[cfg(not(unix))]
-            assert_ne!(output.status.code(), Some(0), "{case}: catch_unwind must not survive fail_stop");
-        }
-    }
-
     /// A mid-batch panic inside `update_each` after earlier pieces have mutated
     /// a hasher (such as a second piece overflowing `2^64 - 1` bytes) aborts
     /// immediately via `fail_stop` even under `catch_unwind`.
@@ -1526,7 +1479,7 @@ mod test {
         const CHILD_ENV: &str = "BLAKE3_UPDATE_EACH_OVERFLOW_ABORT";
         if std::env::var_os(CHILD_ENV).is_some() {
             crate::initialize();
-            let mut hashers = [Hasher::new(Mode::Plain, None)];
+            let mut hashers = [Hasher::new(Mode::Plain)];
             hashers[0].set_chunk_counter_for_test((1u64 << 54) - 1);
             let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
                 update_each(&mut hashers, &[(0, &[0u8; CHUNK_LEN - 2]), (0, &[0u8; 2])]);
@@ -1552,29 +1505,21 @@ mod test {
         assert_ne!(output.status.code(), Some(0), "catch_unwind must not survive fail_stop");
     }
 
-    /// Every path out of a finish clears the mark: a hasher can be named
-    /// again in the next call, and one left marked would panic there.
+    /// Every finalized hasher is reset cleanly and can be reused across rounds.
     #[test]
-    fn finalize_each_leaves_no_hasher_marked() {
+    fn finalize_each_resets_every_hasher_for_reuse() {
         crate::initialize();
         for n in [1, 2, 3, 15, 16, 17, 33] {
             for len in [0, 1, 64, 1024, 1025, 5000, 40_000] {
-                let mut hashers: Vec<_> = (0..n).map(|k| Hasher::new(if k % 3 == 2 { Mode::Keyed(&[7; 32]) } else { Mode::Plain }, None)).collect();
-                let which: Vec<_> = (0..n).rev().collect();
+                let mut hashers: Vec<_> = (0..n).map(|k| Hasher::new(if k % 3 == 2 { Mode::Keyed(&[7; 32]) } else { Mode::Plain })).collect();
                 let mut out = vec![[0u8; OUT_LEN]; n];
                 for round in 0..2 {
                     let message = vec![round as u8; len];
                     let pieces: Vec<(usize, &[u8])> = (0..n).map(|i| (i, &message[..])).collect();
                     update_each(&mut hashers, &pieces);
-                    finalize_each(&mut hashers, &which, &mut out);
-                    assert!(
-                        hashers.iter_mut().all(|h| {
-                            let was = h.mark_finishing();
-                            h.clear_finishing();
-                            !was
-                        }),
-                        "n={n} len={len}"
-                    );
+                    let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
+                    finalize_each(&mut refs, &mut out);
+                    assert!(hashers.iter().all(|h| h.count() == 0), "n={n} len={len}");
                     assert_eq!(out[n - 1], *crate::convenience::hash(&message).as_bytes(), "n={n} len={len}");
                 }
             }
@@ -1582,42 +1527,12 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "finalize_each names hasher 9 of 2")]
-    fn finalize_each_refuses_an_index_that_names_no_hasher() {
+    #[should_panic(expected = "one digest per message named")]
+    fn finalize_each_refuses_mismatched_output_len() {
         crate::initialize();
-        let mut hashers = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
-        finalize_each(&mut hashers, &[0, 9], &mut [[0; OUT_LEN]; 2]);
-    }
-
-    /// `finalize_each` rejects out-of-range indices before mutating any hasher
-    /// or writing any digest into `out`; normal calls clear preflight marks, and
-    /// `mark_finishing` / `clear_finishing` preserve every caller `length_hint`.
-    #[test]
-    fn finalize_each_preflight_refuses_bad_indices_and_normal_call_clears_marks() {
-        crate::initialize();
-        for (hint, expected) in [(None, None), (Some(4_096), None), (Some(65_536), Some(69_632)), (Some(10_000_000), Some(1_048_576))] {
-            let mut h = Hasher::new(Mode::Plain, hint);
-            assert_eq!(h.length_hint(), expected);
-            assert!(!h.mark_finishing());
-            assert_eq!(h.length_hint(), None);
-            assert!(h.mark_finishing());
-            h.clear_finishing();
-            assert_eq!(h.length_hint(), expected);
-        }
-        let mut hashers = [Hasher::new(Mode::Plain, Some(65_536)), Hasher::new(Mode::Plain, Some(262_144))];
-        update_each(&mut hashers, &[(0, b"abc"), (1, b"xyz")]);
-        let mut out = [[0xAAu8; OUT_LEN]; 3];
-        let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| finalize_each(&mut hashers, &[0, 1, 9], &mut out)));
-        assert!(call.is_err(), "out-of-range index was accepted");
-        assert_eq!(out, [[0xAAu8; OUT_LEN]; 3], "refused call must not write outputs");
-        let mut out = [[0; OUT_LEN]; 2];
-        finalize_each(&mut hashers, &[1, 0], &mut out);
-        assert_eq!(out, [*crate::convenience::hash(b"xyz").as_bytes(), *crate::convenience::hash(b"abc").as_bytes()]);
-        assert!(hashers.iter_mut().all(|h| {
-            let was = h.mark_finishing();
-            h.clear_finishing();
-            !was && h.length_hint().is_none()
-        }));
+        let mut hashers = [Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
+        let [h0, h1] = &mut hashers;
+        finalize_each(&mut [h0, h1], &mut [[0; OUT_LEN]; 1]);
     }
 
     /// A turn with an out-of-range index panics before mutating any hasher or
@@ -1640,7 +1555,7 @@ mod test {
 
         // An index that names no hasher, after a piece that would otherwise fill
         // hasher 0's stage and leave a trailing byte waiting behind it.
-        let mut hashers = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        let mut hashers = [Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
         let turn = [(0, &bytes[..half]), (0, &bytes[half..2 * half + 1]), (7, &bytes[..1])];
         let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| update_each(&mut hashers, &turn)));
         assert!(call.is_err(), "an index that names no hasher was accepted");
@@ -1816,7 +1731,7 @@ mod test {
             h.set_platform_for_test(platform);
             h
         };
-        let mut hashers: Vec<Hasher> = (0..6).map(|i| on(Hasher::new(crate::Mode::Keyed(&keys[i % 2]), None))).collect();
+        let mut hashers: Vec<Hasher> = (0..6).map(|i| on(Hasher::new(crate::Mode::Keyed(&keys[i % 2])))).collect();
         // Each hasher a group in, its message at a different offset into the
         // input; then one turn of two pieces each, which stage its second
         // group from its start and fill it (held), and 7 bytes more.
@@ -1836,7 +1751,7 @@ mod test {
         // And each hasher's first group (chunk counter zero, which hands
         // its core the group's two halves), six at once: a first piece
         // longer than a chunk, so it is staged from offset zero.
-        let mut fresh: Vec<Hasher> = (0..6).map(|i| on(Hasher::new(crate::Mode::Keyed(&keys[i % 2]), None))).collect();
+        let mut fresh: Vec<Hasher> = (0..6).map(|i| on(Hasher::new(crate::Mode::Keyed(&keys[i % 2])))).collect();
         let turn: Vec<(usize, &[u8])> =
             (0..6).flat_map(|i| [(i, &input[start(i)..start(i) + 1100]), (i, &input[start(i) + 1100..start(i) + group + 7])]).collect();
         crate::throughput::update_each(&mut fresh, &turn);
@@ -1858,7 +1773,7 @@ mod test {
         crate::initialize();
         let bytes = [7u8; 300];
         let key = [0x42u8; 32];
-        let mut hashers = vec![Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None), Hasher::new(Mode::Keyed(&key), None)];
+        let mut hashers = vec![Hasher::new(Mode::Plain), Hasher::new(Mode::Plain), Hasher::new(Mode::Keyed(&key))];
         update_each(&mut hashers, &[(0, &bytes[..100]), (0, &bytes[100..]), (2, &bytes[..100]), (2, &bytes[100..])]);
         hashers[1].update(&bytes);
         assert_eq!((hashers[0].staged_len(), hashers[0].count() - hashers[0].staged_len() as u64), (300, 0), "a plain turn's first chunk stays staged");
@@ -1884,7 +1799,7 @@ mod test {
         let golden = core::cell::RefCell::new(crate::test::Golden::new("each_x86_finalize_batches"));
         let run_case = |lens: &[usize]| -> (u64, u64, bool) {
             let data: Vec<Vec<u8>> = lens.iter().enumerate().map(|(i, &n)| (0..n).map(|j| ((i * 41 + j * 13) & 0xff) as u8).collect()).collect();
-            let mut hashers: Vec<_> = (0..lens.len()).map(|_| Hasher::new(Mode::Plain, None)).collect();
+            let mut hashers: Vec<_> = (0..lens.len()).map(|_| Hasher::new(Mode::Plain)).collect();
             for offset in (0..1024).step_by(256) {
                 let pieces: Vec<_> =
                     data.iter().enumerate().filter(|(_, d)| offset < d.len()).map(|(i, d)| (i, &d[offset..(offset + 256).min(d.len())])).collect();
@@ -1892,14 +1807,13 @@ mod test {
                     update_each(&mut hashers, &pieces);
                 }
             }
-            let which: Vec<usize> = (0..lens.len()).collect();
             let mut out = vec![[0u8; OUT_LEN]; lens.len()];
             crate::COUNTED.with(|c| {
                 c[crate::Counted::HashManyCall as usize].set(0);
                 c[crate::Counted::ByBlocksCall as usize].set(0);
             });
             crate::ROUNDED_WIDTH.with(|w| w.set(0));
-            finalize_each(&mut hashers, &which, &mut out);
+            finalize_each(&mut hashers, &mut out);
             for got in &out {
                 golden.borrow_mut().add(got);
             }
@@ -1948,20 +1862,21 @@ mod test {
                 for width in [17, 256] {
                     for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("grouped first chunk")] {
                         let data: Vec<Vec<u8>> = (0..n).map(|i| (0..len).map(|j| (i * 37 + j * 13) as u8).collect()).collect();
-                        let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode, None)).collect();
+                        let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode)).collect();
                         for start in (0..len).step_by(width) {
                             let pieces: Vec<_> = data.iter().enumerate().map(|(i, d)| (i, &d[start..(start + width).min(len)])).collect();
                             update_each(&mut hashers, &pieces);
                         }
                         assert!(hashers.iter().all(|h| h.count() == len as u64));
-                        let which: Vec<_> = (0..n).rev().collect();
                         let mut out = vec![[0; 32]; n];
-                        finalize_each(&mut hashers, &which, &mut out);
+                        let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
+                        finalize_each(&mut refs, &mut out);
                         for got in &out {
                             golden.add(got);
                         }
                         assert!(hashers.iter().all(|h| h.count() == 0));
-                        finalize_each(&mut hashers, &which, &mut out);
+                        let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
+                        finalize_each(&mut refs, &mut out);
                         for got in &out {
                             golden.add(got);
                         }
@@ -1992,7 +1907,7 @@ mod test {
             let data: Vec<Vec<u8>> =
                 (0..n).map(|i| (0..if i % 5 == 3 { 3000 } else { lens[i % lens.len()] }).map(|j| (i * 37 + j * 13) as u8).collect()).collect();
             let mode = |i: usize| if i % 5 == 1 { Mode::Keyed(&key) } else { Mode::Plain };
-            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i), None)).collect();
+            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i))).collect();
             for (i, d) in data.iter().enumerate() {
                 if i % 5 == 4 {
                     hashers[i].update(d);
@@ -2003,10 +1918,10 @@ mod test {
                     data.iter().enumerate().filter(|(i, _)| i % 5 != 4).map(|(i, d)| (i, &d[from.min(d.len())..(from + 17).min(d.len())])).collect();
                 update_each(&mut hashers, &pieces);
             }
-            let which: Vec<_> = (0..n).rev().collect();
             let mut out = vec![[0; 32]; n];
             crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].set(0));
-            finalize_each(&mut hashers, &which, &mut out);
+            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
+            finalize_each(&mut refs, &mut out);
             for got in &out {
                 golden.add(got);
             }
@@ -2014,12 +1929,13 @@ mod test {
             assert!(hashers.iter().all(|h| h.count() == 0));
         }
         // One staged first chunk beside a long message: nothing to group.
-        let mut hashers = vec![Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        let mut hashers = vec![Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
         let long = [5u8; 3000];
         update_each(&mut hashers, &[(0, &long[..700]), (1, &long)]);
         let mut out = [[0; 32]; 2];
         crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].set(0));
-        finalize_each(&mut hashers, &[0, 1], &mut out);
+        let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+        finalize_each(&mut refs, &mut out);
         golden.add(&out[0]);
         golden.add(&out[1]);
         golden.check(0xbd8bbe1dc633eb61);
@@ -2082,7 +1998,7 @@ mod test {
         const N: usize = 256;
         let mut input = vec![0u8; 1448 + crate::STAGE_LEN];
         crate::test::paint_test_input(&mut input);
-        let mut hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain, None)).collect();
+        let mut hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain)).collect();
         let first: Vec<(usize, &[u8])> = (0..N).map(|i| (i, &input[..1448])).collect();
         update_each(&mut hashers, &first);
         let second: Vec<(usize, &[u8])> = (0..N).map(|i| (i, &input[1448..])).collect();
@@ -2094,7 +2010,7 @@ mod test {
         for h in &hashers {
             golden.add(h.clone().finalize().as_bytes());
         }
-        let mut pair = vec![Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        let mut pair = vec![Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
         let (a, b) = input.split_at(crate::STAGE_LEN + 100);
         update_each(&mut pair, &[(0, a), (1, &input[..7]), (0, b), (1, &input[7..])]);
         golden.add(pair[0].clone().finalize().as_bytes());
@@ -2124,7 +2040,7 @@ mod test {
         let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         let golden = core::cell::RefCell::new(crate::test::Golden::new("each_held_groups_pass_by_mode"));
         let passes = |modes: &[Mode]| {
-            let mut hashers: Vec<Hasher> = modes.iter().map(|&m| Hasher::new(m, None)).collect();
+            let mut hashers: Vec<Hasher> = modes.iter().map(|&m| Hasher::new(m)).collect();
             let pieces: Vec<(usize, &[u8])> = input.chunks(4096).flat_map(|piece| (0..modes.len()).map(move |i| (i, piece))).collect();
             crate::COUNTED.with(|c| c[crate::Counted::HeldPass as usize].set(0));
             update_each(&mut hashers, &pieces);
@@ -2178,7 +2094,7 @@ mod test {
                         _ => Mode::DeriveKey("distinct held rows"),
                     },
                 };
-                let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i), None)).collect();
+                let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i))).collect();
                 let mut pieces = Vec::with_capacity(n);
                 for start in (0..2 * crate::STAGE_LEN).step_by(4096) {
                     pieces.clear();
@@ -2230,7 +2146,7 @@ mod test {
                         };
                         let mut hashers: Vec<_> = (0..n)
                             .map(|i| {
-                                let mut h = Hasher::new(mode(i), None);
+                                let mut h = Hasher::new(mode(i));
                                 h.set_platform_for_test(platform);
                                 h
                             })
@@ -2299,7 +2215,7 @@ mod test {
                         (0..n).map(|i| (0..offsets[i] + crate::STAGE_LEN + 97).map(|j| ((i * 37 + j * 17) % 251) as u8).collect()).collect();
                     let mut hashers: Vec<_> = (0..n)
                         .map(|i| {
-                            let mut h = Hasher::new(modes[i], None);
+                            let mut h = Hasher::new(modes[i]);
                             h.set_platform_for_test(platform);
                             h.update(&data[i][..offsets[i]]);
                             h
@@ -2383,7 +2299,7 @@ mod test {
                     };
                     let mut hashers: Vec<_> = (0..n)
                         .map(|i| {
-                            let mut h = Hasher::new(mode(i), None);
+                            let mut h = Hasher::new(mode(i));
                             h.set_platform_for_test(platform);
                             h
                         })
@@ -2418,7 +2334,7 @@ mod test {
         let key = [5u8; 32];
         // Every third hasher keyed: a turn's held groups in two kinds.
         let mut hashers: Vec<Hasher> =
-            (0..lens.len()).map(|i| if i % 3 == 1 { Hasher::new(crate::Mode::Keyed(&key), None) } else { Hasher::new(crate::Mode::Plain, None) }).collect();
+            (0..lens.len()).map(|i| if i % 3 == 1 { Hasher::new(crate::Mode::Keyed(&key)) } else { Hasher::new(crate::Mode::Plain) }).collect();
         let mut done = vec![0usize; lens.len()];
         let mut k = 0;
         while done.iter().zip(&lens).any(|(d, l)| d < l) {
@@ -2434,7 +2350,8 @@ mod test {
         }
         let which: Vec<usize> = (0..lens.len()).rev().collect();
         let mut out = vec![[0u8; OUT_LEN]; lens.len()];
-        crate::throughput::finalize_each(&mut hashers, &which, &mut out);
+        let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
+        crate::throughput::finalize_each(&mut refs, &mut out);
         for (k, &i) in which.iter().enumerate() {
             let want = if i % 3 == 1 {
                 crate::convenience::hash_with(crate::Mode::Keyed(&key), &input[..lens[i]])
@@ -2561,7 +2478,7 @@ mod test {
         let data = std::vec![0x42u8; crate::STAGE_LEN + 17];
         let expected = crate::test_support::from_hex("df4f6c7abc5f1af223f6506e2868476d9c1f79a7f9b5d93ecac5d806b4cab594");
         for (count, expected_tier) in [(1usize, 1usize), (2, 16), (16, 16), (17, 16), (33, 16)] {
-            let mut hashers: std::vec::Vec<Hasher> = (0..count).map(|_| Hasher::new(Mode::Plain, None)).collect();
+            let mut hashers: std::vec::Vec<Hasher> = (0..count).map(|_| Hasher::new(Mode::Plain)).collect();
             LAST_COHORT_TIER.with(|t| t.set(0));
             for piece in data.chunks(4096) {
                 let pieces: std::vec::Vec<(usize, &[u8])> = (0..count).map(|i| (i, piece)).collect();
@@ -2600,7 +2517,7 @@ mod test {
         ] {
             let data_c = data.clone();
             let mut hashers: std::vec::Vec<Hasher> =
-                (0..count).map(|i| if keyed_first && i == 0 { Hasher::new(Mode::Keyed(&key), None) } else { Hasher::new(Mode::Plain, None) }).collect();
+                (0..count).map(|i| if keyed_first && i == 0 { Hasher::new(Mode::Keyed(&key)) } else { Hasher::new(Mode::Plain) }).collect();
             let (first, last, saw_independent) = std::thread::Builder::new()
                 .stack_size(64 * 1024)
                 .spawn(move || {
@@ -2801,14 +2718,14 @@ mod test {
     #[test]
     fn update_each_out_of_range_panic_does_not_lose_suffix_or_mutate_prior_hashers() {
         crate::initialize();
-        let mut hs = [Hasher::new(Mode::Plain, None)];
+        let mut hs = [Hasher::new(Mode::Plain)];
         let msg = std::vec![7u8; crate::STAGE_LEN + 1];
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::throughput::update_each(&mut hs, &[(0, msg.as_slice()), (1, b"x")]);
         }));
         assert!(res.is_err(), "out-of-range piece index must panic");
         let mut out = [[0u8; OUT_LEN]; 1];
-        crate::throughput::finalize_each(&mut hs, &[0], &mut out);
+        crate::throughput::finalize_each(&mut [&mut hs[0]], &mut out);
         assert_eq!(
             out[0],
             crate::test_support::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
@@ -2880,7 +2797,7 @@ mod test {
         };
 
         // 1. All-first tile (both at counter 0): strictly 3 levels.
-        let mut h_first = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        let mut h_first = [Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
         h_first[0].stage(&data[..crate::STAGE_LEN]);
         h_first[1].stage(&data[..crate::STAGE_LEN]);
         assert_eq!(count_levels(&mut h_first, &[0, 1]), 3, "all-first-group tile must skip 4th parent layer");
@@ -2890,7 +2807,7 @@ mod test {
         assert_eq!(h_first[1].finalize(), crate::convenience::hash(&data[..crate::STAGE_LEN]));
 
         // 2. Mixed tile (h0 at counter 16, h1 at counter 0): 4 levels, both exact.
-        let mut h_mixed = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        let mut h_mixed = [Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
         h_mixed[0].update(&data[..crate::STAGE_LEN]);
         h_mixed[0].stage(&data[crate::STAGE_LEN..2 * crate::STAGE_LEN]);
         h_mixed[1].stage(&data[..crate::STAGE_LEN]);
@@ -2928,7 +2845,7 @@ mod test {
             ("mixed_unpinned_first_keyed", 0b010, true, false),
         ] {
             let mk = |idx: usize, keyed: bool| {
-                let h = if keyed { Hasher::new(Mode::Keyed(&key), None) } else { Hasher::new(Mode::Plain, None) };
+                let h = if keyed { Hasher::new(Mode::Keyed(&key)) } else { Hasher::new(Mode::Plain) };
                 if (pin_mask & (1 << idx)) != 0 { h.on_this_core() } else { h }
             };
             let mut hs = [mk(0, false), mk(1, keyed_second), mk(2, false)];
@@ -2949,16 +2866,16 @@ mod test {
         ] {
             let mut hs: std::vec::Vec<Hasher> = (0..20)
                 .map(|i| {
-                    let h = Hasher::new(Mode::Plain, None);
+                    let h = Hasher::new(Mode::Plain);
                     let mut h = if pin_idx == Some(usize::MAX) || pin_idx == Some(i) { h.on_this_core() } else { h };
                     h.update(&msg);
                     h
                 })
                 .collect();
-            let idxs: std::vec::Vec<usize> = (0..20).collect();
             let mut out = [[0u8; OUT_LEN]; 20];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            finalize_each(&mut hs, &idxs, &mut out);
+            let mut refs: Vec<&mut Hasher> = hs.iter_mut().collect();
+            finalize_each(&mut refs, &mut out);
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
             assert_eq!(!ran.is_disjoint(&sme2), expect_sme2, "finalize_each {case_name}: ran={ran:?}");
             let want = crate::convenience::hash(&msg);

@@ -163,7 +163,7 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                 let want = *crate::convenience::hash_with(mode, &message).as_bytes();
                 // The message's whole blocks flush against the page, zero-padded past `len`.
                 assert_eq!(*throughput::hash_multithreaded(mode, flush.as_bytes()).as_bytes(), want, "hash_multithreaded, {what}");
-                let mut hasher = Hasher::new(mode, None);
+                let mut hasher = Hasher::new(mode);
                 throughput::update_multithreaded(&mut hasher, flush.as_bytes());
                 assert_eq!(*hasher.finalize().as_bytes(), want, "update_multithreaded, {what}");
                 // A stream: the message where it is, the message written into
@@ -241,7 +241,7 @@ fn test_hasher_gathers_with_multithreaded_updates() {
     crate::test::paint_test_input(&mut input);
     let pieces = [1, 1448, 4096, 1448, 16384, 31, 16383, 65536, 16385, 7, 1000];
     for start in 0..pieces.len() {
-        let mut hasher = Hasher::new(Mode::Plain, None);
+        let mut hasher = Hasher::new(Mode::Plain);
         let mut done = 0;
         let mut k = start;
         while done < input.len() {

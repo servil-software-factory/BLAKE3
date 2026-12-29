@@ -41,15 +41,17 @@ private theorem mask : ∃ v, INDEX_MASK = ok v ∧ v.val = 2^56-1 := by
   obtain ⟨m,r,e,_⟩ := succeeds (UScalar.sub_spec (x:=z) (y:=1#u64) (by rw [lit]; omega))
   exact ⟨m,by rw [INDEX_MASK,run,bind_ok]; exact r,by rw [e,v,lit]⟩
 
+private theorem nonzero_u64_ok (v : U64) (hne : v ≠ 0#u64) :
+    nonzero_u64 v = ok v := by
+  have hne_b : (v != 0#u64) = true := bne_iff_ne.mpr hne
+  simp only [nonzero_u64, massert, hne_b, ↓reduceIte,
+             core.num.nonzero.NonZero.new, core.option.Option.expect, ofOption, bind_ok]
+
 /-- Round trip for any valid coordinates, not just the leftmost CV.
     Bits 56 and above encode level+1: zero-filled storage is never set. -/
 private theorem readPlace (c : Cv) (l : U32) (i : U64) (height : l.val ≤ 53)
     (index : i.val < 2^56) (encoded : c.place.val = 2^56*(l.val+1) + i.val) :
     c.level = ok l ∧ c.index = ok i := by
-  have nz : (c.place != UNSET) = true := by
-    have neq : c.place ≠ UNSET := by rw [ne_eq,UScalar.eq_equiv,UNSET,lit]; omega
-    simp [neq]
-  have start : c.set = ok c.place := by simp only [Cv.set,nz,massert,↓reduceIte,bind_ok]
   obtain ⟨v,ls,vv⟩ := shr c.place LEVEL_SHIFT (by rw [shift]; decide)
   rw [encoded,shift,Nat.mul_add_div (by decide),Nat.div_eq_of_lt index,Nat.add_zero] at vv
   have cv : (UScalar.cast .U32 v).val = l.val + 1 := by
@@ -61,8 +63,8 @@ private theorem readPlace (c : Cv) (l : U32) (i : U64) (height : l.val ≤ 53)
   have kl : k = l := UScalar.eq_of_val_eq (by rw [vk,cv,lit]; omega)
   obtain ⟨m,run,mv⟩ := mask
   constructor
-  · simp only [Cv.level,start,ls,Std.lift,bind_ok,sub]; rw [kl]
-  · rw [Cv.index,start,bind_ok,run,bind_ok]
+  · simp only [Cv.level,core.num.nonzero.NonZero.get,ls,Std.lift,bind_ok,sub]; rw [kl]
+  · rw [Cv.index,core.num.nonzero.NonZero.get,bind_ok,run,bind_ok]
     apply congrArg ok; apply UScalar.eq_of_val_eq
     rw [UScalar.val_and,mv,Nat.and_two_pow_sub_one_eq_mod,encoded,Nat.mul_add_mod,Nat.mod_eq_of_lt index]
 
@@ -101,8 +103,10 @@ theorem place (l : U32) (i : U64) (v : Walk.Digest) (height : l.val ≤ 53)
   rw [shift,bv,Nat.mul_comm] at pv
   obtain ⟨q,combine,qv⟩ := add p i (by omega)
   rw [pv] at qv
+  have qnz : q ≠ 0#u64 := by intro h0; have hz := congrArg UScalar.val h0; rw [qv, lit] at hz; omega
   refine ⟨⟨v,q⟩,?_,rfl,readPlace _ l i height small qv⟩
-  simp only [Cv.at,throughput.place,h,massert,↓reduceIte,bind_ok,Std.lift,both,bound,hi,inc,high,combine]
+  simp only [Cv.at,throughput.place,h,massert,↓reduceIte,bind_ok,Std.lift,both,bound,hi,inc,high,combine,
+             nonzero_u64_ok q qnz]
 
 -- Dev binds a checked operation; release lifts a wrapping one.
 theorem lifted {α : Type} {op : Result α} {wrapped z : α} (h : op = ok z ∧ wrapped = z) :

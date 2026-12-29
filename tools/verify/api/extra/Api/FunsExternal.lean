@@ -31,6 +31,26 @@ def U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (x : Usize) :=
 def core.num.U64.trailing_zeros (n : U64) : Result U32 :=
   ok ⟨.ofNat _ n.bv.ctz.toNat⟩
 
+def core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone
+    (x : core.num.niche_types.NonZeroU64Inner) : Result core.num.niche_types.NonZeroU64Inner := ok x
+
+def core.num.nonzero.NonZero.new
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) (x : T) :
+    Result (Option (core.num.nonzero.NonZero T Clause0_NonZeroInner)) := ok (some x)
+
+def core.num.nonzero.NonZero.get
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner)
+    (x : core.num.nonzero.NonZero T Clause0_NonZeroInner) : Result T := ok x
+
+def core.num.nonzero.NonZero.Insts.CoreCmpPartialEqNonZero.eq
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner)
+    (cmpPartialEqInst : core.cmp.PartialEq T T)
+    (a b : core.num.nonzero.NonZero T Clause0_NonZeroInner) : Result Bool :=
+  cmpPartialEqInst.eq a b
+
 def core.result.Result.ok {T E : Type _} (r : core.result.Result T E) : Aeneas.Std.Result (Option T) :=
   match r with
   | .Ok x => Aeneas.Std.Result.ok (some x)

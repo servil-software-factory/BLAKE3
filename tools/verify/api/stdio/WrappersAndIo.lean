@@ -122,14 +122,14 @@ theorem output_reader_read_eof_zero [rt : StdioRuntime] (hc : StdioContract rt)
     `Hasher::{new, update, finalize}` pipeline matches C2SP `Blake3.blake3`
     across all four `Mode` variants. -/
 theorem hasher_new_update_finalize_c2sp [rt : StdioRuntime] (hc : StdioContract rt)
-    (mode : blake3_servil_core.Mode) (hint : Option U64) (input : Slice U8) :
+    (mode : blake3_servil_core.Mode) (input : Slice U8) :
     ∃ (h0 h1 : wrappers.Hasher) (back : wrappers.Hasher → wrappers.Hasher)
       (out : blake3_servil_core.Hash),
-      wrappers.Hasher.new mode hint = ok h0 ∧
+      wrappers.Hasher.new mode = ok h0 ∧
       wrappers.Hasher.update h0 input = ok (h1, back) ∧
       wrappers.Hasher.finalize (back h1) = ok out ∧
       bytes out.val = Blake3.blake3 (modeKey mode) (modeFlags mode) (bytes input.val) 32 := by
-  obtain ⟨h0, hh0, hk, hf, hab, _, hp0⟩ := hc.hasher_new_exact mode hint
+  obtain ⟨h0, hh0, hk, hf, hab, hp0⟩ := hc.hasher_new_exact mode
   have hroom : (h0.absorbed ++ input.val).length < 2 ^ 64 := by
     rw [hab, List.nil_append]
     have hb := (UScalar.cast .U64 (Slice.len input) : U64).hBounds
@@ -491,6 +491,14 @@ theorem io_fill_refuses_lying_reader [StdioRuntime] {R : Type _} (inst : alloc.i
   rw [fill_loop_fail hstep, bind_fail]
 
 
+private theorem small_stack_const : io.SMALL_STACK_LEN = ok 8192#usize := by
+  unfold io.SMALL_STACK_LEN
+  have hle : (8#usize : Usize).val * (1024#usize : Usize).val ≤ UScalar.max .Usize := by
+    have := usize_max_ge_2_32; change 8 * 1024 ≤ UScalar.max .Usize; omega
+  obtain ⟨c, hc, hcv⟩ := mul_usize_both 8#usize 1024#usize hle
+  have hceq : c = 8192#usize := UScalar.eq_of_val_eq (by simpa using hcv)
+  rw [hceq] at hc; simp only [hc]
+
 private theorem medium_heap_const : io.MEDIUM_HEAP_LEN = ok 65536#usize := by
   unfold io.MEDIUM_HEAP_LEN
   have hle : (64#usize : Usize).val * (1024#usize : Usize).val ≤ UScalar.max .Usize := by
@@ -723,17 +731,18 @@ theorem io_stream_heap_exact [rt : StdioRuntime] (hc : StdioContract rt)
       h' = { h with absorbed := h.absorbed ++ buf.val.take start.val ++ streamBytes steps } :=
   io_stream_heap_loop_spec hc inst (stepsMeasure steps) steps (le_refl _) r buf start h hrm hst hbl hp hroom
 
-/-- **Theorem (`StdioVerify.io_copy_wide_unhinted_exact`):** Without a heap
-    capacity (`h.hint = none`), `io::copy_wide` uses the 8 KiB stack fast path or
-    promotes to a 64 KiB heap buffer, conserving every byte of `streamBytes steps`
-    in order before returning `streamOutcome steps`. -/
+/-- **Theorem (`StdioVerify.io_copy_wide_unhinted_exact`):** Without a large
+    hint (`length_hint = none` or `some n` with `n < 8192`), `io::copy_wide`
+    uses the 8 KiB stack fast path or promotes to a 64 KiB heap buffer,
+    conserving every byte of `streamBytes steps` in order before returning
+    `streamOutcome steps`. -/
 theorem io_copy_wide_unhinted_exact [rt : StdioRuntime] (hc : StdioContract rt)
     {R : Type _} (inst : alloc.io.read.Read R) (r : R) (h : wrappers.Hasher)
-    (steps : List ReadStep) (hrm : ReadModel inst r steps)
-    (hnohint : h.hint = none) (hp : h.poisoned = false)
+    (length_hint : Option U64) (steps : List ReadStep) (hrm : ReadModel inst r steps)
+    (hnohint : ∀ n : U64, length_hint = some n → n.val < 8192) (hp : h.poisoned = false)
     (hroom : (h.absorbed ++ streamBytes steps).length < 2 ^ 64) :
     ∃ h' : wrappers.Hasher,
-      io.copy_wide inst r h = ok (streamOutcome steps, h') ∧
+      io.copy_wide inst r h length_hint = ok (streamOutcome steps, h') ∧
       h' = { h with absorbed := h.absorbed ++ streamBytes steps } := by
   set small : Std.Array U8 8192#usize := Std.Array.repeat 8192#usize 0#u8
   obtain ⟨n, res, r1, s1, rest, hfill, hnl, hs1l, _, hsb, hrm1, _, hout⟩ :=
@@ -747,12 +756,10 @@ theorem io_copy_wide_unhinted_exact [rt : StdioRuntime] (hc : StdioContract rt)
     simp [Array.to_slice, hsmall1_val]
   have hsmall1_sl_len : small1.to_slice.val.length = 8192 := by rw [hsmall1_sl_val, hs1_len]
   have hn_le_8192 : n.val ≤ 8192 := by rw [← hsmall_len]; exact hnl
+  have hskip : ∀ (v : U64), length_hint = some v → ¬ (8192 ≤ v.val) := by
+    intro v hv; have := hnohint v hv; omega
   rcases hout with ⟨rfl, hfull, hout_eq, _⟩ | ⟨rfl, hshort, rfl, hout_ok⟩ | ⟨e, rfl, rfl, hout_err⟩
-  · -- Full 8 KiB stack read with `Ok ()`: promote to 64 KiB heap buffer and call `stream_heap`!
-    have hn_eq : n.val = 8192 := by rw [hfull, hsmall_len]
-    have hnlt : ¬ (n < Slice.len small1.to_slice) := fun hlt => by
-      have := (UScalar.lt_equiv ..).mp hlt
-      rw [Slice.len_val, Slice.length, hsmall1_sl_len] at this; omega
+  · have hn_eq : n.val = 8192 := by rw [hfull, hsmall_len]
     obtain ⟨v64, hv64, _, hv64_len⟩ := Checked.succeeds
       (alloc.vec.from_elem_global_spec core.clone.CloneU8 0#u8 65536#usize rfl)
     obtain ⟨⟨s3, back3⟩, hvec_im, _, hs3l, hback3⟩ := Checked.succeeds
@@ -775,14 +782,22 @@ theorem io_copy_wide_unhinted_exact [rt : StdioRuntime] (hc : StdioContract rt)
         (by rw [hbuf1_len, hn_eq]; decide) (by rw [hbuf1_len]; decide) hp
         (by rw [hbuf1_take, List.append_assoc, hsb]; exact hroom)
     refine ⟨h', ?_, ?_⟩
-    · unfold io.copy_wide wrappers.Hasher.length_hint blake3_servil_core.__private.hasher_length_hint
-      have hnlt_v : ¬ (n.val < 8192) := by omega
-      simp [small, small1, buf1, hc.hasher_length_hint_exact, hnohint, Std.lift, Array.to_slice_mut,
-            hfill, hnlt_v, core.result.Result.is_err, medium_heap_const, hv64,
-            hvec_im, hs5, hsh, hout_eq]
+    · cases hh : length_hint with
+      | none =>
+        unfold io.copy_wide
+        have hnlt_v : ¬ (n.val < 8192) := by omega
+        simp [small, small1, buf1, Std.lift, Array.to_slice_mut,
+              hfill, hnlt_v, core.result.Result.is_err, medium_heap_const, hv64,
+              hvec_im, hs5, hsh, hout_eq]
+      | some v =>
+        unfold io.copy_wide
+        have hnlt_v : ¬ (n.val < 8192) := by omega
+        have hns := hskip v hh
+        simp [small, small1, buf1, small_stack_const, hns, Std.lift, Array.to_slice_mut,
+              hfill, hnlt_v, core.result.Result.is_err, medium_heap_const, hv64,
+              hvec_im, hs5, hsh, hout_eq]
     · rw [hh', hbuf1_take, List.append_assoc, hsb]
-  · -- Short stack read (`n < 8192`, EOF): update directly and return `Ok ()`!
-    have hnlt_v : n.val < 8192 := by rw [hsmall_len] at hshort; exact hshort
+  · have hnlt_v : n.val < 8192 := by rw [hsmall_len] at hshort; exact hshort
     obtain ⟨s3, hs3, hs3v, _⟩ := Checked.succeeds
       (core.slice.index.SliceIndexRangeToUsizeSlice.index.step_spec
         { «end» := n } small1.to_slice (by change n.val ≤ small1.to_slice.val.length; rw [hsmall1_sl_len]; exact hn_le_8192))
@@ -791,79 +806,112 @@ theorem io_copy_wide_unhinted_exact [rt : StdioRuntime] (hc : StdioContract rt)
     obtain ⟨h1, ub, hupd, hback_h⟩ := hc.hasher_update_ok h s3 hp
       (by simp only [streamBytes, List.append_nil] at hsb; rw [hs3_val, hsb]; exact hroom)
     refine ⟨ub h1, ?_, ?_⟩
-    · unfold io.copy_wide wrappers.Hasher.length_hint blake3_servil_core.__private.hasher_length_hint
-             wrappers.Hasher.update blake3_servil_core.incremental.Hasher.update
-      simp [small, small1, hc.hasher_length_hint_exact, hnohint, Std.lift, Array.to_slice_mut,
-            hfill, hnlt_v, core.array.Array.index, core.ops.index.IndexSlice,
-            Slice.index_SliceIndexRangeToUsizeSliceInst, hs3, hupd, hout_ok]
-    · rw [hback_h, hs3_val]; simp only [streamBytes, List.append_nil] at hsb; rw [hsb]
-  · -- Stack read hit error `Err e`: hash all `n` bytes read BEFORE returning `Err e`!
-    obtain ⟨s3, hs3, hs3v, _⟩ := Checked.succeeds
-      (core.slice.index.SliceIndexRangeToUsizeSlice.index.step_spec
-        { «end» := n } small1.to_slice (by change n.val ≤ small1.to_slice.val.length; rw [hsmall1_sl_len]; exact hn_le_8192))
-    have hs3_val : s3.val = s1.val.take n.val := by
-      rw [hs3v, list_slice_zero_eq_take, hsmall1_sl_val]
-    obtain ⟨h1, ub, hupd, hback_h⟩ := hc.hasher_update_ok h s3 hp
-      (by simp only [streamBytes, List.append_nil] at hsb; rw [hs3_val, hsb]; exact hroom)
-    refine ⟨ub h1, ?_, ?_⟩
-    · unfold io.copy_wide wrappers.Hasher.length_hint blake3_servil_core.__private.hasher_length_hint
-             wrappers.Hasher.update blake3_servil_core.incremental.Hasher.update
-      by_cases hnlt_v : n.val < 8192
-      · simp [small, small1, hc.hasher_length_hint_exact, hnohint, Std.lift, Array.to_slice_mut,
+    · cases hh : length_hint with
+      | none =>
+        unfold io.copy_wide wrappers.Hasher.update blake3_servil_core.incremental.Hasher.update
+        simp [small, small1, Std.lift, Array.to_slice_mut,
               hfill, hnlt_v, core.array.Array.index, core.ops.index.IndexSlice,
-              Slice.index_SliceIndexRangeToUsizeSliceInst, hs3, hupd, hout_err]
-      · simp [small, small1, hc.hasher_length_hint_exact, hnohint, Std.lift, Array.to_slice_mut,
-              hfill, hnlt_v, core.result.Result.is_err, core.array.Array.index,
-              core.ops.index.IndexSlice, Slice.index_SliceIndexRangeToUsizeSliceInst,
-              hs3, hupd, hout_err]
+              Slice.index_SliceIndexRangeToUsizeSliceInst, hs3, hupd, hout_ok]
+      | some v =>
+        unfold io.copy_wide wrappers.Hasher.update blake3_servil_core.incremental.Hasher.update
+        have hns := hskip v hh
+        simp [small, small1, small_stack_const, hns, Std.lift, Array.to_slice_mut,
+              hfill, hnlt_v, core.array.Array.index, core.ops.index.IndexSlice,
+              Slice.index_SliceIndexRangeToUsizeSliceInst, hs3, hupd, hout_ok]
+    · rw [hback_h, hs3_val]; simp only [streamBytes, List.append_nil] at hsb; rw [hsb]
+  · obtain ⟨s3, hs3, hs3v, _⟩ := Checked.succeeds
+      (core.slice.index.SliceIndexRangeToUsizeSlice.index.step_spec
+        { «end» := n } small1.to_slice (by change n.val ≤ small1.to_slice.val.length; rw [hsmall1_sl_len]; exact hn_le_8192))
+    have hs3_val : s3.val = s1.val.take n.val := by
+      rw [hs3v, list_slice_zero_eq_take, hsmall1_sl_val]
+    obtain ⟨h1, ub, hupd, hback_h⟩ := hc.hasher_update_ok h s3 hp
+      (by simp only [streamBytes, List.append_nil] at hsb; rw [hs3_val, hsb]; exact hroom)
+    refine ⟨ub h1, ?_, ?_⟩
+    · cases hh : length_hint with
+      | none =>
+        unfold io.copy_wide wrappers.Hasher.update blake3_servil_core.incremental.Hasher.update
+        by_cases hnlt_v : n.val < 8192
+        · simp [small, small1, Std.lift, Array.to_slice_mut,
+                hfill, hnlt_v, core.array.Array.index, core.ops.index.IndexSlice,
+                Slice.index_SliceIndexRangeToUsizeSliceInst, hs3, hupd, hout_err]
+        · simp [small, small1, Std.lift, Array.to_slice_mut,
+                hfill, hnlt_v, core.result.Result.is_err, core.array.Array.index,
+                core.ops.index.IndexSlice, Slice.index_SliceIndexRangeToUsizeSliceInst,
+                hs3, hupd, hout_err]
+      | some v =>
+        unfold io.copy_wide wrappers.Hasher.update blake3_servil_core.incremental.Hasher.update
+        have hns := hskip v hh
+        by_cases hnlt_v : n.val < 8192
+        · simp [small, small1, small_stack_const, hns, Std.lift, Array.to_slice_mut,
+                hfill, hnlt_v, core.array.Array.index, core.ops.index.IndexSlice,
+                Slice.index_SliceIndexRangeToUsizeSliceInst, hs3, hupd, hout_err]
+        · simp [small, small1, small_stack_const, hns, Std.lift, Array.to_slice_mut,
+                hfill, hnlt_v, core.result.Result.is_err, core.array.Array.index,
+                core.ops.index.IndexSlice, Slice.index_SliceIndexRangeToUsizeSliceInst,
+                hs3, hupd, hout_err]
     · rw [hback_h, hs3_val]; simp only [streamBytes, List.append_nil] at hsb; rw [hsb]
 
-/-- **Theorem (`StdioVerify.io_copy_wide_hinted_exact`):** With any positive
-    heap capacity `h.hint = some cap` (`0 < cap`, including `cap > Usize.max`
-    clamped safely to `MAX_HEAP_LEN`), `io::copy_wide` conserves every byte of
-    `streamBytes steps` in order and returns `streamOutcome steps`. -/
+/-- **Theorem (`StdioVerify.io_copy_wide_hinted_exact`):** With any large hint
+    `hint ≥ 8192` (including `u64::MAX`, safely saturating and clamping to
+    `MAX_HEAP_LEN`), `io::copy_wide` conserves every byte of `streamBytes steps`
+    in order and returns `streamOutcome steps`. -/
 theorem io_copy_wide_hinted_exact [rt : StdioRuntime] (hc : StdioContract rt)
     {R : Type _} (inst : alloc.io.read.Read R) (r : R) (h : wrappers.Hasher)
-    (cap : U64) (steps : List ReadStep) (hrm : ReadModel inst r steps)
-    (hhint : h.hint = some cap) (hpos : 0 < cap.val) (hp : h.poisoned = false)
+    (hint : U64) (steps : List ReadStep) (hrm : ReadModel inst r steps)
+    (hge : 8192 ≤ hint.val) (hp : h.poisoned = false)
     (hroom : (h.absorbed ++ streamBytes steps).length < 2 ^ 64) :
     ∃ h' : wrappers.Hasher,
-      io.copy_wide inst r h = ok (streamOutcome steps, h') ∧
+      io.copy_wide inst r h (some hint) = ok (streamOutcome steps, h') ∧
       h' = { h with absorbed := h.absorbed ++ streamBytes steps } := by
   have hheap : ∀ v : alloc.vec.Vec U8,
       (h.absorbed ++ v.val.take (0#usize : Usize).val ++ streamBytes steps).length < 2 ^ 64 := by
     intro v; simpa using hroom
-  by_cases hle : cap.val ≤ UScalar.max .Usize
-  · obtain ⟨y, hy, hyv⟩ := try_from_u64_ok cap hle
-    set cap1 := core.cmp.impls.OrdUsize.min y 1048576#usize
-    have hcap1_pos : 0 < cap1.val := by
-      rw [ord_usize_min_val, hyv]; change 0 < min cap.val 1048576; omega
-    have hcap1_le : cap1.val ≤ 1048576 := by
-      rw [ord_usize_min_val]; change min y.val 1048576 ≤ 1048576; exact Nat.min_le_right _ _
-    obtain ⟨v, hv, _, hv_len⟩ := Checked.succeeds
-      (alloc.vec.from_elem_global_spec core.clone.CloneU8 0#u8 cap1 rfl)
-    have hv_len' : v.val.length = cap1.val := hv_len
-    obtain ⟨_, _, h', hsh, hh'⟩ :=
-      io_stream_heap_exact hc inst r v 0#usize h steps hrm
-        (by rw [hv_len']; exact hcap1_pos) (by rw [hv_len']; exact hcap1_le) hp (hheap v)
-    refine ⟨h', ?_, by simpa using hh'⟩
-    unfold io.copy_wide wrappers.Hasher.length_hint blake3_servil_core.__private.hasher_length_hint
-    simp [hc.hasher_length_hint_exact, hhint, hy, max_heap_const,
-          core.result.Result.unwrap_or, Std.lift, cap1, hv, hsh]
-  · have herr := try_from_u64_err cap (by omega)
-    set cap1 := core.cmp.impls.OrdUsize.min 1048576#usize 1048576#usize
-    have hcap1_pos : 0 < cap1.val := by rw [ord_usize_min_val]; decide
-    have hcap1_le : cap1.val ≤ 1048576 := by rw [ord_usize_min_val]; decide
-    obtain ⟨v, hv, _, hv_len⟩ := Checked.succeeds
-      (alloc.vec.from_elem_global_spec core.clone.CloneU8 0#u8 cap1 rfl)
-    have hv_len' : v.val.length = cap1.val := hv_len
-    obtain ⟨_, _, h', hsh, hh'⟩ :=
-      io_stream_heap_exact hc inst r v 0#usize h steps hrm
-        (by rw [hv_len']; exact hcap1_pos) (by rw [hv_len']; exact hcap1_le) hp (hheap v)
-    refine ⟨h', ?_, by simpa using hh'⟩
-    unfold io.copy_wide wrappers.Hasher.length_hint blake3_servil_core.__private.hasher_length_hint
-    simp [hc.hasher_length_hint_exact, hhint, herr, max_heap_const,
-          core.result.Result.unwrap_or, Std.lift, cap1, hv, hsh]
+  obtain ⟨q, hq, hqv⟩ := UScalar.div_spec hint (by decide : (4096#u64).val ≠ 0)
+  have hq_ge : 2 ≤ q.val := by rw [hqv]; change 2 ≤ hint.val / 4096; omega
+  have hmax_div : (1048576#usize : Usize) / 4096#usize = ok 256#usize := by
+    obtain ⟨d, hd, hdv⟩ := UScalar.div_spec (1048576#usize : Usize) (by decide : (4096#usize).val ≠ 0)
+    have : d = 256#usize := UScalar.eq_of_val_eq (by simpa using hdv); subst this; exact hd
+  have hmax_sub : (256#usize : Usize) - 1#usize = ok 255#usize ∧
+      Usize.wrapping_sub 256#usize 1#usize = 255#usize ∧ lift (255#usize) = ok 255#usize := by
+    obtain ⟨s, hs, hsv⟩ := sub_usize_both 256#usize 1#usize (by decide)
+    have hseq : s = 255#usize := UScalar.eq_of_val_eq (by simpa using hsv)
+    subst hseq; exact hs
+  have hcast255 : (UScalar.cast .U64 (255#usize) : U64) = 255#u64 :=
+    UScalar.eq_of_val_eq (by rw [usize_to_u64_val]; rfl)
+  set m := core.cmp.impls.OrdU64.min q 255#u64
+  have hm_val : m.val = min q.val 255 := by
+    unfold m core.cmp.impls.OrdU64.min
+    by_cases hlt : (255#u64).val < q.val
+    · have hlt' : (255#u64) < q := (UScalar.lt_equiv ..).mpr hlt
+      have h255 : (255#u64).val = 255 := rfl
+      simp only [hlt', ↓reduceIte, h255]; omega
+    · have hnlt : ¬ ((255#u64) < q) := fun h => hlt ((UScalar.lt_equiv ..).mp h)
+      have h255 : (255#u64).val = 255 := rfl
+      rw [h255] at hlt
+      simp only [hnlt, ↓reduceIte]; omega
+  have hm_ge : 2 ≤ m.val := by omega
+  have hm_le : m.val ≤ 255 := by omega
+  have hm_cast : (UScalar.cast .Usize m : Usize).val = m.val := by
+    rw [UScalar.cast_val_eq, UScalarTy.Usize_numBits_eq]
+    rcases System.Platform.numBits_eq with e | e <;> rw [e] <;> exact Nat.mod_eq_of_lt (by omega)
+  obtain ⟨p, hp_both, hp_v⟩ := add_usize_both (UScalar.cast .Usize m) 1#usize
+    (by rw [hm_cast]; have := usize_max_ge_2_32; change m.val + 1 ≤ UScalar.max .Usize; omega)
+  have hp_ge : 3 ≤ p.val := by rw [hp_v, hm_cast]; change 3 ≤ m.val + 1; omega
+  have hp_le : p.val ≤ 256 := by rw [hp_v, hm_cast]; change m.val + 1 ≤ 256; omega
+  obtain ⟨cap1, hcap1_both, hcap1_v⟩ := mul_usize_both p 4096#usize
+    (by have := usize_max_ge_2_32; change p.val * 4096 ≤ UScalar.max .Usize; omega)
+  have hcap1_pos : 0 < cap1.val := by rw [hcap1_v]; change 0 < p.val * 4096; omega
+  have hcap1_le : cap1.val ≤ 1048576 := by rw [hcap1_v]; change p.val * 4096 ≤ 1048576; omega
+  obtain ⟨v, hv, _, hv_len⟩ := Checked.succeeds
+    (alloc.vec.from_elem_global_spec core.clone.CloneU8 0#u8 cap1 rfl)
+  have hv_len' : v.val.length = cap1.val := hv_len
+  obtain ⟨_, _, h', hsh, hh'⟩ :=
+    io_stream_heap_exact hc inst r v 0#usize h steps hrm
+      (by rw [hv_len']; exact hcap1_pos) (by rw [hv_len']; exact hcap1_le) hp (hheap v)
+  refine ⟨h', ?_, by simpa using hh'⟩
+  unfold io.copy_wide
+  simp [small_stack_const, max_heap_const, hge, hq, hmax_div, hmax_sub, hcast255,
+        m, hp_both, hcap1_both, Std.lift, hv, hsh]
 
 /-- **Theorem (`StdioVerify.hasher_finalize_xof_c2sp`):** `blake3-servil`'s
     `Hasher::finalize_xof` produces an `OutputReader` at cursor 0 whose stream
@@ -883,18 +931,21 @@ theorem hasher_finalize_xof_c2sp [rt : StdioRuntime] (hc : StdioContract rt)
 
 private theorem copy_wide_exact [rt : StdioRuntime] (hc : StdioContract rt)
     {R : Type _} (inst : alloc.io.read.Read R) (h : wrappers.Hasher) (r : R)
-    (steps : List ReadStep) (hrm : ReadModel inst r steps)
-    (hp : h.poisoned = false) (hhint_ok : ∀ c : U64, h.hint = some c → 0 < c.val)
+    (length_hint : Option U64) (steps : List ReadStep) (hrm : ReadModel inst r steps)
+    (hp : h.poisoned = false)
     (hroom : (h.absorbed ++ streamBytes steps).length < 2 ^ 64) :
-    io.copy_wide inst r h = ok (streamOutcome steps,
+    io.copy_wide inst r h length_hint = ok (streamOutcome steps,
       { h with absorbed := h.absorbed ++ streamBytes steps }) := by
-  cases hh : h.hint with
+  cases length_hint with
   | none =>
-    obtain ⟨_, run, rfl⟩ := io_copy_wide_unhinted_exact hc inst r h steps hrm hh hp hroom
-    simpa only [hh] using run
+    obtain ⟨_, run, rfl⟩ := io_copy_wide_unhinted_exact hc inst r h none steps hrm (fun _ h => by cases h) hp hroom
+    exact run
   | some c =>
-    obtain ⟨_, run, rfl⟩ := io_copy_wide_hinted_exact hc inst r h c steps hrm hh (hhint_ok c hh) hp hroom
-    simpa only [hh] using run
+    by_cases hge : 8192 ≤ c.val
+    · obtain ⟨_, run, rfl⟩ := io_copy_wide_hinted_exact hc inst r h c steps hrm hge hp hroom
+      exact run
+    · obtain ⟨_, run, rfl⟩ := io_copy_wide_unhinted_exact hc inst r h (some c) steps hrm (fun _ h => by injection h with he; subst he; omega) hp hroom
+      exact run
 
 /-- **Theorem (`StdioVerify.io_copy_wide_c2sp_compose`):** End-to-end
     `io::copy_wide` followed by `Hasher::finalize` (for both unhinted 8 KiB→64 KiB→1 MiB
@@ -902,16 +953,16 @@ private theorem copy_wide_exact [rt : StdioRuntime] (hc : StdioContract rt)
     `Blake3.blake3` digest over `h.absorbed ++ streamBytes steps`. -/
 theorem io_copy_wide_c2sp_compose [rt : StdioRuntime] (hc : StdioContract rt)
     {R : Type _} (inst : alloc.io.read.Read R) (h : wrappers.Hasher) (r : R)
-    (steps : List ReadStep) (hrm : ReadModel inst r steps)
-    (hp : h.poisoned = false) (hhint_ok : ∀ c : U64, h.hint = some c → 0 < c.val)
+    (length_hint : Option U64) (steps : List ReadStep) (hrm : ReadModel inst r steps)
+    (hp : h.poisoned = false)
     (hroom : (h.absorbed ++ streamBytes steps).length < 2 ^ 64)
     (hok : streamOutcome steps = .Ok ()) :
     ∃ (h' : wrappers.Hasher) (out : blake3_servil_core.Hash),
-      io.copy_wide inst r h = ok (.Ok (), h') ∧
+      io.copy_wide inst r h length_hint = ok (.Ok (), h') ∧
       wrappers.Hasher.finalize h' = ok out ∧
       bytes out.val = Blake3.blake3 (cvWords h.key) (u8ToWord h.flags)
         (bytes (h.absorbed ++ streamBytes steps)) 32 := by
-  have run := copy_wide_exact hc inst h r steps hrm hp hhint_ok hroom
+  have run := copy_wide_exact hc inst h r length_hint steps hrm hp hroom
   rw [hok] at run
   let saved := { h with absorbed := h.absorbed ++ streamBytes steps }
   obtain ⟨out, hout, digest⟩ := hc.hasher_finalize_exact saved hp
@@ -922,9 +973,9 @@ theorem io_copy_wide_c2sp_compose [rt : StdioRuntime] (hc : StdioContract rt)
     The core's decision to fail is a premise, not part of the wrapper proof. -/
 theorem hasher_update_reader_precheck [rt : StdioRuntime]
     {R : Type _} (inst : alloc.io.read.Read R) (h : wrappers.Hasher) (r : R)
-    (e : Aeneas.Std.Error)
+    (length_hint : Option U64) (e : Aeneas.Std.Error)
     (stop : rt.hasher_update h (Std.Array.to_slice (Std.Array.empty U8)) = fail e) :
-    wrappers.Hasher.update_reader inst h r = fail e := by
+    wrappers.Hasher.update_reader inst h r length_hint = fail e := by
   simp only [wrappers.Hasher.update_reader, blake3_servil_core.incremental.Hasher.update,
     Std.lift, bind_ok, stop, bind_fail]
 
@@ -933,14 +984,14 @@ theorem hasher_update_reader_precheck [rt : StdioRuntime]
     success also writes later changes through to the original hasher. -/
 theorem hasher_update_reader_c2sp [rt : StdioRuntime] (hc : StdioContract rt)
     {R : Type _} (inst : alloc.io.read.Read R) (h : wrappers.Hasher) (r : R)
-    (steps : List ReadStep) (hrm : ReadModel inst r steps)
-    (hp : h.poisoned = false) (hhint_ok : ∀ c : U64, h.hint = some c → 0 < c.val)
+    (length_hint : Option U64) (steps : List ReadStep) (hrm : ReadModel inst r steps)
+    (hp : h.poisoned = false)
     (hroom : (h.absorbed ++ streamBytes steps).length < 2 ^ 64) :
     let saved := { h with absorbed := h.absorbed ++ streamBytes steps }
     ∃ (res : core.result.Result wrappers.Hasher core.io.error.Error)
       (back : core.result.Result wrappers.Hasher core.io.error.Error → wrappers.Hasher)
       (out : blake3_servil_core.Hash),
-      wrappers.Hasher.update_reader inst h r = ok (res, back) ∧
+      wrappers.Hasher.update_reader inst h r length_hint = ok (res, back) ∧
       (match streamOutcome steps with
        | .Ok _ => res = .Ok saved ∧ ∀ changed, back (.Ok changed) = changed
        | .Err e => res = .Err e) ∧
@@ -955,7 +1006,7 @@ theorem hasher_update_reader_c2sp [rt : StdioRuntime] (hc : StdioContract rt)
   dsimp only [empty] at initial
   rw [he, List.append_nil] at same
   have unchanged : back h0 = h := same
-  have run := copy_wide_exact hc inst h r steps hrm hp hhint_ok hroom
+  have run := copy_wide_exact hc inst h r length_hint steps hrm hp hroom
   obtain ⟨out, hout, digest⟩ := hc.hasher_finalize_exact saved hp
   simp only [wrappers.Hasher.update_reader, blake3_servil_core.incremental.Hasher.update,
     Std.lift, bind_ok, initial, uncurry_apply_pair, unchanged, run]

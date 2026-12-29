@@ -35,13 +35,18 @@ NS = 'merkle_api'
 
 START_FROM = (
     'crate::ffi_tweak::compress_merkle_paths_on',
+    'crate::throughput::MerklePaths::from_nodes',
+    'crate::throughput::MerklePaths::from_leaves',
+    'crate::throughput::MerklePaths::len',
+    'crate::throughput::MerklePaths::is_empty',
+    'crate::throughput::MerklePaths::height',
     'crate::throughput::Compressor::compress_many_at',
     'crate::throughput::Compressor::compress_many_32_sequential',
     'crate::throughput::Compressor::compress_chains_16',
     'crate::throughput::Compressor::compress_chains_16_strided',
     'crate::throughput::Compressor::compress_merkle_path_16',
     'crate::throughput::Compressor::compress_merkle_paths_16',
-    'crate::platform::Platform::own_core',
+    'crate::platform::Platform::to_own_core',
     'crate::throughput::TreeHasher::parent_cv',
     'crate::throughput::TreeHasher::last_parent_cv',
 )
@@ -76,8 +81,10 @@ CLAIMS = (
     'MerkleVerify.compressor_compress_chains_16_exact',
     'MerkleVerify.compressor_compress_chains_16_strided_exact',
     'MerkleVerify.compressor_compress_merkle_path_16_exact',
+    'MerkleVerify.merkle_paths_from_nodes_exact',
+    'MerkleVerify.merkle_paths_from_leaves_exact',
     'MerkleVerify.compressor_compress_merkle_paths_16_exact',
-    'MerkleVerify.platform_own_core_exact',
+    'MerkleVerify.platform_to_own_core_exact',
     'MerkleVerify.tree_hasher_parent_cv_exact',
     'MerkleVerify.tree_hasher_parent_cv_refuses_non_siblings',
     'MerkleVerify.tree_hasher_last_parent_cv_exact',
@@ -86,13 +93,18 @@ CLAIMS = (
 
 DEFINITIONS = (
     'merkle_api.ffi_tweak.compress_merkle_paths_on',
+    'merkle_api.throughput.MerklePaths.from_nodes',
+    'merkle_api.throughput.MerklePaths.from_leaves',
+    'merkle_api.throughput.MerklePaths.len',
+    'merkle_api.throughput.MerklePaths.is_empty',
+    'merkle_api.throughput.MerklePaths.impl.height',
     'merkle_api.throughput.Compressor.compress_many_at',
     'merkle_api.throughput.Compressor.compress_many_32_sequential',
     'merkle_api.throughput.Compressor.compress_chains_16',
     'merkle_api.throughput.Compressor.compress_chains_16_strided',
     'merkle_api.throughput.Compressor.compress_merkle_path_16',
     'merkle_api.throughput.Compressor.compress_merkle_paths_16',
-    'merkle_api.platform.Platform.own_core',
+    'merkle_api.platform.Platform.to_own_core',
     'merkle_api.throughput.TreeHasher.parent_cv',
     'merkle_api.throughput.TreeHasher.last_parent_cv',
 )
@@ -258,62 +270,55 @@ open Aeneas Aeneas.Std Result merkle_api MerkleVerify
 #check (@compressor_compress_merkle_path_16_exact :
     ∀ [host : MerkleHost] (self : throughput.Compressor)
       (leaf : Array U8 16#usize) (auth_path : Slice (Array U8 16#usize))
-      (leaf_index : U32) (base_counter level_stride : U64) (p : platform.Platform),
-      host.detect = ok p →
+      (leaf_index : U32) (base_counter level_stride : U64),
       throughput.Compressor.compress_merkle_path_16 self leaf auth_path leaf_index base_counter level_stride =
         host.compress_merkle_path_on leaf auth_path leaf_index base_counter level_stride
-          self.domain.key self.domain.flags (if self.on_this_core then platform.Platform.NEON else p))
+          self.domain.key self.domain.flags self.platform)
 
 #check (@compressor_compress_merkle_paths_16_exact :
     ∀ [host : MerkleHost] (leafSpec : LeafOracle) (pathSpec : PathOracle)
-      (self : throughput.Compressor)
-      (records : Slice (Array U8 16#usize)) (record_stride height : Usize)
-      (indices : Slice U32) (leaf_counters : Option (Slice U64))
-      (node_base_counters : Slice U64) (level_stride : U64)
+      (self : throughput.Compressor) (paths : throughput.MerklePaths)
       (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn),
       host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
-      indices.val.length = out.val.length →
-      node_base_counters.val.length = out.val.length →
-      (∀ lc, leaf_counters = some lc → lc.val.length = out.val.length) →
-      height.val + 1 ≤ UScalar.max .Usize →
-      height.val + 1 ≤ record_stride.val →
+      paths.indices.val.length = out.val.length →
+      paths.node_base_counters.val.length = out.val.length →
+      (∀ lc, paths.leaf_counters = some lc → lc.val.length = out.val.length) →
+      paths.height.val + 1 ≤ UScalar.max .Usize →
+      paths.height.val + 1 ≤ paths.record_stride.val →
       (out.val.length > 0 →
-        (out.val.length - 1) * record_stride.val + (height.val + 1) ≤ records.val.length) →
+        (out.val.length - 1) * paths.record_stride.val + (paths.height.val + 1) ≤ paths.records.val.length) →
       (out.val.length ≥ 8 →
-        record_stride.val * 16 ≤ UScalar.max .Usize ∧ record_stride.val * 16 ≤ UScalar.max .U64) →
+        paths.record_stride.val * 16 ≤ UScalar.max .Usize ∧ paths.record_stride.val * 16 ≤ UScalar.max .U64) →
       (out.val.length > 0 →
-        MerkleGroupsSpec leafSpec pathSpec 16#usize records record_stride
-          (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul record_stride 16#usize) else 0#u64)
-          height indices leaf_counters node_base_counters level_stride self.domain.key self.domain.flags) →
+        MerkleGroupsSpec leafSpec pathSpec 16#usize paths.records paths.record_stride
+          (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul paths.record_stride 16#usize) else 0#u64)
+          paths.height paths.indices paths.leaf_counters paths.node_base_counters paths.level_stride self.domain.key self.domain.flags) →
       (out.val.length > 0 →
-        MerkleGroupsSpec leafSpec pathSpec 8#usize records record_stride
-          (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul record_stride 16#usize) else 0#u64)
-          height indices leaf_counters node_base_counters level_stride self.domain.key self.domain.flags) →
+        MerkleGroupsSpec leafSpec pathSpec 8#usize paths.records paths.record_stride
+          (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul paths.record_stride 16#usize) else 0#u64)
+          paths.height paths.indices paths.leaf_counters paths.node_base_counters paths.level_stride self.domain.key self.domain.flags) →
       (∀ (a : Array U8 16#usize) (c : U64),
         host.compress_one_at 16#usize (Array.to_slice a) c self.domain.key self.domain.flags turn.platform =
           ok (leafSpec a c self.domain.key self.domain.flags)) →
       (∀ (leaf : Array U8 16#usize) (sibs : Slice (Array U8 16#usize))
         (idx : U32) (bctr : U64),
-        host.compress_merkle_path_on leaf sibs idx bctr level_stride self.domain.key self.domain.flags turn.platform =
-          ok (pathSpec leaf sibs.val idx bctr level_stride self.domain.key self.domain.flags)) →
+        host.compress_merkle_path_on leaf sibs idx bctr paths.level_stride self.domain.key self.domain.flags turn.platform =
+          ok (pathSpec leaf sibs.val idx bctr paths.level_stride self.domain.key self.domain.flags)) →
       ∃ out',
-        throughput.Compressor.compress_merkle_paths_16 self records record_stride height indices
-          leaf_counters node_base_counters level_stride out = ok out' ∧
+        throughput.Compressor.compress_merkle_paths_16 self paths out = ok out' ∧
         out'.val.length = out.val.length ∧
         ∀ j, j < out.val.length →
-          out'.val[j]? = laneRoot leafSpec pathSpec records record_stride.val height.val
-            indices leaf_counters node_base_counters level_stride self.domain.key self.domain.flags j)
+          out'.val[j]? = laneRoot leafSpec pathSpec paths.records paths.record_stride.val paths.height.val
+            paths.indices paths.leaf_counters paths.node_base_counters paths.level_stride self.domain.key self.domain.flags j)
 
-#check (@platform_own_core_exact :
-    ∀ [host : MerkleHost] (p : platform.Platform),
-      host.detect = ok p →
-      platform.Platform.own_core = ok platform.Platform.NEON)
+#check (@platform_to_own_core_exact :
+    ∀ [MerkleHost] (p : platform.Platform),
+      platform.Platform.to_own_core p = ok platform.Platform.NEON)
 
 #check (@tree_hasher_parent_cv_exact :
     ∀ [host : MerkleHost] (self : throughput.TreeHasher)
       (lv rv : Array U8 32#usize) (level index : Nat),
       level + 1 < 255 → index + 1 < 2 ^ 56 → index % 2 = 0 →
-      ∀ (p : platform.Platform), host.detect = ok p →
       ∀ (out : Array U8 32#usize),
         host.aarch64_parent_compress self.domain.key (self.domain.flags ||| 4#u8) lv rv = ok out →
         throughput.TreeHasher.parent_cv self
@@ -322,9 +327,8 @@ open Aeneas Aeneas.Std Result merkle_api MerkleVerify
         ok { value := out, place := packPlace (level + 1) (index / 2) })
 
 #check (@tree_hasher_parent_cv_refuses_non_siblings :
-    ∀ [host : MerkleHost] (self : throughput.TreeHasher)
+    ∀ [MerkleHost] (self : throughput.TreeHasher)
       (left right : throughput.Cv),
-      left.place ≠ 0#u64 →
       (left.place.val % 2 ≠ 0 ∨ (left.place.val + 1 < 2 ^ 64 ∧ right.place.val ≠ left.place.val + 1)) →
       throughput.TreeHasher.parent_cv self left right = fail .panic)
 
@@ -333,7 +337,6 @@ open Aeneas Aeneas.Std Result merkle_api MerkleVerify
       (lv rv : Array U8 32#usize) (level index : Nat) (rlen : U64),
       level < 54 → (index + 1) * 2 ^ level < 2 ^ 56 → index % 2 = 0 →
       1024 * 2 ^ level + rlen.val < 2 ^ 64 →
-      ∀ (p : platform.Platform), host.detect = ok p →
       ∀ (out : Array U8 32#usize),
         host.aarch64_parent_compress self.domain.key (self.domain.flags ||| 4#u8) lv rv = ok out →
         throughput.TreeHasher.last_parent_cv self
@@ -426,15 +429,15 @@ def bind_merkle(raw_funs: str, prof: str) -> str:
         raise RuntimeError(f'bind_merkle: expected 2 `=> ok platform.Platform.` constructors, got {raw_funs.count(p2)}')
     bound = raw_funs.replace(ns_line, ns_bound, 1).replace(p1, q1).replace(p2, q2)
     if prof == 'release':
-        hdr = 'def throughput.parent_place '
+        hdr = 'def throughput.parent_place\n'
         shift = '  let i6 ← lift (Std.U64.wrapping_shr i5 1#i32)'
         cast = '  let i6 ← lift (Std.U64.wrapping_shr i5 (IScalar.hcast .U32 1#i32))'
         if cast in bound:
             raise RuntimeError('bind_merkle: release cast already present')
         blines = bound.splitlines(keepends=True)
-        hdr_idxs = [i for i, ln in enumerate(blines) if ln.startswith(hdr)]
+        hdr_idxs = [i for i, ln in enumerate(blines) if ln == hdr]
         if len(hdr_idxs) != 1:
-            raise RuntimeError(f'bind_merkle: expected 1 `def throughput.parent_place ` header, got {len(hdr_idxs)}')
+            raise RuntimeError(f'bind_merkle: expected 1 `def throughput.parent_place` header, got {len(hdr_idxs)}')
         start_i = hdr_idxs[0]
         end_i = start_i + 1
         while end_i < len(blines) and blines[end_i].startswith('  '):
@@ -460,9 +463,12 @@ def bind_merkle(raw_funs: str, prof: str) -> str:
 
 
 def prepare_generated(raw_dir: Path, gen_api: Path, prof: str):
+    shutil.copy2(MERKLE_DIR / 'Api' / 'TypesExternal.lean', gen_api / 'TypesExternal.lean')
     shutil.copy2(MERKLE_DIR / 'Api' / 'FunsExternal.lean', gen_api / 'FunsExternal.lean')
-    shutil.copy2(raw_dir / 'Types.lean', gen_api / 'Types.lean')
+    raw_types = (raw_dir / 'Types.lean').read_text().replace('public import TypesExternal', 'public import Api.TypesExternal')
     raw_funs = (raw_dir / 'Funs.lean').read_text()
+    raw_types, raw_funs = certificate.fix_nonzero_trait(raw_types, raw_funs)
+    (gen_api / 'Types.lean').write_text(raw_types)
     (gen_api / 'Funs.lean').write_text(bind_merkle(raw_funs, prof))
 
 
@@ -527,6 +533,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
         ], env=l_env, out=log, timeout=180)
 
     compile_lean(API / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', root=API)
+    compile_lean(w / 'gen' / 'Api' / 'TypesExternal.lean', w / 'obj' / 'Api' / 'TypesExternal.olean', w / 'TypesExternal.log', root=w / 'gen')
     compile_lean(w / 'gen' / 'Api' / 'Types.lean', w / 'obj' / 'Api' / 'Types.olean', w / 'Types.log', root=w / 'gen')
     compile_lean(w / 'gen' / 'Api' / 'FunsExternal.lean', w / 'obj' / 'Api' / 'FunsExternal.olean', w / 'FunsExternal.log', root=w / 'gen')
     compile_lean(w / 'gen' / 'Api' / 'Funs.lean', w / 'obj' / 'Api' / 'Funs.olean', w / 'Funs.log', root=w / 'gen')

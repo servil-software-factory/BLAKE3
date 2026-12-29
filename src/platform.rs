@@ -171,16 +171,36 @@ impl Drop for Sme2Turn {
     }
 }
 
-/// What this process has detected. The low byte: the platform `initialize`
-/// detected, as its discriminant (3 and up), or 0 before it has run. High
-/// byte (bits 8..15): on AArch64 Apple/Linux, bit 8 caches whether the cores
-/// are Apple's (`AARCH64_APPLE_CORES`), bit 9 marks eager startup probing
-/// complete (`AARCH64_PROBED`), and bit 10 caches `FEAT_SHA3`
-/// (`AARCH64_SHA3_YES`); on x86-64, bits 8..15 cache the CPUID/XCR0 feature
-/// flags (`x86_bits`). One word, private to this module so no other module can
-/// corrupt the low byte that licenses unsafe instructions, while keeping
-/// platform and auxiliary flags on one cache line (#395).
+/// What this process has detected. The low byte: `0` before [`crate::initialize`]
+/// begins, `INITIALIZING` (`1`) while the startup self-test is running, or the
+/// verified [`Platform`]'s discriminant (`3..=11`) once published. High byte
+/// (bits 8..15): on AArch64 Apple/Linux, bit 8 caches whether the cores are
+/// Apple's (`AARCH64_APPLE_CORES`), bit 9 marks eager startup probing complete
+/// (`AARCH64_PROBED`), and bit 10 caches `FEAT_SHA3` (`AARCH64_SHA3_YES`); on
+/// x86-64, bits 8..15 cache the CPUID/XCR0 feature flags (`x86_bits`). One
+/// word, private to this module so no other module can corrupt the low byte
+/// that licenses unsafe instructions, while keeping platform and auxiliary
+/// flags on one cache line (#395).
 static DETECTED: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// Low-byte sentinel in `DETECTED` while [`crate::initialize`] is actively
+/// running the startup self-test (`0` = uninitialized, `1` = initializing,
+/// `3..=11` = published `Platform`).
+const INITIALIZING: u8 = 1;
+
+/// Lowest valid published [`Platform`] discriminant stored in `DETECTED`'s low byte.
+const MIN_PLATFORM_CODE: u8 = 3;
+
+/// Result of attempting to begin [`crate::initialize`] via `DETECTED`'s low byte.
+pub(crate) enum InitClaim {
+    /// Caller won the `0 -> INITIALIZING` transition and must run the self-test.
+    Claimed,
+    /// A verified platform is already published (`low >= MIN_PLATFORM_CODE`).
+    AlreadyInitialized,
+    /// Another caller is currently initializing (`low == INITIALIZING`): caller
+    /// broke the startup-coordination contract.
+    ConcurrentInit,
+}
 
 /// Read the high-byte auxiliary cache bits (`bits 8..15`) of `DETECTED`
 /// without exposing the low platform byte.
@@ -256,10 +276,11 @@ const fn with_platform(detected: u16, platform: u8) -> u16 {
 }
 
 /// Whether `word` (loaded from `DETECTED`) holds a recorded platform in its
-/// low byte, independent of any high-byte family/width cache bits.
+/// low byte (`>= MIN_PLATFORM_CODE`), independent of any high-byte cache bits
+/// and false for both `0` (uninitialized) and `INITIALIZING` (`1`).
 #[inline]
 pub(crate) const fn is_initialized_word(word: u16) -> bool {
-    (word as u8) != 0
+    (word as u8) >= MIN_PLATFORM_CODE
 }
 
 /// Whether [`crate::initialize`] has finished recording the process platform.
@@ -268,6 +289,25 @@ pub(crate) const fn is_initialized_word(word: u16) -> bool {
 #[inline]
 pub(crate) fn is_initialized() -> bool {
     is_initialized_word(DETECTED.load(core::sync::atomic::Ordering::Acquire))
+}
+
+/// Atomically claim the `0 -> INITIALIZING` transition in `DETECTED`'s low
+/// byte while preserving any high-byte bits.
+pub(crate) fn try_begin_init() -> InitClaim {
+    use core::sync::atomic::Ordering::{AcqRel, Acquire};
+    let mut cur = DETECTED.load(Acquire);
+    loop {
+        if is_initialized_word(cur) {
+            return InitClaim::AlreadyInitialized;
+        }
+        if (cur as u8) != 0 {
+            return InitClaim::ConcurrentInit;
+        }
+        match DETECTED.compare_exchange_weak(cur, with_platform(cur, INITIALIZING), AcqRel, Acquire) {
+            Ok(_) => return InitClaim::Claimed,
+            Err(now) => cur = now,
+        }
+    }
 }
 
 /// A call before `initialize`: the caller broke the contract. Identical in
@@ -340,18 +380,25 @@ impl Platform {
         }
     }
 
+    /// Downgrade this already-detected platform to the calling core's own SIMD
+    /// kernels (mapping AArch64 `SME2` to `NEON` without re-reading `DETECTED`).
+    #[inline]
+    pub(crate) fn to_own_core(self) -> Self {
+        #[cfg(target_arch = "aarch64")]
+        if matches!(self, Platform::SME2) {
+            return Platform::NEON;
+        }
+        self
+    }
+
     /// The detected platform's kernels that are a core's own: on a CPU
     /// whose one SME2 accelerator serves every core, the NEON hybrids,
     /// which no other core's work slows down; elsewhere the detected
-    /// platform (throughput::TreeHasher::on_this_core, and the pool's pieces).
+    /// platform (test helper).
+    #[cfg(test)]
     #[inline]
     pub fn own_core() -> Self {
-        let detected = Self::detect();
-        #[cfg(target_arch = "aarch64")]
-        if matches!(detected, Platform::SME2) {
-            return Platform::NEON;
-        }
-        detected
+        Self::detect().to_own_core()
     }
 
     /// Make `self` what [`Platform::detect`] returns from now on, in every
@@ -1613,7 +1660,7 @@ mod detected_test {
         let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain);
         let _ = tree.hash(&buf[..2048]);
         let _ = tree.compressor().compress_at(&[0x11u8; 64], 7);
-        let mut h = crate::Hasher::new(crate::Mode::Plain, None);
+        let mut h = crate::Hasher::new(crate::Mode::Plain);
         h.update(&buf[..4096]);
         let _ = h.finalize();
 

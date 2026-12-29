@@ -130,18 +130,17 @@ theorem bad_width (xs : Inputs n) (ts : S U64) (cv : CV) (f : U8) (ys : Outputs)
 
 /-- The two length checks precede both the empty shortcut and the workers
     on truncated 16-byte `Compressor::compress_many_at<N, 16>`. -/
-theorem mismatch (startup : Ready host) (turns : HashAll.Available hot) (s : Compressor) (xs : Inputs n) (ts : S U64)
+theorem mismatch (turns : HashAll.Available hot) (s : Compressor) (xs : Inputs n) (ts : S U64)
     (ys : Outputs) (width : Width n)
     (bad : xs.val.length ≠ ys.val.length ∨ ts.val.length ≠ ys.val.length) :
     s.compress_many_at xs ts ys = fail .panic := by
-  obtain ⟨p,hp⟩ := startup
-  obtain ⟨turn,taken⟩ := turns (if s.on_this_core then platform.Platform.NEON else p) (ys.len >= SME2_SIZED_BATCH)
+  obtain ⟨turn,taken⟩ := turns s.platform (ys.len >= SME2_SIZED_BATCH)
   have guards : xs.len ≠ ys.len ∨ ts.len ≠ ys.len := by
     rcases bad with hx | ht
     · exact .inl (fun h => hx (congrArg UScalar.val h))
     · exact .inr (fun h => ht (congrArg UScalar.val h))
   simp only [Compressor.compress_many_at,Compressor.turn_if,domain.Domain.impl.key,
-    domain.Domain.impl.flags,selected_compressor s p hp,taken,platform.Sme2Turn.impl.platform,bind_ok,
+    domain.Domain.impl.flags,taken,platform.Sme2Turn.impl.platform,bind_ok,
     ffi_packed.compress_many_at_on,allowed width,massert,decide_true, Bool.true_or, ↓reduceIte]
   by_cases h : xs.len = ys.len
   · have ne := guards.resolve_left (not_not.mpr h)
@@ -151,17 +150,16 @@ theorem mismatch (startup : Ready host) (turns : HashAll.Available hot) (s : Com
 /-- All lanes of `Compressor::compress_many_at<N, 16>` (16-byte truncated
     digests), including the empty row.
     The scalar suffix needs only the already used one-block contract. -/
-theorem many (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
+theorem many (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length) :
     ∃ zs, s.compress_many_at xs ts ys = ok zs ∧ zs.val.length = xs.val.length ∧
       Prefix xs ts s.domain.key s.domain.flags zs xs.val.length := by
-  obtain ⟨p,hp⟩ := startup
-  obtain ⟨turn,taken⟩ := turns (if s.on_this_core then platform.Platform.NEON else p) (ys.len >= SME2_SIZED_BATCH)
+  obtain ⟨turn,taken⟩ := turns s.platform (ys.len >= SME2_SIZED_BATCH)
   have gx : xs.len = ys.len := UScalar.eq_of_val_eq nx
   have gt : ts.len = ys.len := UScalar.eq_of_val_eq nt
   simp only [Compressor.compress_many_at,Compressor.turn_if,domain.Domain.impl.key,
-    domain.Domain.impl.flags,selected_compressor s p hp,taken,platform.Sme2Turn.impl.platform,bind_ok,
+    domain.Domain.impl.flags,taken,platform.Sme2Turn.impl.platform,bind_ok,
     ffi_packed.compress_many_at_on,allowed width,massert,decide_true, Bool.true_or, gx,gt,↓reduceIte]
   by_cases emp : ys.val.length = 0
   · refine ⟨ys,?_,nx.symm,fun i hi => by omega⟩
@@ -179,7 +177,7 @@ theorem many (startup : Ready host) (turns : HashAll.Available hot) (native : C1
 
 /-- For counters below 2^58, a lane is also the 16-byte XOF window starting
     at 64 times that counter. No XOF interpretation is needed for other lanes. -/
-theorem xof (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
+theorem xof (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length) :
     ∃ zs, s.compress_many_at xs ts ys = ok zs ∧ zs.val.length = xs.val.length ∧
@@ -188,7 +186,7 @@ theorem xof (startup : Ready host) (turns : HashAll.Available hot) (native : C1 
         (t.val < 2^58 → y.val.map byte =
           (((Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val)
               (64*t.val+32)).data.toList.drop (64*t.val)).take 16)) := by
-  obtain ⟨zs,run,len,post⟩ := many startup turns native short prefixes s xs ts ys width nx nt
+  obtain ⟨zs,run,len,post⟩ := many turns native short prefixes s xs ts ys width nx nt
   refine ⟨zs,run,len,?_⟩
   intro i hi
   obtain ⟨x,t,y,hx,ht,hy,digest⟩ := post i hi
@@ -208,18 +206,17 @@ private theorem root32_take32 (k : KeyWords) (m : Blake3.Word) (b : ByteArray) (
 
 /-- The two length checks precede both the empty shortcut and the workers
     on full 32-byte `Compressor::compress_many_at`. -/
-theorem mismatch32 (startup : Ready host) (turns : HashAll.Available hot) (s : Compressor)
+theorem mismatch32 (turns : HashAll.Available hot) (s : Compressor)
     (xs : Inputs n) (ts : S U64) (ys : Outputs32) (width : Width n)
     (bad : xs.val.length ≠ ys.val.length ∨ ts.val.length ≠ ys.val.length) :
     s.compress_many_at xs ts ys = fail .panic := by
-  obtain ⟨p,hp⟩ := startup
-  obtain ⟨turn,taken⟩ := turns (if s.on_this_core then platform.Platform.NEON else p) (ys.len >= SME2_SIZED_BATCH)
+  obtain ⟨turn,taken⟩ := turns s.platform (ys.len >= SME2_SIZED_BATCH)
   have guards : xs.len ≠ ys.len ∨ ts.len ≠ ys.len := by
     rcases bad with hx | ht
     · exact .inl (fun h => hx (congrArg UScalar.val h))
     · exact .inr (fun h => ht (congrArg UScalar.val h))
   simp only [Compressor.compress_many_at,Compressor.turn_if,domain.Domain.impl.key,
-    domain.Domain.impl.flags,selected_compressor s p hp,taken,platform.Sme2Turn.impl.platform,bind_ok,
+    domain.Domain.impl.flags,taken,platform.Sme2Turn.impl.platform,bind_ok,
     ffi_packed.compress_many_at_on,allowed width,massert,decide_true, Bool.or_true, ↓reduceIte]
   by_cases h : xs.len = ys.len
   · have ne := guards.resolve_left (not_not.mpr h)
@@ -228,19 +225,18 @@ theorem mismatch32 (startup : Ready host) (turns : HashAll.Available hot) (s : C
 
 /-- All lanes of `Compressor::compress_many_at<N, 32>` (full 32-byte C2SP digests),
     including the empty row. -/
-theorem many32 (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
+theorem many32 (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs32) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length) :
     ∃ zs, s.compress_many_at xs ts ys = ok zs ∧ zs.val.length = xs.val.length ∧
       ∀ i : Nat, i < xs.val.length → ∃ x t y,
         xs.val[i]? = some x ∧ ts.val[i]? = some t ∧ zs.val[i]? = some y ∧
         y.val.map byte = root32 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) t.val.toUInt64 := by
-  obtain ⟨p,hp⟩ := startup
-  obtain ⟨turn,taken⟩ := turns (if s.on_this_core then platform.Platform.NEON else p) (ys.len >= SME2_SIZED_BATCH)
+  obtain ⟨turn,taken⟩ := turns s.platform (ys.len >= SME2_SIZED_BATCH)
   have gx : xs.len = ys.len := UScalar.eq_of_val_eq nx
   have gt : ts.len = ys.len := UScalar.eq_of_val_eq nt
   simp only [Compressor.compress_many_at,Compressor.turn_if,domain.Domain.impl.key,
-    domain.Domain.impl.flags,selected_compressor s p hp,taken,platform.Sme2Turn.impl.platform,bind_ok,
+    domain.Domain.impl.flags,taken,platform.Sme2Turn.impl.platform,bind_ok,
     ffi_packed.compress_many_at_on,allowed width,massert,decide_true, Bool.or_true, gx,gt,↓reduceIte]
   by_cases emp : ys.val.length = 0
   · refine ⟨ys,?_,nx.symm,fun i hi => by omega⟩
@@ -262,7 +258,7 @@ theorem many32 (startup : Ready host) (turns : HashAll.Available hot) (native : 
 
 /-- For counters below 2^58, each lane of `Compressor::compress_many_at<N, 32>` is
     the full 32-byte XOF window starting at 64 times that counter. -/
-theorem xof32 (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
+theorem xof32 (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs32) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length) :
     ∃ zs, s.compress_many_at xs ts ys = ok zs ∧ zs.val.length = xs.val.length ∧
@@ -271,7 +267,7 @@ theorem xof32 (startup : Ready host) (turns : HashAll.Available hot) (native : C
         (t.val < 2^58 → y.val.map byte =
           (Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val)
             (64*t.val+32)).data.toList.drop (64*t.val)) := by
-  obtain ⟨zs,run,len,post⟩ := many32 startup turns native short prefixes s xs ts ys width nx nt
+  obtain ⟨zs,run,len,post⟩ := many32 turns native short prefixes s xs ts ys width nx nt
   refine ⟨zs,run,len,?_⟩
   intro i hi
   obtain ⟨x,t,y,hx,ht,hy,digest⟩ := post i hi

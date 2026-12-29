@@ -24,17 +24,18 @@ variable [host : Runtime] [pending : Pending] [hot : RootCalls]
 
 noncomputable def prepare (m : Mode) (own : Bool) : Result TreeHasher := do
   let s ← TreeHasher.new m
-  if own then TreeHasher.impl.on_this_core s else ok s
+  if own then TreeHasher.on_this_core s else ok s
 
 /-- Before assuming anything about the services, factor the raw context
     through the actual prepared-key API. This includes failure: a failed
     first phase cannot become an accepted key or a returned digest. -/
-theorem first (ctx : Str) (own : Bool) :
+theorem first (ready : Ready host) (ctx : Str) (own : Bool) :
     prepare (.DeriveKey ctx) own = Std.bind (context_key ctx) (fun k => prepare (.DeriveKeyWith k) own) ∧
     ∀ x : Input, convenience.hash_with (.DeriveKey ctx) x =
       Std.bind (context_key ctx) (fun k => convenience.hash_with (.DeriveKeyWith k) x) := by
+  obtain ⟨p,hp⟩ := ready
   constructor
-  · simp only [prepare,TreeHasher.new,domain.Domain.from_mode,Std.bind_assoc]
+  · simp only [prepare,TreeHasher.new,hp,bind_ok,domain.Domain.from_mode,Std.bind_assoc]
   · intro x
     simp only [domain.Domain.from_mode,convenience.hash_with,core.mem.maybe_uninit.MaybeUninit.uninit,
       Mode.key,Mode.key_and_flags,bind_ok,Std.bind_assoc]
@@ -122,13 +123,14 @@ theorem plain (law : Lower host pending hot) (hint : Prefetch host) (x : Input) 
 
 /-- No cold-call prefetch premise, even for a raw derive-key context. -/
 theorem receiver (law : Lower host pending hot) (tree : HashAll.Inputs host pending hot) (m : Mode) (own : Bool) :
-    ∃ s, prepare m own = ok s ∧ s.on_this_core = own ∧ ∀ x : Input, ∃ v,
+    ∃ s, prepare m own = ok s ∧ (own = true → s.platform = .NEON) ∧ ∀ x : Input, ∃ v,
       s.hash x = ok v ∧ Hash.as_bytes v = ok v ∧ v.val.map byte = output m x := by
-  obtain ⟨d,init,w,tag⟩ := setup (mode law m)
-  refine ⟨⟨d,own⟩,?_,rfl,?_⟩
-  · rw [prepare,init,bind_ok]; cases own <;> rfl
+  obtain ⟨p,hp⟩ := law.ready
+  obtain ⟨d,init,w,tag⟩ := setup hp (mode law m)
+  refine ⟨⟨d, if own then .NEON else p⟩,?_,fun ho => by simp [ho],?_⟩
+  · rw [prepare,init,bind_ok]; cases own <;> simp [TreeHasher.on_this_core, selected]
   · intro x
-    obtain ⟨u,run,value⟩ := HashAll.hash tree ⟨d,own⟩ x
+    obtain ⟨u,run,value⟩ := HashAll.hash tree ⟨d, if own then .NEON else p⟩ x
     exact ⟨u,run,rfl,by simp only [output,← w,← tag]; exact value⟩
 
 omit host pending hot in
@@ -142,7 +144,7 @@ theorem same {v u : Hash} (h : v.val.map byte = u.val.map byte) : v = u := by
     the C2SP bytes, not just values equal to each other. -/
 theorem equivalent (law : Lower host pending hot) (hint : Prefetch host)
     (tree : HashAll.Inputs host pending hot) (m : Mode) (own : Bool) :
-    ∃ s, prepare m own = ok s ∧ s.on_this_core = own ∧ ∀ x : Input, ∃ v,
+    ∃ s, prepare m own = ok s ∧ (own = true → s.platform = .NEON) ∧ ∀ x : Input, ∃ v,
       s.hash x = ok v ∧ convenience.hash_with m x = ok v ∧ Hash.as_bytes v = ok v ∧
       v.val.map byte = output m x := by
   obtain ⟨s,init,pinned,run⟩ := receiver law tree m own
@@ -165,13 +167,13 @@ theorem derive (law : Lower host pending hot) (hint : Prefetch host)
         v.val.map byte = (Blake3.derive_key (bytes ctx.val) (bytes x.val) 32).data.toList := by
   obtain ⟨ck,got,bytes_eq⟩ := context law ctx
   obtain ⟨s,init,_,use⟩ := equivalent law hint tree (.DeriveKey ctx) own
-  have same := (first ctx own).1
+  have same := (first law.ready ctx own).1
   rw [got,bind_ok] at same
   refine ⟨ck,s,got,bytes_eq,init,same ▸ init,?_⟩
   intro x
   obtain ⟨v,run,raw,_,value⟩ := use x
   refine ⟨v,run,raw,?_,value⟩
-  rw [(first ctx own).2 x,got,bind_ok] at raw
+  rw [(first law.ready ctx own).2 x,got,bind_ok] at raw
   exact raw
 
 /-- The same first phase also discharges the raw-context obligation in

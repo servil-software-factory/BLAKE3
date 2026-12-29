@@ -13,8 +13,10 @@ import Parents
 #print axioms MerkleVerify.compressor_compress_chains_16_exact
 #print axioms MerkleVerify.compressor_compress_chains_16_strided_exact
 #print axioms MerkleVerify.compressor_compress_merkle_path_16_exact
+#print axioms MerkleVerify.merkle_paths_from_nodes_exact
+#print axioms MerkleVerify.merkle_paths_from_leaves_exact
 #print axioms MerkleVerify.compressor_compress_merkle_paths_16_exact
-#print axioms MerkleVerify.platform_own_core_exact
+#print axioms MerkleVerify.platform_to_own_core_exact
 #print axioms MerkleVerify.tree_hasher_parent_cv_exact
 #print axioms MerkleVerify.tree_hasher_parent_cv_refuses_non_siblings
 #print axioms MerkleVerify.tree_hasher_last_parent_cv_exact

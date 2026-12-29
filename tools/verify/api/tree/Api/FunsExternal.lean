@@ -14,7 +14,8 @@ namespace tree_api
 class TreeRuntime where
   domain_from_mode : Mode → Result domain.Domain
   platform_detect : Result platform.Platform
-  platform_own_core : Result platform.Platform
+  platform_to_own_core : platform.Platform → Result platform.Platform
+  platform_is_sme2 : platform.Platform → Result Bool
   sme2_turn_take : platform.Platform → Bool → Result platform.Sme2Turn
   sme2_turn_platform : platform.Sme2Turn → Result platform.Platform
   aarch64_parent_compress :
@@ -38,8 +39,8 @@ class TreeRuntime where
   prefetch_cold : Usize → platform.Platform → Bool → Result Unit
   subtree_output :
     Slice U8 → Std.Array U32 8#usize → U64 → U8 → platform.Platform → Result hasher.Output
-  hasher_new : Mode → Option U64 → Result incremental.Hasher
-  hasher_new_with_domain : domain.Domain → platform.Platform → Option U64 → Result incremental.Hasher
+  hasher_new : Mode → Result incremental.Hasher
+  hasher_new_with_domain : domain.Domain → platform.Platform → Result incremental.Hasher
   hasher_update :
     incremental.Hasher → Slice U8 →
       Result (incremental.Hasher × (incremental.Hasher → incremental.Hasher))
@@ -60,6 +61,32 @@ def core.mem.maybe_uninit.MaybeUninit.write {T : Type _}
 
 def core.num.U64.trailing_zeros (n : U64) : Result U32 :=
   ok ⟨.ofNat _ n.bv.ctz.toNat⟩
+
+def core.ops.range.Range.contains {I T : Type _} (_ : core.cmp.PartialOrd I I)
+    (lo : core.cmp.PartialOrd I T) (hi : core.cmp.PartialOrd T I)
+    (r : core.ops.range.Range I) (x : T) : Result Bool := do
+  let first ← lo.le r.start x
+  if first then hi.lt x r.«end» else ok false
+
+def core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone
+    (x : core.num.niche_types.NonZeroU64Inner) : Result core.num.niche_types.NonZeroU64Inner := ok x
+
+def core.num.nonzero.NonZero.new
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) (x : T) :
+    Result (Option (core.num.nonzero.NonZero T Clause0_NonZeroInner)) := ok (some x)
+
+def core.num.nonzero.NonZero.get
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner)
+    (x : core.num.nonzero.NonZero T Clause0_NonZeroInner) : Result T := ok x
+
+def core.num.nonzero.NonZero.Insts.CoreCmpPartialEqNonZero.eq
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner)
+    (cmpPartialEqInst : core.cmp.PartialEq T T)
+    (a b : core.num.nonzero.NonZero T Clause0_NonZeroInner) : Result Bool :=
+  cmpPartialEqInst.eq a b
 
 def core.fmt.num.imp.DisplayUsize.fmt (_ : Usize) (f : core.fmt.Formatter) :
     Result (core.result.Result Unit core.fmt.Error × core.fmt.Formatter) := ok (.Ok (), f)
@@ -91,7 +118,8 @@ def core.fmt.Formatter.write_fmt (f : core.fmt.Formatter) (_ : core.fmt.Argument
 
 def domain.Domain.from_mode [rt : TreeRuntime] := rt.domain_from_mode
 def platform.Platform.detect [rt : TreeRuntime] := rt.platform_detect
-def platform.Platform.own_core [rt : TreeRuntime] := rt.platform_own_core
+def platform.Platform.to_own_core [rt : TreeRuntime] := rt.platform_to_own_core
+def platform.Platform.is_sme2 [rt : TreeRuntime] := rt.platform_is_sme2
 def platform.Sme2Turn.take [rt : TreeRuntime] := rt.sme2_turn_take
 def platform.Sme2Turn.platform [rt : TreeRuntime] := rt.sme2_turn_platform
 def throughput.aarch64_parent_compress [rt : TreeRuntime] := rt.aarch64_parent_compress

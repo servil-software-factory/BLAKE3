@@ -106,16 +106,16 @@ fn by_pieces(tree: &Tree, msg: &[u8], level: u32) -> Hash {
     let n = msg.len().div_ceil(piece);
     let mut cvs: Vec<Cv> = (0..n - 1).map(|i| tree.subtree_cv(level, i as u64, &msg[i * piece..(i + 1) * piece])).collect();
     let mut last = tree.last_cv(((n - 1) << level) as u64, &msg[(n - 1) * piece..]);
-    let mut next = vec![Cv::unset(); cvs.len() / 2];
+    let mut next = vec![core::mem::MaybeUninit::uninit(); cvs.len() / 2];
     while cvs.len() > 1 {
         let pairs = cvs.len() / 2;
-        tree.parent_cvs(&cvs[..2 * pairs], &mut next[..pairs]);
+        let written = tree.parent_cvs(&cvs[..2 * pairs], &mut next[..pairs]);
         // An odd whole one out is the last subtree's left sibling.
         if cvs.len() % 2 == 1 {
             last = tree.last_parent_cv(&cvs[2 * pairs], &last);
         }
         cvs.truncate(pairs);
-        cvs.copy_from_slice(&next[..pairs]);
+        cvs.copy_from_slice(written);
     }
     tree.root_hash(&cvs[0], &last, msg.len() as u64)
 }
@@ -403,13 +403,6 @@ fn every_wrong_shape_is_refused() {
     refused(siblings, "one subtree twice", || tree.parent_cv(&c[0], &c[0]));
     refused(siblings, "a fold from the left: a pair, then the next chunk", || tree.parent_cv(&p01, &c[2]));
     refused(siblings, "one pair twice", || tree.parent_cv(&p01, &p01));
-    refused(siblings, "a slot never set, on the right", || tree.parent_cv(&c[0], &Cv::unset()));
-    let unset = "a chaining value that was never set";
-    refused(unset, "a slot never set, on the left", || tree.parent_cv(&Cv::unset(), &c[1]));
-    refused(unset, "a slot never set beside the last subtree", || tree.last_parent_cv(&Cv::unset(), &end));
-    refused(unset, "the level of a slot never set", || Cv::unset().level());
-    refused(unset, "the index of a slot never set", || Cv::unset().index());
-    refused(unset, "a slot never set, made the last subtree", || LastCv::from(Cv::unset()));
     refused(siblings, "a gap before the last subtree", || tree.last_parent_cv(&c[6], &end));
     refused(siblings, "the last subtree beside a subtree that ends earlier", || tree.last_parent_cv(&p23, &end));
     refused(siblings, "the last subtree's neighbour at an odd index", || tree.last_parent_cv(&c[7], &end));
@@ -417,24 +410,42 @@ fn every_wrong_shape_is_refused() {
     refused(siblings, "a last subtree after a left child at an odd index", || tree.last_parent_cv(&c[1], &after_odd));
 
     // A layer that is not consecutive siblings from an even index.
-    let mut out = [Cv::unset(); 4];
-    refused("odd index", "a layer from an odd index", || tree.parent_cvs(&c[1..5], &mut out[..2]));
-    refused("not the next subtree", "a layer out of order", || tree.parent_cvs(&[c[0], c[1], c[3], c[2]], &mut out[..2]));
-    refused("not the next subtree", "a layer with a gap", || tree.parent_cvs(&[c[0], c[1], c[4], c[5]], &mut out[..2]));
-    refused("not the next subtree", "a layer of two sizes", || tree.parent_cvs(&[p01, p23, c[4], c[5]], &mut out[..2]));
-    refused("not the next subtree", "a layer with a slot never set", || tree.parent_cvs(&[c[0], c[1], c[2], Cv::unset()], &mut out[..2]));
-    refused(unset, "a layer that begins with a slot never set", || tree.parent_cvs(&[Cv::unset(), c[1]], &mut out[..1]));
-    refused("in pairs", "an odd number of children", || tree.parent_cvs(&c[..3], &mut out[..1]));
-    refused("one parent per pair", "too few outputs", || tree.parent_cvs(&c[..4], &mut out[..1]));
+    let mut out = [core::mem::MaybeUninit::uninit(); 4];
+    refused("odd index", "a layer from an odd index", || {
+        tree.parent_cvs(&c[1..5], &mut out[..2]);
+    });
+    refused("not the next subtree", "a layer out of order", || {
+        tree.parent_cvs(&[c[0], c[1], c[3], c[2]], &mut out[..2]);
+    });
+    refused("not the next subtree", "a layer with a gap", || {
+        tree.parent_cvs(&[c[0], c[1], c[4], c[5]], &mut out[..2]);
+    });
+    refused("not the next subtree", "a layer of two sizes", || {
+        tree.parent_cvs(&[p01, p23, c[4], c[5]], &mut out[..2]);
+    });
+    refused("in pairs", "an odd number of children", || {
+        tree.parent_cvs(&c[..3], &mut out[..1]);
+    });
+    refused("one parent per pair", "too few outputs", || {
+        tree.parent_cvs(&c[..4], &mut out[..1]);
+    });
     // A layer longer than one call of the kernels takes, broken in its second part.
     let many: Vec<Cv> = (0..40).map(|i| Cv::at(0, i, [i as u8; 32])).collect();
     let mut broken = many.clone();
     broken[37] = many[36];
-    let mut parents = vec![Cv::unset(); 20];
-    refused("child 37 is not the next subtree", "a long layer broken late", || tree.parent_cvs(&broken, &mut parents));
-    refused("in pairs", "a long layer with an odd child after the kernels' first call", || tree.parent_cvs(&many[..33], &mut parents[..16]));
-    refused("one parent per pair", "a long layer with outputs for its first call alone", || tree.parent_cvs(&many, &mut parents[..16]));
-    refused("one parent per pair", "a layer with an output too many", || tree.parent_cvs(&many[..32], &mut parents[..17]));
+    let mut parents = vec![core::mem::MaybeUninit::uninit(); 20];
+    refused("child 37 is not the next subtree", "a long layer broken late", || {
+        tree.parent_cvs(&broken, &mut parents);
+    });
+    refused("in pairs", "a long layer with an odd child after the kernels' first call", || {
+        tree.parent_cvs(&many[..33], &mut parents[..16]);
+    });
+    refused("one parent per pair", "a long layer with outputs for its first call alone", || {
+        tree.parent_cvs(&many, &mut parents[..16]);
+    });
+    refused("one parent per pair", "a layer with an output too many", || {
+        tree.parent_cvs(&many[..32], &mut parents[..17]);
+    });
 
     // Two values that are not a root's children.
     let root = "not a root's children";
@@ -442,7 +453,6 @@ fn every_wrong_shape_is_refused() {
     refused(root, "a root whose left child does not begin the message", || tree.root_hash(&p23, &end, len));
     refused(root, "a root with a gap before its right child", || tree.root_hash(&p01, &end, len));
     refused(root, "a root whose right child is not the next subtree", || tree.root_hash(&p01, &c[3].into(), len));
-    refused(unset, "a root from a slot never set", || tree.root_hash(&Cv::unset(), &end, len));
     // A left child that begins later, with the last subtree where a first chunk's sibling would begin.
     let second = tree.last_cv(1, &msg[CHUNK_LEN..CHUNK_LEN + 9]);
     refused(root, "a root whose left child is the message's second chunk", || tree.root_hash(&c[1], &second, CHUNK_LEN as u64 + 9));
@@ -452,8 +462,8 @@ fn every_wrong_shape_is_refused() {
     refused("hold 3072 bytes, and the message 8292", "a root that leaves out the message's end", || tree.root_hash(&p01, &c[2].into(), len));
 
     // The same calls with the right values are taken.
-    let mut out = [Cv::unset(); 4];
-    tree.parent_cvs(&c, &mut out);
+    let mut out_buf = [core::mem::MaybeUninit::uninit(); 4];
+    let out = tree.parent_cvs(&c, &mut out_buf);
     assert_eq!((out[0], out[1]), (p01, p23));
     let p0123 = tree.parent_cv(&out[0], &out[1]);
     let p4567 = tree.parent_cv(&out[2], &out[3]);
@@ -463,10 +473,10 @@ fn every_wrong_shape_is_refused() {
     g.add(tree.root_hash(&p01, &p23.into(), 4 * CHUNK_LEN as u64).as_bytes());
     g.check(0x5c171d37e2413730);
     // A long layer: its parents carry their places, so the next layer is taken too.
-    tree.parent_cvs(&many, &mut parents);
-    assert_eq!((parents[19].level(), parents[19].index()), (1, 19));
-    let mut grandparents = vec![Cv::unset(); 10];
-    tree.parent_cvs(&parents, &mut grandparents);
+    let parents_init = tree.parent_cvs(&many, &mut parents);
+    assert_eq!((parents_init[19].level(), parents_init[19].index()), (1, 19));
+    let mut grandparents_buf = vec![core::mem::MaybeUninit::uninit(); 10];
+    let grandparents = tree.parent_cvs(parents_init, &mut grandparents_buf);
     assert_eq!((grandparents[9].level(), grandparents[9].index()), (2, 9));
 }
 
@@ -511,10 +521,6 @@ fn equality_is_of_place_and_bytes_and_debug_shows_the_place() {
         flipped[offset] ^= 1;
         assert_ne!(Cv::at(3, 4, bytes), Cv::at(3, 4, flipped), "Cv byte {offset} differs");
     }
-    assert_eq!(Cv::unset(), Cv::unset());
-    // Zeroed memory is the unset value: a slot nothing wrote is refused.
-    assert_eq!(unsafe { core::mem::zeroed::<Cv>() }, Cv::unset());
-    assert_ne!(Cv::unset(), Cv::at(0, 0, [0; 32]));
     assert_eq!(Cv::at(3, 4, bytes).as_bytes(), &bytes);
     assert_eq!(LastCv::at(8, 100, bytes), LastCv::at(8, 100, bytes));
     assert_ne!(LastCv::at(8, 100, bytes), LastCv::at(8, 101, bytes), "another length");
@@ -527,14 +533,15 @@ fn equality_is_of_place_and_bytes_and_debug_shows_the_place() {
     assert_eq!(LastCv::at(8, 100, bytes).as_bytes(), &bytes);
     assert_eq!(LastCv::from(Cv::at(3, 4, bytes)), LastCv::at(32, 8192, bytes), "a whole subtree as the last one keeps its place and bytes");
     assert_eq!(format!("{:?}", Cv::at(3, 4, bytes)), "the whole subtree at level 3 index 4");
-    assert_eq!(format!("{:?}", Cv::unset()), "a value never set");
     assert_eq!(format!("{:?}", LastCv::at(8, 100, bytes)), "the last subtree, 100 bytes from chunk 8");
 }
 
-/// The sizes the pages give: a place is one word beside the 32 bytes.
+/// The sizes the pages give: a place is one nonzero word beside the 32 bytes,
+/// giving `Option<Cv>` the same 40-byte size via niche optimization.
 #[test]
 fn a_value_is_its_bytes_and_its_place() {
     assert_eq!(core::mem::size_of::<Cv>(), 40);
+    assert_eq!(core::mem::size_of::<Option<Cv>>(), 40);
     assert_eq!(core::mem::size_of::<LastCv>(), 48);
 }
 
@@ -630,7 +637,14 @@ fn the_calls_take_exactly_blake3s_trees_up_to_sixteen_chunks() {
         for (b, nb) in &wholes {
             let ok = accepts(|| tree.parent_cv(a, b));
             assert_eq!(ok, whole_pairs.contains(&(*na, *nb)), "parent_cv of {na:?} and {nb:?}");
-            assert_eq!(accepts(|| tree.parent_cvs(&[*a, *b], &mut [Cv::unset()])), ok, "parent_cvs of {na:?} and {nb:?}");
+            assert_eq!(
+                accepts(|| {
+                    let mut out = [core::mem::MaybeUninit::uninit(); 1];
+                    tree.parent_cvs(&[*a, *b], &mut out);
+                }),
+                ok,
+                "parent_cvs of {na:?} and {nb:?}"
+            );
             if ok {
                 let parent = tree.parent_cv(a, b);
                 assert_eq!((parent.level(), parent.index() << parent.level()), (a.level() + 1, na.start), "the parent's place");

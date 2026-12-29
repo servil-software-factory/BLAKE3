@@ -105,10 +105,9 @@ theorem domain_from_mode_derive_key_with [rt : ExtraRuntime] (hc : ExtraContract
              derive_key_material_flag, bind_ok]
 
 /-- **Theorem (`ExtraVerify.tree_hasher_of_domain_exact`):** `TreeHasher::of_domain`
-    and `Domain::{key, flags}` preserve domain key and flags verbatim with
-    `on_this_core = false`. -/
-theorem tree_hasher_of_domain_exact [ExtraRuntime] (d : domain.Domain) :
-    throughput.TreeHasher.of_domain d = ok ⟨d, false⟩ ∧
+    and `Domain::{key, flags}` preserve domain key, flags, and platform verbatim. -/
+theorem tree_hasher_of_domain_exact [ExtraRuntime] (d : domain.Domain) (p : platform.Platform) :
+    throughput.TreeHasher.of_domain d p = ok ⟨d, p⟩ ∧
     domain.Domain.impl.key d = ok d.key ∧
     domain.Domain.impl.flags d = ok d.flags :=
   ⟨rfl, rfl, rfl⟩

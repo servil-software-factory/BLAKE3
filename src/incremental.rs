@@ -5,68 +5,6 @@
 use super::*;
 use crate::throughput::{Cv, TreeHasher};
 
-/// Page-quantized length hint stored inside [`HasherState`] when ready.
-/// - `0`: no hint (`None` or `< 8 KiB`, stack buffer path)
-/// - `1..=252`: hinted heap buffer of `code * 4096` bytes (`8..=1008 KiB`)
-/// - `253`: hinted heap buffer saturated at `1 MiB`
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct HintCode(u8);
-
-impl HintCode {
-    const NONE: Self = Self(0);
-    const SATURATED_1MIB: Self = Self(253);
-
-    #[inline(always)]
-    fn from_hint(hint: Option<u64>) -> Self {
-        match hint {
-            None => Self::NONE,
-            Some(n) if n < 8 * 1024 => Self::NONE,
-            Some(n) => {
-                // Page-rounded `(n + 1)` in 4 KiB pages, saturated to `SATURATED_1MIB` (1 MiB).
-                let pages = (n / 4096).saturating_add(1);
-                if pages >= u64::from(Self::SATURATED_1MIB.0) { Self::SATURATED_1MIB } else { Self(pages as u8) }
-            }
-        }
-    }
-
-    #[inline(always)]
-    const fn buffer_cap(self) -> Option<usize> {
-        match self.0 {
-            0 => None,
-            253 => Some(1 << 20),
-            pages => Some((pages as usize) * 4096),
-        }
-    }
-}
-
-/// Two-byte operational state and page-quantized length hint of a [`Hasher`],
-/// sitting inside `Hasher`'s existing trailing padding so `size_of::<Hasher>()`,
-/// its 3-field layout, and AArch64 RVO in `Hasher::new` stay unchanged.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HasherState {
-    Ready(HintCode),
-    Finishing(HintCode),
-}
-
-const _: () = assert!(core::mem::size_of::<HasherState>() == 2);
-
-impl HasherState {
-    const READY_NONE: Self = Self::Ready(HintCode::NONE);
-
-    #[inline(always)]
-    fn from_hint(hint: Option<u64>) -> Self {
-        Self::Ready(HintCode::from_hint(hint))
-    }
-
-    #[inline(always)]
-    const fn hint_buffer_cap(self) -> Option<usize> {
-        match self {
-            Self::Ready(code) => code.buffer_cap(),
-            Self::Finishing(_) => None,
-        }
-    }
-}
-
 /// A message's hash, fed in pieces: [`update`](Hasher::update) with each
 /// piece, in order, then [`finalize`](Hasher::finalize). The pieces may be
 /// of any lengths; the hash is the same as [`hash`](convenience::hash) of them all at once.
@@ -91,7 +29,7 @@ impl HasherState {
 /// ```
 /// # blake3_servil_core::initialize();
 /// // Hash an input incrementally.
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 /// hasher.update(b"foo");
 /// hasher.update(b"bar");
 /// hasher.update(b"baz");
@@ -100,7 +38,7 @@ impl HasherState {
 ///
 /// // Extended output.
 /// let mut output = [0; 1000];
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 /// hasher.update(b"foobarbaz");
 /// let mut output_reader = hasher.finalize_xof();
 /// output_reader.fill(&mut output);
@@ -118,20 +56,18 @@ impl HasherState {
 pub struct Hasher {
     core: HasherCore,
     stage: stage::Stage,
-    state: HasherState,
 }
 
 impl Clone for Hasher {
     #[inline]
     fn clone(&self) -> Self {
-        Self { core: self.core.clone(), stage: self.stage.clone(), state: self.state }
+        Self { core: self.core.clone(), stage: self.stage.clone() }
     }
 
     #[inline]
     fn clone_from(&mut self, source: &Self) {
         self.core.clone_from(&source.core);
         self.stage.clone_from(&source.stage);
-        self.state = source.state;
     }
 }
 
@@ -330,9 +266,10 @@ impl hasher::Hooks for HasherHooks<'_> {
         // unit in its slow state: `sme2`'s documentation).
         #[cfg(target_arch = "aarch64")]
         if self.pooled.is_none() && matches!(self.platform, Platform::SME2) && sme2::flat_takes(input.len()) {
+            // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
+            let cv = unsafe { sme2::compress_subtree_flat_to_cv(input, ahead, self.domain.key(), counter, self.domain.flags()) };
             crate::counted(crate::Counted::Flat);
-            // Sound: startup verified FEAT_SME2; SME2 assembly checks the calling thread's SVL at entry and falls back to NEON if != 512 bits.
-            return Some(unsafe { sme2::compress_subtree_flat_to_cv(input, ahead, self.domain.key(), counter, self.domain.flags()) });
+            return Some(cv);
         }
         None
     }
@@ -343,7 +280,7 @@ impl hasher::Hooks for HasherHooks<'_> {
             let level = crate::throughput::level_of(input.len() as u64);
             let index = counter >> level;
             assert!(index << level == counter, "a subtree of {} bytes starts at its own boundary, not chunk {counter}", input.len());
-            let halves = (pool.halves)(&TreeHasher::of_domain(*self.domain), level, index, input);
+            let halves = (pool.halves)(&TreeHasher::of_domain(*self.domain, self.chunk_platform), level, index, input);
             return Cv::halves_bytes(halves, level, index);
         }
         if self.pooled.is_some() {
@@ -415,13 +352,6 @@ fn kernels_on<'a>(domain: &'a Domain, chunk_state: &ChunkState, platform: Platfo
 }
 
 impl Hasher {
-    /// Return the page-quantized heap buffer capacity for `length_hint >= 8 KiB`
-    /// (`12 KiB..=1 MiB`), or `None` when unhinted or `< 8 KiB`.
-    #[inline(always)]
-    pub(crate) fn length_hint(&self) -> Option<u64> {
-        self.state.hint_buffer_cap().map(|cap| cap as u64)
-    }
-
     #[inline(always)]
     fn check_room(&self, incoming: usize) {
         let count = self.count();
@@ -453,27 +383,6 @@ impl Hasher {
     #[inline(always)]
     pub(crate) fn platform(&self) -> Platform {
         self.core.chunk_state.platform()
-    }
-
-    /// Mark this hasher as seen during `finalize_each` duplicate-index
-    /// preflight while preserving its `HintCode`; returns `true` if already marked.
-    #[inline(always)]
-    pub(crate) fn mark_finishing(&mut self) -> bool {
-        match self.state {
-            HasherState::Ready(code) => {
-                self.state = HasherState::Finishing(code);
-                false
-            }
-            HasherState::Finishing(_) => true,
-        }
-    }
-
-    /// Clear a `finalize_each` preflight mark, restoring the prior `HintCode`.
-    #[inline(always)]
-    pub(crate) fn clear_finishing(&mut self) {
-        if let HasherState::Finishing(code) = self.state {
-            self.state = HasherState::Ready(code);
-        }
     }
 
     #[cfg(test)]
@@ -656,7 +565,6 @@ impl Hasher {
             let n = (1usize << (usize::BITS - 1 - total_chunks.leading_zeros())).min(sme2::FLAT_MAX_CHUNKS);
             let rest_bytes = (n - 1) * CHUNK_LEN;
             let tail = &rest[rest_bytes..];
-            crate::counted(crate::Counted::Flat);
             if !tail.is_empty() {
                 // Sound: `run_plat.is_sme2()` verified FEAT_SME2 under `Sme2Turn`, and
                 // `rest_bytes + CHUNK_LEN == n * CHUNK_LEN` satisfies `flat_takes`.
@@ -671,6 +579,7 @@ impl Hasher {
                 self.core.cv_stack.push(left);
                 self.core.cv_stack.push(right);
             }
+            crate::counted(crate::Counted::Flat);
             self.core.chunk_state.advance_chunks(n as u64);
             core::mem::forget(guard);
             return tail;
@@ -799,34 +708,25 @@ impl Hasher {
 
     /// Construct a new `Hasher` in a [`Mode`]: the plain hash, the keyed
     /// hash, or key derivation with a context string or a context key.
-    ///
-    /// `length_hint` is the message's likely length in bytes, where the
-    /// program knows one (a file's size, a protocol's length field), or
-    /// `None`: a scheduling hint, never part of the hash, so the digest is
-    /// the same whatever it says and however many bytes then arrive. Used by
-    /// `blake3-servil`'s `Hasher::update_reader` to right-size its read buffer
-    /// (avoiding both oversized 1 MiB allocations on medium files and extra
-    /// small-buffer reads/copies on large files) and on AArch64 to prefetch
-    /// the right kernel on the first update.
     // Construct `Self` directly in one literal (`#[inline(always)]`) without
     // passing a 10 KiB `HasherCore` temporary by value through an intermediate
     // helper: an intermediate `HasherCore` argument allowed unrelated CGU shifts
     // to break LLVM copy elision and emit a 10,080-byte `memcpy` on every
     // `Hasher::new` call (+39%..+119% on cold `IncrementalMessage | 64 B`).
     #[inline(always)]
-    pub fn new(mode: Mode, length_hint: Option<u64>) -> Self {
+    pub fn new(mode: Mode) -> Self {
         let domain = Domain::from_mode(mode);
         let platform = Platform::detect();
         let chunk_state = ChunkState::new(domain.key(), 0, domain.flags(), platform);
-        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
+        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new() }
     }
 
     /// Construct a `Hasher` directly from a prepared [`Domain`] and explicit
     /// `platform` (used by [`crate::throughput::TreeHasher::hasher`]).
     #[inline(always)]
-    pub(crate) fn new_with_domain(d: Domain, platform: Platform, length_hint: Option<u64>) -> Self {
+    pub(crate) fn new_with_domain(d: Domain, platform: Platform) -> Self {
         let chunk_state = ChunkState::new(d.key(), 0, d.flags(), platform);
-        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
+        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new() }
     }
 
     /// Keep this `Hasher`'s updates and finalization on the calling core's own
@@ -834,7 +734,8 @@ impl Hasher {
     /// AArch64 SME2 hosts (matching [`crate::throughput::TreeHasher::on_this_core`]).
     #[inline]
     pub fn on_this_core(mut self) -> Self {
-        self.core.chunk_state.set_platform(Platform::own_core());
+        let own = self.core.chunk_state.platform().to_own_core();
+        self.core.chunk_state.set_platform(own);
         self
     }
 
@@ -843,7 +744,6 @@ impl Hasher {
     pub(crate) fn reset(&mut self) {
         self.core.reset();
         self.stage.clear();
-        self.state = HasherState::READY_NONE;
     }
 
     /// Add the message's next piece, of any length, on the calling thread.
@@ -889,11 +789,8 @@ impl Hasher {
         // hashes it with the one-shot call's kernels; from 16 KiB it goes
         // to the core now.
         #[cfg(target_arch = "aarch64")]
-        if self.count() == 0 {
-            let eff_len = self.state.hint_buffer_cap().map_or(input.len(), |h| h.max(input.len()));
-            if (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&eff_len) {
-                prefetch_cold(eff_len, self.core.chunk_state.platform(), eff_len >= STAGE_LEN);
-            }
+        if self.count() == 0 && (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&input.len()) {
+            prefetch_cold(input.len(), self.core.chunk_state.platform(), input.len() >= STAGE_LEN);
         }
         self.gather(input, None)
     }
@@ -1096,7 +993,7 @@ mod test {
 
     fn update_with_one_wrong_half(wrong: usize) {
         crate::initialize();
-        Hasher::new(Mode::Plain, None).update_with(&[0; STAGE_LEN], STAGE_LEN, &|tree, level, index, input| {
+        Hasher::new(Mode::Plain).update_with(&[0; STAGE_LEN], STAGE_LEN, &|tree, level, index, input| {
             let mut halves = tree.subtree_halves(level, index, input);
             halves[wrong] = halves[1 - wrong];
             halves
@@ -1126,7 +1023,7 @@ mod test {
         #[cfg(target_arch = "x86_64")]
         {
             crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].set(0));
-            let mut h = Hasher::new(Mode::Plain, None);
+            let mut h = Hasher::new(Mode::Plain);
             h.update_with(&input[..BLOCK_LEN], 512 * 1024, &panic_halves);
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].get()), 1);
             assert_eq!(h.finalize(), crate::convenience::hash(&input[..BLOCK_LEN]));
@@ -1134,7 +1031,7 @@ mod test {
         #[cfg(target_arch = "aarch64")]
         {
             crate::platform::PREFETCHED.with(|p| p.borrow_mut().replace(std::vec::Vec::new()));
-            let mut h = Hasher::new(Mode::Plain, None);
+            let mut h = Hasher::new(Mode::Plain);
             h.update_with(&input[..4 * CHUNK_LEN], 512 * 1024, &panic_halves);
             let prefetched = crate::platform::PREFETCHED.with(|p| p.borrow_mut().take()).unwrap_or_default();
             assert_eq!(
@@ -1146,7 +1043,7 @@ mod test {
         }
         // Verify digest equivalence across short, multi-chunk, and framed prefix+body sizes below min_len.
         for len in [0usize, 1, 64, 65, CHUNK_LEN, 4 * CHUNK_LEN, STAGE_LEN, 2 * STAGE_LEN] {
-            let mut h = Hasher::new(Mode::Plain, None);
+            let mut h = Hasher::new(Mode::Plain);
             h.update_with(&input[..len], 512 * 1024, &panic_halves);
             assert_eq!(h.finalize(), crate::convenience::hash(&input[..len]), "len={len}");
         }
@@ -1170,7 +1067,7 @@ mod test {
         let flat_here = false;
         let mut golden = crate::test::Golden::new("incremental_below_pool_threshold");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("below the pool's threshold")] {
-            let (mut serial, mut pooled) = (Hasher::new(mode, None), Hasher::new(mode, None));
+            let (mut serial, mut pooled) = (Hasher::new(mode), Hasher::new(mode));
             let (mut fed, mut seen) = (0, [0u64; 2]);
             // A group; a group and a part; the rest of that group; a
             // group; then, from the 64 KiB boundary, four groups that are
@@ -1223,7 +1120,7 @@ mod test {
         let input = painted();
         let input = &input[..2 * STAGE_LEN + 5];
         let asked = core::cell::RefCell::new(std::vec::Vec::new());
-        let mut hasher = Hasher::new(Mode::Plain, None);
+        let mut hasher = Hasher::new(Mode::Plain);
         hasher.update(&input[..STAGE_LEN - 1]);
         hasher.update_with(&input[STAGE_LEN - 1..STAGE_LEN], STAGE_LEN, &|tree, level, index, bytes| {
             asked.borrow_mut().push((level, index, bytes.len()));
@@ -1236,7 +1133,7 @@ mod test {
         // One byte under the threshold, and the message's second group:
         // its first cuts no row on either path.
         let rows = || crate::COUNTED.with(|c| c[crate::Counted::Row as usize].replace(0));
-        let (mut serial, mut pooled) = (Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None));
+        let (mut serial, mut pooled) = (Hasher::new(Mode::Plain), Hasher::new(Mode::Plain));
         serial.update(&input[..2 * STAGE_LEN - 1]);
         pooled.update(&input[..2 * STAGE_LEN - 1]);
         let last = &input[2 * STAGE_LEN - 1..2 * STAGE_LEN];
@@ -1259,7 +1156,7 @@ mod test {
         let input = painted();
         let input = &input[..2 * STAGE_LEN];
         let key = [3; KEY_LEN];
-        let mut hasher = Hasher::new(Mode::Keyed(&key), None);
+        let mut hasher = Hasher::new(Mode::Keyed(&key));
         hasher.update(&input[..STAGE_LEN]);
         hasher.update_with(&input[STAGE_LEN..], STAGE_LEN, &|tree, level, index, input| {
             assert_eq!((level, index, input.len()), (4, 1, STAGE_LEN));
@@ -1278,35 +1175,6 @@ mod test {
         input
     }
 
-    /// The length hint is a scheduling hint and never part of the hash:
-    /// every hint, accurate, short, long, zero or absent, gives the
-    /// one-shot digest, in every mode, through `new` and through `reset`.
-    /// A Hasher that one day uses the hint keeps this contract or fails here.
-    #[test]
-    fn test_the_length_hint_never_changes_the_digest() {
-        crate::initialize();
-        let input = painted();
-        let key = [3u8; 32];
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("hint test")] {
-            for len in [0, 1, CHUNK_LEN, CHUNK_LEN + 1, STAGE_LEN + 7, input.len()] {
-                let message = &input[..len];
-                let want = crate::convenience::hash_with(mode, message);
-                let hints = [None, Some(0), Some(1), Some(len as u64), Some(len as u64 / 2), Some(2 * len as u64 + 1), Some(u64::MAX)];
-                let mut reused = Hasher::new(mode, Some(7));
-                for hint in hints {
-                    let mut fresh = Hasher::new(mode, hint);
-                    for piece in message.chunks(1000) {
-                        fresh.update(piece);
-                    }
-                    assert_eq!(fresh.finalize(), want, "{len} bytes, hint {hint:?}");
-                    reused.reset();
-                    reused.update(message);
-                    assert_eq!(reused.clone().finalize(), want, "{len} bytes, hint {hint:?}, after reset");
-                }
-            }
-        }
-    }
-
     /// In-place checkpointing overwrites the live stage prefix only. A
     /// full-capacity copy gives identical digests but changes the canary
     /// in unused destination storage, making the performance invariant
@@ -1320,7 +1188,7 @@ mod test {
         let mut golden = crate::test::Golden::new("incremental_clone_from_prefix");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("in-place prefix checkpoint")] {
             for len in [0usize, 64, 1024, 1025, 2048, STAGE_LEN - 1, STAGE_LEN, 2 * STAGE_LEN + 17] {
-                let mut source = Hasher::new(mode, None);
+                let mut source = Hasher::new(mode);
                 for part in input[..len].chunks(17) {
                     source.update(part);
                 }
@@ -1329,7 +1197,7 @@ mod test {
                 // ends inside it); nothing of an empty stage.
                 let live = if source.stage.len() == 0 { 0 } else { source.stage.len().max(BLOCK_LEN) };
                 source.stage.fill_from_for_test(live, 0xbb);
-                let mut copy = Hasher::new(Mode::Keyed(&other_key), None);
+                let mut copy = Hasher::new(Mode::Keyed(&other_key));
                 copy.update(&input[..2 * STAGE_LEN]);
                 copy.stage.fill_from_for_test(0, 0xaa);
                 copy.clone_from(&source);
@@ -1366,7 +1234,7 @@ mod test {
     fn test_update_stages_exactly_what_it_must() {
         crate::initialize();
         let input = painted();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         for (end, staged) in [(CHUNK_LEN, CHUNK_LEN), (CHUNK_LEN + 100, CHUNK_LEN + 100), (STAGE_LEN, 0), (2 * STAGE_LEN, 0)] {
             let from = h.count() as usize;
             h.update(&input[from..end]);
@@ -1391,7 +1259,7 @@ mod test {
                 for more in [0usize, 1, 64, 1500, STAGE_LEN] {
                     for piece in [usize::MAX, 7] {
                         let what = std::format!("first={first} more={more} piece={piece}");
-                        let mut h = Hasher::new(mode, None);
+                        let mut h = Hasher::new(mode);
                         for part in input[..first].chunks(piece.min(first.max(1))) {
                             h.update(part);
                         }
@@ -1434,10 +1302,10 @@ mod test {
                     let mut first_short = None;
                     // Reset by finalize_each, then the short message, whole and in two parts.
                     for split in [0, short / 2] {
-                        let mut hashers = std::vec![Hasher::new(mode, None)];
+                        let mut hashers = std::vec![Hasher::new(mode)];
                         hashers[0].update(&input[..long]);
                         let mut out = [[0u8; OUT_LEN]];
-                        crate::each::finalize_each(&mut hashers, &[0], &mut out);
+                        crate::each::finalize_each(&mut [&mut hashers[0]], &mut out);
                         golden.add(&out[0]);
                         hashers[0].update(&message[..split]);
                         hashers[0].update(&message[split..]);
@@ -1447,20 +1315,20 @@ mod test {
                             got
                         });
                         assert_eq!(got, want, "after a reset, {what} split={split}");
-                        crate::each::finalize_each(&mut hashers, &[0], &mut out);
+                        crate::each::finalize_each(&mut [&mut hashers[0]], &mut out);
                         assert_eq!(out[0], want, "finished with others after a reset, {what} split={split}");
                     }
                     let want = first_short.unwrap();
                     // clone_from over a Hasher that held the longer message.
-                    let mut source = Hasher::new(mode, None);
+                    let mut source = Hasher::new(mode);
                     source.update(message);
-                    let mut copy = Hasher::new(mode, None);
+                    let mut copy = Hasher::new(mode);
                     copy.update(&input[..long]);
                     copy.clone_from(&source);
                     assert_eq!(*copy.finalize().as_bytes(), want, "after clone_from, {what}");
                     assert_eq!(*source.clone().finalize().as_bytes(), want, "a clone, {what}");
                     // The bytes by `gather`, in two parts.
-                    let mut gathered = Hasher::new(mode, None);
+                    let mut gathered = Hasher::new(mode);
                     gathered.gather(&message[..short / 2], None);
                     gathered.gather(&message[short / 2..], None);
                     assert_eq!(*gathered.finalize().as_bytes(), want, "gathered, {what}");
@@ -1498,7 +1366,7 @@ mod test {
                 // The record names the kernels of a chunk or less on every
                 // machine; of longer inputs, only some machines' kernels.
                 assert!(len > CHUNK_LEN || !one_shot.is_empty(), "a kernel ran, len={len}");
-                let mut hashers = std::vec![Hasher::new(mode, None)];
+                let mut hashers = std::vec![Hasher::new(mode)];
                 assert!(
                     entries_run(&mut || {
                         hashers[0].update(message);
@@ -1514,10 +1382,10 @@ mod test {
                     "finalize, len={len}"
                 );
                 let mut out = [[0u8; OUT_LEN]];
-                assert_eq!(entries_run(&mut || crate::each::finalize_each(&mut hashers, &[0], &mut out)), one_shot, "finalize_each alone, len={len}");
+                assert_eq!(entries_run(&mut || crate::each::finalize_each(&mut [&mut hashers[0]], &mut out)), one_shot, "finalize_each alone, len={len}");
                 #[cfg(not(target_arch = "aarch64"))]
                 if (65..=CHUNK_LEN).contains(&len) {
-                    let mut turn = Hasher::new(mode, None);
+                    let mut turn = Hasher::new(mode);
                     turn.gather_part(message, None, true);
                     if matches!(mode, Mode::Plain) {
                         assert_eq!(
@@ -1560,12 +1428,12 @@ mod test {
             crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].get())
         };
         for (len, expected) in [(0usize, 1), (1, 1), (63, 1), (64, 1), (65, 0), (1024, 0), (STAGE_LEN, 0)] {
-            let mut h = Hasher::new(Mode::Plain, None);
+            let mut h = Hasher::new(Mode::Plain);
             assert_eq!(padded(&mut h, &input[..len]), expected, "a fresh hasher, {len} bytes");
         }
         // Into a stage that holds bytes: the longer path. At the message's
         // next 16 KiB boundary the stage is empty again.
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         assert_eq!(padded(&mut h, &input[..10]), 1);
         assert_eq!(padded(&mut h, &input[10..20]), 0, "the stage holds bytes");
         assert_eq!(padded(&mut h, &input[20..STAGE_LEN]), 0);
@@ -1591,7 +1459,7 @@ mod test {
         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
         let mut golden = crate::test::Golden::new("incremental_later_groups_rows_and_tail");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("rows and tails")] {
-            let mut h = Hasher::new(mode, None);
+            let mut h = Hasher::new(mode);
             let (mut fed, mut rows) = (0, 0);
             for (n, new_rows) in [(STAGE_LEN, 0), (STAGE_LEN + 100, 1), (STAGE_LEN - 100, 1), (2 * STAGE_LEN + 7, 2), (STAGE_LEN - 7, 1)] {
                 count(crate::Counted::Row);
@@ -1610,7 +1478,7 @@ mod test {
             }
             let _ = rows;
         }
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.update(&input[..3000]);
         h.reset();
         h.gather_part(&input[..5], None, false);
@@ -1630,7 +1498,7 @@ mod test {
         let input = painted();
         let key = [0x53u8; 32];
         let mode = Mode::Keyed(&key);
-        let mut hashers = [Hasher::new(mode, None), Hasher::new(mode, None)];
+        let mut hashers = [Hasher::new(mode), Hasher::new(mode)];
         crate::throughput::update_each(&mut hashers, &[(0, &input[..700]), (1, &input[..64])]);
         crate::throughput::update_each(&mut hashers, &[(0, &input[700..2500]), (1, &input[64..65])]);
         let mut golden = crate::test::Golden::new("incremental_finalize_after_core_chunk");
@@ -1643,7 +1511,7 @@ mod test {
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].get()), 0);
         }
         for in_core in [700, 3 * CHUNK_LEN, STAGE_LEN + CHUNK_LEN] {
-            let mut h = Hasher::new(Mode::Plain, None);
+            let mut h = Hasher::new(Mode::Plain);
             h.core.update(&input[..in_core]);
             h.stage(&input[in_core..in_core + 900]);
             assert_eq!(h.count(), (in_core + 900) as u64, "{in_core} bytes in the core: the count");
@@ -1665,7 +1533,7 @@ mod test {
         crate::initialize();
         let mut input = std::vec![0u8; 65536 + 6 * STAGE_LEN];
         crate::test::paint_test_input(&mut input);
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         let third = 65536 / 3;
         // After each update: the bytes staged, and the copies into the
         // stage the update made (one for a ragged end; two where it first
@@ -1697,7 +1565,7 @@ mod test {
     /// first byte past 2^64 - 1 on every ingress path.
     fn near_limit(remaining_bytes: u64) -> Hasher {
         assert!(remaining_bytes >= 1 && remaining_bytes <= CHUNK_LEN as u64 - 1);
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         // Chunk counter (2^54 - 1) leaves 1023 bytes in the final legal chunk.
         h.core.chunk_state.set_chunk_counter((1u64 << 54) - 1);
         let fill = (CHUNK_LEN as u64 - 1 - remaining_bytes) as usize;
@@ -1742,7 +1610,7 @@ mod test {
     #[should_panic(expected = "BLAKE3 messages contain at most 2^64 - 1 bytes")]
     fn push_group_refuses_group_past_u64_max() {
         crate::initialize();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         // Counter at the last 16-chunk boundary before 2^54: adding STAGE_LEN
         // (16 KiB) would reach 2^64 bytes exactly.
         h.core.chunk_state.set_chunk_counter((1u64 << 54) - (STAGE_LEN / CHUNK_LEN) as u64);
@@ -1753,7 +1621,7 @@ mod test {
     #[should_panic(expected = "staged bytes exceed STAGE_LEN")]
     fn stage_append_checks_capacity() {
         crate::initialize();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.stage(&[0u8; STAGE_LEN]);
         h.stage(&[0u8; 1]);
     }
@@ -1765,7 +1633,7 @@ mod test {
     fn test_gather_part_holds_a_whole_group() {
         crate::initialize();
         let input = painted();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.update(&input[..STAGE_LEN]);
         h.update(&input[STAGE_LEN..STAGE_LEN + 100]);
         let rest = h.gather_part(&input[STAGE_LEN + 100..2 * STAGE_LEN + 50], None, true);
@@ -1778,7 +1646,7 @@ mod test {
     #[test]
     fn set_platform_for_test_updates_chunk_state_platform() {
         crate::initialize();
-        let mut h = Hasher::new(Mode::Plain, None);
+        let mut h = Hasher::new(Mode::Plain);
         h.set_platform_for_test(Platform::SME2);
         assert_eq!(h.platform(), Platform::SME2);
         h.set_platform_for_test(Platform::NEON);
@@ -1798,16 +1666,16 @@ mod test {
             let data = painted();
             let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| match case.as_str() {
                 "staged" => {
-                    let mut h = Hasher::new(Mode::Plain, None);
+                    let mut h = Hasher::new(Mode::Plain);
                     h.update(&data[..8_192]);
                     h.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("callback boom"));
                 }
                 "direct" => {
-                    let mut h = Hasher::new(Mode::Plain, None);
+                    let mut h = Hasher::new(Mode::Plain);
                     h.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("direct boom"));
                 }
                 "wrong_cv" => {
-                    let mut h = Hasher::new(Mode::Plain, None);
+                    let mut h = Hasher::new(Mode::Plain);
                     h.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| [Cv::at(0, 0, [0; 32]), Cv::at(0, 1, [0; 32])]);
                 }
                 "wrong_left_half" => update_with_one_wrong_half(0),
@@ -1822,13 +1690,13 @@ mod test {
         let data = painted();
 
         // Non-panicking `update_with` succeeds and leaves `Hasher` usable.
-        let mut ok = Hasher::new(Mode::Plain, None);
+        let mut ok = Hasher::new(Mode::Plain);
         ok.update(&data[..8_192]);
         ok.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
         assert_eq!(ok.finalize(), crate::convenience::hash(&data[..3 * STAGE_LEN]));
 
         // Over-length preflight refuses before entering guarded mutation.
-        let mut near_limit = Hasher::new(Mode::Plain, None);
+        let mut near_limit = Hasher::new(Mode::Plain);
         near_limit.core.chunk_state.set_chunk_counter((1u64 << 54) - 1);
         near_limit.update(&[0u8; CHUNK_LEN - 2]);
         let over = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
@@ -1859,30 +1727,27 @@ mod test {
     }
 
     #[test]
-    fn length_hint_preserves_size_and_digests_across_clone_and_reset() {
+    fn hasher_size_and_digests_across_clone_and_reset() {
         crate::initialize();
-        // Tail-padding placement keeps `Hasher` compact (no size growth on 64-bit).
         #[cfg(target_pointer_width = "64")]
         assert!(core::mem::size_of::<Hasher>() <= 26_624, "Hasher grew to {} bytes", core::mem::size_of::<Hasher>());
 
         let data: Vec<u8> = (0usize..70_000).map(|i| (i.wrapping_mul(29) ^ (i >> 6)) as u8).collect();
         let expected = crate::convenience::hash(&data);
-        for hint in [None, Some(0), Some(64), Some(8192), Some(65_536), Some(u64::from(u32::MAX)), Some(u64::MAX)] {
-            let mut h = Hasher::new(Mode::Plain, hint);
-            h.update(&data[..1234]);
-            let mut c = h.clone();
-            c.update(&data[1234..]);
-            assert_eq!(c.finalize(), expected, "clone hint={hint:?}");
+        let mut h = Hasher::new(Mode::Plain);
+        h.update(&data[..1234]);
+        let mut c = h.clone();
+        c.update(&data[1234..]);
+        assert_eq!(c.finalize(), expected, "clone");
 
-            let mut dst = Hasher::new(Mode::Plain, None);
-            dst.clone_from(&h);
-            dst.update(&data[1234..]);
-            assert_eq!(dst.finalize(), expected, "clone_from hint={hint:?}");
+        let mut dst = Hasher::new(Mode::Plain);
+        dst.clone_from(&h);
+        dst.update(&data[1234..]);
+        assert_eq!(dst.finalize(), expected, "clone_from");
 
-            h.reset();
-            h.update(&data);
-            assert_eq!(h.finalize(), expected, "reset hint={hint:?}");
-        }
+        h.reset();
+        h.update(&data);
+        assert_eq!(h.finalize(), expected, "reset");
     }
 
     /// Framed prefix + large body updates (`1..1024 B` prefix followed by
@@ -1914,7 +1779,7 @@ mod test {
             (14, 1024 * 1024, 0),
             (2, 1024 * 1024 + 2, 1),
         ] {
-            let mut h = Hasher::new(Mode::Keyed(&key), None);
+            let mut h = Hasher::new(Mode::Keyed(&key));
             h.update(&data[..prefix_len]);
             crate::COUNTED.with(|c| c[crate::Counted::Staged as usize].set(0));
             h.update(&data[prefix_len..total_len]);
@@ -1937,7 +1802,7 @@ mod test {
                     128 * 1024,
                     128 * 1024 + 3,
                 ] {
-                    let mut h = Hasher::new(mode, None);
+                    let mut h = Hasher::new(mode);
                     h.update(&data[..prefix_len]);
                     h.update(&data[prefix_len..total_len]);
                     golden.add(h.finalize().as_bytes());
@@ -1950,7 +1815,7 @@ mod test {
         }
 
         for &(prefix_len, total_len) in &[(2usize, 1024 * 1024), (2, 1024 * 1024 + 2), (14, 1024 * 1024 + 64 * 1024 + 7), (2, 2 * 1024 * 1024 + 2)] {
-            let mut h = Hasher::new(Mode::Keyed(&key), None);
+            let mut h = Hasher::new(Mode::Keyed(&key));
             h.update(&data[..prefix_len]);
             h.update(&data[prefix_len..total_len]);
             golden.add(h.finalize().as_bytes());
@@ -1965,7 +1830,7 @@ mod test {
             let body_len = total_len - prefix_len;
             let mut guarded_body = Guarded::new(body_len, true);
             guarded_body.bytes().copy_from_slice(&data[prefix_len..total_len]);
-            let mut h = Hasher::new(Mode::Keyed(&key), None);
+            let mut h = Hasher::new(Mode::Keyed(&key));
             h.update(&data[..prefix_len]);
             h.update(guarded_body.as_bytes());
             golden.add(h.finalize().as_bytes());
@@ -1977,7 +1842,7 @@ mod test {
         {
             let mut golden_neon = crate::test::Golden::new("incremental_framed_prefix_neon");
             for &(prefix_len, total_len) in &[(2usize, 16 * 1024), (2, 64 * 1024), (2, 64 * 1024 + 2), (14, 128 * 1024 + 5)] {
-                let mut h = Hasher::new(Mode::Keyed(&key), None);
+                let mut h = Hasher::new(Mode::Keyed(&key));
                 h.set_platform_for_test(Platform::NEON);
                 h.update(&data[..prefix_len]);
                 h.update(&data[prefix_len..total_len]);

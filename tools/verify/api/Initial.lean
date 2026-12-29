@@ -24,7 +24,7 @@ variable [host : Runtime] [pending : Pending] [hot : RootCalls]
     on_this_core. The only observation after as_bytes is a change of byte type. -/
 noncomputable def call (m : Mode) (own : Bool) (x : S U8) (t : U64) : Result (List UInt8) := do
   let s ← Compressor.new m
-  let s ← if own then Compressor.impl.on_this_core s else ok s
+  let s ← if own then Compressor.on_this_core s else ok s
   let y ← s.compress_at x t
   let z ← Hash.as_bytes y
   ok (z.val.map byte)
@@ -32,7 +32,7 @@ noncomputable def call (m : Mode) (own : Bool) (x : S U8) (t : U64) : Result (Li
 /-- Constructor through `compress_at_16` returning the 16-byte truncated digest. -/
 noncomputable def call_trunc16 (m : Mode) (own : Bool) (x : S U8) (t : U64) : Result (List UInt8) := do
   let s ← Compressor.new m
-  let s ← if own then Compressor.impl.on_this_core s else ok s
+  let s ← if own then Compressor.on_this_core s else ok s
   let y ← s.compress_at_16 x t
   ok (y.val.map byte)
 
@@ -62,15 +62,15 @@ theorem load (mode : DomainOf host m k f) :
     refine ⟨⟨KeyLoad.cv p,64#u8⟩,?_,KeyLoad.layout p,rfl⟩
     simp only [domain.Domain.from_mode,got,ContextKey.as_bytes,KeyLoad.load,derive,bind_ok]
 
-theorem setup (mode : DomainOf host m k f) :
-    ∃ d, TreeHasher.new m = ok ⟨d,false⟩ ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
+theorem setup {p : platform.Platform} (det : platform.Platform.detect = ok p) (mode : DomainOf host m k f) :
+    ∃ d, TreeHasher.new m = ok ⟨d, p⟩ ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
   obtain ⟨d,found,key,flags⟩ := load mode
-  exact ⟨d,by rw [TreeHasher.new,found,bind_ok],key,flags⟩
+  exact ⟨d,by rw [TreeHasher.new,det,bind_ok,found,bind_ok],key,flags⟩
 
-theorem setup_compressor (mode : DomainOf host m k f) :
-    ∃ d, Compressor.new m = ok ⟨d,false⟩ ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
+theorem setup_compressor {p : platform.Platform} (det : platform.Platform.detect = ok p) (mode : DomainOf host m k f) :
+    ∃ d, Compressor.new m = ok ⟨d, p⟩ ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
   obtain ⟨d,found,key,flags⟩ := load mode
-  exact ⟨d,by rw [Compressor.new,found,bind_ok],key,flags⟩
+  exact ⟨d,by rw [Compressor.new,det,bind_ok,found,bind_ok],key,flags⟩
 
 /-- `Mode::key` borrows the IV and leaves scratch unchanged for `Plain`.
     Every other mode writes the returned key, including a derived key. -/

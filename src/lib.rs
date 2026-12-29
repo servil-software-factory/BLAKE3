@@ -17,7 +17,7 @@
 //! let hash1 = blake3_servil_core::convenience::hash(b"foobarbaz");
 //!
 //! // Hash an input incrementally.
-//! let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+//! let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 //! hasher.update(b"foo");
 //! hasher.update(b"bar");
 //! hasher.update(b"baz");
@@ -27,7 +27,7 @@
 //!
 //! // Extended output.
 //! let mut output = [0; 1000];
-//! let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+//! let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 //! hasher.update(b"foobarbaz");
 //! let mut output_reader = hasher.finalize_xof();
 //! output_reader.fill(&mut output);
@@ -189,18 +189,30 @@
 //! [`zeebo/blake3`](https://github.com/zeebo/blake3)) — or forking the source
 //! code to add support for `catch_unwind` yourself.
 //!
-//! # Startup self-test
+//! # Startup self-test and initialization contract
 //!
-//! **Every program calls [`initialize`] once, before hashing**: any call
-//! that loads the detected platform (including [`convenience::hash`],
-//! [`Hasher::new`](convenience::Hasher::new), `Mode::DeriveKey` context
-//! hashing, and hashing methods on [`TreeHasher`](throughput::TreeHasher))
-//! panics before `initialize` completes, in every build, saying so. Pure
-//! constructors and `const` coordinate helpers that need no runtime platform
-//! (such as [`TreeHasher::new`](throughput::TreeHasher::new) for `Plain`,
-//! `Keyed`, or `DeriveKeyWith`, an empty `parent_cvs` call, and
-//! [`throughput::left_len`]) do not load the platform. The check costs
-//! nothing: it is part of the platform load made when selecting kernels.
+//! **Every program calls [`initialize`] once before hashing or constructing
+//! any prepared hasher**: any call that loads the detected platform (including
+//! [`convenience::hash`], [`Hasher::new`](convenience::Hasher::new),
+//! [`TreeHasher::new`](throughput::TreeHasher::new),
+//! [`Compressor::new`](throughput::Compressor::new), and
+//! `Mode::DeriveKey` context hashing) panics before `initialize` completes, in
+//! every build, saying so. Pure `const` coordinate helpers (such as
+//! [`throughput::left_len`]) and view constructors (`Block`, `Blocks`, `Batch`)
+//! do not load the platform. The check costs nothing: it is part of the
+//! platform load made when selecting kernels.
+//!
+//! **Caller startup coordination (Design by Contract):** call `initialize()`
+//! once during single-threaded process startup (or under the caller's own
+//! synchronization) before spawning hashing threads or calling `fork()`. Once
+//! `initialize()` has returned, subsequent calls to `initialize()` from any
+//! thread are idempotent no-ops. Calling `initialize()` concurrently from two
+//! threads *before* initialization completes breaks this contract and
+//! immediately fails-stop (`abort()` / `TerminateProcess` / trap) rather than
+//! embedding OS sleep/wait or `fork()` recovery inside `blake3-servil-core`.
+//! Multithreaded callers that want library-managed concurrent initialization
+//! should call `blake3_servil::initialize_multithreaded(...)` (which
+//! coordinates via `std::sync::OnceLock`).
 //!
 //! `initialize` runs a minimal "outside-the-box" self-test before the process
 //! first hashes, well under a millisecond: one unified six-case chained pass
@@ -217,9 +229,7 @@
 //! terminating via `abort()` (`SIGABRT`) on Unix,
 //! `TerminateProcess(..., 0xC000_0409)` on Windows, or a looping architectural
 //! trap (`ud2` / `brk #1` / `ebreak` / `udf #0`) on bare-metal targets
-//! (`target_os = "none"`). Concurrent callers of `initialize` wait on a
-//! lock-free atomic barrier until verification completes (programs that `fork`
-//! should finish `initialize` before forking).
+//! (`target_os = "none"`).
 //!
 //! # Build requirements
 //!
@@ -844,25 +854,23 @@ fn hash_one_chunk_root_on(platform: Platform, input: &[u8], key: &CVWords, flags
 // final block directly in place without stack padding or `copy_from_slice`.
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
-fn hash_one_chunk_root_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
-    Hash(chunk_root::chunk_root_blocks(Platform::detect(), input, key, flags))
+fn hash_one_chunk_root_blocks_on(platform: Platform, input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
+    Hash(chunk_root::chunk_root_blocks(platform, input, key, flags))
 }
 
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
-fn hash_one_chunk_root_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
-    let _ = Platform::detect();
+fn hash_one_chunk_root_blocks_on(_platform: Platform, input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
     let mut out = [0u8; OUT_LEN];
     let end_flags = CHUNK_END | ROOT;
-    neon_hybrid::hash_chunk_blocks::<false>(input, key, 0, flags, end_flags, &mut out);
+    neon_hybrid::hash_chunk_blocks::<true>(input, key, 0, flags, end_flags, &mut out);
     Hash(out)
 }
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline(never)]
-fn hash_one_chunk_root_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
+fn hash_one_chunk_root_blocks_on(platform: Platform, input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
     assert!(input.len() <= CHUNK_LEN, "one chunk or less");
-    let platform = Platform::detect();
     let (prefix, last, last_len) = input.split_last_block();
     let mut cv = *key;
     if !prefix.is_empty() {
@@ -874,16 +882,19 @@ fn hash_one_chunk_root_blocks(input: crate::throughput::Blocks<'_>, key: &CVWord
 }
 
 /// Run the startup self-test and detect the CPU: every program calls this
-/// once before hashing (any call that loads the detected platform before
-/// `initialize` completes panics). Under 0.2 ms, once per process
-/// (see the crate's documentation); later calls return at once.
+/// once before hashing or constructing prepared hashers (`Hasher::new`,
+/// `TreeHasher::new`, `Compressor::new`; any call before `initialize` completes
+/// panics). Under 0.2 ms, once per process (see the crate's documentation).
+///
+/// **Caller startup coordination:** call once during single-threaded startup
+/// (or under caller-side synchronization) before spawning hashing threads or
+/// calling `fork()`. After `initialize()` has returned, later calls from any
+/// thread are idempotent no-ops; a concurrent call while the initial self-test
+/// is still running breaks this contract and fails-stop immediately.
 ///
 /// ```
 /// blake3_servil_core::initialize();
 /// let hash = blake3_servil_core::convenience::hash(b"foo");
-/// # let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
-/// # hasher.update(b"foo");
-/// # assert_eq!(hash, hasher.finalize());
 /// ```
 pub fn initialize() {
     self_test::ensure();
@@ -1054,7 +1065,7 @@ pub mod __private {
         mut output: impl FnMut(usize, [u8; crate::OUT_LEN]),
     ) {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        let done = crate::ffi_output::hash_independent_one_block(count, &tree, &input, &mut output, crate::platform::Platform::detect());
+        let done = crate::output_common::hash_independent_one_block(count, &tree, &input, &mut output, crate::platform::Platform::detect());
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let done = 0usize;
         for i in done..count {
@@ -1066,13 +1077,6 @@ pub mod __private {
     #[inline]
     pub fn has_sme2() -> bool {
         crate::platform::Platform::detect().is_sme2()
-    }
-
-    /// Encoded length hint carried by a `convenience::Hasher` (for
-    /// `blake3-servil`'s `Hasher::update_reader` buffer right-sizing).
-    #[inline(always)]
-    pub fn hasher_length_hint(hasher: &crate::convenience::Hasher) -> Option<u64> {
-        hasher.length_hint()
     }
 
     /// Crash-only termination that cannot be recovered via Rust panic unwinding:
@@ -1251,14 +1255,25 @@ pub(crate) fn hash_serial(input: &[u8], key: &CVWords, flags: u8) -> Hash {
     hash_serial_from(Platform::detect(), input, key, flags, false)
 }
 
-/// [`hash_serial`] for zero-padded [`Blocks`]: single-chunk inputs skip
-/// stack padding copies (`chunk_root_blocks` / `hash_chunk_blocks`).
+/// [`hash_serial`] for zero-padded [`Blocks`] on an already-selected
+/// `platform`: single-chunk inputs skip stack padding copies
+/// (`chunk_root_blocks` / `hash_chunk_blocks::<true>` / `split_last_block`),
+/// and AArch64 two-chunk inputs stay on the hot unrolled `c1u` kernel.
 #[inline]
-pub(crate) fn hash_serial_blocks(input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
+pub(crate) fn hash_serial_blocks_on(platform: Platform, input: crate::throughput::Blocks<'_>, key: &CVWords, flags: u8) -> Hash {
     if input.len() <= CHUNK_LEN {
-        return hash_one_chunk_root_blocks(input, key, flags);
+        return hash_one_chunk_root_blocks_on(platform, input, key, flags);
     }
-    hash_serial(input.as_bytes(), key, flags)
+    #[cfg(target_arch = "aarch64")]
+    if input.len() <= 2 * CHUNK_LEN {
+        let children = neon_hybrid::hash_two_chunks_unrolled(input.as_bytes(), key, 0, flags);
+        let mut cv = *key;
+        let pair = [children[0], children[1]];
+        let block: &[u8; BLOCK_LEN] = pair.as_flattened().try_into().unwrap();
+        neon_hybrid::compress_in_place_unrolled(&mut cv, block, BLOCK_LEN as u8, 0, flags | PARENT | ROOT);
+        return Hash(hasher::le_bytes(&cv));
+    }
+    hash_serial_from(platform, input.as_bytes(), key, flags, false)
 }
 
 /// [`hash_serial`] for occasional cold calls (`convenience`): prefetches the
@@ -1397,16 +1412,16 @@ pub(crate) fn hash_serial_on(input: &[u8], key: &CVWords, flags: u8, platform: P
 
 /// [`hash_many`] in the mode of `key` and `flags`, on the calling thread.
 #[inline]
-pub(crate) fn hash_many_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
-    hash_many_serial_from(Platform::detect(), input, message_len, slot, key, flags, out);
+pub(crate) fn hash_many_serial(part: throughput::Part<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
+    hash_many_serial_from(Platform::detect(), part, key, flags, out);
 }
 
 /// [`hash_many_serial`] from `platform` (the self-test's way in, as
 /// [`hash_serial_from`]).
 #[inline]
-fn hash_many_serial_from(platform: Platform, input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
-    many::hash_many_on(input, message_len, slot, key, flags, out, turn.platform());
+fn hash_many_serial_from(platform: Platform, part: throughput::Part<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
+    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(part.message_len(), part.slot(), out.len()));
+    many::hash_many_on(part, key, flags, out, turn.platform());
 }
 
 mod hasher;

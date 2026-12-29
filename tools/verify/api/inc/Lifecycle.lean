@@ -28,19 +28,18 @@ theorem hasher_core_reset_exact [rt : IncRuntime] (hc : IncContract rt)
              hasher.CvStack.clear, hc.cvstack_clear_exact, bind_ok]
 
 /-- **Theorem (`IncVerify.hasher_reset_exact`):** `Hasher::reset` resets both
-    `core` and `stage` to empty and sets `state = Ready 0#u8`,
-    preserving `domain` and `platform` and yielding `HasherWF` with `hasherBytes = []`. -/
+    `core` and `stage` to empty, preserving `domain` and `platform` and
+    yielding `HasherWF` with `hasherBytes = []`. -/
 theorem hasher_reset_exact [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) :
     ∃ h', incremental.Hasher.reset h = ok h' ∧
       HasherWF h' ∧ h'.core.domain = h.core.domain ∧
       h'.core.chunk_state.platform = h.core.chunk_state.platform ∧
-      h'.state = .Ready 0#u8 ∧ hasherBytes h' = [] := by
+      hasherBytes h' = [] := by
   obtain ⟨c', hcr, hwf, hdom, hplat, hcb⟩ := hasher_core_reset_exact hc h.core
-  refine ⟨⟨c', ⟨[]⟩, .Ready 0#u8⟩, ?_, ⟨hwf, by simp, by simp [hcb]⟩,
-          hdom, hplat, rfl, by unfold hasherBytes; rw [hcb]; rfl⟩
-  simp only [incremental.Hasher.reset, hcr, incremental.stage.Stage.clear, hc.stage_clear_exact,
-             incremental.HasherState.READY_NONE, incremental.HintCode.NONE, bind_ok]
+  refine ⟨⟨c', ⟨[]⟩⟩, ?_, ⟨hwf, by simp, by simp [hcb]⟩,
+          hdom, hplat, by unfold hasherBytes; rw [hcb]; rfl⟩
+  simp only [incremental.Hasher.reset, hcr, incremental.stage.Stage.clear, hc.stage_clear_exact, bind_ok]
   rfl
 
 /-- **Theorem (`IncVerify.root_output_empty_stage_c2sp`):** When `stage` is empty,
@@ -270,14 +269,13 @@ theorem finalize_xof_c2sp [rt : IncRuntime] (hc : IncContract rt)
 /-- **Theorem (`IncVerify.update_c2sp`):** For any well-formed `Hasher`,
     public `Hasher::update` appends `input` to `hasherBytes h` (whether
     `count = 0` with or without `prefetch_cold`, or `count > 0`) while
-    preserving `HasherWF`, `domain`, `platform`, and `state`. -/
+    preserving `HasherWF`, `domain`, and `platform`. -/
 theorem update_c2sp [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) (inp : S U8) (hwf : HasherWF h)
     (hroom : (hasherBytes h).length + inp.val.length < 2 ^ 64) :
     ∃ h', incremental.Hasher.update h inp = ok (h', fun x => x) ∧
       HasherWF h' ∧ h'.core.domain = h.core.domain ∧
       h'.core.chunk_state.platform = h.core.chunk_state.platform ∧
-      h'.state = h.state ∧
       hasherBytes h' = hasherBytes h ++ inp.val := by
   obtain ⟨ccnt, hccnt_ok, hccnt_v⟩ := core_count_exact hc h.core hwf.core_wf
   obtain ⟨sl, hsl_ok, hsl_v⟩ := hc.stage_len_exact h.stage hwf.stage_le
@@ -290,7 +288,7 @@ theorem update_c2sp [rt : IncRuntime] (hc : IncContract rt)
   have hcount : incremental.Hasher.count h = ok tot := by
     simp only [incremental.Hasher.count, hccnt_ok, incremental.stage.Stage.len, hsl_ok,
                Std.lift, And.intro ht_ok ht_w, bind_ok]
-  obtain ⟨rem, h', consumed, hgp_ok, hsplit, hrem_empty, hwf', hdom', hplat', hst', hbytes'⟩ :=
+  obtain ⟨rem, h', consumed, hgp_ok, hsplit, hrem_empty, hwf', hdom', hplat', hbytes'⟩ :=
     hc.gather_part_exact h inp none false hwf hroom
   have hcons : consumed = inp.val := by
     have hr := hrem_empty rfl
@@ -299,7 +297,7 @@ theorem update_c2sp [rt : IncRuntime] (hc : IncContract rt)
   rw [hcons] at hbytes'
   have hgather : incremental.Hasher.gather h inp none = ok (h', fun x => x) := by
     simp only [incremental.Hasher.gather, incremental.Hasher.gather_part, hgp_ok, bind_ok]; rfl
-  refine ⟨h', ?_, hwf', hdom', hplat', hst', hbytes'⟩
+  refine ⟨h', ?_, hwf', hdom', hplat', hbytes'⟩
   simp only [incremental.Hasher.update, incremental.Hasher.update_longer, hcount, bind_ok]
   by_cases h0 : tot = 0#u64
   · simp only [h0, ↓reduceIte]
@@ -315,78 +313,36 @@ theorem update_c2sp [rt : IncRuntime] (hc : IncContract rt)
         (UScalar.mul_spec (x := 64#usize) (y := 1024#usize) (by change 64 * 1024 ≤ UScalar.max .Usize; omega))
       have : p = 65536#usize := UScalar.eq_of_val_eq (by simpa using hpv); subst this
       simp only [PREFETCH_BELOW, hp]
-    have hcap : ∃ o, incremental.HasherState.hint_buffer_cap h.state = ok o := by
-      unfold incremental.HasherState.hint_buffer_cap
-      cases h.state with
-      | Ready code => exact hc.hint_buffer_cap_total code
-      | Finishing _ => exact ⟨none, rfl⟩
-    obtain ⟨o, ho⟩ := hcap
-    have heff : ∃ eff : Usize, core.option.Option.map_or
-        incremental.Hasher.update_longer.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeUsize
-        o (Slice.len inp) inp = ok eff := by
-      cases o with
-      | none => exact ⟨Slice.len inp, rfl⟩
-      | some _ => exact ⟨_, rfl⟩
-    obtain ⟨eff, heff_ok⟩ := heff
     have hstep_tail : ∀ b : Bool,
-        (do let hc_core ← if b then do
+        (if b then do
               let p ← inc_api.hasher.ChunkState.platform h.core.chunk_state
-              let i4 ← incremental.STAGE_LEN
-              prefetch_cold eff p (eff >= i4)
-              ok h.core
-            else ok h.core
-            ok { h with core := hc_core }) = ok h := by
+              let i6 ← incremental.STAGE_LEN
+              prefetch_cold (Slice.len inp) p (Slice.len inp >= i6)
+              ok h
+            else ok h) = ok h := by
       intro b
       cases b with
-      | false => simp only [Bool.false_eq_true, ↓reduceIte, bind_ok]
+      | false => simp only [Bool.false_eq_true, ↓reduceIte]
       | true =>
         simp only [↓reduceIte, inc_api.hasher.ChunkState.platform, hc.chunk_platform_exact,
                    stage_len_eq, prefetch_cold, hc.prefetch_cold_total, bind_ok]
-    have hstep_dev :
-        (do let o ← incremental.HasherState.hint_buffer_cap h.state
-            let i1 := Slice.len inp
-            let eff_len ← core.option.Option.map_or
-              incremental.Hasher.update_longer.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeUsize
-              o i1 inp
-            let _ ← CHUNK_LEN + 1#usize
-            let i2 ← lift (Std.Usize.wrapping_add CHUNK_LEN 1#usize)
-            let i3 ← PREFETCH_BELOW
+    have hc1025_ok' : CHUNK_LEN + 1#usize = ok c1025 := by rw [CHUNK_LEN]; exact hc1025_ok
+    have hstep :
+        (do let i1 ← lift (Std.Usize.wrapping_add CHUNK_LEN 1#usize)
+            let i2 ← PREFETCH_BELOW
             let b ← core.ops.range.Range.contains core.cmp.PartialOrdUsize
-              core.cmp.PartialOrdUsize core.cmp.PartialOrdUsize { start := i2, «end» := i3 } eff_len
-            let hc_core ← if b then do
+              core.cmp.PartialOrdUsize core.cmp.PartialOrdUsize { start := i1, «end» := i2 } (Slice.len inp)
+            if b then do
               let p ← inc_api.hasher.ChunkState.platform h.core.chunk_state
-              let i4 ← incremental.STAGE_LEN
-              prefetch_cold eff_len p (eff_len >= i4)
-              ok h.core
-            else ok h.core
-            ok { h with core := hc_core }) = ok h := by
-      have hc1025_lift' : Std.lift (Std.Usize.wrapping_add 1024#usize 1#usize) = ok c1025 := congrArg ok hc1025_w
-      simp only [ho, heff_ok, CHUNK_LEN, hc1025_ok, hc1025_lift', hpb,
+              let i6 ← incremental.STAGE_LEN
+              prefetch_cold (Slice.len inp) p (Slice.len inp >= i6)
+              ok h
+            else ok h) = ok h := by
+      simp only [hc1025_lift, hpb,
                  core.ops.range.Range.contains, core.cmp.impls.PartialOrdUsize.le,
                  core.cmp.impls.PartialOrdUsize.lt, bind_ok]
       exact hstep_tail _
-    have hstep_rel :
-        (do let o ← incremental.HasherState.hint_buffer_cap h.state
-            let i1 := Slice.len inp
-            let eff_len ← core.option.Option.map_or
-              incremental.Hasher.update_longer.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeUsize
-              o i1 inp
-            let i2 ← lift (Std.Usize.wrapping_add CHUNK_LEN 1#usize)
-            let i3 ← PREFETCH_BELOW
-            let b ← core.ops.range.Range.contains core.cmp.PartialOrdUsize
-              core.cmp.PartialOrdUsize core.cmp.PartialOrdUsize { start := i2, «end» := i3 } eff_len
-            let hc_core ← if b then do
-              let p ← inc_api.hasher.ChunkState.platform h.core.chunk_state
-              let i4 ← incremental.STAGE_LEN
-              prefetch_cold eff_len p (eff_len >= i4)
-              ok h.core
-            else ok h.core
-            ok { h with core := hc_core }) = ok h := by
-      simp only [ho, heff_ok, hc1025_lift, hpb,
-                 core.ops.range.Range.contains, core.cmp.impls.PartialOrdUsize.le,
-                 core.cmp.impls.PartialOrdUsize.lt, bind_ok]
-      exact hstep_tail _
-    have hboth := And.intro hstep_dev hstep_rel
+    have hboth := And.intro hc1025_ok' hstep
     simp only [hboth, bind_ok, hgather]
   · simp only [h0, ↓reduceIte, bind_ok, hgather]
 
@@ -401,29 +357,30 @@ theorem update_split_c2sp [rt : IncRuntime] (hc : IncContract rt)
       incremental.Hasher.update h1 b = ok (h2, fun x => x) ∧
       incremental.Hasher.finalize h2 = ok d ∧
       d.val.map byte = c2spHash h.core.domain.key h.core.domain.flags (hasherBytes h ++ a.val ++ b.val) := by
-  obtain ⟨h1, hu1, hwf1, hdom1, _, _, hb1⟩ := update_c2sp hc h a hwf (by omega)
-  obtain ⟨h2, hu2, hwf2, hdom2, _, _, hb2⟩ := update_c2sp hc h1 b hwf1
+  obtain ⟨h1, hu1, hwf1, hdom1, _, hb1⟩ := update_c2sp hc h a hwf (by omega)
+  obtain ⟨h2, hu2, hwf2, hdom2, _, hb2⟩ := update_c2sp hc h1 b hwf1
     (by rw [hb1, List.length_append]; omega)
   obtain ⟨d, hfin, hd⟩ := finalize_c2sp hc h2 hwf2
   refine ⟨h1, h2, d, hu1, hu2, hfin, ?_⟩
   rw [hd, hdom2, hdom1, hb2, hb1]
 
 /-- **Theorem (`IncVerify.on_this_core_exact`):** `Hasher::on_this_core` pins
-    `chunk_state.platform` to `Platform::own_core` (`1`) while preserving `domain`,
-    `state`, well-formedness (`HasherWF`), and all accumulated bytes verbatim. -/
+    `chunk_state.platform` to `Platform::to_own_core` (`1`) while preserving
+    `domain`, well-formedness (`HasherWF`), and all accumulated bytes verbatim. -/
 theorem on_this_core_exact [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) (hwf : HasherWF h) :
     ∃ h' : incremental.Hasher,
       incremental.Hasher.on_this_core h = ok h' ∧
       HasherWF h' ∧ h'.core.domain = h.core.domain ∧
       h'.core.chunk_state.platform = 1 ∧
-      h'.state = h.state ∧ hasherBytes h' = hasherBytes h := by
+      hasherBytes h' = hasherBytes h := by
   refine ⟨{ h with core := { h.core with chunk_state := { h.core.chunk_state with platform := 1 } } },
           ?_, ⟨⟨hwf.core_wf.key_eq, hwf.core_wf.flags_eq, hwf.core_wf.buf_le,
                 hwf.core_wf.data_len, hwf.core_wf.total_lt⟩, hwf.stage_le, hwf.total_lt⟩,
-          rfl, rfl, rfl, rfl⟩
-  simp only [incremental.Hasher.on_this_core, platform.Platform.own_core,
-             hc.platform_own_core_exact, hasher.ChunkState.set_platform,
+          rfl, rfl, rfl⟩
+  simp only [incremental.Hasher.on_this_core, inc_api.hasher.ChunkState.platform,
+             hc.chunk_platform_exact, platform.Platform.to_own_core,
+             hc.platform_to_own_core_exact, hasher.ChunkState.set_platform,
              hc.chunk_set_platform_exact, bind_ok]
 
 /-- **Theorem (`IncVerify.on_this_core_finalize_c2sp`):** Observational transparency
@@ -439,8 +396,8 @@ theorem on_this_core_finalize_c2sp [rt : IncRuntime] (hc : IncContract rt)
       incremental.Hasher.update h0 a = ok (h1, fun x => x) ∧
       incremental.Hasher.finalize h1 = ok d ∧
       d.val.map byte = c2spHash h.core.domain.key h.core.domain.flags (hasherBytes h ++ a.val) := by
-  obtain ⟨h0, hotc, hwf0, hdom0, hplat0, _, hb0⟩ := on_this_core_exact hc h hwf
-  obtain ⟨h1, hu1, hwf1, hdom1, _, _, hb1⟩ := update_c2sp hc h0 a hwf0
+  obtain ⟨h0, hotc, hwf0, hdom0, hplat0, hb0⟩ := on_this_core_exact hc h hwf
+  obtain ⟨h1, hu1, hwf1, hdom1, _, hb1⟩ := update_c2sp hc h0 a hwf0
     (by rw [hb0]; exact hroom)
   obtain ⟨d, hfin, hd⟩ := finalize_c2sp hc h1 hwf1
   refine ⟨h0, h1, d, hotc, hplat0, hu1, hfin, ?_⟩

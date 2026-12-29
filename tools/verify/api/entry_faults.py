@@ -17,10 +17,6 @@ SHARED = (
     ('plain', 'convenience.rs', 'crate::hash_serial_cold(input, IV, 0)',
      'crate::hash_serial_cold(input, IV, 1)', 'dev', 'Entry'),
 )
-_CLAIM = ('        match INIT_STATE.compare_exchange(expected, running_tag, Acquire, Acquire) {\n'
-          '            Ok(_) => {\n'
-          '                let failed = Failed;')
-# Both families run this startup code and share its proofs.
 STARTUP = (
     ('acquire', 'platform.rs', 'is_initialized_word(DETECTED.load(core::sync::atomic::Ordering::Acquire))',
      'is_initialized_word(DETECTED.load(core::sync::atomic::Ordering::Relaxed))', 'dev', 'Publication'),
@@ -28,13 +24,12 @@ STARTUP = (
      '        match Self::from_code(code) {\n            Some(platform) => platform,\n            None => if DETECTED.load(core::sync::atomic::Ordering::Relaxed) == 0 { not_initialized() } else { Platform::NEON },\n        }', 'dev', 'Publication'),
     ('mask', 'platform.rs', '(detected & 0xff00) + platform as u16',
      '(detected & if cfg!(debug_assertions) { 0xff00 } else { 0x7f00 }) + platform as u16', 'release', 'Publication'),
-    ('owner', 'self_test.rs', '| u64::from(unsafe { getpid() }.cast_unsigned());',
-     '| u64::from(unsafe { getpid() }.cast_unsigned()) | 1;', 'dev', 'Initialize'),
-    ('claim', 'self_test.rs', _CLAIM + '\n                run();', '        run();\n' + _CLAIM, 'dev', 'Initialize'),
+    ('claim', 'platform.rs', 'DETECTED.compare_exchange_weak(cur, with_platform(cur, INITIALIZING), AcqRel, Acquire)',
+     'DETECTED.compare_exchange_weak(cur, with_platform(cur, INITIALIZING), core::sync::atomic::Ordering::Relaxed, Acquire)', 'dev', 'Initialize'),
+    ('concurrent', 'platform.rs', '        if (cur as u8) != 0 {\n            return InitClaim::ConcurrentInit;\n        }',
+     '        if (cur as u8) != 0 {\n            return InitClaim::AlreadyInitialized;\n        }', 'dev', 'Initialize'),
     ('publish', 'platform.rs', 'with_platform(detected, self as u8), Release, Relaxed)',
      'with_platform(detected, self as u8), Relaxed, Relaxed)', 'dev', 'Initialize'),
-    ('finish', 'self_test.rs', 'INIT_STATE.store(2, Release);',
-     'INIT_STATE.store(if cfg!(debug_assertions) { 2 } else { 1 }, Release);', 'release', 'Initialize'),
 )
 ARM = STARTUP + (
     ('turn', 'platform.rs', 'if sme2_sized && matches!(platform,',
@@ -74,18 +69,17 @@ GOALS = {
     'material': ('hash_serial_cold x k 0#u8', 'ok v', 'run : hash_serial_cold x k f = ok v'),
     'plain': ('hash_serial_cold x IV 1#u8', 'ok v', 'run : hash_serial_cold x IV 0#u8 = ok v'),
     'acquire': ('Runtime.startup.read { initial := 0#u16 } core.sync.atomic.Ordering.Relaxed',
-                'ok (lo != 0#u8)',
+                'ok (decide (3 ≤ ↑lo))',
                 'read : Runtime.startup.read { initial := 0#u16 } core.sync.atomic.Ordering.Acquire = ok (slot hi lo)'),
-    'premature': ('if slot hi 0#u8 = 0#u16 then fail Error.panic else ok platform.Platform.NEON', 'fail Error.panic',
-                  'read : Runtime.startup.read { initial := 0#u16 } core.sync.atomic.Ordering.Relaxed = ok (slot hi 0#u8)'),
+    'premature': ('if slot hi lo = 0#u16 then fail Error.panic else ok platform.Platform.NEON', 'fail Error.panic',
+                  'read : Runtime.startup.read { initial := 0#u16 } core.sync.atomic.Ordering.Relaxed = ok (slot hi lo)'),
     'mask': ('U16.wrapping_add (slot hi old &&& 32512#u16)', 'ok (slot hi new)',
              'x : UScalar UScalarTy.U16 := slot hi old &&& 65280#u16'),
-    'owner': ('self_test.ensure_slow_loop (owner pid ||| 1#u64) 0#u64', 'self_test.ensure_slow_loop (owner pid) 0#u64'),
-    'claim': ('(do let _ ← self_test.run claim complete ok (done ()))', 'do claim let _ ← self_test.run complete ok (done ())'),
+    'claim': ('(slot hi 1#u8) core.sync.atomic.Ordering.Relaxed core.sync.atomic.Ordering.Acquire',
+              '(slot hi 1#u8) core.sync.atomic.Ordering.AcqRel core.sync.atomic.Ordering.Acquire'),
+    'concurrent': ('ok platform.InitClaim.AlreadyInitialized', 'ok platform.InitClaim.ConcurrentInit'),
     'publish': ('(slot hi (tag p)) core.sync.atomic.Ordering.Relaxed core.sync.atomic.Ordering.Relaxed',
                 '(slot hi (tag p)) core.sync.atomic.Ordering.Release core.sync.atomic.Ordering.Relaxed'),
-    'finish': ('Runtime.startup.finish { initial := 0#u64 } 1#u64 core.sync.atomic.Ordering.Release', 'complete',
-               'finish : Runtime.startup.finish { initial := 0#u64 } 2#u64 core.sync.atomic.Ordering.Release = complete'),
     'turn': ('let b2 ← core.sync.atomic.AtomicBoolAlign1U8.load b1 core.sync.atomic.Ordering.Relaxed',
              'ok { platform := p, held := false }'),
     'prefetch': ('Runtime.prefetch (Slice.len x) turn.platform true',
@@ -99,7 +93,7 @@ GOALS = {
 
 def require(name, profile, proof_error, errors):
     tag = name.rsplit('-', 1)[1]
-    assert profile == ('release' if tag in ('material', 'wide', 'tree', 'mask', 'finish') else 'dev'), name
+    assert profile == ('release' if tag in ('material', 'wide', 'tree', 'mask') else 'dev'), name
     left, right, *required = (family(term, name.startswith('arm-entry-')) for term in GOALS[tag])
     goals = equalities(name, proof_error, errors)
     # Only the three non-plain modes write scratch. Require all three.

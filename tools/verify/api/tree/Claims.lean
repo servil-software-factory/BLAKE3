@@ -14,7 +14,6 @@ open TreeVerify
 #print axioms TreeVerify.last_max_refuses
 #print axioms TreeVerify.tree_hasher_new_c2sp
 #print axioms TreeVerify.tree_hasher_on_this_core_exact
-#print axioms TreeVerify.tree_hasher_platform_dispatch
 #print axioms TreeVerify.tree_hasher_turn_threshold
 #print axioms TreeVerify.tree_hasher_hash_c2sp
 #print axioms TreeVerify.subtree_cv_c2sp
@@ -27,7 +26,6 @@ open TreeVerify
 #print axioms TreeVerify.last_cv_refuses_empty
 #print axioms TreeVerify.last_cv_refuses_oversized
 #print axioms TreeVerify.root_children_valid
-#print axioms TreeVerify.root_children_refuses_unset
 #print axioms TreeVerify.root_children_refuses_nonzero_index
 #print axioms TreeVerify.root_children_refuses_chunk_mismatch
 #print axioms TreeVerify.root_children_refuses_len_mismatch

@@ -221,6 +221,56 @@ fn avx2_packed_kernel(len: usize) -> PackedFn {
     }
 }
 
+/// Run a `W`-lane fixed-width kernel on `1..W` inputs by padding to `W` lanes
+/// on the stack and copying back the `inputs.len()` real outputs.
+///
+/// # Safety
+///
+/// `run` must initialize all `W` elements of `pad_out` before returning.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+pub(crate) unsafe fn padded_one_group<const N: usize, const OUT: usize, const W: usize>(
+    inputs: &[[u8; N]],
+    outputs: &mut [[u8; OUT]],
+    run: impl FnOnce(*const u8, *mut u8),
+) {
+    let rem = outputs.len();
+    assert!(rem > 0 && rem < W, "padded group count must be in 1..{W}");
+    assert_eq!(inputs.len(), rem, "padded group input size mismatch");
+    use core::mem::MaybeUninit;
+    let mut pad_in = [MaybeUninit::<[u8; N]>::uninit(); W];
+    pad_in[..rem].write_copy_of_slice(inputs);
+    pad_in[rem..].fill(MaybeUninit::new([0; N]));
+    let mut pad_out = MaybeUninit::<[[u8; OUT]; W]>::uninit();
+    run(pad_in.as_ptr().cast(), pad_out.as_mut_ptr().cast());
+    // Sound: caller's `run` initialized all `W` slots of `pad_out` before returning.
+    outputs.copy_from_slice(&unsafe { pad_out.assume_init_ref() }[..rem]);
+}
+
+/// Like [`padded_one_group`], also padding `1..W` per-lane `u64` counters.
+///
+/// # Safety
+///
+/// `run` must initialize all `W` elements of `pad_out` before returning.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+pub(crate) unsafe fn padded_one_group_with_counters<const N: usize, const OUT: usize, const W: usize>(
+    inputs: &[[u8; N]],
+    counters: &[u64],
+    outputs: &mut [[u8; OUT]],
+    run: impl FnOnce(*const u8, *const u64, *mut u8),
+) {
+    let rem = outputs.len();
+    assert!(rem > 0 && rem < W, "padded group count must be in 1..{W}");
+    assert_eq!(counters.len(), rem, "padded group counters size mismatch");
+    use core::mem::MaybeUninit;
+    let mut pad_ctrs = [MaybeUninit::<u64>::uninit(); W];
+    pad_ctrs[..rem].write_copy_of_slice(counters);
+    pad_ctrs[rem..].fill(MaybeUninit::new(0));
+    // Sound: `pad_ctrs` holds `W` initialized `u64` lanes and caller's `run` initializes all `W` output slots.
+    unsafe { padded_one_group::<N, OUT, W>(inputs, outputs, |in_ptr, out_ptr| run(in_ptr, pad_ctrs.as_ptr().cast(), out_ptr)) };
+}
+
 /// Out-of-line padded one-group tail for per-lane tweaked packed SIMD kernels
 /// (`W` in `{4, 11}` on AArch64 NEON; `W` in `{8, 16, 32}` on x86-64 AVX2/AVX-512).
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -236,26 +286,13 @@ fn packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
     const { assert!(N == 16 || N == 32 || N == 64, "tweak messages are 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     const { assert!(W == 4 || W == 8 || W == 11 || W == 16 || W == 32, "packed tweak tail width is 4, 8, 11, 16, or 32") };
-    let rem = outputs.len();
-    assert!(rem > 0 && rem < W, "packed tweak tail count must be in 1..{W}");
-    assert_eq!(counters.len(), rem, "packed tweak tail counters size mismatch");
-    assert_eq!(inputs.len(), rem, "packed tweak tail input size mismatch");
-    use core::mem::MaybeUninit;
-    let mut pad_in = [MaybeUninit::<[u8; N]>::uninit(); W];
-    let mut pad_ctrs = [MaybeUninit::<u64>::uninit(); W];
-    pad_in[..rem].write_copy_of_slice(inputs);
-    pad_in[rem..].fill(MaybeUninit::new([0; N]));
-    pad_ctrs[..rem].write_copy_of_slice(counters);
-    pad_ctrs[rem..].fill(MaybeUninit::new(0));
-    let mut pad_out = MaybeUninit::<[[u8; OUT]; W]>::uninit();
     crate::ran_kernel(kernel as *const ());
     // Sound: caller verified the target ISA for `kernel` matching `(N, W)`;
-    // `pad_in` holds `W` initialized `N`-byte lanes, `pad_ctrs` holds `W`
-    // initialized `u64` counters, and `pad_out` holds `W` writable `OUT`-byte
-    // slots wholly written by 1 group before reading `[..rem]`.
+    // 1 group writes all `W` output slots from `W` padded lanes & counters.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr().cast());
-        outputs.copy_from_slice(&pad_out.assume_init_ref()[..rem]);
+        padded_one_group_with_counters::<N, OUT, W>(inputs, counters, outputs, |in_ptr, ctr_ptr, out_ptr| {
+            kernel(in_ptr, 1, key.as_ptr(), root_flags, out_ptr, ctr_ptr);
+        });
     }
 }
 
@@ -266,27 +303,20 @@ fn packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
 fn packed_tail<const N: usize, const W: usize>(kernel: PackedFn, input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT_LEN]]) {
     const { assert!(N == 16 || N == 32 || N == 64, "packed messages are 16, 32, or 64 bytes") };
     const { assert!(W == 8 || W == 11 || W == 16, "packed tail width is 8, 11, or 16") };
-    let rem = outputs.len();
-    assert!(rem > 0 && rem < W, "packed tail count must be in 1..{W}");
     let (chunks, tail) = input.as_chunks::<N>();
-    assert!(tail.is_empty() && chunks.len() == rem, "packed tail input size mismatch");
-    use core::mem::MaybeUninit;
-    let mut pad_in = [MaybeUninit::<[u8; N]>::uninit(); W];
-    pad_in[..rem].write_copy_of_slice(chunks);
-    pad_in[rem..].fill(MaybeUninit::new([0; N]));
-    let mut pad_out = MaybeUninit::<[[u8; OUT_LEN]; W]>::uninit();
+    assert!(tail.is_empty(), "packed tail input size mismatch");
     // Sound: caller verified the target ISA for `kernel` matching `(N, W)`;
-    // `pad_in` holds `W` initialized `N`-byte lanes and `pad_out` holds `W`
-    // writable full digests wholly written by 1 group before reading `[..rem]`.
+    // 1 group writes all `W` full digests from `W` padded lanes.
     unsafe {
-        #[cfg(target_arch = "aarch64")]
-        call_neon_packed(kernel, pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
-        #[cfg(target_arch = "x86_64")]
-        {
-            crate::ran_kernel(kernel as *const ());
-            kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
-        }
-        outputs.copy_from_slice(&pad_out.assume_init_ref()[..rem]);
+        padded_one_group::<N, OUT_LEN, W>(chunks, outputs, |in_ptr, out_ptr| {
+            #[cfg(target_arch = "aarch64")]
+            call_neon_packed(kernel, in_ptr, 1, key.as_ptr(), root_flags, out_ptr);
+            #[cfg(target_arch = "x86_64")]
+            {
+                crate::ran_kernel(kernel as *const ());
+                kernel(in_ptr, 1, key.as_ptr(), root_flags, out_ptr);
+            }
+        });
     }
 }
 
@@ -448,12 +478,7 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
                 // Sound: `Platform::SME2` verified SME2; `input[start * len..]` and `outputs[start..]` cover `16 * groups` lanes.
                 // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
                 let svl = unsafe { kernel(input[start * len..].as_ptr(), key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), groups as u64) };
-                if svl == 16 {
-                    crate::ran_kernel(kernel as *const ());
-                    true
-                } else {
-                    false
-                }
+                crate::sme2::accept(kernel as *const (), svl)
             },
             |outputs, start, groups| {
                 let kernel = neon_packed_kernel(len);
@@ -666,8 +691,7 @@ pub(crate) fn hash_packed_tweak_groups<const N: usize, const OUT: usize>(
                         counters.as_ptr(),
                     )
                 };
-                if svl == 16 {
-                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_packed_tweak64_h19 as *const ());
+                if crate::sme2::accept(ffi_sme2::blake3_servil_sme2_packed_tweak64_h19 as *const (), svl) {
                     done = g19 * 19;
                     let rem = outputs.len() - done;
                     if (NEON_TWEAK_PAD_MIN..16).contains(&rem) {
@@ -684,8 +708,7 @@ pub(crate) fn hash_packed_tweak_groups<const N: usize, const OUT: usize>(
                                 counters[start..].as_ptr(),
                             )
                         };
-                        if svl == 16 {
-                            crate::ran_kernel(ffi_sme2::blake3_servil_sme2_packed_tweak64 as *const ());
+                        if crate::sme2::accept(ffi_sme2::blake3_servil_sme2_packed_tweak64 as *const (), svl) {
                             return outputs.len();
                         }
                     }
@@ -723,12 +746,7 @@ pub(crate) fn hash_packed_tweak_groups<const N: usize, const OUT: usize>(
                         rem_ctrs[start..].as_ptr(),
                     )
                 };
-                if svl == 16 {
-                    crate::ran_kernel(kernel as *const ());
-                    true
-                } else {
-                    false
-                }
+                crate::sme2::accept(kernel as *const (), svl)
             },
             |outputs, start, groups| {
                 let kernel = neon_packed_tweak_kernel(N);
@@ -1168,8 +1186,7 @@ pub(crate) fn xof_many_zero_on(cv: &CVWords, start_counter: u64, flags: u8, out:
                     // `16 * g16` 64-byte slots without `u32` wrap.
                     let svl =
                         unsafe { ffi_sme2::blake3_servil_sme2_xof0(ctr, g16 as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr()) };
-                    if svl == 16 {
-                        crate::ran_kernel(ffi_sme2::blake3_servil_sme2_xof0 as *const ());
+                    if crate::sme2::accept(ffi_sme2::blake3_servil_sme2_xof0 as *const (), svl) {
                         done += g16 * 16;
                     }
                 }
@@ -1391,7 +1408,7 @@ pub(crate) mod tests {
                 }
                 let mut out = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_on(&input, len, len, &crate::IV, 0, &mut out, platform);
+                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, len, len), &crate::IV, 0, &mut out, platform);
                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 #[cfg(target_arch = "x86_64")]
                 let expected = if matches!(platform, Platform::AVX512) && count == 32 { x32_entry } else { entries[idx] };
@@ -1415,7 +1432,7 @@ pub(crate) mod tests {
                 let input = std::vec![0x5Au8; count * 64];
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
+                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert!(ran32.contains(&expected) && ran32.len() == 1, "avx512 packed64 full32 count={count}: {ran32:?}");
             }
@@ -1427,7 +1444,7 @@ pub(crate) mod tests {
                 let input = std::vec![0x5Au8; count * 64];
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
+                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert!(ran32.contains(&expected64) && ran32.len() == 1, "non-Apple NEON packed64 full32 count={count}: {ran32:?}");
             }
@@ -1626,7 +1643,7 @@ pub(crate) mod tests {
                         }
                         let mut out = Guarded::new(count * OUT_LEN, at_end);
                         let out_slice = out.bytes().as_chunks_mut::<OUT_LEN>().0;
-                        crate::many::hash_many_on(input.bytes(), len, len, &crate::IV, 0, out_slice, platform);
+                        crate::many::hash_many_on(crate::throughput::Part::from_test_slots(input.bytes(), len, len), &crate::IV, 0, out_slice, platform);
                         for got in out_slice.iter() {
                             golden.add(got);
                         }
@@ -1695,7 +1712,7 @@ pub(crate) mod tests {
             for i in 0..count {
                 golden.add(&first[i]);
                 if counters[i] < (1u64 << 58) {
-                    let mut xof = crate::Hasher::new(Mode::Keyed(&key), None);
+                    let mut xof = crate::Hasher::new(Mode::Keyed(&key));
                     xof.update(&inputs[i]);
                     let mut reader = xof.finalize_xof();
                     reader.set_position(counters[i] * 64);
@@ -1726,7 +1743,7 @@ pub(crate) mod tests {
             Platform::AVX2 => ffi_x86::blake3_servil_avx2_xof0 as *const () as usize,
             _ => return,
         };
-        let mut reader = crate::Hasher::new(Mode::Plain, None).finalize_xof();
+        let mut reader = crate::Hasher::new(Mode::Plain).finalize_xof();
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
         reader.fill(&mut [0u8; 4096]);
         assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&expected)), "empty-input XOF specialization bypassed");
@@ -1755,7 +1772,7 @@ pub(crate) mod tests {
             for blocks in [0usize, 1, 7, 8, 9, 11, 15, 16, 17, 22, 31, 32, 33, 47, 48, 64, 67, 99] {
                 let nbytes = blocks * crate::BLOCK_LEN;
                 let mut got = std::vec![0u8; nbytes];
-                let mut rdr = crate::Hasher::new(Mode::Keyed(&key), None).finalize_xof();
+                let mut rdr = crate::Hasher::new(Mode::Keyed(&key)).finalize_xof();
                 rdr.set_position(start * 64);
                 rdr.fill(&mut got);
                 g_xof0.add(&got);

@@ -26,19 +26,19 @@ fn every_platform_constructor_before_initialize_panics() {
     assert_panic_contains("thread_support::Sme2Turn::acquire", "initialize()", || {
         let _ = Sme2Turn::acquire();
     });
-    // `TreeHasher::hash` must enforce initialize() on both its <= 64 B fast
-    // path and its multi-block path (with or without `on_this_core()`).
-    assert_panic_contains("TreeHasher::hash (<= 64 B)", "initialize()", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        let _ = tree.hash(b"hello");
+    // Prepared constructors (`TreeHasher::new`, `Compressor::new`, `Hasher::new`)
+    // must enforce `initialize()` uniformly across every mode.
+    assert_panic_contains("TreeHasher::new(Plain)", "initialize()", || {
+        let _ = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
     });
-    assert_panic_contains("TreeHasher::on_this_core().hash (<= 64 B)", "initialize()", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain).on_this_core();
-        let _ = tree.hash(&[0u8; 48]);
+    assert_panic_contains("TreeHasher::new(Keyed)", "initialize()", || {
+        let _ = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Keyed(&[0u8; 32]));
     });
-    assert_panic_contains("TreeHasher::hash (> 64 B)", "initialize()", || {
-        let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain);
-        let _ = tree.hash(&[0u8; 65]);
+    assert_panic_contains("Compressor::new(Plain)", "initialize()", || {
+        let _ = blake3_servil_core::throughput::Compressor::new(blake3_servil_core::Mode::Plain);
+    });
+    assert_panic_contains("Compressor::new(Keyed)", "initialize()", || {
+        let _ = blake3_servil_core::throughput::Compressor::new(blake3_servil_core::Mode::Keyed(&[0u8; 32]));
     });
     assert_panic_contains("TreeHasher::on_this_core().hash (> 64 B)", "initialize()", || {
         let tree = blake3_servil_core::throughput::TreeHasher::new(blake3_servil_core::Mode::Plain).on_this_core();

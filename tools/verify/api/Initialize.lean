@@ -1,40 +1,27 @@
 import Short
 
-/-! Observe one uncontended call to `initialize`. Compare the exchange
-    requests, including their orderings, with the expected values. Keep
-    the barrier, self-test and completion replies arbitrary to observe
-    their order. Only the second read supplies the published high byte. -/
+/-! Observe one uncontended call to `initialize`, one concurrent call while
+    `INITIALIZING` is set, and a post-init reuse call. All transitions live in
+    the single `DETECTED` atomic word (`0 -> 1 -> tag p`). -/
 open Aeneas Aeneas.Std Result ControlFlow actual_api OneBlock Checked
 namespace Launch
 
-def owner (pid : I32) : U64 := word (2^32 + pid.bv.toNat)
-
-theorem owner_value (pid : I32) : (owner pid).val = 2^32 + pid.bv.toNat := by
-  have bound : pid.bv.toNat < 2^32 := pid.bv.isLt
-  exact wval (show 2^32 + pid.bv.toNat < 2^64 by omega)
-
-private theorem combine (pid : I32) :
-    4294967296#u64 ||| core.convert.num.FromU64U32.from ⟨pid.bv⟩ = owner pid := by
-  apply UScalar.eq_of_val_eq
-  rw [UScalar.val_or,core.convert.num.FromU64U32.from_val_eq,lit,owner_value]
-  have bound : pid.bv.toNat < 2^32 := pid.bv.isLt
-  have high : (2^32 ||| pid.bv.toNat) / 2^32 = 1 := by
-    rw [Nat.or_div_two_pow,Nat.div_eq_of_lt bound]; rfl
-  have low : (2^32 ||| pid.bv.toNat) % 2^32 = pid.bv.toNat := by
-    rw [Nat.or_mod_two_pow,Nat.mod_eq_of_lt bound,Nat.mod_self,Nat.zero_or]
-  change 2^32 ||| pid.bv.toNat = 2^32 + pid.bv.toNat
-  omega
-
-/-- The two profiles have different shift operations. The signed shift
-    count in Rust and its conversion for wrapping_shl both denote 32. -/
-theorem slow (h : Runtime) (pid : I32) (id : h.startup.pid = ok pid) :
-    @self_test.ensure_slow h = @self_test.ensure_slow_loop h (owner pid) 0#u64 := by
-  have bit : 1#u64 <<< 32#i32 = ok 4294967296#u64 ∧
-      U64.wrapping_shl 1#u64 (IScalar.hcast .U32 32#i32) = 4294967296#u64 := by
-    rw [show IScalar.hcast .U32 32#i32 = 32#u32 by rfl']
-    exact ⟨by rfl',by rfl'⟩
-  simp only [self_test.ensure_slow,Std.lift,bit,bind_ok,self_test.ensure_slow.getpid,id,
-    core.num.I32.cast_unsigned,combine]
+/-- One step of `platform::try_begin_init`: when low byte is `0`, it tries to
+    CAS `slot hi 0 -> slot hi 1` (`AcqRel`, `Acquire`); low byte `1` returns
+    `ConcurrentInit`; low byte `>= 3` returns `AlreadyInitialized`. -/
+theorem begin_step (h : Runtime) (hi : U8) :
+    @platform.try_begin_init_loop.body h ⟨0#u16⟩ (slot hi 0#u8) = (do
+      let r ← h.startup.record ⟨0#u16⟩ (slot hi 0#u8) (slot hi 1#u8) .AcqRel .Acquire
+      match r with
+      | .Ok _ => ok (done .Claimed)
+      | .Err now => ok (cont now)) := by
+  have hnotinit : platform.is_initialized_word (slot hi 0#u8) = ok false := by
+    simp [platform.is_initialized_word, platform.MIN_PLATFORM_CODE, low, Std.lift]
+  have hinit1 : platform.INITIALIZING = 1#u8 := by unfold platform.INITIALIZING; rfl
+  simp only [platform.try_begin_init_loop.body, hnotinit, bind_ok, Bool.false_eq_true, ↓reduceIte,
+    Std.lift, low, bne_self_eq_false, hinit1, replace,
+    core.sync.atomic.AtomicU16Align2U16.compare_exchange_weak]
+  congr 1
 
 /-- Even a failed CAS gives the next loop iteration exactly its observed word. -/
 theorem record_step (h : Runtime) (hi old : U8) (p : Platform) :
@@ -49,29 +36,25 @@ theorem record_step (h : Runtime) (hi old : U8) (p : Platform) :
   congr 1
 
 /-- A candidate published word must be accepted by the actual code.
-    A wrong exchange, wrong completion store or wait cannot succeed here. -/
-abbrev cold (pid : I32) (before now : U8) (claim : Result Unit) (checks : Result (Platform × Usize))
-    (candidate : U16) (complete : Result Unit) : Startup where
+    A wrong claim CAS, wrong publish CAS, or unexpected ordering fails here. -/
+abbrev cold (before now : U8) (claim : Result Unit) (checks : Result (Platform × Usize))
+    (candidate : U16) : Startup where
   read _ o := match o with
     | .Acquire => ok (slot before 0#u8)
-    | .Relaxed => ok (slot now 0#u8)
+    | .Relaxed => ok (slot now 1#u8)
     | _ => fail .panic
   record _ x y a b := match a,b with
-    | .Release,.Relaxed => if x = slot now 0#u8 ∧ y = candidate then ok (.Ok x) else fail .assertionFailure
+    | .AcqRel,.Acquire =>
+        if x = slot before 0#u8 ∧ y = slot before 1#u8 then (do claim; ok (.Ok x)) else fail .panic
+    | .Release,.Relaxed =>
+        if x = slot now 1#u8 ∧ y = candidate then ok (.Ok x) else fail .assertionFailure
     | _,_ => fail .panic
-  pid := ok pid
-  enter _ x y a b := match a,b with
-    | .Acquire,.Acquire => if x = 0#u64 ∧ y = owner pid then (do claim; ok (.Ok x)) else fail .panic
-    | _,_ => fail .panic
-  finish _ x o := match o with
-    | .Release => if x = 2#u64 then complete else fail .panic
-    | _ => fail .panic
-  wait _ := fail .panic
   checks := checks
+  stop := fail .panic
 
-private theorem record (r : Runtime) (pid : I32) (before now : U8) (claim : Result Unit)
-    (checks : Result (Platform × Usize)) (v : U16) (complete : Result Unit) (p : Platform) :
-    @platform.Platform.record {r with startup := cold pid before now claim checks v complete} p =
+private theorem record (r : Runtime) (before now : U8) (claim : Result Unit)
+    (checks : Result (Platform × Usize)) (v : U16) (p : Platform) :
+    @platform.Platform.record {r with startup := cold before now claim checks v} p =
       if slot now (tag p) = v then ok () else fail .assertionFailure := by
   simp only [platform.Platform.record,initial,core.sync.atomic.AtomicU16Align2U16.load,bind_ok]
   unfold platform.Platform.record_loop
@@ -81,41 +64,71 @@ private theorem record (r : Runtime) (pid : I32) (before now : U8) (claim : Resu
 
 private theorem return_unit (x : Result Unit) : (do x; ok ()) = x := Std.bind_pure x
 
-/-- The monitor observes the claim before the self-test. A failure in
-    `claim` stops the model; a lost race (`.Err`) is a separate case. -/
-theorem first (r : Runtime) (pid : I32) (before now : U8) (claim : Result Unit)
-    (checks : Result (Platform × Usize)) (v : U16) (complete : Result Unit) :
-    @«initialize» {r with startup := cold pid before now claim checks v complete} = (do
+/-- The monitor observes the `0 -> INITIALIZING` claim before `run_checks`,
+    and `Platform::record` publishes `slot now (tag result.1)` after `run_checks`. -/
+theorem first (r : Runtime) (before now : U8) (claim : Result Unit)
+    (checks : Result (Platform × Usize)) (v : U16) :
+    @«initialize» {r with startup := cold before now claim checks v} = (do
       claim
       let result ← checks
-      if slot now (tag result.1) = v then complete else fail .assertionFailure) := by
-  let h := {r with startup := cold pid before now claim checks v complete}
+      if slot now (tag result.1) = v then ok () else fail .assertionFailure) := by
+  let h := {r with startup := cold before now claim checks v}
   have acquire : @platform.is_initialized h = ok false := by
     rw [inspected h before 0#u8 rfl]; rfl'
-  have enter : h.startup.enter ⟨0#u64⟩ 0#u64 (owner pid) .Acquire .Acquire = (do claim; ok (.Ok 0#u64)) := by
-    change (if 0#u64 = 0#u64 ∧ owner pid = owner pid then (do claim; ok _) else fail .panic) = _
+  have enter : h.startup.record ⟨0#u16⟩ (slot before 0#u8) (slot before 1#u8) .AcqRel .Acquire =
+      (do claim; ok (.Ok (slot before 0#u8))) := by
+    change (if slot before 0#u8 = slot before 0#u8 ∧ slot before 1#u8 = slot before 1#u8
+            then (do claim; ok _) else fail .panic) = _
     rw [ite_eq_left ⟨rfl,rfl⟩]
-  have finish : h.startup.finish ⟨0#u64⟩ 2#u64 .Release = complete := by rfl'
-  have step : @self_test.ensure_slow_loop.body h (owner pid) 0#u64 = (do
-      claim
-      let _ ← @self_test.run h
-      complete
-      ok (done ())) := by
-    simp only [self_test.ensure_slow_loop.body,initial,bind_ok,core.sync.atomic.AtomicU64Align8U64.compare_exchange,
-      enter,core.mem.forget,core.sync.atomic.AtomicU64Align8U64.store,finish,Std.bind_assoc]
+  have hread : h.startup.read ⟨0#u16⟩ .Acquire = ok (slot before 0#u8) := rfl
+  have claimStep : @platform.try_begin_init h = (do claim; ok platform.InitClaim.Claimed) := by
+    simp only [platform.try_begin_init,initial,core.sync.atomic.AtomicU16Align2U16.load,hread,bind_ok]
+    unfold platform.try_begin_init_loop
+    rw [loop.eq_1]
+    simp only [begin_step,enter,Std.bind_assoc,bind_ok]
   have ck : @self_test.run_checks h = checks := rfl
   change @«initialize» h = _
-  simp only [«initialize»,self_test.ensure,acquire,bind_ok,Bool.false_eq_true,↓reduceIte,slow h pid rfl,
-    self_test.ensure_slow_loop]
-  rw [loop.eq_1,step]
-  simp only [self_test.run,ck,bind_ok,Std.bind_assoc]
+  simp only [«initialize»,self_test.ensure,acquire,bind_ok,Bool.false_eq_true,↓reduceIte,
+    self_test.ensure_slow,claimStep,Std.bind_assoc]
   apply congrArg (Std.bind claim)
   funext _
+  simp only [self_test.run,ck,Std.bind_assoc]
   apply congrArg (Std.bind checks)
   funext result
   obtain ⟨p,n⟩ := result
-  simp only [uncurry_apply_pair,h,record]
-  split <;> simp only [bind_ok,bind_fail,return_unit]
+  simp only [uncurry_apply_pair,h,record,core.mem.forget]
+  split <;> simp only [bind_ok,bind_fail]
+
+/-- A concurrent `initialize()` observing `INITIALIZING` (`1`) in `DETECTED`'s
+    low byte immediately invokes `fail_stop()` without running `run_checks`. -/
+theorem concurrent (r : Runtime) (hi : U8) (e : Error) :
+    @«initialize» {r with startup := {
+      read := fun _ _ => ok (slot hi 1#u8)
+      record := fun _ _ _ _ _ => fail .assertionFailure
+      checks := fail .assertionFailure
+      stop := fail e }} = fail e := by
+  let st : Startup := {
+    read := fun _ _ => ok (slot hi 1#u8)
+    record := fun _ _ _ _ _ => fail .assertionFailure
+    checks := fail .assertionFailure
+    stop := fail e }
+  let h := {r with startup := st}
+  have acquire : @platform.is_initialized h = ok false := by
+    rw [inspected h hi 1#u8 rfl]; rfl'
+  have hread : h.startup.read ⟨0#u16⟩ .Acquire = ok (slot hi 1#u8) := rfl
+  have hnotinit : platform.is_initialized_word (slot hi 1#u8) = ok false := by
+    simp [platform.is_initialized_word, platform.MIN_PLATFORM_CODE, low, Std.lift]
+  have hne0 : ((1#u8 : U8) != 0#u8) = true := by decide
+  have claimConc : @platform.try_begin_init h = ok platform.InitClaim.ConcurrentInit := by
+    simp only [platform.try_begin_init,initial,core.sync.atomic.AtomicU16Align2U16.load,hread,bind_ok]
+    unfold platform.try_begin_init_loop
+    rw [loop.eq_1]
+    simp only [platform.try_begin_init_loop.body,hnotinit,bind_ok,Bool.false_eq_true,↓reduceIte,
+      Std.lift,low,hne0]
+  have hstop : @self_test.fail_stop h = fail e := rfl
+  change @«initialize» h = _
+  simp only [«initialize»,self_test.ensure,acquire,bind_ok,Bool.false_eq_true,↓reduceIte,
+    self_test.ensure_slow,claimConc,hstop,bind_fail]
 
 theorem reused (r : Runtime) (hi : U8) (p : Platform) :
     @«initialize» {r with startup := warm (slot hi (tag p))} = ok () := by
@@ -125,9 +138,9 @@ theorem reused (r : Runtime) (hi : U8) (p : Platform) :
 
 /-- First initialization, a public call and its byte accessor. The runtime
     hands the candidate word to subsequent reads. `reused` checks re-entry. -/
-noncomputable def invoke (r : Runtime) (pid : I32) (before now : U8) (checks : Result (Platform × Usize))
+noncomputable def invoke (r : Runtime) (before now : U8) (checks : Result (Platform × Usize))
     (seen : U16) (action : Runtime → Result Hash) : Result (List UInt8) := do
-  @«initialize» {r with startup := cold pid before now (ok ()) checks seen (ok ())}
+  @«initialize» {r with startup := cold before now (ok ()) checks seen}
   let d ← action {r with startup := warm seen}
   let raw ← Hash.as_bytes d
   ok (raw.val.map byte)
@@ -136,10 +149,10 @@ def expected (now : U8) (checks : Result (Platform × Usize)) (seen : U16) (valu
   Std.bind checks fun result => if slot now (tag result.1) = seen then ok value else fail .assertionFailure
 
 /-- A call that is correct on every initialized host is correct after this startup. -/
-theorem deliver (r : Runtime) (pid : I32) (before now : U8) (checks : Result (Platform × Usize))
+theorem deliver (r : Runtime) (before now : U8) (checks : Result (Platform × Usize))
     (seen : U16) (action : Runtime → Result Hash) (value : List UInt8)
     (correct : ∀ h : Runtime, Ready h → ∃ d, action h = ok d ∧ d.val.map byte = value) :
-    invoke r pid before now checks seen action = expected now checks seen value := by
+    invoke r before now checks seen action = expected now checks seen value := by
   simp only [invoke,first,bind_ok,Std.bind_assoc,expected]
   apply congrArg (Std.bind checks)
   funext result
@@ -159,10 +172,10 @@ private theorem ready_after (r : Runtime) (now : U8) (p : Platform) : Ready (aft
   ⟨p,published _ now p rfl⟩
 
 /-- `deliver` for a call that is correct on exactly the published runtime. -/
-theorem deliver_at (r : Runtime) (pid : I32) (before now : U8) (checks : Result (Platform × Usize))
+theorem deliver_at (r : Runtime) (before now : U8) (checks : Result (Platform × Usize))
     (seen : U16) (action : Runtime → Result Hash) (value : List UInt8)
     (correct : ∀ p, ∃ d, action (after r now p) = ok d ∧ d.val.map byte = value) :
-    invoke r pid before now checks seen action = expected now checks seen value := by
+    invoke r before now checks seen action = expected now checks seen value := by
   simp only [invoke,first,bind_ok,Std.bind_assoc,expected]
   apply congrArg (Std.bind checks)
   funext result
@@ -179,12 +192,12 @@ variable [pending : Pending] [hot : RootCalls]
 /-- Every message length after the observed startup. The worker contracts
     are stated on the published runtime, where detection is a fact: no
     `Ready` premise is left. Their `ready` field is supplied here. -/
-theorem long (r : Runtime) (pid : I32) (before now : U8) (checks : Result (Platform × Usize)) (seen : U16)
+theorem long (r : Runtime) (before now : U8) (checks : Result (Platform × Usize)) (seen : U16)
     (law : ∀ p, Ready (after r now p) → Serial.Lower (after r now p) pending hot)
     (hint : ∀ p, Serial.Prefetch (after r now p)) (x : Input) :
-    invoke r pid before now checks seen (fun h => @convenience.hash h pending hot x) =
+    invoke r before now checks seen (fun h => @convenience.hash h pending hot x) =
       expected now checks seen (Blake3.hash (bytes x.val) 32).data.toList ∧
-    ∀ m : Mode, invoke r pid before now checks seen (fun h => @convenience.hash_with h pending hot m x) =
+    ∀ m : Mode, invoke r before now checks seen (fun h => @convenience.hash_with h pending hot m x) =
       expected now checks seen (Entry.output m x) := by
   constructor
   · apply deliver_at; intro p

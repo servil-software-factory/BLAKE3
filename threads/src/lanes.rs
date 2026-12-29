@@ -329,7 +329,7 @@ fn spare_pool() -> Option<(&'static Pool, Caller<'static>)> {
 /// second borrow is a bug and stops (RefCell).
 struct Scratch {
     pieces: Vec<Piece>,
-    cvs: Vec<ChainingValue>,
+    cvs: Vec<core::mem::MaybeUninit<ChainingValue>>,
 }
 
 /// The pieces a thread's scratch holds after [`initialize`]: a 64 MiB
@@ -363,7 +363,7 @@ pub(crate) fn prepare_thread() {
 /// `cut` fills this thread's scratch with a job's pieces; `job` runs with
 /// what `cut` returned, the pieces, and this thread's reusable chaining-value
 /// vector (left untouched for non-tree jobs that do not need CVs).
-fn with_scratch<C, T>(cut: impl FnOnce(&mut Vec<Piece>) -> C, job: impl FnOnce(C, &[Piece], &mut Vec<ChainingValue>) -> T) -> T {
+fn with_scratch<C, T>(cut: impl FnOnce(&mut Vec<Piece>) -> C, job: impl FnOnce(C, &[Piece], &mut Vec<core::mem::MaybeUninit<ChainingValue>>) -> T) -> T {
     SCRATCH.with(|s| {
         let mut s = s.try_borrow_mut().expect("one pool call at a time on a thread");
         let Scratch { pieces, cvs } = &mut *s;
@@ -388,16 +388,26 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
         |pieces| cut_with_prefix(pieces, input.len(), threads, prefix),
         |own, pieces, cvs| {
             cvs.clear();
-            cvs.resize(pieces.len(), ChainingValue::unset());
+            cvs.resize(pieces.len(), core::mem::MaybeUninit::uninit());
             let own_core = tree.clone().on_this_core();
             let mut last = None;
-            let work =
-                Work::Tree { input, pieces, cvs: cvs.as_mut_ptr(), last: &mut last, tree: own_core.clone(), own_tree: tree.clone(), own_turn: &turn, counter };
+            let work = Work::Tree {
+                input,
+                pieces,
+                cvs: cvs.as_mut_ptr().cast(),
+                last: &mut last,
+                tree: own_core.clone(),
+                own_tree: tree.clone(),
+                own_turn: &turn,
+                counter,
+            };
             pool.run_job(work, pieces.len(), own, threads, plan.near());
             plan.done();
             drop(turn);
             let whole = pieces.len() - 1;
-            merge(pieces, &mut cvs[..whole], last.expect("the job hashed its last piece"), &own_core)
+            // Sound: `pool.run_job` ran every piece `0..whole`, initializing each `cvs[i]`.
+            let whole_cvs = unsafe { core::slice::from_raw_parts_mut(cvs.as_mut_ptr().cast::<ChainingValue>(), whole) };
+            merge(pieces, whole_cvs, last.expect("the job hashed its last piece"), &own_core)
         },
     )
 }
@@ -802,7 +812,7 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
     let mut count = cvs.len();
     let mut width = MIN_PIECE_LEN;
     const MAX_PARENTS: usize = 32;
-    let mut out = [ChainingValue::unset(); MAX_PARENTS];
+    let mut out = [core::mem::MaybeUninit::uninit(); MAX_PARENTS];
     while count > 1 {
         let prefix = whole.partition_point(|p| p.len > width);
         // Debug-only: pieces longer than `width` carried forward from earlier rounds always stay within the live `count` entries.
@@ -815,8 +825,8 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
             // The inner loop's variant: each call merges at least one pair.
             assert!(children >= 2, "a parents call with under two children");
             let parents = children / 2;
-            tree.parent_cvs(&cvs[read..read + children], &mut out[..parents]);
-            cvs[write..write + parents].copy_from_slice(&out[..parents]);
+            let written = tree.parent_cvs(&cvs[read..read + children], &mut out[..parents]);
+            cvs[write..write + parents].copy_from_slice(written);
             read += children;
             write += parents;
         }
@@ -5345,13 +5355,13 @@ mod test {
         // wide kernel, whose 24 KiB tree is two threads' (tree_threads).
         let (pieces, own) = cut_with_prefix_vec(24 * 1024, 2, 0);
         assert_eq!((pieces.len(), own), (3, 0));
-        let mut cvs = std::vec![ChainingValue::unset(); 3];
+        let mut cvs = [core::mem::MaybeUninit::<ChainingValue>::uninit(); 3];
         let mut last = None;
         let own_turn = Sme2Turn::acquire();
         let work = Work::Tree {
             input: &input[..24 * 1024],
             pieces: &pieces,
-            cvs: cvs.as_mut_ptr(),
+            cvs: cvs.as_mut_ptr().cast(),
             last: &mut last,
             tree: TreeHasher::new(crate::Mode::Plain).on_this_core(),
             own_tree: TreeHasher::new(crate::Mode::Plain),
@@ -5362,8 +5372,10 @@ mod test {
         pool.run_job(work, 3, 0, budget + 1, false);
         drop(own_turn);
         assert_eq!(wanted(), Some(2.min(budget)), "three pieces: two workers, or the budget");
+        // Sound: `pool.run_job` initialized `cvs[0]` and `cvs[1]` above.
+        let whole_cvs = unsafe { core::slice::from_raw_parts_mut(cvs.as_mut_ptr().cast::<ChainingValue>(), 2) };
         assert_eq!(
-            merge_root(&pieces, &mut cvs[..2], last.unwrap(), &TreeHasher::new(crate::Mode::Plain), 24 * 1024),
+            merge_root(&pieces, whole_cvs, last.unwrap(), &TreeHasher::new(crate::Mode::Plain), 24 * 1024),
             crate::convenience::hash(&input[..24 * 1024])
         );
         // A call the pool never sees asks for nothing (run_job clears the
@@ -5537,7 +5549,7 @@ mod test {
             let context_key = crate::throughput::context_key("lanes test");
             assert_eq!(
                 *{
-                    let mut hasher = Hasher::new(crate::Mode::DeriveKeyWith(&context_key), None);
+                    let mut hasher = Hasher::new(crate::Mode::DeriveKeyWith(&context_key));
                     hasher.update(&input[..len]);
                     hasher.finalize()
                 }
@@ -5562,8 +5574,8 @@ mod test {
             for first in [0, 1, 1024, 3000, MIN_SPLIT_LEN] {
                 for piece in [1000, MIN_SPLIT_LEN, 4 * MIN_SPLIT_LEN, 1 << 20, usize::MAX] {
                     let first = first.min(len);
-                    let mut hasher = Hasher::new(crate::Mode::Plain, None);
-                    let mut keyed = Hasher::new(crate::Mode::Keyed(&key), None);
+                    let mut hasher = Hasher::new(crate::Mode::Plain);
+                    let mut keyed = Hasher::new(crate::Mode::Keyed(&key));
                     crate::throughput::update_multithreaded(&mut hasher, &input[..first]);
                     crate::throughput::update_multithreaded(&mut keyed, &input[..first]);
                     for part in input[first..len].chunks(piece.min(len.max(1))) {

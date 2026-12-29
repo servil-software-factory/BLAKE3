@@ -43,7 +43,7 @@ class ContextTests(unittest.TestCase):
             self.assertIn('import Entry', claims)
             for module in ('Api/Scratch', 'Initial', 'Route', 'Entry'):
                 self.assertIn(module, driver.MODULES)
-            self.assertFalse(driver.CLAIMS['Entry.first'])
+            self.assertEqual(driver.CLAIMS['Entry.first'], ['Ready'])
             self.assertEqual(driver.CLAIMS['Entry.context'], ['Serial.Lower'])
             self.assertNotIn('Serial.Prefetch', driver.CLAIMS['Entry.receiver'])
             self.assertIn('Serial.Lower', driver.CLAIMS['Entry.derive'])
@@ -190,9 +190,9 @@ class ContextTests(unittest.TestCase):
         seen = set()
         for arm, suite in ((True, controls),):
             cases = entry_faults.cases(arm)
-            self.assertEqual(len(cases), 15)
-            # Both families run the seven startup faults. Only the one that plants a platform names its own.
-            startup = [[c[1:] for c in entry_faults.cases(a)[5:12]] for a in (True, False)]
+            self.assertEqual(len(cases), 14)
+            # Both families run the six startup faults. Only the one that plants a platform names its own.
+            startup = [[c[1:] for c in entry_faults.cases(a)[5:11]] for a in (True, False)]
             self.assertEqual(startup[1], [tuple(entry_faults.family(part, False) for part in c) for c in startup[0]])
             self.assertEqual([a != b for a, b in zip(*startup)].count(True), 1)
             for case in cases:
@@ -224,26 +224,25 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(seen, set(entry_faults.GOALS) - {'tree', 'worker'})
 
     def test_claim_control_needs_the_two_orders_in_one_goal(self):
-        line = 'Initialize.lean:103:23: error: unsolved goals'
-        run = 'let _ ← self_test.run'
-        moved, expected = f'{run}\n      claim', f'claim\n    {run}'
+        line = 'Initialize.lean:14:23: error: unsolved goals'
+        lhs = '(slot hi 1#u8) core.sync.atomic.Ordering.Relaxed core.sync.atomic.Ordering.Acquire'
+        rhs = '(slot hi 1#u8) core.sync.atomic.Ordering.AcqRel core.sync.atomic.Ordering.Acquire'
 
         def check_order(left, right):
-            goal = (f'{line}\n⊢ (do\n      {left}\n      complete\n      ok (done ())) =\n'
-                    f'    do\n    {right}\n    complete\n    ok (done ())')
+            goal = f'{line}\n⊢ Runtime.startup.record {{ initial := 0#u16 }} (slot hi 0#u8) {left} =\n  Runtime.startup.record {{ initial := 0#u16 }} (slot hi 0#u8) {right}'
             entry_faults.require('arm-entry-claim', 'dev', line, goal)
 
-        check_order(moved, expected)
-        for wrong in (expected, run, 'claim', 'claim ' + moved, moved + ' claim'):
+        check_order(lhs, rhs)
+        for wrong in (rhs, '(slot hi 1#u8)', lhs.replace('Relaxed', 'Release')):
             with self.assertRaises(AssertionError):
-                check_order(wrong, expected)
+                check_order(wrong, rhs)
         with self.assertRaises(AssertionError):
-            check_order(moved, moved)
+            check_order(lhs, lhs)
 
     def test_empty_tag_rejection_cannot_borrow_the_panic_from_the_guard(self):
         line = 'Publication.lean:85:49: error: unsolved goals'
-        read = 'read : Runtime.startup.read { initial := 0#u16 } core.sync.atomic.Ordering.Relaxed = ok (slot hi 0#u8)'
-        goal = (f'{line}\n{read}\n⊢ (if slot hi 0#u8 = 0#u16 then fail Error.panic else ok platform.Platform.NEON) =\n'
+        read = 'read : Runtime.startup.read { initial := 0#u16 } core.sync.atomic.Ordering.Relaxed = ok (slot hi lo)'
+        goal = (f'{line}\n{read}\n⊢ (if slot hi lo = 0#u16 then fail Error.panic else ok platform.Platform.NEON) =\n'
                 '  fail Error.panic')
         name = 'arm-entry-premature'
         entry_faults.require(name, 'dev', line, goal)

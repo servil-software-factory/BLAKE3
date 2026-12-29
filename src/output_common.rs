@@ -7,7 +7,39 @@ use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, Hasher, ROOT};
 
 pub(crate) const FINALIZE_BATCH: usize = 128;
 
+/// Minimum remaining messages to pad a 16-lane AVX-512 `output16` call instead
+/// of `output8` + scalar.
+pub(crate) const PAD16_MIN: usize = 9;
+/// Minimum remaining one-block or short-last-block messages to pad an 8-lane
+/// independent-output call (`output8` on x86-64, `neon_output8` on AArch64)
+/// instead of running serial compression.
+pub(crate) const PAD8_MIN: usize = 4;
+
 const _: () = assert!(FINALIZE_BATCH <= u8::MAX as usize);
+
+/// Partition `count` items across `width`-lane (`16` on AVX-512, `8` on AVX2 /
+/// AArch64 NEON) full and padded output groups, calling `run(start, len, lane_width)`
+/// for each group (`lane_width` in `{8, 16}`, `1 <= len <= lane_width`) and
+/// returning the total number of items dispatched (leaving `0..4` trailing
+/// items for serial fallback when `width > 0`, or `count` when `width == 0`).
+#[inline]
+pub(crate) fn for_each_output_group(count: usize, width: usize, mut run: impl FnMut(usize, usize, usize)) -> usize {
+    if width == 0 {
+        return 0;
+    }
+    let groups = count / width;
+    for g in 0..groups {
+        run(g * width, width, width);
+    }
+    let done = groups * width;
+    let rem = count - done;
+    if rem < PAD8_MIN {
+        return done;
+    }
+    // `rem >= 9` is reachable only when `width == 16` (`rem < width`).
+    run(done, rem, if rem >= PAD16_MIN { 16 } else { 8 });
+    count
+}
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -119,22 +151,122 @@ pub(crate) fn reduce_held_parents<'a>(
 /// Shared `hash_by_blocks` batch finalizer for staged single-chunk plain messages
 /// in a `FINALIZE_BATCH` window (used by both x86-64 and AArch64 `finalize_each`).
 #[inline(always)]
-pub(crate) fn finalize_staged_plain_by_blocks(
-    hashers: &[Hasher],
-    w_chunk: &[usize],
-    indices: &[u8],
-    o_chunk: &mut [[u8; OUT_LEN]],
-    platform: crate::platform::Platform,
-) {
+pub(crate) fn finalize_staged_plain_by_blocks(hashers: &[&mut Hasher], indices: &[u8], o_chunk: &mut [[u8; OUT_LEN]], platform: crate::platform::Platform) {
     for part in indices.chunks(crate::each::BY_BLOCKS_AT_ONCE) {
         let bytes: crate::stack_vec::StackVec<&[u8], { crate::each::BY_BLOCKS_AT_ONCE }> =
-            part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes()).collect();
+            part.iter().map(|&k| hashers[usize::from(k)].staged_bytes()).collect();
         let mut digests = [[0u8; OUT_LEN]; crate::each::BY_BLOCKS_AT_ONCE];
         crate::each::hash_by_blocks(&bytes, crate::IV, 0, &mut digests[..part.len()], platform);
         for (&k, digest) in part.iter().zip(&digests) {
             o_chunk[usize::from(k)] = *digest;
         }
     }
+}
+
+/// Hash `count` independent single-block (`0..=64` B) messages, each under its
+/// own prepared [`crate::throughput::TreeHasher`] (`key` and `flags` may differ
+/// per lane without ever comparing keys), using the target's independent-CV
+/// output kernels (`output16`/`output8` on x86-64, `neon_output8` on AArch64).
+/// Returns how many digests were written (leaving `0..4` trailing items for
+/// serial fallback).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) fn hash_independent_one_block<'a>(
+    count: usize,
+    tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
+    input: impl Fn(usize) -> &'a [u8],
+    mut output: impl FnMut(usize, [u8; OUT_LEN]),
+    platform: crate::platform::Platform,
+) -> usize {
+    fn run_tile<'b>(
+        platform: crate::platform::Platform,
+        lane_width: usize,
+        start: usize,
+        n: usize,
+        make: impl Fn(usize) -> Input<'b>,
+        output: &mut impl FnMut(usize, [u8; OUT_LEN]),
+    ) {
+        if lane_width == 16 {
+            let mut buf = [[0u8; OUT_LEN]; 16];
+            crate::ffi_output::hash_padded_group_into::<16>(platform, n, make, &mut buf);
+            for (j, digest) in buf[..n].iter().enumerate() {
+                output(start + j, *digest);
+            }
+        } else {
+            let mut buf = [[0u8; OUT_LEN]; 8];
+            crate::ffi_output::hash_padded_group_into::<8>(platform, n, make, &mut buf);
+            for (j, digest) in buf[..n].iter().enumerate() {
+                output(start + j, *digest);
+            }
+        }
+    }
+    const ROOT_FLAGS: u8 = CHUNK_START | CHUNK_END | ROOT;
+    let width = crate::ffi_output::lanes(platform);
+    for_each_output_group(count, width, |start, n, lane_width| {
+        let all_full = (0..n).all(|j| input(start + j).len() == BLOCK_LEN);
+        if all_full {
+            run_tile(
+                platform,
+                lane_width,
+                start,
+                n,
+                |j| {
+                    let d = tree(start + j).domain();
+                    let block: &[u8; BLOCK_LEN] = input(start + j).try_into().unwrap();
+                    Input::new(block, d.key(), BLOCK_LEN as u8, d.flags() | ROOT_FLAGS)
+                },
+                &mut output,
+            );
+        } else {
+            let mut pad = [[0u8; BLOCK_LEN]; 16];
+            let mut lens = [0u8; 16];
+            for j in 0..n {
+                let msg = input(start + j);
+                assert!(msg.len() <= BLOCK_LEN, "an independent short message fits in one block");
+                pad[j][..msg.len()].copy_from_slice(msg);
+                lens[j] = msg.len() as u8;
+            }
+            run_tile(
+                platform,
+                lane_width,
+                start,
+                n,
+                |j| {
+                    let d = tree(start + j).domain();
+                    Input::new(&pad[j], d.key(), lens[j], d.flags() | ROOT_FLAGS)
+                },
+                &mut output,
+            );
+        }
+    })
+}
+
+/// Hash one single-block (`0..=64` B) message under `keys.len()` independent
+/// 32-byte keys (`KEYED_HASH | CHUNK_START | CHUNK_END | ROOT`, counter `0`)
+/// using the target's independent-CV output kernels, returning how many digests
+/// were written (leaving `0..4` trailing keys for serial fallback).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) fn hash_many_keyed_one_block(
+    keys: &[[u8; crate::KEY_LEN]],
+    block: &[u8; BLOCK_LEN],
+    len: u8,
+    out: &mut [[u8; OUT_LEN]],
+    platform: crate::platform::Platform,
+) -> usize {
+    assert_eq!(keys.len(), out.len(), "one digest per key");
+    let flags = crate::KEYED_HASH | CHUNK_START | CHUNK_END | ROOT;
+    let width = crate::ffi_output::lanes(platform);
+    for_each_output_group(out.len(), width, |start, count, lane_width| {
+        let mut cvs = [[0u32; 8]; 16];
+        for (j, key) in keys[start..start + count].iter().enumerate() {
+            cvs[j] = crate::platform::words_from_le_bytes_32(key);
+        }
+        let make = |j: usize| Input::new(block, &cvs[j], len, flags);
+        if lane_width == 16 {
+            crate::ffi_output::hash_padded_group::<16>(platform, count, make, &mut out[start..start + count]);
+        } else {
+            crate::ffi_output::hash_padded_group::<8>(platform, count, make, &mut out[start..start + count]);
+        }
+    })
 }
 
 #[cfg(test)]

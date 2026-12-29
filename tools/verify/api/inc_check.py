@@ -1,5 +1,5 @@
 """Extract unmodified blake3-servil-core public Hasher / HasherCore lifecycle
-functions with Charon and Aeneas, prove all 26 Lean 4.36.0 claims against
+functions with Charon and Aeneas, prove all 25 Lean 4.36.0 claims against
 C2SP Blake3.lean, and replay the exported proof certificate with leanchecker
 in both Cargo dev and release profiles.
 
@@ -32,8 +32,6 @@ NS = 'inc_api'
 START_FROM = (
     'crate::incremental::Hasher::new_with_domain',
     'crate::incremental::Hasher::on_this_core',
-    'crate::incremental::HasherState::from_hint',
-    'crate::incremental::HasherState::READY_NONE',
     'crate::incremental::Hasher::is_plain',
     'crate::incremental::Hasher::reset',
     'crate::incremental::Hasher::take_held',
@@ -105,7 +103,6 @@ MODULES = ('Contract', 'GroupPush', 'Lifecycle', 'Claims')
 CLAIMS = (
     'IncVerify.runtime_consistent',
     'IncVerify.new_with_domain_exact',
-    'IncVerify.new_with_domain_none_ready',
     'IncVerify.is_plain_exact',
     'IncVerify.fresh_key_ok',
     'IncVerify.fresh_key_nonfresh_refused',
@@ -215,9 +212,9 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     ops = ('wrapping_add', 'wrapping_sub', 'wrapping_mul', 'wrapping_shl', 'wrapping_shr')
     dw = sum(df.count(w) for w in ops)
     rw = sum(rf.count(w) for w in ops)
-    # dev has 1 explicit wrapping_add in update_longer (CHUNK_LEN + 1); release adds 5 wrapping ops in
-    # HintCode::from_hint (1), check_input_room (1), HasherCore::count (2), and Hasher::count (1).
-    assert dw == 1 and rw == 6, (dw, rw)
+    # dev has 1 explicit wrapping_add in update_longer (CHUNK_LEN + 1); release adds 4 wrapping ops in
+    # check_input_room (1), HasherCore::count (2), and Hasher::count (1).
+    assert dw == 1 and rw == 5, (dw, rw)
     return {
         'types_identical': True,
         'dev_massert': dm,

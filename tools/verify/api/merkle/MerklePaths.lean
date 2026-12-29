@@ -764,60 +764,166 @@ theorem compressor_compress_chains_16_strided_exact [host : MerkleHost]
 theorem compressor_compress_merkle_path_16_exact [host : MerkleHost]
     (self : throughput.Compressor) (leaf : Array U8 16#usize)
     (auth_path : Slice (Array U8 16#usize)) (leaf_index : U32)
-    (base_counter level_stride : U64) (p : platform.Platform)
-    (hdet : host.detect = ok p) :
+    (base_counter level_stride : U64) :
     throughput.Compressor.compress_merkle_path_16 self leaf auth_path leaf_index base_counter level_stride =
       host.compress_merkle_path_on leaf auth_path leaf_index base_counter level_stride
-        self.domain.key self.domain.flags (if self.on_this_core then platform.Platform.NEON else p) := by
-  unfold throughput.Compressor.compress_merkle_path_16 throughput.Compressor.platform platform.Platform.own_core
-  cases self.on_this_core <;> cases p <;>
-    simp only [domain.Domain.impl.key, domain.Domain.impl.flags, platform.Platform.detect,
-               hdet, ffi_tweak.compress_merkle_path_on, Bool.false_eq_true, ↓reduceIte, bind_ok]
+        self.domain.key self.domain.flags self.platform := by
+  unfold throughput.Compressor.compress_merkle_path_16
+  simp only [throughput.Compressor.impl.platform, domain.Domain.impl.key, domain.Domain.impl.flags,
+             ffi_tweak.compress_merkle_path_on, bind_ok]
+
+theorem merkle_paths_from_nodes_exact [MerkleHost]
+    (records : Slice (Array U8 16#usize)) (record_stride height : Usize)
+    (indices : Slice U32) (node_base_counters : Slice U64) (level_stride : U64)
+    (hnb : node_base_counters.val.length = indices.val.length)
+    (hmin_ok : indices.val.length > 0 → height.val + 1 ≤ UScalar.max .Usize)
+    (hstride_ge : indices.val.length > 0 → height.val + 1 ≤ record_stride.val)
+    (hrec_ge : indices.val.length > 0 →
+      (indices.val.length - 1) * record_stride.val + (height.val + 1) ≤ records.val.length) :
+    ∃ p : throughput.MerklePaths,
+      throughput.MerklePaths.from_nodes records record_stride height indices node_base_counters level_stride = ok p ∧
+      p.records = records ∧ p.record_stride = record_stride ∧ p.height = height ∧
+      p.indices = indices ∧ p.leaf_counters = none ∧
+      p.node_base_counters = node_base_counters ∧ p.level_stride = level_stride ∧
+      throughput.MerklePaths.len p = ok (Slice.len indices) ∧
+      throughput.MerklePaths.is_empty p = ok (decide (indices.val.length = 0)) ∧
+      throughput.MerklePaths.impl.height p = ok height := by
+  have hnb_eq : Slice.len node_base_counters = Slice.len indices := UScalar.eq_of_val_eq hnb
+  have h1u : (1#usize).val = 1 := rfl
+  have hlen : throughput.MerklePaths.len
+      { records, record_stride, height, indices, leaf_counters := none, node_base_counters, level_stride } =
+      ok (Slice.len indices) := rfl
+  have hemp : throughput.MerklePaths.is_empty
+      { records, record_stride, height, indices, leaf_counters := none, node_base_counters, level_stride } =
+      ok (decide (indices.val.length = 0)) := by
+    unfold throughput.MerklePaths.is_empty core.slice.Slice.is_empty
+    simp [Slice.len]
+  have hht : throughput.MerklePaths.impl.height
+      { records, record_stride, height, indices, leaf_counters := none, node_base_counters, level_stride } =
+      ok height := rfl
+  refine ⟨{ records, record_stride, height, indices, leaf_counters := none, node_base_counters, level_stride },
+          ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hlen, hemp, hht⟩
+  unfold throughput.MerklePaths.from_nodes throughput.MerklePaths.new_checked
+  by_cases hn0 : indices.val.length = 0
+  · have hnotgt : ¬ (Slice.len indices > 0#usize) := by
+      change ¬ (0 < indices.val.length); omega
+    simp [hnb_eq, hnotgt]
+  · have hn_pos : indices.val.length > 0 := Nat.pos_of_ne_zero hn0
+    have hgt0 : Slice.len indices > 0#usize := hn_pos
+    obtain ⟨min_stride, hmin_add, hmin_val⟩ := add_usize_both height 1#usize (by rw [h1u]; exact hmin_ok hn_pos)
+    rw [h1u] at hmin_val
+    have hchk_min : Usize.checked_add height 1#usize = some min_stride :=
+      checked_add_usize_eq height 1#usize min_stride hmin_add.1
+    have hstride_ge_u : min_stride.val ≤ record_stride.val := by have := hstride_ge hn_pos; omega
+    obtain ⟨nm1, hnm1_sub, hnm1_val⟩ := sub_usize_both (Slice.len indices) 1#usize (by change 1 ≤ indices.val.length; omega)
+    have hnm1_eq : nm1.val = indices.val.length - 1 := by simp [hnm1_val, h1u]
+    have hrec := hrec_ge hn_pos
+    have hrec_bound : records.val.length ≤ UScalar.max .Usize := by
+      simpa [UScalar.max, Usize.max, UScalarTy.Usize_numBits_eq, Usize.numBits] using records.property
+    obtain ⟨prod, hprod_mul, hprod_val⟩ := mul_usize_both nm1 record_stride (by rw [hnm1_eq]; omega)
+    have hchk_mul : Usize.checked_mul nm1 record_stride = some prod :=
+      checked_mul_usize_eq nm1 record_stride prod hprod_mul.1
+    obtain ⟨needed, hneed_add, hneed_val⟩ := add_usize_both prod min_stride (by rw [hprod_val, hnm1_eq]; omega)
+    have hand_then : core.option.Option.and_then
+        throughput.MerklePaths.new_checked.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize
+        (some prod) min_stride = ok (some needed) := by
+      simp [core.option.Option.and_then,
+            throughput.MerklePaths.new_checked.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once,
+            checked_add_usize_eq prod min_stride needed hneed_add.1]
+    have hrec_ge_u : needed.val ≤ records.val.length := by rw [hneed_val, hprod_val, hnm1_eq]; omega
+    simp [hnb_eq, hgt0, hchk_min, Std.lift, core.option.Option.expect, ofOption, hstride_ge_u,
+          hnm1_sub.1, hnm1_sub.2, hchk_mul, hand_then, hrec_ge_u, massert]
+
+theorem merkle_paths_from_leaves_exact [MerkleHost]
+    (records : Slice (Array U8 16#usize)) (record_stride height : Usize)
+    (indices : Slice U32) (leaf_counters node_base_counters : Slice U64) (level_stride : U64)
+    (hlc : leaf_counters.val.length = indices.val.length)
+    (hnb : node_base_counters.val.length = indices.val.length)
+    (hmin_ok : indices.val.length > 0 → height.val + 1 ≤ UScalar.max .Usize)
+    (hstride_ge : indices.val.length > 0 → height.val + 1 ≤ record_stride.val)
+    (hrec_ge : indices.val.length > 0 →
+      (indices.val.length - 1) * record_stride.val + (height.val + 1) ≤ records.val.length) :
+    ∃ p : throughput.MerklePaths,
+      throughput.MerklePaths.from_leaves records record_stride height indices leaf_counters node_base_counters level_stride = ok p ∧
+      p.records = records ∧ p.record_stride = record_stride ∧ p.height = height ∧
+      p.indices = indices ∧ p.leaf_counters = some leaf_counters ∧
+      p.node_base_counters = node_base_counters ∧ p.level_stride = level_stride := by
+  have hnb_eq : Slice.len node_base_counters = Slice.len indices := UScalar.eq_of_val_eq hnb
+  have hlc_eq : Slice.len leaf_counters = Slice.len indices := UScalar.eq_of_val_eq hlc
+  have h1u : (1#usize).val = 1 := rfl
+  refine ⟨{ records, record_stride, height, indices, leaf_counters := some leaf_counters, node_base_counters, level_stride },
+          ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  unfold throughput.MerklePaths.from_leaves throughput.MerklePaths.new_checked
+  by_cases hn0 : indices.val.length = 0
+  · have hnotgt : ¬ (Slice.len indices > 0#usize) := by change ¬ (0 < indices.val.length); omega
+    simp [hnb_eq, hlc_eq, hnotgt]
+  · have hn_pos : indices.val.length > 0 := Nat.pos_of_ne_zero hn0
+    have hgt0 : Slice.len indices > 0#usize := hn_pos
+    obtain ⟨min_stride, hmin_add, hmin_val⟩ := add_usize_both height 1#usize (by rw [h1u]; exact hmin_ok hn_pos)
+    rw [h1u] at hmin_val
+    have hchk_min : Usize.checked_add height 1#usize = some min_stride :=
+      checked_add_usize_eq height 1#usize min_stride hmin_add.1
+    have hstride_ge_u : min_stride.val ≤ record_stride.val := by have := hstride_ge hn_pos; omega
+    obtain ⟨nm1, hnm1_sub, hnm1_val⟩ := sub_usize_both (Slice.len indices) 1#usize (by change 1 ≤ indices.val.length; omega)
+    have hnm1_eq : nm1.val = indices.val.length - 1 := by simp [hnm1_val, h1u]
+    have hrec := hrec_ge hn_pos
+    have hrec_bound : records.val.length ≤ UScalar.max .Usize := by
+      simpa [UScalar.max, Usize.max, UScalarTy.Usize_numBits_eq, Usize.numBits] using records.property
+    obtain ⟨prod, hprod_mul, hprod_val⟩ := mul_usize_both nm1 record_stride (by rw [hnm1_eq]; omega)
+    have hchk_mul : Usize.checked_mul nm1 record_stride = some prod :=
+      checked_mul_usize_eq nm1 record_stride prod hprod_mul.1
+    obtain ⟨needed, hneed_add, hneed_val⟩ := add_usize_both prod min_stride (by rw [hprod_val, hnm1_eq]; omega)
+    have hand_then : core.option.Option.and_then
+        throughput.MerklePaths.new_checked.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize
+        (some prod) min_stride = ok (some needed) := by
+      simp [core.option.Option.and_then,
+            throughput.MerklePaths.new_checked.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once,
+            checked_add_usize_eq prod min_stride needed hneed_add.1]
+    have hrec_ge_u : needed.val ≤ records.val.length := by rw [hneed_val, hprod_val, hnm1_eq]; omega
+    simp [hnb_eq, hlc_eq, hgt0, hchk_min, Std.lift, core.option.Option.expect, ofOption, hstride_ge_u,
+          hnm1_sub.1, hnm1_sub.2, hchk_mul, hand_then, hrec_ge_u, massert]
 
 theorem compressor_compress_merkle_paths_16_exact [host : MerkleHost]
     (leafSpec : LeafOracle) (pathSpec : PathOracle)
     (self : throughput.Compressor)
-    (records : Slice (Array U8 16#usize)) (record_stride height : Usize)
-    (indices : Slice U32) (leaf_counters : Option (Slice U64))
-    (node_base_counters : Slice U64) (level_stride : U64)
+    (paths : throughput.MerklePaths)
     (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn)
     (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn)
-    (hidx : indices.val.length = out.val.length)
-    (hnb : node_base_counters.val.length = out.val.length)
-    (hlc : ∀ lc, leaf_counters = some lc → lc.val.length = out.val.length)
-    (hmin_ok : height.val + 1 ≤ UScalar.max .Usize)
-    (hstride_ge : height.val + 1 ≤ record_stride.val)
+    (hidx : paths.indices.val.length = out.val.length)
+    (hnb : paths.node_base_counters.val.length = out.val.length)
+    (hlc : ∀ lc, paths.leaf_counters = some lc → lc.val.length = out.val.length)
+    (hmin_ok : paths.height.val + 1 ≤ UScalar.max .Usize)
+    (hstride_ge : paths.height.val + 1 ≤ paths.record_stride.val)
     (hrec_ge : out.val.length > 0 →
-      (out.val.length - 1) * record_stride.val + (height.val + 1) ≤ records.val.length)
+      (out.val.length - 1) * paths.record_stride.val + (paths.height.val + 1) ≤ paths.records.val.length)
     (hstride_bytes_ok : out.val.length ≥ 8 →
-      record_stride.val * 16 ≤ UScalar.max .Usize ∧ record_stride.val * 16 ≤ UScalar.max .U64)
+      paths.record_stride.val * 16 ≤ UScalar.max .Usize ∧ paths.record_stride.val * 16 ≤ UScalar.max .U64)
     (hgrp16 : out.val.length > 0 →
-      MerkleGroupsSpec leafSpec pathSpec 16#usize records record_stride
-        (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul record_stride 16#usize) else 0#u64)
-        height indices leaf_counters node_base_counters level_stride self.domain.key self.domain.flags)
+      MerkleGroupsSpec leafSpec pathSpec 16#usize paths.records paths.record_stride
+        (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul paths.record_stride 16#usize) else 0#u64)
+        paths.height paths.indices paths.leaf_counters paths.node_base_counters paths.level_stride self.domain.key self.domain.flags)
     (hgrp8 : out.val.length > 0 →
-      MerkleGroupsSpec leafSpec pathSpec 8#usize records record_stride
-        (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul record_stride 16#usize) else 0#u64)
-        height indices leaf_counters node_base_counters level_stride self.domain.key self.domain.flags)
+      MerkleGroupsSpec leafSpec pathSpec 8#usize paths.records paths.record_stride
+        (if out.val.length ≥ 8 then UScalar.cast .U64 (Usize.wrapping_mul paths.record_stride 16#usize) else 0#u64)
+        paths.height paths.indices paths.leaf_counters paths.node_base_counters paths.level_stride self.domain.key self.domain.flags)
     (hone : ∀ (a : Array U8 16#usize) (c : U64),
       host.compress_one_at 16#usize (Array.to_slice a) c self.domain.key self.domain.flags turn.platform =
         ok (leafSpec a c self.domain.key self.domain.flags))
     (hpath : ∀ (leaf : Array U8 16#usize) (sibs : Slice (Array U8 16#usize))
       (idx : U32) (bctr : U64),
-      host.compress_merkle_path_on leaf sibs idx bctr level_stride self.domain.key self.domain.flags turn.platform =
-        ok (pathSpec leaf sibs.val idx bctr level_stride self.domain.key self.domain.flags)) :
+      host.compress_merkle_path_on leaf sibs idx bctr paths.level_stride self.domain.key self.domain.flags turn.platform =
+        ok (pathSpec leaf sibs.val idx bctr paths.level_stride self.domain.key self.domain.flags)) :
     ∃ out',
-      throughput.Compressor.compress_merkle_paths_16 self records record_stride height indices
-        leaf_counters node_base_counters level_stride out = ok out' ∧
+      throughput.Compressor.compress_merkle_paths_16 self paths out = ok out' ∧
       out'.val.length = out.val.length ∧
       ∀ j, j < out.val.length →
-        out'.val[j]? = laneRoot leafSpec pathSpec records record_stride.val height.val
-          indices leaf_counters node_base_counters level_stride self.domain.key self.domain.flags j := by
+        out'.val[j]? = laneRoot leafSpec pathSpec paths.records paths.record_stride.val paths.height.val
+          paths.indices paths.leaf_counters paths.node_base_counters paths.level_stride self.domain.key self.domain.flags j := by
   unfold throughput.Compressor.compress_merkle_paths_16
   simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
              platform.Sme2Turn.impl.platform, bind_ok]
-  exact compress_merkle_paths_on_exact leafSpec pathSpec records record_stride height indices
-    leaf_counters node_base_counters level_stride self.domain.key self.domain.flags out turn.platform
+  exact compress_merkle_paths_on_exact leafSpec pathSpec paths.records paths.record_stride paths.height paths.indices
+    paths.leaf_counters paths.node_base_counters paths.level_stride self.domain.key self.domain.flags out turn.platform
     hidx hnb hlc hmin_ok hstride_ge hrec_ge hstride_bytes_ok hgrp16 hgrp8 hone hpath
 
 end MerkleVerify

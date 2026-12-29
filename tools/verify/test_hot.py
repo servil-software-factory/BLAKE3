@@ -56,11 +56,11 @@ class HotPaths(unittest.TestCase):
         for name in ('Hot.arguments', 'Hot.route', 'ChunkInput.arguments', 'ChunkInput.refused', 'HashRoute.medium',
                      'Backend.chunkArgs', 'HashAll.realized'):
             self.assertEqual(check.CLAIMS[name], [])
-        self.assertEqual(check.CLAIMS['Hot.hash'], ['Ready', 'C1out'])
-        self.assertEqual(check.CLAIMS['Hot.same'], ['Ready', 'C1out', 'C1', 'OneBlock.Short'])
-        self.assertEqual(check.CLAIMS['HashAll.one'], ['Ready', 'ChunkKernel.Calls true'])
-        self.assertEqual(check.CLAIMS['HashAll.two'], ['Ready', 'HashAll.Pairs', 'C1u'])
-        self.assertEqual(check.CLAIMS['HashAll.many'], ['Ready', 'HashAll.Available', 'C1', 'Walk.Batches'])
+        self.assertEqual(check.CLAIMS['Hot.hash'], ['C1out'])
+        self.assertEqual(check.CLAIMS['Hot.same'], ['C1out', 'C1', 'OneBlock.Short'])
+        self.assertEqual(check.CLAIMS['HashAll.one'], ['ChunkKernel.Calls true'])
+        self.assertEqual(check.CLAIMS['HashAll.two'], ['HashAll.Pairs', 'C1u'])
+        self.assertEqual(check.CLAIMS['HashAll.many'], ['HashAll.Available', 'C1', 'Walk.Batches'])
         self.assertEqual(check.CLAIMS['Backend.chunk'], ['ChunkKernel.Calls false'])
         for name in ('hash', 'plain', 'keyed', 'prepared'):
             self.assertEqual(check.CLAIMS['HashAll.' + name], ['HashAll.Inputs'])
@@ -92,30 +92,14 @@ class HotPaths(unittest.TestCase):
         with self.assertRaises(AssertionError):
             block.signatures(template, b'', block.MODELS, cuts={})
 
-    def test_only_the_release_pid_shift_needs_a_count_cast(self):
-        start = b'def self_test.ensure_slow : Result Unit := do\n'
-        checked = '  let i ← 1#u64 <<< 32#i32\n'.encode()
-        release = '  let i ← lift (Std.U64.wrapping_shl 1#u64 32#i32)\n'.encode()
-        self.assertEqual(block.bind_shift(start + checked, False), start + checked)
-        self.assertEqual(block.bind_shift(start + release, True),
-                         start + release.replace(b'32#i32', b'(IScalar.hcast .U32 32#i32)'))
-        for wrong in (release, start + checked, start + release*2, start + release.replace(b'32#', b'33#')):
-            with self.assertRaises(AssertionError):
-                block.bind_shift(wrong, True)
-        with self.assertRaises(AssertionError):
-            block.bind_shift(start + release, False)
-
-    def test_only_the_two_unlinked_startup_symbols(self):
-        names = [*block.CUTS.values(), 'self_test.ensure_slow.getpid', 'self_test.ensure_slow.usleep']
+    def test_no_unlinked_startup_symbols(self):
+        names = [*block.CUTS.values()]
         opaque = dict(enumerate(names))
         def unlinked(name):
             return {'Extern': {'symbol': name, 'definition': 'Unlinked'}}
         bodies = dict.fromkeys(opaque, 'Opaque')
-        i = len(names)-2
-        bodies.update({i: unlinked('getpid'), i+1: unlinked('usleep')})
         block.check_local(opaque, bodies)
-        for bad in (bodies | {i: unlinked('other')}, bodies | {i: 'Opaque'},
-                    bodies | {0: unlinked('usleep')}, bodies | {i+2: 'Opaque'}):
+        for bad in (bodies | {0: unlinked('getpid')}, bodies | {len(names): 'Opaque'}):
             with self.assertRaises(AssertionError):
                 block.check_local(opaque, bad)
 
@@ -168,7 +152,7 @@ class HotPaths(unittest.TestCase):
     def test_fault_controls_check_both_operands_in_the_failed_goal(self):
         # Excerpts from the actual disputed handoffs. Both cutoffs leave
         # later branches unsolved as well as the one at the boundary.
-        parent = 'platform.Platform.detect aarch64_parent_compress s.domain.key'
+        parent = 'aarch64_parent_compress s.domain.key'
         serial = 'hash_serial_on x s.domain.key s.domain.flags turn.platform'
         evidence = {
             'hot-pad': ('Array.repeat 64#usize 1#u8', 'token (padded x h)'),
@@ -187,12 +171,12 @@ class HotPaths(unittest.TestCase):
             'chunk-bounds': ('Usize.div_ceil (Slice.len x) BLOCK_LEN', 'fail Error.assertionFailure'),
             'chunk-adapter': ('hash_one_chunk_root x k.key 0#u8', 'hash_one_chunk_root x k.key k.flags'),
             'route-counter': ('s.domain.key 1#u64 s.domain.flags', 's.domain.key 0#u64 s.domain.flags'),
-            'route-chunk': ('Slice.len x < CHUNK_LEN', 'platform.Platform.detect RootCalls.chunk true', parent, serial),
+            'route-chunk': ('Slice.len x < CHUNK_LEN', 'RootCalls.chunk true', parent, serial),
             'route-pair': ('Slice.len x < 2048#usize', parent, serial),
             'route-order': ('4#u8 ||| 8#u8) r l', '4#u8 ||| 8#u8) l r'),
             'route-threshold': ('Slice.len x > 16384#usize', '16384 ≤ (↑x).length'),
-            'route-platform': ('platform.Platform.detect platform.Sme2Turn.take p',
-                               'platform.Sme2Turn.take (if s.on_this_core = true then platform.Platform.NEON else p)'),
+            'route-platform': ('platform.Platform.detect platform.Sme2Turn.take',
+                               'platform.Sme2Turn.take s.platform'),
         }
         cases = [case for case in controls.CASES if case[-1] in ('Hot', 'ChunkInput', 'HashRoute')
                  or case[0] == 'chunk-adapter']

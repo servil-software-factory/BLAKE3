@@ -62,11 +62,11 @@ struct Model {
     on_this_core: bool,
 }
 impl Model {
-    fn fresh(&self, hint: Option<u64>, prepared: bool) -> Hasher {
+    fn fresh(&self, prepared: bool) -> Hasher {
         let h = if let (Mode::DeriveKey(context), true) = (self.mode, prepared) {
-            Hasher::new(Mode::DeriveKeyWith(&context_key(context)), hint)
+            Hasher::new(Mode::DeriveKeyWith(&context_key(context)))
         } else {
-            Hasher::new(self.mode, hint)
+            Hasher::new(self.mode)
         };
         if self.on_this_core { h.on_this_core() } else { h }
     }
@@ -95,9 +95,9 @@ struct Walk<'g> {
     g: &'g mut golden::Golden,
 }
 impl<'g> Walk<'g> {
-    fn new(n: usize, hint: bool, g: &'g mut golden::Golden) -> Self {
+    fn new(n: usize, _hint: bool, g: &'g mut golden::Golden) -> Self {
         let m: Vec<_> = (0..n).map(|i| Model { mode: mode(i), bytes: vec![], on_this_core: i % 3 == 0 }).collect();
-        let h = m.iter().enumerate().map(|(i, model)| model.fresh(hint.then_some(1024), i % 2 == 0)).collect();
+        let h = m.iter().enumerate().map(|(i, model)| model.fresh(i % 2 == 0)).collect();
         Self { h, m, g }
     }
     fn check(&mut self) {
@@ -156,7 +156,9 @@ impl<'g> Walk<'g> {
                 let count = if i % 2 == 0 { n } else { n.div_ceil(2) };
                 let which: Vec<_> = (0..count).rev().map(|k| (i + k) % n).collect();
                 let mut out = vec![[0; 32]; which.len()];
-                finalize_each(&mut self.h, &which, &mut out);
+                let mut slots: Vec<Option<&mut Hasher>> = self.h.iter_mut().map(Some).collect();
+                let mut refs: Vec<&mut Hasher> = which.iter().map(|&k| slots[k].take().unwrap()).collect();
+                finalize_each(&mut refs, &mut out);
                 for (digest, k) in out.iter().zip(which) {
                     self.g.add(digest);
                     self.m[k].bytes.clear();
@@ -168,7 +170,7 @@ impl<'g> Walk<'g> {
                     Mode::Keyed(_) => Mode::Keyed(&[0; 32]),
                     m => m,
                 };
-                let fresh = Hasher::new(public_mode, None);
+                let fresh = Hasher::new(public_mode);
                 let expected = if self.m[i].on_this_core { fresh.on_this_core() } else { fresh };
                 assert_eq!(format!("{:?}", self.h[i]), format!("{:?}", expected));
             }
@@ -179,7 +181,7 @@ impl<'g> Walk<'g> {
             }
             New => {
                 self.m[i] = Model { mode: mode(bytes.len()), bytes: vec![], on_this_core: i % 3 == 0 };
-                self.h[i] = self.m[i].fresh((i % 2 == 0).then_some(bytes.len() as u64), i % 3 == 0);
+                self.h[i] = self.m[i].fresh(i % 3 == 0);
             }
         }
         if matches!(op, Update | With) {
@@ -256,35 +258,14 @@ fn long_histories_preserve_every_message() {
     g.check(0x330cfab8e193cdf6);
 }
 #[test]
-fn a_repeated_finish_aborts_fail_stop() {
-    const CHILD_ENV: &str = "BLAKE3_LIFECYCLE_REPEATED_FINISH_ABORT";
-    if std::env::var_os(CHILD_ENV).is_some() {
-        initialize();
-        let mut g = golden::Golden::new("lifecycle_repeated_finish");
-        let mut w = Walk::new(5, false, &mut g);
-        w.step(Turn, 0, b"message");
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            finalize_each(&mut w.h, &[1, 0, 1], &mut [[0; 32]; 3]);
-        }));
-        std::process::exit(0);
-    }
-
-    let exe = std::env::current_exe().expect("test executable path");
-    let output = std::process::Command::new(&exe)
-        .arg("--exact")
-        .arg("a_repeated_finish_aborts_fail_stop")
-        .arg("--nocapture")
-        .env(CHILD_ENV, "1")
-        .output()
-        .expect("spawn crash-only child");
-    assert!(!output.status.success(), "repeated finish exited cleanly instead of aborting via fail_stop");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        assert_eq!(output.status.signal(), Some(libc::SIGABRT), "expected SIGABRT from fail_stop, got {:?}", output.status);
-    }
-    #[cfg(not(unix))]
-    assert_ne!(output.status.code(), Some(0), "catch_unwind must not survive fail_stop");
+#[should_panic(expected = "one digest per message named")]
+fn a_mismatched_finish_output_len_is_refused() {
+    initialize();
+    let mut g = golden::Golden::new("lifecycle_mismatched_finish");
+    let mut w = Walk::new(3, false, &mut g);
+    w.step(Turn, 0, b"message");
+    let mut refs: Vec<&mut Hasher> = w.h.iter_mut().collect();
+    finalize_each(&mut refs, &mut [[0; 32]; 2]);
 }
 #[test]
 fn a_plain_neighbor_hashes_its_own_bytes() {
@@ -322,7 +303,7 @@ fn a_hasher_alone_in_its_slice_keeps_its_message() {
 #[test]
 fn reader_copies_fill_and_position_independently_to_the_end() {
     initialize();
-    let mut h = Hasher::new(mode(2), None);
+    let mut h = Hasher::new(mode(2));
     h.update(b"reader");
     let mut a = h.finalize_xof();
     let mut g = golden::Golden::new("lifecycle_reader_copies");

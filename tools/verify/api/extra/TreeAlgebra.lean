@@ -132,6 +132,12 @@ theorem validPlace_index_lt (l i : Nat) (h : ValidPlace l i) : i < 2 ^ 54 := by
   have hi := h.2
   omega
 
+private theorem nonzero_u64_ok [ExtraRuntime] (v : U64) (hne : v ≠ 0#u64) :
+    throughput.nonzero_u64 v = ok v := by
+  have hne_b : (v != 0#u64) = true := bne_iff_ne.mpr hne
+  simp only [throughput.nonzero_u64, massert, hne_b, ↓reduceIte,
+             core.num.nonzero.NonZero.new, core.option.Option.expect, ofOption, bind_ok]
+
 /-- **Theorem (`ExtraVerify.place_exact`):** For every valid `(level, index)`,
     `throughput::place` succeeds (identically in `dev` and `release`) with
     `((level + 1) << 56) + index ≠ 0`. -/
@@ -172,7 +178,7 @@ theorem place_exact [ExtraRuntime] (level : U32) (index : U64)
   simp only [throughput.place, massert, hle, ↓reduceIte, Std.lift,
              And.intro hs_ok hs_w, And.intro hlim_ok hlim_w, hidx_lt,
              And.intro hl1_ok hl1_w, And.intro hsh_ok hsh_w,
-             And.intro hp_ok hp_w, bind_ok]
+             And.intro hp_ok hp_w, nonzero_u64_ok p hp_nz, bind_ok]
 
 /-- **Theorem (`ExtraVerify.place_invalid`):** `throughput::place` fails with
     `assertionFailure` whenever `level > 53` or `index ≥ (2^64 - 1) / 2^(level + 10)`. -/
@@ -272,10 +278,18 @@ theorem half_places_exact [ExtraRuntime] (level : U32) (index : U64)
   have hd_eq : d.val = 2 * index.val := by simpa using hd_v
   obtain ⟨l, ⟨hl_ok, _, hl_w⟩, hl_v⟩ := add_u64_both sh d (by rw [hsh_eq, hd_eq]; have := hv.1; omega)
   obtain ⟨r, ⟨hr_ok, _, hr_w⟩, hr_v⟩ := add_u64_both l 1#u64 (by rw [hl_v, hsh_eq, hd_eq]; have := hv.1; change _ + 1 < _; omega)
+  have hgt0 : level > 0#u32 := by change 0 < level.val; omega
+  have hl_nz : l ≠ 0#u64 := by
+    intro h0; have : l.val = 0 := by rw [h0]; rfl
+    rw [hl_v, hsh_eq, hd_eq] at this; omega
+  have hr_nz : r ≠ 0#u64 := by
+    intro h0; have : r.val = 0 := by rw [h0]; rfl
+    rw [hr_v, hl_v, hsh_eq, hd_eq] at this; change _ + 1 = 0 at this; omega
   refine ⟨l, r, ?_, ?_, ?_⟩
-  · simp only [throughput.half_places, Std.lift,
+  · simp only [throughput.half_places, massert, hgt0, ↓reduceIte, Std.lift,
                And.intro hsh_ok hsh_w, And.intro hd_ok hd_w,
-               And.intro hl_ok hl_w, And.intro hr_ok hr_w, bind_ok]
+               And.intro hl_ok hl_w, And.intro hr_ok hr_w,
+               nonzero_u64_ok l hl_nz, nonzero_u64_ok r hr_nz, bind_ok]
   · rw [hl_v, hsh_eq, hd_eq, placeNat]; omega
   · rw [hr_v, hl_v, hsh_eq, hd_eq, placeNat]; change _ + 1 = _; omega
 
@@ -288,13 +302,6 @@ theorem cv_accessors_exact [ExtraRuntime] (cv : throughput.Cv) (l i : Nat)
     (∃ lvl : U32, throughput.Cv.level cv = ok lvl ∧ lvl.val = l) ∧
     (∃ idx : U64, throughput.Cv.index cv = ok idx ∧ idx.val = i) := by
   have hi_lt : i < 2 ^ 54 := validPlace_index_lt l i hv
-  have hnz : cv.place != throughput.UNSET := by
-    have hne : cv.place ≠ 0#u64 := by
-      intro h0; have : cv.place.val = 0 := by rw [h0]; rfl
-      rw [hpl, placeNat] at this; omega
-    simp [throughput.UNSET, hne]
-  have hset : throughput.Cv.set cv = ok cv.place := by
-    simp only [throughput.Cv.set, massert, hnz, ↓reduceIte, bind_ok]
   refine ⟨rfl, ?_, ?_⟩
   · obtain ⟨sh, ⟨hsh_ok, _, hsh_w⟩, hsh_v⟩ := shr_u64_both cv.place throughput.LEVEL_SHIFT (by rw [level_shift_eq]; decide)
     have hsh_eq : sh.val = l + 1 := by
@@ -307,10 +314,10 @@ theorem cv_accessors_exact [ExtraRuntime] (cv : throughput.Cv) (l i : Nat)
     obtain ⟨lvl, ⟨hlvl_ok, _, hlvl_w⟩, hlvl_v⟩ :=
       sub_u32_both (UScalar.cast .U32 sh) 1#u32 (by rw [hcast]; change 1 ≤ l + 1; omega)
     refine ⟨lvl, ?_, by rw [hlvl_v, hcast]; change l + 1 - 1 = l; omega⟩
-    simp only [throughput.Cv.level, hset, Std.lift, And.intro hsh_ok hsh_w,
-               And.intro hlvl_ok hlvl_w, bind_ok]
+    simp only [throughput.Cv.level, core.num.nonzero.NonZero.get, Std.lift,
+               And.intro hsh_ok hsh_w, And.intro hlvl_ok hlvl_w, bind_ok]
   · refine ⟨cv.place &&& mask56, ?_, ?_⟩
-    · simp only [throughput.Cv.index, hset, index_mask_const, bind_ok]
+    · simp only [throughput.Cv.index, core.num.nonzero.NonZero.get, index_mask_const, bind_ok]
     · change (cv.place.bv &&& BitVec.ofNat 64 (2 ^ 56 - 1)).toNat = i
       rw [u64_and_mask cv.place 56 (by decide), hpl, placeNat]; omega
 
@@ -342,11 +349,14 @@ theorem halves_bytes_exact [ExtraRuntime] (left right : throughput.Cv)
     simp [Std.Array.index_usize, Std.Array.make]
   have hb1 : Std.Array.index_usize (Std.Array.make 2#usize [a, b]) 1#usize = ok b := by
     simp [Std.Array.index_usize, Std.Array.make]
-  simp only [throughput.Cv.halves_bytes, hi0, hi1, hhp, ha0, hb1, hle, hre, ↓reduceIte, bind_ok]
+  simp only [throughput.Cv.halves_bytes, hi0, hi1, hhp, ha0, hb1,
+             core.num.nonzero.NonZero.Insts.CoreCmpPartialEqNonZero.eq,
+             core.cmp.impls.PartialEqU64.eq,
+             hle, hre, decide_true, ↓reduceIte, bind_ok]
 
 /-- **Theorem (`ExtraVerify.halves_bytes_refuses`):** `Cv::halves_bytes` panics
     if either `left.place` or `right.place` does not match the exact child
-    places of `(level, index)` (rejecting swapped, unset, or wrong-subtree CVs). -/
+    places of `(level, index)` (rejecting swapped or wrong-subtree CVs). -/
 theorem halves_bytes_refuses [ExtraRuntime] (left right : throughput.Cv)
     (level : U32) (index : U64) (hpos : 1 ≤ level.val) (hv : ValidPlace level.val index.val)
     (hbad : left.place.val ≠ placeNat (level.val - 1) (2 * index.val) ∨
@@ -366,10 +376,16 @@ theorem halves_bytes_refuses [ExtraRuntime] (left right : throughput.Cv)
       rcases hbad with h1 | h2
       · exact h1 (by rw [hl, hav])
       · exact h2 (by rw [h, hbv])
-    simp only [throughput.Cv.halves_bytes, hi0, hi1, hhp, ha0, hb1, hl, hne, ↓reduceIte,
+    simp only [throughput.Cv.halves_bytes, hi0, hi1, hhp, ha0, hb1,
+               core.num.nonzero.NonZero.Insts.CoreCmpPartialEqNonZero.eq,
+               core.cmp.impls.PartialEqU64.eq,
+               hl, hne, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte,
                extra_api.core.fmt.rt.Argument.new_display, extra_api.core.fmt.rt.Argument.new_debug,
                extra_api.core.fmt.Arguments.new, bind_ok]
-  · simp only [throughput.Cv.halves_bytes, hi0, hi1, hhp, ha0, hb1, hl, ↓reduceIte,
+  · simp only [throughput.Cv.halves_bytes, hi0, hi1, hhp, ha0, hb1,
+               core.num.nonzero.NonZero.Insts.CoreCmpPartialEqNonZero.eq,
+               core.cmp.impls.PartialEqU64.eq,
+               hl, decide_false, Bool.false_eq_true, ↓reduceIte,
                extra_api.core.fmt.rt.Argument.new_display, extra_api.core.fmt.rt.Argument.new_debug,
                extra_api.core.fmt.Arguments.new, bind_ok]
 

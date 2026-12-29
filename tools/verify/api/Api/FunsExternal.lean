@@ -33,6 +33,19 @@ def core.ops.range.Range.contains {I T : Type _} (_ : core.cmp.PartialOrd I I)
 def core.num.U64.trailing_zeros (n : U64) : Result U32 :=
   ok ⟨.ofNat _ n.bv.ctz.toNat⟩
 
+def core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone
+    (x : core.num.niche_types.NonZeroU64Inner) : Result core.num.niche_types.NonZeroU64Inner := ok x
+
+def core.num.nonzero.NonZero.new
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) (x : T) :
+    Result (Option (core.num.nonzero.NonZero T Clause0_NonZeroInner)) := ok (some x)
+
+def core.num.nonzero.NonZero.get
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner)
+    (x : core.num.nonzero.NonZero T Clause0_NonZeroInner) : Result T := ok x
+
 /-- Flatten a shared slice of fixed-size arrays in order. The parent call
     uses exactly two 32-byte arrays. -/
 def core.slice.SliceArray.as_flattened {T : Type u} {N : Usize} (s : Slice (Std.Array T N)) :
@@ -65,7 +78,6 @@ abbrev core.sync.atomic.AtomicBoolAlign1U8.load [hot : RootCalls] := hot.load
 abbrev core.sync.atomic.AtomicBoolAlign1U8.store [hot : RootCalls] := hot.store
 
 def core.sync.atomic.AtomicU16Align2U16.new (x : U16) : Result Detected := ok ⟨x⟩
-def core.sync.atomic.AtomicU64Align8U64.new (x : U64) : Result Barrier := ok ⟨x⟩
 def core.mem.forget {T : Type u} (_ : T) : Result Unit := ok ()
 
 /-- The `repr(u8)` discriminants of the two Arm64 variants. -/
@@ -77,11 +89,8 @@ section
 variable [host : Runtime]
 abbrev core.sync.atomic.AtomicU16Align2U16.load := host.startup.read
 abbrev core.sync.atomic.AtomicU16Align2U16.compare_exchange_weak := host.startup.record
-abbrev core.sync.atomic.AtomicU64Align8U64.compare_exchange := host.startup.enter
-abbrev core.sync.atomic.AtomicU64Align8U64.store := host.startup.finish
-abbrev self_test.ensure_slow.getpid := host.startup.pid
-abbrev self_test.ensure_slow.usleep := host.startup.wait
 abbrev self_test.run_checks := host.startup.checks
+abbrev self_test.fail_stop := host.startup.stop
 end
 
 /-- The pinned prelude's `FnMut` has no writeback for a mutable argument.

@@ -61,7 +61,7 @@ fn splitting_work_across_threads_preserves_each_message() {
             let item1 = Blocks::from_mut(&mut second, len - 1);
             let items = [item0, item1];
             hash_each_multithreaded(mode, &items, &mut out);
-            let mut h = [Hasher::new(mode, None), Hasher::new(Mode::Plain, None)];
+            let mut h = [Hasher::new(mode), Hasher::new(Mode::Plain)];
             let a = item0.as_bytes();
             let b = item1.as_bytes();
             assert_eq!(out, [expect[0], *hash_with(mode, b).as_bytes()]);

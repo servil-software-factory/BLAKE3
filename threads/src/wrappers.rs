@@ -185,8 +185,8 @@ impl AsMut<blake3_servil_core::convenience::Hasher> for Hasher {
 impl Hasher {
     /// Start hashing a message in `mode`, on the calling thread.
     #[inline(always)]
-    pub fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self {
-        Self(blake3_servil_core::convenience::Hasher::new(mode, length_hint))
+    pub fn new(mode: Mode<'_>) -> Self {
+        Self(blake3_servil_core::convenience::Hasher::new(mode))
     }
 
     /// Keep this `Hasher`'s updates and finalization on the calling core's own
@@ -230,26 +230,20 @@ impl Hasher {
 
     /// As [`Hasher::update`], reading from any [`std::io::Read`] stream.
     ///
-    /// When `length_hint` was supplied to [`Hasher::new`], sizes the read
-    /// buffer directly for the hinted length (zero-allocation 8 KiB stack
-    /// buffer under 8 KiB; from 8 KiB upward, a heap buffer rounded up to the
-    /// next 4 KiB page — `(hint / 4096 + 1) * 4096` — so a single read reaches
-    /// EOF without a second syscall, rounded to 16 KiB multiples from 128 KiB
-    /// upward and capped at 256 KiB on non-AArch64 and 1 MiB on AArch64 for SME2,
-    /// growing up to the unhinted cap if the stream exceeds a low hint). Without a hint,
-    /// starts on the 8 KiB stack buffer and promotes progressively (`64 KiB`,
+    /// When `length_hint` is `Some(n)` with `n >= 8 KiB`, sizes the read
+    /// buffer directly for the hinted length (rounded up to the next 4 KiB
+    /// page — `(n / 4096 + 1) * 4096` — so a single read reaches EOF without a
+    /// second syscall, aligned to 16 KiB multiples above 64 KiB and capped at
+    /// 256 KiB on non-AArch64 and 1 MiB on AArch64 for SME2, growing up to the
+    /// unhinted cap if the stream exceeds a low hint). With `None` or `< 8 KiB`,
+    /// starts on an 8 KiB stack buffer and promotes progressively (`64 KiB`,
     /// up to `1 MiB` on AArch64). Every byte read is hashed before returning
     /// an error.
-    pub fn update_reader(&mut self, reader: impl std::io::Read) -> std::io::Result<&mut Self> {
+    pub fn update_reader(&mut self, reader: impl std::io::Read, length_hint: Option<u64>) -> std::io::Result<&mut Self> {
         // Trigger core entry precondition checks before touching the reader, matching `update`.
         self.0.update(&[]);
-        crate::io::copy_wide(reader, self)?;
+        crate::io::copy_wide(reader, self, length_hint)?;
         Ok(self)
-    }
-
-    #[inline(always)]
-    pub(crate) fn length_hint(&self) -> Option<u64> {
-        blake3_servil_core::__private::hasher_length_hint(&self.0)
     }
 
     #[inline]
@@ -287,9 +281,9 @@ mod tests {
     fn core_wrapper_interop_roundtrip_and_tree_hasher() {
         crate::initialize();
         let tree = crate::throughput::TreeHasher::new(Mode::DeriveKey("wrapper-interop"));
-        let mut h: Hasher = tree.hasher(None).into();
+        let mut h: Hasher = tree.hasher().into();
         h.write_all(b"hello ").unwrap();
-        h.update_reader(Cursor::new(b"world")).unwrap();
+        h.update_reader(Cursor::new(b"world"), None).unwrap();
         let core_ref: &blake3_servil_core::convenience::Hasher = h.as_ref();
         assert_eq!(core_ref.finalize(), tree.hash(b"hello world"));
         h.as_mut().update(b"!");

@@ -27,10 +27,10 @@ from control_result import require_rejection
 
 CASES = (
     (
-        'new_with_domain_wrong_state',
+        'new_with_domain_wrong_counter',
         'src/incremental.rs',
-        '        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }\n    }\n\n    /// Keep this `Hasher`\'s updates',
-        '        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::Finishing(HintCode::NONE) }\n    }\n\n    /// Keep this `Hasher`\'s updates',
+        '        let chunk_state = ChunkState::new(d.key(), 0, d.flags(), platform);',
+        '        let chunk_state = ChunkState::new(d.key(), 1, d.flags(), platform);',
         'GroupPush',
         'dev',
     ),
@@ -80,13 +80,11 @@ CASES = (
         'dev',
     ),
     (
-        'reset_forgets_ready_none',
+        'reset_forgets_stage_clear',
         'src/incremental.rs',
         '        self.core.reset();\n'
-        '        self.stage.clear();\n'
-        '        self.state = HasherState::READY_NONE;',
-        '        self.core.reset();\n'
         '        self.stage.clear();',
+        '        self.core.reset();',
         'Lifecycle',
         'dev',
     ),
@@ -117,8 +115,8 @@ CASES = (
     (
         'on_this_core_uses_detect',
         'src/incremental.rs',
-        '        self.core.chunk_state.set_platform(Platform::own_core());',
-        '        self.core.chunk_state.set_platform(Platform::detect());',
+        '        let own = self.core.chunk_state.platform().to_own_core();',
+        '        let own = Platform::detect();',
         'Lifecycle',
         'dev',
     ),

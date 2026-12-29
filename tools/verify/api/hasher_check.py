@@ -1,5 +1,5 @@
 """Extract unmodified blake3-servil-core hasher/incremental/Hash/convenience APIs
-with Charon + Aeneas, prove 20 Lean claims against C2SP Blake3.lean, and replay
+with Charon + Aeneas, prove 16 Lean claims against C2SP Blake3.lean, and replay
 the exported proof certificate with leanchecker in both dev and release profiles.
 
 Run from the repository root:
@@ -36,11 +36,8 @@ START_FROM = (
     'crate::Hash::as_bytes',
     'crate::convenience::hash',
     'crate::incremental::check_input_room',
-    'crate::incremental::Hasher::mark_finishing',
-    'crate::incremental::Hasher::clear_finishing',
     'crate::incremental::Hasher::count',
     'crate::incremental::Hasher::is_plain_single_chunk_staged',
-    'crate::incremental::HasherState::from_hint',
 )
 
 OPAQUE = (
@@ -68,12 +65,8 @@ CLAIMS = (
     'HasherVerify.hash_from_slice_ok',
     'HasherVerify.hash_from_slice_err',
     'HasherVerify.convenience_hash_c2sp',
-    'HasherVerify.hint_code_from_hint_exact',
-    'HasherVerify.hasher_state_from_hint_ready',
     'HasherVerify.check_input_room_ok',
     'HasherVerify.check_input_room_overflow',
-    'HasherVerify.mark_finishing_exact',
-    'HasherVerify.clear_finishing_exact',
     'HasherVerify.domain_is_plain_exact',
     'HasherVerify.hasher_core_count_exact',
     'HasherVerify.hasher_count_exact',
@@ -90,11 +83,7 @@ DEFINITIONS = (
     'hasher_api.Hash.from_bytes',
     'hasher_api.Hash.from_slice',
     'hasher_api.convenience.hash',
-    'hasher_api.incremental.HintCode.from_hint',
-    'hasher_api.incremental.HasherState.from_hint',
     'hasher_api.incremental.check_input_room',
-    'hasher_api.incremental.Hasher.mark_finishing',
-    'hasher_api.incremental.Hasher.clear_finishing',
     'hasher_api.domain.Domain.is_plain',
     'hasher_api.incremental.HasherCore.count',
     'hasher_api.incremental.Hasher.count',
@@ -114,38 +103,12 @@ open Aeneas Aeneas.Std Result hasher_api HasherVerify
 #check (convenience_hash_c2sp :
     ∀ [rt : HasherRuntime], RuntimeContract rt → ∀ (input : S U8),
       ∃ h : Hash, convenience.hash input = ok h ∧ h.val.map byte = c2spHash input.val)
-#check (hint_code_from_hint_exact :
-    ∀ [HasherRuntime] (hint : Option U64),
-      ∃ c : incremental.HintCode,
-        incremental.HintCode.from_hint hint = ok c ∧
-        c.val = hintCodeSpec (hint.map UScalar.val) ∧ c.val ≤ 253)
-#check (hasher_state_from_hint_ready :
-    ∀ [HasherRuntime] (hint : Option U64),
-      ∃ c : incremental.HintCode,
-        incremental.HasherState.from_hint hint = ok (.Ready c) ∧
-        c.val = hintCodeSpec (hint.map UScalar.val) ∧ c.val ≤ 253)
 #check (check_input_room_ok :
     ∀ [HasherRuntime] (count : U64) (incoming : Usize),
       count.val + incoming.val < 2 ^ 64 → incremental.check_input_room count incoming = ok ())
 #check (check_input_room_overflow :
     ∀ [HasherRuntime] (count : U64) (incoming : Usize),
       2 ^ 64 ≤ count.val + incoming.val → incremental.check_input_room count incoming = fail .panic)
-#check (mark_finishing_exact :
-    ∀ [HasherRuntime] (h : incremental.Hasher),
-      (∀ c, h.state = .Ready c →
-        incremental.Hasher.mark_finishing h = ok (false, { h with state := .Finishing c })) ∧
-      (∀ c, h.state = .Finishing c →
-        incremental.Hasher.mark_finishing h = ok (true, h)))
-#check (clear_finishing_exact :
-    ∀ [HasherRuntime] (h : incremental.Hasher),
-      (∀ c, h.state = .Finishing c →
-        incremental.Hasher.clear_finishing h = ok { h with state := .Ready c }) ∧
-      (∀ c, h.state = .Ready c →
-        incremental.Hasher.clear_finishing h = ok h) ∧
-      (∀ c, h.state = .Ready c →
-        (do let (was, h1) ← incremental.Hasher.mark_finishing h
-            let h2 ← incremental.Hasher.clear_finishing h1
-            ok (was, h2)) = ok (false, h)))
 #check (hasher_push_exact :
     ∀ [rt : HasherRuntime], RuntimeContract rt →
       ∀ {H : Type} (hi : hasher.Hooks H) (k : hasher.Kernels H)
@@ -212,7 +175,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     assert dm == 1 and rm == 1, (dm, rm)
     dw = sum(df.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
     rw = sum(rf.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
-    assert dw == 0 and rw == 17, (dw, rw)
+    assert dw == 0 and rw == 16, (dw, rw)
     return {
         'types_identical': True,
         'dev_massert': dm,

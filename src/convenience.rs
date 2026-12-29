@@ -16,7 +16,7 @@ use crate::{Hash, IV, Mode, OutputReader};
 /// let hash = blake3_servil_core::convenience::hash(b"foo");
 /// # let hash1 = hash;
 ///
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
 /// hasher.update(b"foo");
 /// let hash = hasher.finalize();
 /// # let hash2 = hash;
@@ -55,7 +55,7 @@ pub fn hash(input: &[u8]) -> Hash {
 /// use blake3_servil_core::{Mode, convenience};
 /// let key = [7u8; 32];
 /// let mac = convenience::hash_with(Mode::Keyed(&key), b"foo");
-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(Mode::Keyed(&key), None);
+/// let mut hasher = blake3_servil_core::convenience::Hasher::new(Mode::Keyed(&key));
 /// hasher.update(b"foo");
 /// assert_eq!(mac, hasher.finalize());
 /// ```
@@ -83,7 +83,7 @@ pub fn hash_xof(mode: Mode, input: &[u8]) -> OutputReader {
     let base = crate::platform::Platform::detect();
     let turn = crate::platform::Sme2Turn::take(base, input.len() >= crate::SME2_SIZED_LEN);
     #[cfg(target_arch = "aarch64")]
-    if input.len() > crate::CHUNK_LEN && input.len() <= crate::PREFETCH_BELOW {
+    if (crate::CHUNK_LEN + 1..crate::PREFETCH_BELOW).contains(&input.len()) {
         crate::prefetch_cold(input.len(), turn.platform(), false);
     }
     let mut out = crate::subtree_output(input, key, 0, flags, turn.platform());

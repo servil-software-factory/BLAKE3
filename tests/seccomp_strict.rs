@@ -19,7 +19,8 @@ use blake3_servil_core::{
     Hash, Mode,
     convenience::{Hasher, hash, hash_with, hash_xof},
     throughput::{
-        Batch, Block, Blocks, Compressor, TreeHasher, context_key, finalize_each, hash_blocks, hash_each, hash_many, hash_many_keyed_one, update_each,
+        Batch, Block, Blocks, Compressor, MerklePaths, TreeHasher, context_key, finalize_each, hash_blocks, hash_each, hash_many, hash_many_keyed_one,
+        update_each,
     },
 };
 
@@ -67,14 +68,10 @@ impl Scratch {
         let merkle_bases = core::array::from_fn(|i| (i as u64).wrapping_mul(100) + 7);
         // Construct only Plain/Keyed hashers before fork so ZERO hashing runs
         // before entering `SECCOMP_MODE_STRICT` (even `Mode::DeriveKey` runs cold).
-        let hashers = Box::new([
-            Hasher::new(Mode::Plain, None),
-            Hasher::new(Mode::Keyed(&[0x42; 32]), Some(65_536)),
-            Hasher::new(Mode::Plain, None),
-            Hasher::new(Mode::Plain, None).on_this_core(),
-        ]);
-        let inc_hasher = Box::new(Hasher::new(Mode::Plain, Some(65_536)));
-        let tree_hasher_buf = Box::new(Hasher::new(Mode::Plain, None));
+        let hashers =
+            Box::new([Hasher::new(Mode::Plain), Hasher::new(Mode::Keyed(&[0x42; 32])), Hasher::new(Mode::Plain), Hasher::new(Mode::Plain).on_this_core()]);
+        let inc_hasher = Box::new(Hasher::new(Mode::Plain));
+        let tree_hasher_buf = Box::new(Hasher::new(Mode::Plain));
         Self {
             buf_256k,
             blocks_storage,
@@ -102,7 +99,7 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     let key = [0xA5u8; 32];
     let ctx = "blake3-servil seccomp strict context";
     let prepared_ctx = context_key(ctx);
-    let mut acc = Hasher::new(Mode::Plain, None);
+    let mut acc = Hasher::new(Mode::Plain);
 
     // 1. convenience::{hash, hash_with, hash_xof} + OutputReader (incl. >= 2 KiB XOF & 256 KiB flat walk)
     for len in [0usize, 64, 1024, 32 * 1024, 128 * 1024, 256 * 1024] {
@@ -121,7 +118,7 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     acc.update(&xof_seek);
 
     // 2. convenience::Hasher
-    *s.inc_hasher = Hasher::new(Mode::Plain, Some(65_536));
+    *s.inc_hasher = Hasher::new(Mode::Plain);
     s.inc_hasher.update(&s.buf_256k[..333]);
     s.inc_hasher.update(&s.buf_256k[333..35_000]);
     acc.update(s.inc_hasher.finalize().as_bytes());
@@ -181,7 +178,7 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     acc.update(chain_out.as_flattened());
     acc.update(&comp.compress_merkle_path_16(&s.merkle_records[0], &s.merkle_records[1..4], 3, 7, 1));
     let mut merkle_out = [[0u8; 16]; 8];
-    comp.on_this_core().compress_merkle_paths_16(&s.merkle_records, 4, 3, &s.merkle_indices, None, &s.merkle_bases, 1, &mut merkle_out);
+    comp.on_this_core().compress_merkle_paths_16(MerklePaths::from_nodes(&s.merkle_records, 4, 3, &s.merkle_indices, &s.merkle_bases, 1), &mut merkle_out);
     acc.update(merkle_out.as_flattened());
 
     // 5. throughput::TreeHasher
@@ -191,32 +188,33 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     acc.update(tree.clone().on_this_core().hash_slices(&parts).as_bytes());
     tree.hash_many(&s.in32[..], &mut many_out);
     acc.update(many_out.as_flattened());
-    *s.tree_hasher_buf = tree.hasher(None);
+    *s.tree_hasher_buf = tree.hasher();
     s.tree_hasher_buf.update(&s.buf_256k[..2048]);
     acc.update(s.tree_hasher_buf.finalize().as_bytes());
     acc.update(tree.compressor().compress_at(&s.in64[0], 0).as_bytes());
 
     let c0 = tree.subtree_cv(0, 0, &s.buf_256k[..1024]);
     let c1 = tree.subtree_cv(0, 1, &s.buf_256k[1024..2048]);
-    let p0 = tree.parent_cv(&c0, &c1);
-    let mut parents = [p0];
-    tree.parent_cvs(&[c0, c1], &mut parents);
+    let _p0 = tree.parent_cv(&c0, &c1);
+    let mut parents_buf = [core::mem::MaybeUninit::uninit(); 1];
+    let parents = tree.parent_cvs(&[c0, c1], &mut parents_buf);
     let c2 = tree.subtree_cv(0, 2, &s.buf_256k[2048..3072]);
     let last3 = tree.last_cv(3, &s.buf_256k[3072..3500]);
     let right_last = tree.last_parent_cv(&c2, &last3);
     acc.update(tree.root_hash(&parents[0], &right_last, 3500).as_bytes());
 
     // 6. throughput::{update_each, finalize_each, hash_each}
-    s.hashers[0] = Hasher::new(Mode::Plain, None);
-    s.hashers[1] = Hasher::new(Mode::Keyed(&[0x42; 32]), Some(65_536));
-    s.hashers[2] = Hasher::new(Mode::DeriveKey("seccomp-test-ctx"), None);
-    s.hashers[3] = Hasher::new(Mode::Plain, None).on_this_core();
+    s.hashers[0] = Hasher::new(Mode::Plain);
+    s.hashers[1] = Hasher::new(Mode::Keyed(&[0x42; 32]));
+    s.hashers[2] = Hasher::new(Mode::DeriveKey("seccomp-test-ctx"));
+    s.hashers[3] = Hasher::new(Mode::Plain).on_this_core();
     update_each(
         &mut *s.hashers,
         &[(0, &s.buf_256k[..500]), (1, &s.buf_256k[..33_000]), (2, &s.buf_256k[..2_500]), (3, &s.buf_256k[..40_000]), (0, &s.buf_256k[500..1_200])],
     );
     let mut each_out = [[0u8; 32]; 4];
-    finalize_each(&mut *s.hashers, &[0, 1, 2, 3], &mut each_out);
+    let [h0, h1, h2, h3] = &mut *s.hashers;
+    finalize_each(&mut [h0, h1, h2, h3], &mut each_out);
     acc.update(each_out.as_flattened());
 
     let [b0, b1, b2] = &mut s.each_blocks;

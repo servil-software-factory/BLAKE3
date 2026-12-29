@@ -53,7 +53,7 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
             // 1. Direct one-shot hash and streaming Hasher across split boundaries.
             let got = *blake3_servil_core::convenience::hash_with(mode, &input).as_bytes();
             g.add(&got);
-            let mut h = Hasher::new(mode, Some(len as u64));
+            let mut h = Hasher::new(mode);
             let split = len / 3;
             h.update(&input[..split]);
             h.update(&input[split..]);
@@ -81,7 +81,7 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
     }
 
     // 4. Grouped update_each / finalize_each / hash_each / Batch & Packed under guard pages.
-    let mut hashers: Vec<Hasher> = (0..35).map(|i| Hasher::new(modes[i % 3], None)).collect();
+    let mut hashers: Vec<Hasher> = (0..35).map(|i| Hasher::new(modes[i % 3])).collect();
     let payloads: Vec<Vec<u8>> = (0..35)
         .map(|i| {
             let n = lengths[i % lengths.len()];
@@ -92,9 +92,9 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
     let second_turn: Vec<(usize, &[u8])> = payloads.iter().enumerate().map(|(i, p)| (i, &p[p.len() / 2..])).collect();
     update_each(&mut hashers, &first_turn);
     update_each(&mut hashers, &second_turn);
-    let which: Vec<usize> = (0..hashers.len()).collect();
     let mut digests = vec![[0u8; 32]; hashers.len()];
-    finalize_each(&mut hashers, &which, &mut digests);
+    let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+    finalize_each(&mut refs, &mut digests);
     for d in &digests {
         g.add(d);
     }
