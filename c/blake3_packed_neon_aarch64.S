@@ -30231,15 +30231,15 @@ L_neon_x4_done:
 _blake3_servil_neon_x4_end:
 blake3_servil_neon_x4_end:
 
-.globl _blake3_servil_neon_p11_tweak_chain16
-.globl blake3_servil_neon_p11_tweak_chain16
+.globl _blake3_servil_neon_p11_tweak_chain16_strided
+.globl blake3_servil_neon_p11_tweak_chain16_strided
 .p2align 4
-_blake3_servil_neon_p11_tweak_chain16:
-blake3_servil_neon_p11_tweak_chain16:
+_blake3_servil_neon_p11_tweak_chain16_strided:
+blake3_servil_neon_p11_tweak_chain16_strided:
     cbz x1, L_blake3_servil_neon_p11_tweak_chain16_done
-    lsr x6, x3, #32
-    cbz x6, L_blake3_servil_neon_p11_tweak_chain16_done
-    sub sp, sp, #880
+    lsr w6, w3, #8
+    cbz w6, L_blake3_servil_neon_p11_tweak_chain16_done
+    sub sp, sp, #896
     stp x19, x20, [sp, #176]
     stp x21, x22, [sp, #192]
     stp x23, x24, [sp, #208]
@@ -30250,14 +30250,41 @@ blake3_servil_neon_p11_tweak_chain16:
     stp d10, d11, [sp, #288]
     stp d12, d13, [sp, #304]
     stp d14, d15, [sp, #320]
+    lsr w6, w3, #8
+    str x6, [sp, #856]
+    lsr x6, x3, #32
+    str w6, [sp, #880]
+    str x5, [sp, #872]
+    mov x29, xzr
+    b L_blake3_servil_neon_p11_tweak_chain16_common
+.globl _blake3_servil_neon_p11_tweak_chain16
+.globl blake3_servil_neon_p11_tweak_chain16
+.p2align 4
+_blake3_servil_neon_p11_tweak_chain16:
+blake3_servil_neon_p11_tweak_chain16:
+    cbz x1, L_blake3_servil_neon_p11_tweak_chain16_done
+    lsr x6, x3, #32
+    cbz x6, L_blake3_servil_neon_p11_tweak_chain16_done
+    sub sp, sp, #896
+    stp x19, x20, [sp, #176]
+    stp x21, x22, [sp, #192]
+    stp x23, x24, [sp, #208]
+    stp x25, x26, [sp, #224]
+    stp x27, x28, [sp, #240]
+    stp x29, x30, [sp, #256]
+    stp d8, d9, [sp, #272]
+    stp d10, d11, [sp, #288]
+    stp d12, d13, [sp, #304]
+    stp d14, d15, [sp, #320]
+    lsr x6, x3, #32
+    str x6, [sp, #856]
+    mov x29, x5
+L_blake3_servil_neon_p11_tweak_chain16_common:
     mov x30, x0
     str x1, [sp, #848]
     mov x26, x2
     and w27, w3, #0xff
-    lsr x6, x3, #32
-    str x6, [sp, #856]
     mov x25, x4
-    mov x29, x5
     mov x6, #513
     movk x6, #3, lsl #16
     movk x6, #1541, lsl #32
@@ -30376,16 +30403,10 @@ blake3_servil_neon_p11_tweak_chain16:
 L_blake3_servil_neon_p11_tweak_chain16_grp:
     ldp x6, x7, [x30, #0]
     stp x6, x7, [sp, #0]
-    ldp w6, w7, [x29, #0]
-    stp w6, w7, [sp, #16]
     ldp x6, x7, [x30, #16]
     stp x6, x7, [sp, #32]
-    ldp w6, w7, [x29, #8]
-    stp w6, w7, [sp, #48]
     ldp x6, x7, [x30, #32]
     stp x6, x7, [sp, #64]
-    ldp w6, w7, [x29, #16]
-    stp w6, w7, [sp, #80]
     ldr q0, [x30, #48]
     ldr q1, [x30, #64]
     ldr q2, [x30, #80]
@@ -30414,12 +30435,52 @@ L_blake3_servil_neon_p11_tweak_chain16_grp:
     trn2 v3.2d, v5.2d, v7.2d
     stp q0, q1, [sp, #464]
     stp q2, q3, [sp, #496]
+    cbz x29, L_blake3_servil_neon_p11_tweak_chain16_strided_ctr
+    ldp w6, w7, [x29, #0]
+    stp w6, w7, [sp, #16]
+    ldp w6, w7, [x29, #8]
+    stp w6, w7, [sp, #48]
+    ldp w6, w7, [x29, #16]
+    stp w6, w7, [sp, #80]
     add x6, x29, #24
     ldp q0, q1, [x6]
     stp q0, q1, [sp, #528]
     add x6, x29, #56
     ldp q0, q1, [x6]
     stp q0, q1, [sp, #560]
+    add x29, x29, #88
+    b L_blake3_servil_neon_p11_tweak_chain16_after_ctr
+L_blake3_servil_neon_p11_tweak_chain16_strided_ctr:
+    ldr w6, [sp, #872]
+    ldr w8, [sp, #876]
+    ldr w7, [sp, #880]
+    mov w9, #11
+    mul w9, w7, w9
+    add w9, w6, w9
+    str w9, [sp, #872]
+    stp w6, w8, [sp, #16]
+    add w6, w6, w7
+    stp w6, w8, [sp, #48]
+    add w6, w6, w7
+    stp w6, w8, [sp, #80]
+    add w6, w6, w7
+    add x10, sp, #528
+    stp w6, w8, [x10, #0]
+    add w6, w6, w7
+    stp w6, w8, [x10, #8]
+    add w6, w6, w7
+    stp w6, w8, [x10, #16]
+    add w6, w6, w7
+    stp w6, w8, [x10, #24]
+    add w6, w6, w7
+    stp w6, w8, [x10, #32]
+    add w6, w6, w7
+    stp w6, w8, [x10, #40]
+    add w6, w6, w7
+    stp w6, w8, [x10, #48]
+    add w6, w6, w7
+    stp w6, w8, [x10, #56]
+L_blake3_servil_neon_p11_tweak_chain16_after_ctr:
     ldr x6, [sp, #856]
     str x6, [sp, #864]
 L_blake3_servil_neon_p11_tweak_chain16_step:
@@ -30459,8 +30520,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ldp w12, w13, [sp, #120]
     add v1.4s, v1.4s, v28.4s
     ldp w14, w15, [sp, #128]
-    ldp w16, w17, [sp, #136]
     add v0.4s, v0.4s, v4.4s
+    ldp w16, w17, [sp, #136]
     ldp w19, w20, [sp, #144]
     add v1.4s, v1.4s, v5.4s
     ldp w21, w22, [sp, #152]
@@ -30468,8 +30529,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ldp w19, w20, [sp, #16]
     eor v13.16b, v13.16b, v1.16b
     ldr w23, [sp, #0]
-    add w6, w6, w23
     rev32 v12.8h, v12.8h
+    add w6, w6, w23
     add w6, w6, w10
     rev32 v13.8h, v13.8h
     eor w19, w19, w6
@@ -30477,8 +30538,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w19, w19, #16
     add v9.4s, v9.4s, v13.4s
     add w14, w14, w19
-    eor w10, w10, w14
     eor v4.16b, v4.16b, v8.16b
+    eor w10, w10, w14
     ror w10, w10, #12
     eor v5.16b, v5.16b, v9.16b
     ldr w23, [sp, #8]
@@ -30486,8 +30547,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w7, w7, w23
     sri v30.4s, v4.4s, #12
     add w7, w7, w11
-    eor w20, w20, w7
     shl v4.4s, v5.4s, #20
+    eor w20, w20, w7
     ror w20, w20, #16
     sri v4.4s, v5.4s, #12
     add w15, w15, w20
@@ -30495,8 +30556,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w11, w11, w15
     add v0.4s, v0.4s, v28.4s
     ror w11, w11, #12
-    ldr w23, [sp, #4]
     ldr q28, [sp, #448]
+    ldr w23, [sp, #4]
     add w6, w6, w23
     add v1.4s, v1.4s, v28.4s
     add w6, w6, w10
@@ -30504,8 +30565,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w19, w19, w6
     add v1.4s, v1.4s, v4.4s
     ror w19, w19, #8
-    add w14, w14, w19
     eor v12.16b, v12.16b, v0.16b
+    add w14, w14, w19
     eor w10, w10, w14
     eor v13.16b, v13.16b, v1.16b
     ror w10, w10, #7
@@ -30513,8 +30574,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ldr w23, [sp, #12]
     tbl v13.16b, {v13.16b}, v31.16b
     add w7, w7, w23
-    add w7, w7, w11
     add v8.4s, v8.4s, v12.4s
+    add w7, w7, w11
     eor w20, w20, w7
     add v9.4s, v9.4s, v13.4s
     ror w20, w20, #8
@@ -30522,8 +30583,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w15, w15, w20
     eor v4.16b, v4.16b, v9.16b
     eor w11, w11, w15
-    ror w11, w11, #7
     shl v5.4s, v4.4s, #25
+    ror w11, w11, #7
     add w6, w6, w11
     sri v5.4s, v4.4s, #7
     eor w22, w22, w6
@@ -30531,8 +30592,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w22, w22, #16
     sri v4.4s, v30.4s, #7
     add w16, w16, w22
-    eor w11, w11, w16
     ldr q29, [sp, #336]
+    eor w11, w11, w16
     ror w11, w11, #12
     ldr q28, [sp, #464]
     add w7, w7, w12
@@ -30540,8 +30601,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w19, w19, w7
     add v16.4s, v16.4s, v20.4s
     ror w19, w19, #16
-    add w17, w17, w19
     eor v29.16b, v29.16b, v16.16b
+    add w17, w17, w19
     eor w12, w12, w17
     rev32 v29.8h, v29.8h
     ror w12, w12, #12
@@ -30549,8 +30610,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w8, w8, w13
     eor v20.16b, v20.16b, v24.16b
     eor w20, w20, w8
-    ror w20, w20, #16
     shl v30.4s, v20.4s, #20
+    ror w20, w20, #16
     add w14, w14, w20
     sri v30.4s, v20.4s, #12
     eor w13, w13, w14
@@ -30558,8 +30619,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w13, w13, #12
     add v16.4s, v16.4s, v28.4s
     add w9, w9, w10
-    eor w21, w21, w9
     add v16.4s, v16.4s, v30.4s
+    eor w21, w21, w9
     ror w21, w21, #16
     eor v29.16b, v29.16b, v16.16b
     add w15, w15, w21
@@ -30567,8 +30628,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w10, w10, w15
     add v24.4s, v24.4s, v29.4s
     ror w10, w10, #12
-    add w6, w6, w11
     str q29, [sp, #336]
+    add w6, w6, w11
     eor w22, w22, w6
     eor v30.16b, v30.16b, v24.16b
     ror w22, w22, #8
@@ -30576,1179 +30637,1176 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w16, w16, w22
     sri v20.4s, v30.4s, #7
     eor w11, w11, w16
-    ror w11, w11, #7
     ldr q29, [sp, #352]
-    add w7, w7, w12
+    ror w11, w11, #7
     ldr q28, [sp, #496]
+    add w7, w7, w12
     eor w19, w19, w7
     add v17.4s, v17.4s, v28.4s
     ror w19, w19, #8
     add v17.4s, v17.4s, v21.4s
     add w17, w17, w19
-    eor w12, w12, w17
     eor v29.16b, v29.16b, v17.16b
-    ror w12, w12, #7
+    eor w12, w12, w17
     rev32 v29.8h, v29.8h
+    ror w12, w12, #7
     add w8, w8, w13
     add v25.4s, v25.4s, v29.4s
     eor w20, w20, w8
     eor v21.16b, v21.16b, v25.16b
     ror w20, w20, #8
-    add w14, w14, w20
     shl v30.4s, v21.4s, #20
-    eor w13, w13, w14
+    add w14, w14, w20
     sri v30.4s, v21.4s, #12
+    eor w13, w13, w14
     ror w13, w13, #7
     ldr q28, [sp, #512]
     add w9, w9, w10
     add v17.4s, v17.4s, v28.4s
     eor w21, w21, w9
-    ror w21, w21, #8
     add v17.4s, v17.4s, v30.4s
-    add w15, w15, w21
+    ror w21, w21, #8
     eor v29.16b, v29.16b, v17.16b
+    add w15, w15, w21
     eor w10, w10, w15
     tbl v29.16b, {v29.16b}, v31.16b
     ror w10, w10, #7
     add v25.4s, v25.4s, v29.4s
     ldr w23, [sp, #8]
-    add w6, w6, w23
     str q29, [sp, #352]
-    add w6, w6, w10
+    add w6, w6, w23
     eor v30.16b, v30.16b, v25.16b
+    add w6, w6, w10
     eor w19, w19, w6
     shl v21.4s, v30.4s, #25
     ror w19, w19, #16
     sri v21.4s, v30.4s, #7
     add w14, w14, w19
-    eor w10, w10, w14
     add v0.4s, v0.4s, v5.4s
-    ror w10, w10, #12
+    eor w10, w10, w14
     add v1.4s, v1.4s, v6.4s
+    ror w10, w10, #12
     ldr w23, [sp, #12]
     add v2.4s, v2.4s, v7.4s
     add w7, w7, w23
     add v3.4s, v3.4s, v4.4s
     add w7, w7, w11
-    eor w20, w20, w7
     eor v15.16b, v15.16b, v0.16b
-    ror w20, w20, #16
+    eor w20, w20, w7
     eor v12.16b, v12.16b, v1.16b
+    ror w20, w20, #16
     add w15, w15, w20
     eor v13.16b, v13.16b, v2.16b
     eor w11, w11, w15
     eor v14.16b, v14.16b, v3.16b
     ror w11, w11, #12
-    add w8, w8, w12
     rev32 v15.8h, v15.8h
-    eor w21, w21, w8
+    add w8, w8, w12
     rev32 v12.8h, v12.8h
+    eor w21, w21, w8
     ror w21, w21, #16
     rev32 v13.8h, v13.8h
     add w16, w16, w21
     rev32 v14.8h, v14.8h
     eor w12, w12, w16
-    ror w12, w12, #12
     add v10.4s, v10.4s, v15.4s
-    add w9, w9, w13
+    ror w12, w12, #12
     add v11.4s, v11.4s, v12.4s
+    add w9, w9, w13
     eor w22, w22, w9
     add v8.4s, v8.4s, v13.4s
     ror w22, w22, #16
     add v9.4s, v9.4s, v14.4s
     add w17, w17, w22
-    eor w13, w13, w17
     eor v5.16b, v5.16b, v10.16b
-    ror w13, w13, #12
+    eor w13, w13, w17
     eor v6.16b, v6.16b, v11.16b
+    ror w13, w13, #12
     add w6, w6, w10
     eor v7.16b, v7.16b, v8.16b
     eor w19, w19, w6
     eor v4.16b, v4.16b, v9.16b
     ror w19, w19, #8
-    add w14, w14, w19
     shl v30.4s, v5.4s, #20
-    eor w10, w10, w14
+    add w14, w14, w19
     sri v30.4s, v5.4s, #12
+    eor w10, w10, w14
     ror w10, w10, #7
     shl v5.4s, v6.4s, #20
     add w7, w7, w11
     sri v5.4s, v6.4s, #12
     eor w20, w20, w7
-    ror w20, w20, #8
     shl v6.4s, v7.4s, #20
-    add w15, w15, w20
+    ror w20, w20, #8
     sri v6.4s, v7.4s, #12
+    add w15, w15, w20
     eor w11, w11, w15
     shl v7.4s, v4.4s, #20
     ror w11, w11, #7
     sri v7.4s, v4.4s, #12
     ldr w23, [sp, #0]
-    add w8, w8, w23
     add v0.4s, v0.4s, v30.4s
-    add w8, w8, w12
+    add w8, w8, w23
     add v1.4s, v1.4s, v5.4s
+    add w8, w8, w12
     eor w21, w21, w8
     add v2.4s, v2.4s, v6.4s
     ror w21, w21, #8
     add v3.4s, v3.4s, v7.4s
     add w16, w16, w21
-    eor w12, w12, w16
     eor v15.16b, v15.16b, v0.16b
-    ror w12, w12, #7
+    eor w12, w12, w16
     eor v12.16b, v12.16b, v1.16b
-    add w9, w9, w13
+    ror w12, w12, #7
     eor v13.16b, v13.16b, v2.16b
+    add w9, w9, w13
     eor w22, w22, w9
     eor v14.16b, v14.16b, v3.16b
     ror w22, w22, #8
-    add w17, w17, w22
     tbl v15.16b, {v15.16b}, v31.16b
-    eor w13, w13, w17
+    add w17, w17, w22
     tbl v12.16b, {v12.16b}, v31.16b
-    ror w13, w13, #7
+    eor w13, w13, w17
     tbl v13.16b, {v13.16b}, v31.16b
+    ror w13, w13, #7
     ldr w23, [sp, #4]
     tbl v14.16b, {v14.16b}, v31.16b
     add w6, w6, w23
-    add w6, w6, w11
     add v10.4s, v10.4s, v15.4s
-    eor w22, w22, w6
+    add w6, w6, w11
     add v11.4s, v11.4s, v12.4s
-    ror w22, w22, #16
+    eor w22, w22, w6
     add v8.4s, v8.4s, v13.4s
+    ror w22, w22, #16
     add w16, w16, w22
     add v9.4s, v9.4s, v14.4s
     eor w11, w11, w16
-    ror w11, w11, #12
     eor v30.16b, v30.16b, v10.16b
-    add w7, w7, w12
+    ror w11, w11, #12
     eor v5.16b, v5.16b, v11.16b
-    eor w19, w19, w7
+    add w7, w7, w12
     eor v6.16b, v6.16b, v8.16b
+    eor w19, w19, w7
     ror w19, w19, #16
     eor v7.16b, v7.16b, v9.16b
     add w17, w17, w19
-    eor w12, w12, w17
     shl v4.4s, v7.4s, #25
-    ror w12, w12, #12
+    eor w12, w12, w17
     sri v4.4s, v7.4s, #7
-    add w8, w8, w13
+    ror w12, w12, #12
     shl v7.4s, v6.4s, #25
+    add w8, w8, w13
     eor w20, w20, w8
     sri v7.4s, v6.4s, #7
     ror w20, w20, #16
-    add w14, w14, w20
     shl v6.4s, v5.4s, #25
-    eor w13, w13, w14
+    add w14, w14, w20
     sri v6.4s, v5.4s, #7
-    ror w13, w13, #12
+    eor w13, w13, w14
     shl v5.4s, v30.4s, #25
+    ror w13, w13, #12
     add w9, w9, w10
     sri v5.4s, v30.4s, #7
     eor w21, w21, w9
-    ror w21, w21, #16
     ldr q29, [sp, #384]
-    add w15, w15, w21
+    ror w21, w21, #16
     add v16.4s, v16.4s, v21.4s
-    eor w10, w10, w15
+    add w15, w15, w21
     eor v29.16b, v29.16b, v16.16b
+    eor w10, w10, w15
     ror w10, w10, #12
     rev32 v29.8h, v29.8h
     add w6, w6, w11
-    eor w22, w22, w6
     add v26.4s, v26.4s, v29.4s
-    ror w22, w22, #8
+    eor w22, w22, w6
     eor v21.16b, v21.16b, v26.16b
-    add w16, w16, w22
+    ror w22, w22, #8
     shl v30.4s, v21.4s, #20
+    add w16, w16, w22
     eor w11, w11, w16
     sri v30.4s, v21.4s, #12
     ror w11, w11, #7
-    add w7, w7, w12
     add v16.4s, v16.4s, v30.4s
-    eor w19, w19, w7
+    add w7, w7, w12
     eor v29.16b, v29.16b, v16.16b
-    ror w19, w19, #8
+    eor w19, w19, w7
     tbl v29.16b, {v29.16b}, v31.16b
+    ror w19, w19, #8
     add w17, w17, w19
     add v26.4s, v26.4s, v29.4s
     eor w12, w12, w17
-    ror w12, w12, #7
     str q29, [sp, #384]
-    add w8, w8, w13
+    ror w12, w12, #7
     eor v30.16b, v30.16b, v26.16b
-    eor w20, w20, w8
+    add w8, w8, w13
     shl v21.4s, v30.4s, #25
+    eor w20, w20, w8
     ror w20, w20, #8
     sri v21.4s, v30.4s, #7
     add w14, w14, w20
-    eor w13, w13, w14
     ldr q29, [sp, #336]
-    ror w13, w13, #7
+    eor w13, w13, w14
     add v17.4s, v17.4s, v22.4s
-    add w9, w9, w10
+    ror w13, w13, #7
     eor v29.16b, v29.16b, v17.16b
+    add w9, w9, w10
     eor w21, w21, w9
     rev32 v29.8h, v29.8h
     ror w21, w21, #8
-    add w15, w15, w21
     add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w15
+    add w15, w15, w21
     eor v22.16b, v22.16b, v27.16b
-    ror w10, w10, #7
+    eor w10, w10, w15
     shl v30.4s, v22.4s, #20
+    ror w10, w10, #7
     ldr w23, [sp, #12]
     sri v30.4s, v22.4s, #12
     add w6, w6, w23
-    add w6, w6, w10
     add v17.4s, v17.4s, v30.4s
-    eor w19, w19, w6
+    add w6, w6, w10
     eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #16
+    eor w19, w19, w6
     tbl v29.16b, {v29.16b}, v31.16b
+    ror w19, w19, #16
     add w14, w14, w19
     add v27.4s, v27.4s, v29.4s
     eor w10, w10, w14
-    ror w10, w10, #12
     str q29, [sp, #336]
-    add w7, w7, w11
-    eor v30.16b, v30.16b, v27.16b
-    eor w20, w20, w7
-    shl v22.4s, v30.4s, #25
-    ror w20, w20, #16
-    sri v22.4s, v30.4s, #7
-    add w15, w15, w20
-    eor w11, w11, w15
-    ldr q29, [sp, #352]
-    ror w11, w11, #12
-    add v18.4s, v18.4s, v23.4s
-    add w8, w8, w12
-    eor v29.16b, v29.16b, v18.16b
-    eor w21, w21, w8
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #16
-    add w16, w16, w21
-    add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w16
-    eor v23.16b, v23.16b, v24.16b
-    ror w12, w12, #12
-    shl v30.4s, v23.4s, #20
-    add w9, w9, w13
-    sri v30.4s, v23.4s, #12
-    eor w22, w22, w9
-    ror w22, w22, #16
-    add v18.4s, v18.4s, v30.4s
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v18.16b
-    eor w13, w13, w17
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w13, w13, #12
-    add v24.4s, v24.4s, v29.4s
-    add w6, w6, w10
-    eor w19, w19, w6
-    str q29, [sp, #352]
-    ror w19, w19, #8
-    eor v30.16b, v30.16b, v24.16b
-    add w14, w14, w19
-    shl v23.4s, v30.4s, #25
-    eor w10, w10, w14
-    sri v23.4s, v30.4s, #7
-    ror w10, w10, #7
-    add w7, w7, w11
-    ldr q29, [sp, #368]
-    eor w20, w20, w7
-    add v19.4s, v19.4s, v20.4s
-    ror w20, w20, #8
-    eor v29.16b, v29.16b, v19.16b
-    add w15, w15, w20
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w15
-    ror w11, w11, #7
-    add v25.4s, v25.4s, v29.4s
-    ldr w23, [sp, #8]
-    eor v20.16b, v20.16b, v25.16b
-    add w8, w8, w23
-    shl v30.4s, v20.4s, #20
-    add w8, w8, w12
-    sri v30.4s, v20.4s, #12
-    eor w21, w21, w8
-    ror w21, w21, #8
-    add v19.4s, v19.4s, v30.4s
-    add w16, w16, w21
-    eor v29.16b, v29.16b, v19.16b
-    eor w12, w12, w16
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #7
-    add v25.4s, v25.4s, v29.4s
-    add w9, w9, w13
-    eor w22, w22, w9
-    str q29, [sp, #368]
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v25.16b
-    add w17, w17, w22
-    shl v20.4s, v30.4s, #25
-    eor w13, w13, w17
-    sri v20.4s, v30.4s, #7
-    ror w13, w13, #7
-    add w6, w6, w11
-    ldr q28, [sp, #432]
-    eor w22, w22, w6
-    add v0.4s, v0.4s, v28.4s
-    ror w22, w22, #16
-    ldr q28, [sp, #448]
-    add w16, w16, w22
-    add v1.4s, v1.4s, v28.4s
-    eor w11, w11, w16
-    ror w11, w11, #12
-    add v0.4s, v0.4s, v4.4s
-    add w7, w7, w12
-    add v1.4s, v1.4s, v5.4s
-    eor w19, w19, w7
-    add v2.4s, v2.4s, v6.4s
-    ror w19, w19, #16
-    add v3.4s, v3.4s, v7.4s
-    add w17, w17, w19
-    eor w12, w12, w17
-    eor v12.16b, v12.16b, v0.16b
-    ror w12, w12, #12
-    eor v13.16b, v13.16b, v1.16b
-    add w8, w8, w13
-    eor v14.16b, v14.16b, v2.16b
-    eor w20, w20, w8
-    eor v15.16b, v15.16b, v3.16b
-    ror w20, w20, #16
-    add w14, w14, w20
-    rev32 v12.8h, v12.8h
-    eor w13, w13, w14
-    rev32 v13.8h, v13.8h
-    ror w13, w13, #12
-    rev32 v14.8h, v14.8h
-    add w9, w9, w10
-    rev32 v15.8h, v15.8h
-    eor w21, w21, w9
-    ror w21, w21, #16
-    add v8.4s, v8.4s, v12.4s
-    add w15, w15, w21
-    add v9.4s, v9.4s, v13.4s
-    eor w10, w10, w15
-    add v10.4s, v10.4s, v14.4s
     ror w10, w10, #12
-    add v11.4s, v11.4s, v15.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v4.16b, v4.16b, v8.16b
+    eor v30.16b, v30.16b, v27.16b
+    add w7, w7, w11
+    shl v22.4s, v30.4s, #25
+    eor w20, w20, w7
+    sri v22.4s, v30.4s, #7
+    ror w20, w20, #16
+    add w15, w15, w20
+    ldr q29, [sp, #352]
+    eor w11, w11, w15
+    add v18.4s, v18.4s, v23.4s
+    ror w11, w11, #12
+    eor v29.16b, v29.16b, v18.16b
+    add w8, w8, w12
+    rev32 v29.8h, v29.8h
+    eor w21, w21, w8
+    ror w21, w21, #16
+    add v24.4s, v24.4s, v29.4s
+    add w16, w16, w21
+    eor v23.16b, v23.16b, v24.16b
+    eor w12, w12, w16
+    shl v30.4s, v23.4s, #20
+    ror w12, w12, #12
+    sri v30.4s, v23.4s, #12
+    add w9, w9, w13
+    eor w22, w22, w9
+    add v18.4s, v18.4s, v30.4s
+    ror w22, w22, #16
+    eor v29.16b, v29.16b, v18.16b
+    add w17, w17, w22
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w13, w13, w17
+    add v24.4s, v24.4s, v29.4s
+    ror w13, w13, #12
+    add w6, w6, w10
+    str q29, [sp, #352]
+    eor w19, w19, w6
+    eor v30.16b, v30.16b, v24.16b
+    ror w19, w19, #8
+    shl v23.4s, v30.4s, #25
+    add w14, w14, w19
+    sri v23.4s, v30.4s, #7
+    eor w10, w10, w14
+    ror w10, w10, #7
+    ldr q29, [sp, #368]
+    add w7, w7, w11
+    add v19.4s, v19.4s, v20.4s
+    eor w20, w20, w7
+    eor v29.16b, v29.16b, v19.16b
+    ror w20, w20, #8
+    rev32 v29.8h, v29.8h
+    add w15, w15, w20
+    eor w11, w11, w15
+    add v25.4s, v25.4s, v29.4s
+    ror w11, w11, #7
+    eor v20.16b, v20.16b, v25.16b
+    ldr w23, [sp, #8]
+    shl v30.4s, v20.4s, #20
+    add w8, w8, w23
+    sri v30.4s, v20.4s, #12
+    add w8, w8, w12
+    eor w21, w21, w8
+    add v19.4s, v19.4s, v30.4s
+    ror w21, w21, #8
+    eor v29.16b, v29.16b, v19.16b
+    add w16, w16, w21
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w12, w12, w16
+    add v25.4s, v25.4s, v29.4s
+    ror w12, w12, #7
+    add w9, w9, w13
+    str q29, [sp, #368]
+    eor w22, w22, w9
+    eor v30.16b, v30.16b, v25.16b
     ror w22, w22, #8
-    eor v5.16b, v5.16b, v9.16b
+    shl v20.4s, v30.4s, #25
+    add w17, w17, w22
+    sri v20.4s, v30.4s, #7
+    eor w13, w13, w17
+    ror w13, w13, #7
+    ldr q28, [sp, #432]
+    add w6, w6, w11
+    add v0.4s, v0.4s, v28.4s
+    eor w22, w22, w6
+    ldr q28, [sp, #448]
+    ror w22, w22, #16
+    add v1.4s, v1.4s, v28.4s
     add w16, w16, w22
-    eor v6.16b, v6.16b, v10.16b
     eor w11, w11, w16
+    add v0.4s, v0.4s, v4.4s
+    ror w11, w11, #12
+    add v1.4s, v1.4s, v5.4s
+    add w7, w7, w12
+    add v2.4s, v2.4s, v6.4s
+    eor w19, w19, w7
+    add v3.4s, v3.4s, v7.4s
+    ror w19, w19, #16
+    add w17, w17, w19
+    eor v12.16b, v12.16b, v0.16b
+    eor w12, w12, w17
+    eor v13.16b, v13.16b, v1.16b
+    ror w12, w12, #12
+    eor v14.16b, v14.16b, v2.16b
+    add w8, w8, w13
+    eor v15.16b, v15.16b, v3.16b
+    eor w20, w20, w8
+    ror w20, w20, #16
+    rev32 v12.8h, v12.8h
+    add w14, w14, w20
+    rev32 v13.8h, v13.8h
+    eor w13, w13, w14
+    rev32 v14.8h, v14.8h
+    ror w13, w13, #12
+    rev32 v15.8h, v15.8h
+    add w9, w9, w10
+    eor w21, w21, w9
+    add v8.4s, v8.4s, v12.4s
+    ror w21, w21, #16
+    add v9.4s, v9.4s, v13.4s
+    add w15, w15, w21
+    add v10.4s, v10.4s, v14.4s
+    eor w10, w10, w15
+    add v11.4s, v11.4s, v15.4s
+    ror w10, w10, #12
+    add w6, w6, w11
+    eor v4.16b, v4.16b, v8.16b
+    eor w22, w22, w6
+    eor v5.16b, v5.16b, v9.16b
+    ror w22, w22, #8
+    eor v6.16b, v6.16b, v10.16b
+    add w16, w16, w22
     eor v7.16b, v7.16b, v11.16b
+    eor w11, w11, w16
+    shl v30.4s, v4.4s, #20
     ror w11, w11, #7
     ldr w23, [sp, #0]
-    shl v30.4s, v4.4s, #20
-    add w7, w7, w23
     sri v30.4s, v4.4s, #12
-    add w7, w7, w12
+    add w7, w7, w23
     shl v4.4s, v5.4s, #20
-    eor w19, w19, w7
+    add w7, w7, w12
     sri v4.4s, v5.4s, #12
+    eor w19, w19, w7
+    shl v5.4s, v6.4s, #20
     ror w19, w19, #8
     add w17, w17, w19
-    shl v5.4s, v6.4s, #20
-    eor w12, w12, w17
     sri v5.4s, v6.4s, #12
-    ror w12, w12, #7
+    eor w12, w12, w17
     shl v6.4s, v7.4s, #20
-    add w8, w8, w13
+    ror w12, w12, #7
     sri v6.4s, v7.4s, #12
-    eor w20, w20, w8
-    ror w20, w20, #8
+    add w8, w8, w13
     ldr q28, [sp, #400]
-    add w14, w14, w20
+    eor w20, w20, w8
+    ror w20, w20, #8
     add v2.4s, v2.4s, v28.4s
-    eor w13, w13, w14
+    add w14, w14, w20
     add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
+    eor w13, w13, w14
     add v1.4s, v1.4s, v4.4s
+    ror w13, w13, #7
+    add v2.4s, v2.4s, v5.4s
     ldr w23, [sp, #4]
     add w9, w9, w23
-    add v2.4s, v2.4s, v5.4s
-    add w9, w9, w10
     add v3.4s, v3.4s, v6.4s
-    eor w21, w21, w9
+    add w9, w9, w10
     eor v12.16b, v12.16b, v0.16b
-    ror w21, w21, #8
+    eor w21, w21, w9
     eor v13.16b, v13.16b, v1.16b
+    ror w21, w21, #8
+    eor v14.16b, v14.16b, v2.16b
     add w15, w15, w21
     eor w10, w10, w15
-    eor v14.16b, v14.16b, v2.16b
-    ror w10, w10, #7
     eor v15.16b, v15.16b, v3.16b
-    add w6, w6, w10
+    ror w10, w10, #7
     tbl v12.16b, {v12.16b}, v31.16b
-    eor w19, w19, w6
+    add w6, w6, w10
     tbl v13.16b, {v13.16b}, v31.16b
+    eor w19, w19, w6
+    tbl v14.16b, {v14.16b}, v31.16b
     ror w19, w19, #16
     add w14, w14, w19
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w10, w10, w14
     tbl v15.16b, {v15.16b}, v31.16b
-    ror w10, w10, #12
+    eor w10, w10, w14
     add v8.4s, v8.4s, v12.4s
-    add w7, w7, w11
+    ror w10, w10, #12
     add v9.4s, v9.4s, v13.4s
+    add w7, w7, w11
+    add v10.4s, v10.4s, v14.4s
     eor w20, w20, w7
     ror w20, w20, #16
-    add v10.4s, v10.4s, v14.4s
-    add w15, w15, w20
     add v11.4s, v11.4s, v15.4s
-    eor w11, w11, w15
+    add w15, w15, w20
     eor v30.16b, v30.16b, v8.16b
-    ror w11, w11, #12
+    eor w11, w11, w15
     eor v4.16b, v4.16b, v9.16b
+    ror w11, w11, #12
+    eor v5.16b, v5.16b, v10.16b
     add w8, w8, w12
     eor w21, w21, w8
-    eor v5.16b, v5.16b, v10.16b
-    ror w21, w21, #16
     eor v6.16b, v6.16b, v11.16b
-    add w16, w16, w21
+    ror w21, w21, #16
     shl v7.4s, v6.4s, #25
-    eor w12, w12, w16
+    add w16, w16, w21
     sri v7.4s, v6.4s, #7
+    eor w12, w12, w16
+    shl v6.4s, v5.4s, #25
     ror w12, w12, #12
     add w9, w9, w13
-    shl v6.4s, v5.4s, #25
-    eor w22, w22, w9
     sri v6.4s, v5.4s, #7
-    ror w22, w22, #16
+    eor w22, w22, w9
     shl v5.4s, v4.4s, #25
-    add w17, w17, w22
+    ror w22, w22, #16
     sri v5.4s, v4.4s, #7
+    add w17, w17, w22
+    shl v4.4s, v30.4s, #25
     eor w13, w13, w17
     ror w13, w13, #12
-    shl v4.4s, v30.4s, #25
-    add w6, w6, w10
     sri v4.4s, v30.4s, #7
-    eor w19, w19, w6
+    add w6, w6, w10
     ldr q29, [sp, #336]
-    ror w19, w19, #8
+    eor w19, w19, w6
     ldr q28, [sp, #496]
+    ror w19, w19, #8
+    add v16.4s, v16.4s, v28.4s
     add w14, w14, w19
     eor w10, w10, w14
-    add v16.4s, v16.4s, v28.4s
-    ror w10, w10, #7
     add v16.4s, v16.4s, v20.4s
-    add w7, w7, w11
+    ror w10, w10, #7
     eor v29.16b, v29.16b, v16.16b
-    eor w20, w20, w7
+    add w7, w7, w11
     rev32 v29.8h, v29.8h
+    eor w20, w20, w7
+    add v24.4s, v24.4s, v29.4s
     ror w20, w20, #8
     add w15, w15, w20
-    add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w15
     eor v20.16b, v20.16b, v24.16b
-    ror w11, w11, #7
+    eor w11, w11, w15
     shl v30.4s, v20.4s, #20
-    ldr w23, [sp, #12]
+    ror w11, w11, #7
     sri v30.4s, v20.4s, #12
+    ldr w23, [sp, #12]
+    add v16.4s, v16.4s, v30.4s
     add w8, w8, w23
     add w8, w8, w12
-    add v16.4s, v16.4s, v30.4s
-    eor w21, w21, w8
     eor v29.16b, v29.16b, v16.16b
-    ror w21, w21, #8
+    eor w21, w21, w8
     tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w21
+    ror w21, w21, #8
     add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w16
-    ror w12, w12, #7
+    add w16, w16, w21
     str q29, [sp, #336]
-    add w9, w9, w13
+    eor w12, w12, w16
     eor v30.16b, v30.16b, v24.16b
-    eor w22, w22, w9
+    ror w12, w12, #7
+    add w9, w9, w13
     shl v20.4s, v30.4s, #25
-    ror w22, w22, #8
+    eor w22, w22, w9
     sri v20.4s, v30.4s, #7
-    add w17, w17, w22
-    eor w13, w13, w17
+    ror w22, w22, #8
     ldr q29, [sp, #352]
-    ror w13, w13, #7
+    add w17, w17, w22
     ldr q28, [sp, #512]
-    add w6, w6, w11
+    eor w13, w13, w17
+    ror w13, w13, #7
     add v17.4s, v17.4s, v28.4s
-    eor w22, w22, w6
-    add v17.4s, v17.4s, v21.4s
-    ror w22, w22, #16
-    add w16, w16, w22
-    eor v29.16b, v29.16b, v17.16b
-    eor w11, w11, w16
-    rev32 v29.8h, v29.8h
-    ror w11, w11, #12
-    add v25.4s, v25.4s, v29.4s
-    add w7, w7, w12
-    eor v21.16b, v21.16b, v25.16b
-    eor w19, w19, w7
-    ror w19, w19, #16
-    shl v30.4s, v21.4s, #20
-    add w17, w17, w19
-    sri v30.4s, v21.4s, #12
-    eor w12, w12, w17
-    add v17.4s, v17.4s, v30.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w8, w8, w13
-    eor w20, w20, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #16
-    add v25.4s, v25.4s, v29.4s
-    add w14, w14, w20
-    str q29, [sp, #352]
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v25.16b
-    ror w13, w13, #12
-    ldr w23, [sp, #4]
-    shl v21.4s, v30.4s, #25
-    add w9, w9, w23
-    sri v21.4s, v30.4s, #7
-    add w9, w9, w10
-    ldr q29, [sp, #368]
-    eor w21, w21, w9
-    add v18.4s, v18.4s, v22.4s
-    ror w21, w21, #16
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v18.16b
-    eor w10, w10, w15
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #12
-    add v26.4s, v26.4s, v29.4s
-    ldr w23, [sp, #0]
-    eor v22.16b, v22.16b, v26.16b
-    add w6, w6, w23
     add w6, w6, w11
-    shl v30.4s, v22.4s, #20
+    add v17.4s, v17.4s, v21.4s
     eor w22, w22, w6
+    eor v29.16b, v29.16b, v17.16b
+    ror w22, w22, #16
+    rev32 v29.8h, v29.8h
+    add w16, w16, w22
+    eor w11, w11, w16
+    add v25.4s, v25.4s, v29.4s
+    ror w11, w11, #12
+    eor v21.16b, v21.16b, v25.16b
+    add w7, w7, w12
+    shl v30.4s, v21.4s, #20
+    eor w19, w19, w7
+    sri v30.4s, v21.4s, #12
+    ror w19, w19, #16
+    add w17, w17, w19
+    add v17.4s, v17.4s, v30.4s
+    eor w12, w12, w17
+    eor v29.16b, v29.16b, v17.16b
+    ror w12, w12, #12
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w8, w8, w13
+    add v25.4s, v25.4s, v29.4s
+    eor w20, w20, w8
+    ror w20, w20, #16
+    str q29, [sp, #352]
+    add w14, w14, w20
+    eor v30.16b, v30.16b, v25.16b
+    eor w13, w13, w14
+    shl v21.4s, v30.4s, #25
+    ror w13, w13, #12
+    sri v21.4s, v30.4s, #7
+    ldr w23, [sp, #4]
+    add w9, w9, w23
+    ldr q29, [sp, #368]
+    add w9, w9, w10
+    add v18.4s, v18.4s, v22.4s
+    eor w21, w21, w9
+    eor v29.16b, v29.16b, v18.16b
+    ror w21, w21, #16
+    rev32 v29.8h, v29.8h
+    add w15, w15, w21
+    eor w10, w10, w15
+    add v26.4s, v26.4s, v29.4s
+    ror w10, w10, #12
+    eor v22.16b, v22.16b, v26.16b
+    ldr w23, [sp, #0]
+    shl v30.4s, v22.4s, #20
+    add w6, w6, w23
     sri v30.4s, v22.4s, #12
-    ror w22, w22, #8
+    add w6, w6, w11
+    eor w22, w22, w6
     ldr q28, [sp, #464]
-    add w16, w16, w22
+    ror w22, w22, #8
     add v18.4s, v18.4s, v28.4s
-    eor w11, w11, w16
-    ror w11, w11, #7
+    add w16, w16, w22
     add v18.4s, v18.4s, v30.4s
-    ldr w23, [sp, #8]
+    eor w11, w11, w16
     eor v29.16b, v29.16b, v18.16b
-    add w7, w7, w23
+    ror w11, w11, #7
+    ldr w23, [sp, #8]
     tbl v29.16b, {v29.16b}, v31.16b
-    add w7, w7, w12
+    add w7, w7, w23
     add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w7
-    ror w19, w19, #8
+    add w7, w7, w12
     str q29, [sp, #368]
-    add w17, w17, w19
+    eor w19, w19, w7
     eor v30.16b, v30.16b, v26.16b
-    eor w12, w12, w17
+    ror w19, w19, #8
+    add w17, w17, w19
     shl v22.4s, v30.4s, #25
-    ror w12, w12, #7
+    eor w12, w12, w17
     sri v22.4s, v30.4s, #7
-    add w8, w8, w13
-    eor w20, w20, w8
+    ror w12, w12, #7
     ldr q29, [sp, #384]
-    ror w20, w20, #8
+    add w8, w8, w13
     add v19.4s, v19.4s, v23.4s
-    add w14, w14, w20
+    eor w20, w20, w8
+    ror w20, w20, #8
     eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w14
+    add w14, w14, w20
     rev32 v29.8h, v29.8h
-    ror w13, w13, #7
-    add w9, w9, w10
+    eor w13, w13, w14
     add v27.4s, v27.4s, v29.4s
-    eor w21, w21, w9
+    ror w13, w13, #7
     eor v23.16b, v23.16b, v27.16b
-    ror w21, w21, #8
+    add w9, w9, w10
+    eor w21, w21, w9
     shl v30.4s, v23.4s, #20
-    add w15, w15, w21
+    ror w21, w21, #8
     sri v30.4s, v23.4s, #12
-    eor w10, w10, w15
-    ror w10, w10, #7
+    add w15, w15, w21
     add v19.4s, v19.4s, v30.4s
-    add w6, w6, w10
+    eor w10, w10, w15
     eor v29.16b, v29.16b, v19.16b
-    eor w19, w19, w6
+    ror w10, w10, #7
+    add w6, w6, w10
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w19, w19, #16
+    eor w19, w19, w6
     add v27.4s, v27.4s, v29.4s
-    add w14, w14, w19
-    eor w10, w10, w14
+    ror w19, w19, #16
     str q29, [sp, #384]
-    ror w10, w10, #12
+    add w14, w14, w19
     eor v30.16b, v30.16b, v27.16b
-    add w7, w7, w11
+    eor w10, w10, w14
     shl v23.4s, v30.4s, #25
-    eor w20, w20, w7
+    ror w10, w10, #12
+    add w7, w7, w11
     sri v23.4s, v30.4s, #7
-    ror w20, w20, #16
-    add w15, w15, w20
+    eor w20, w20, w7
     ldr q28, [sp, #416]
-    eor w11, w11, w15
+    ror w20, w20, #16
     add v0.4s, v0.4s, v28.4s
-    ror w11, w11, #12
+    add w15, w15, w20
     add v0.4s, v0.4s, v5.4s
-    add w8, w8, w12
+    eor w11, w11, w15
+    ror w11, w11, #12
     add v1.4s, v1.4s, v6.4s
-    eor w21, w21, w8
-    ror w21, w21, #16
+    add w8, w8, w12
     add v2.4s, v2.4s, v7.4s
-    add w16, w16, w21
+    eor w21, w21, w8
     add v3.4s, v3.4s, v4.4s
-    eor w12, w12, w16
+    ror w21, w21, #16
     eor v15.16b, v15.16b, v0.16b
-    ror w12, w12, #12
+    add w16, w16, w21
+    eor w12, w12, w16
     eor v12.16b, v12.16b, v1.16b
-    add w9, w9, w13
-    eor w22, w22, w9
+    ror w12, w12, #12
     eor v13.16b, v13.16b, v2.16b
-    ror w22, w22, #16
+    add w9, w9, w13
     eor v14.16b, v14.16b, v3.16b
-    add w17, w17, w22
+    eor w22, w22, w9
     rev32 v15.8h, v15.8h
-    eor w13, w13, w17
+    ror w22, w22, #16
+    add w17, w17, w22
     rev32 v12.8h, v12.8h
-    ror w13, w13, #12
-    add w6, w6, w10
+    eor w13, w13, w17
     rev32 v13.8h, v13.8h
-    eor w19, w19, w6
+    ror w13, w13, #12
     rev32 v14.8h, v14.8h
-    ror w19, w19, #8
+    add w6, w6, w10
     add v10.4s, v10.4s, v15.4s
-    add w14, w14, w19
+    eor w19, w19, w6
+    ror w19, w19, #8
     add v11.4s, v11.4s, v12.4s
-    eor w10, w10, w14
-    ror w10, w10, #7
+    add w14, w14, w19
     add v8.4s, v8.4s, v13.4s
-    add w7, w7, w11
+    eor w10, w10, w14
     add v9.4s, v9.4s, v14.4s
-    eor w20, w20, w7
+    ror w10, w10, #7
     eor v5.16b, v5.16b, v10.16b
-    ror w20, w20, #8
+    add w7, w7, w11
+    eor w20, w20, w7
     eor v6.16b, v6.16b, v11.16b
-    add w15, w15, w20
-    eor w11, w11, w15
+    ror w20, w20, #8
     eor v7.16b, v7.16b, v8.16b
-    ror w11, w11, #7
+    add w15, w15, w20
     eor v4.16b, v4.16b, v9.16b
-    add w8, w8, w12
+    eor w11, w11, w15
     shl v30.4s, v5.4s, #20
-    eor w21, w21, w8
+    ror w11, w11, #7
+    add w8, w8, w12
     sri v30.4s, v5.4s, #12
-    ror w21, w21, #8
-    add w16, w16, w21
+    eor w21, w21, w8
     shl v5.4s, v6.4s, #20
-    eor w12, w12, w16
+    ror w21, w21, #8
     sri v5.4s, v6.4s, #12
-    ror w12, w12, #7
+    add w16, w16, w21
     shl v6.4s, v7.4s, #20
-    add w9, w9, w13
+    eor w12, w12, w16
+    ror w12, w12, #7
     sri v6.4s, v7.4s, #12
-    eor w22, w22, w9
-    ror w22, w22, #8
-    shl v7.4s, v4.4s, #20
-    add w17, w17, w22
-    sri v7.4s, v4.4s, #12
-    eor w13, w13, w17
-    add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
-    add v1.4s, v1.4s, v5.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v2.4s, v2.4s, v6.4s
-    ror w22, w22, #16
-    add v3.4s, v3.4s, v7.4s
-    add w16, w16, w22
-    eor v15.16b, v15.16b, v0.16b
-    eor w11, w11, w16
-    eor v12.16b, v12.16b, v1.16b
-    ror w11, w11, #12
-    add w7, w7, w12
-    eor v13.16b, v13.16b, v2.16b
-    eor w19, w19, w7
-    eor v14.16b, v14.16b, v3.16b
-    ror w19, w19, #16
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w17, w17, w19
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w12, w12, w17
-    ror w12, w12, #12
-    tbl v13.16b, {v13.16b}, v31.16b
-    ldr w23, [sp, #0]
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w8, w8, w23
-    add v10.4s, v10.4s, v15.4s
-    add w8, w8, w13
-    add v11.4s, v11.4s, v12.4s
-    eor w20, w20, w8
-    ror w20, w20, #16
-    add v8.4s, v8.4s, v13.4s
-    add w14, w14, w20
-    add v9.4s, v9.4s, v14.4s
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v10.16b
-    ror w13, w13, #12
-    eor v5.16b, v5.16b, v11.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    eor v6.16b, v6.16b, v8.16b
-    ror w21, w21, #16
-    eor v7.16b, v7.16b, v9.16b
-    add w15, w15, w21
-    shl v4.4s, v7.4s, #25
-    eor w10, w10, w15
-    sri v4.4s, v7.4s, #7
-    ror w10, w10, #12
-    ldr w23, [sp, #8]
-    shl v7.4s, v6.4s, #25
-    add w6, w6, w23
-    sri v7.4s, v6.4s, #7
-    add w6, w6, w11
-    shl v6.4s, v5.4s, #25
-    eor w22, w22, w6
-    sri v6.4s, v5.4s, #7
-    ror w22, w22, #8
-    add w16, w16, w22
-    shl v5.4s, v30.4s, #25
-    eor w11, w11, w16
-    sri v5.4s, v30.4s, #7
-    ror w11, w11, #7
-    ldr q29, [sp, #384]
-    ldr w23, [sp, #12]
-    ldr q28, [sp, #480]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v16.4s, v16.4s, v28.4s
-    eor w19, w19, w7
-    add v16.4s, v16.4s, v21.4s
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w17, w17, w19
-    rev32 v29.8h, v29.8h
-    eor w12, w12, w17
-    ror w12, w12, #7
-    add v26.4s, v26.4s, v29.4s
-    ldr w23, [sp, #4]
-    eor v21.16b, v21.16b, v26.16b
-    add w8, w8, w23
-    shl v30.4s, v21.4s, #20
-    add w8, w8, w13
-    sri v30.4s, v21.4s, #12
-    eor w20, w20, w8
-    ror w20, w20, #8
-    add v16.4s, v16.4s, v30.4s
-    add w14, w14, w20
-    eor v29.16b, v29.16b, v16.16b
-    eor w13, w13, w14
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w13, w13, #7
-    add v26.4s, v26.4s, v29.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    str q29, [sp, #384]
-    ror w21, w21, #8
-    eor v30.16b, v30.16b, v26.16b
-    add w15, w15, w21
-    shl v21.4s, v30.4s, #25
-    eor w10, w10, w15
-    sri v21.4s, v30.4s, #7
-    ror w10, w10, #7
-    add w6, w6, w10
-    ldr q29, [sp, #336]
-    eor w19, w19, w6
-    add v17.4s, v17.4s, v22.4s
-    ror w19, w19, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w14, w14, w19
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w14
-    ror w10, w10, #12
-    add v27.4s, v27.4s, v29.4s
-    add w7, w7, w11
-    eor v22.16b, v22.16b, v27.16b
-    eor w20, w20, w7
-    shl v30.4s, v22.4s, #20
-    ror w20, w20, #16
-    sri v30.4s, v22.4s, #12
-    add w15, w15, w20
-    eor w11, w11, w15
-    add v17.4s, v17.4s, v30.4s
-    ror w11, w11, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w8, w8, w12
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w21, w21, w8
-    add v27.4s, v27.4s, v29.4s
-    ror w21, w21, #16
-    add w16, w16, w21
-    str q29, [sp, #336]
-    eor w12, w12, w16
-    eor v30.16b, v30.16b, v27.16b
-    ror w12, w12, #12
-    shl v22.4s, v30.4s, #25
     add w9, w9, w13
-    sri v22.4s, v30.4s, #7
+    shl v7.4s, v4.4s, #20
     eor w22, w22, w9
-    ror w22, w22, #16
-    ldr q29, [sp, #352]
+    sri v7.4s, v4.4s, #12
+    ror w22, w22, #8
+    add v0.4s, v0.4s, v30.4s
     add w17, w17, w22
-    add v18.4s, v18.4s, v23.4s
     eor w13, w13, w17
-    eor v29.16b, v29.16b, v18.16b
+    add v1.4s, v1.4s, v5.4s
+    ror w13, w13, #7
+    add v2.4s, v2.4s, v6.4s
+    add w6, w6, w11
+    add v3.4s, v3.4s, v7.4s
+    eor w22, w22, w6
+    eor v15.16b, v15.16b, v0.16b
+    ror w22, w22, #16
+    add w16, w16, w22
+    eor v12.16b, v12.16b, v1.16b
+    eor w11, w11, w16
+    eor v13.16b, v13.16b, v2.16b
+    ror w11, w11, #12
+    eor v14.16b, v14.16b, v3.16b
+    add w7, w7, w12
+    tbl v15.16b, {v15.16b}, v31.16b
+    eor w19, w19, w7
+    ror w19, w19, #16
+    tbl v12.16b, {v12.16b}, v31.16b
+    add w17, w17, w19
+    tbl v13.16b, {v13.16b}, v31.16b
+    eor w12, w12, w17
+    tbl v14.16b, {v14.16b}, v31.16b
+    ror w12, w12, #12
+    add v10.4s, v10.4s, v15.4s
+    ldr w23, [sp, #0]
+    add w8, w8, w23
+    add v11.4s, v11.4s, v12.4s
+    add w8, w8, w13
+    add v8.4s, v8.4s, v13.4s
+    eor w20, w20, w8
+    add v9.4s, v9.4s, v14.4s
+    ror w20, w20, #16
+    eor v30.16b, v30.16b, v10.16b
+    add w14, w14, w20
+    eor w13, w13, w14
+    eor v5.16b, v5.16b, v11.16b
     ror w13, w13, #12
+    eor v6.16b, v6.16b, v8.16b
+    add w9, w9, w10
+    eor v7.16b, v7.16b, v9.16b
+    eor w21, w21, w9
+    shl v4.4s, v7.4s, #25
+    ror w21, w21, #16
+    sri v4.4s, v7.4s, #7
+    add w15, w15, w21
+    eor w10, w10, w15
+    shl v7.4s, v6.4s, #25
+    ror w10, w10, #12
+    sri v7.4s, v6.4s, #7
+    ldr w23, [sp, #8]
+    shl v6.4s, v5.4s, #25
+    add w6, w6, w23
+    sri v6.4s, v5.4s, #7
+    add w6, w6, w11
+    eor w22, w22, w6
+    shl v5.4s, v30.4s, #25
+    ror w22, w22, #8
+    sri v5.4s, v30.4s, #7
+    add w16, w16, w22
+    ldr q29, [sp, #384]
+    eor w11, w11, w16
+    ldr q28, [sp, #480]
+    ror w11, w11, #7
+    ldr w23, [sp, #12]
+    add v16.4s, v16.4s, v28.4s
+    add w7, w7, w23
+    add v16.4s, v16.4s, v21.4s
+    add w7, w7, w12
+    eor v29.16b, v29.16b, v16.16b
+    eor w19, w19, w7
     rev32 v29.8h, v29.8h
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v24.4s, v24.4s, v29.4s
     ror w19, w19, #8
-    eor v23.16b, v23.16b, v24.16b
-    add w14, w14, w19
-    shl v30.4s, v23.4s, #20
-    eor w10, w10, w14
-    sri v30.4s, v23.4s, #12
-    ror w10, w10, #7
-    add w7, w7, w11
-    add v18.4s, v18.4s, v30.4s
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v18.16b
+    add w17, w17, w19
+    add v26.4s, v26.4s, v29.4s
+    eor w12, w12, w17
+    eor v21.16b, v21.16b, v26.16b
+    ror w12, w12, #7
+    shl v30.4s, v21.4s, #20
+    ldr w23, [sp, #4]
+    sri v30.4s, v21.4s, #12
+    add w8, w8, w23
+    add w8, w8, w13
+    add v16.4s, v16.4s, v30.4s
+    eor w20, w20, w8
+    eor v29.16b, v29.16b, v16.16b
     ror w20, w20, #8
     tbl v29.16b, {v29.16b}, v31.16b
+    add w14, w14, w20
+    add v26.4s, v26.4s, v29.4s
+    eor w13, w13, w14
+    ror w13, w13, #7
+    str q29, [sp, #384]
+    add w9, w9, w10
+    eor v30.16b, v30.16b, v26.16b
+    eor w21, w21, w9
+    shl v21.4s, v30.4s, #25
+    ror w21, w21, #8
+    sri v21.4s, v30.4s, #7
+    add w15, w15, w21
+    eor w10, w10, w15
+    ldr q29, [sp, #336]
+    ror w10, w10, #7
+    add v17.4s, v17.4s, v22.4s
+    add w6, w6, w10
+    eor v29.16b, v29.16b, v17.16b
+    eor w19, w19, w6
+    rev32 v29.8h, v29.8h
+    ror w19, w19, #16
+    add w14, w14, w19
+    add v27.4s, v27.4s, v29.4s
+    eor w10, w10, w14
+    eor v22.16b, v22.16b, v27.16b
+    ror w10, w10, #12
+    shl v30.4s, v22.4s, #20
+    add w7, w7, w11
+    sri v30.4s, v22.4s, #12
+    eor w20, w20, w7
+    ror w20, w20, #16
+    add v17.4s, v17.4s, v30.4s
     add w15, w15, w20
-    add v24.4s, v24.4s, v29.4s
+    eor v29.16b, v29.16b, v17.16b
     eor w11, w11, w15
-    ror w11, w11, #7
-    str q29, [sp, #352]
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w11, w11, #12
+    add v27.4s, v27.4s, v29.4s
     add w8, w8, w12
-    eor v30.16b, v30.16b, v24.16b
     eor w21, w21, w8
+    str q29, [sp, #336]
+    ror w21, w21, #16
+    eor v30.16b, v30.16b, v27.16b
+    add w16, w16, w21
+    shl v22.4s, v30.4s, #25
+    eor w12, w12, w16
+    sri v22.4s, v30.4s, #7
+    ror w12, w12, #12
+    add w9, w9, w13
+    ldr q29, [sp, #352]
+    eor w22, w22, w9
+    add v18.4s, v18.4s, v23.4s
+    ror w22, w22, #16
+    eor v29.16b, v29.16b, v18.16b
+    add w17, w17, w22
+    rev32 v29.8h, v29.8h
+    eor w13, w13, w17
+    ror w13, w13, #12
+    add v24.4s, v24.4s, v29.4s
+    add w6, w6, w10
+    eor v23.16b, v23.16b, v24.16b
+    eor w19, w19, w6
+    shl v30.4s, v23.4s, #20
+    ror w19, w19, #8
+    sri v30.4s, v23.4s, #12
+    add w14, w14, w19
+    eor w10, w10, w14
+    add v18.4s, v18.4s, v30.4s
+    ror w10, w10, #7
+    eor v29.16b, v29.16b, v18.16b
+    add w7, w7, w11
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w20, w20, w7
+    add v24.4s, v24.4s, v29.4s
+    ror w20, w20, #8
+    add w15, w15, w20
+    str q29, [sp, #352]
+    eor w11, w11, w15
+    eor v30.16b, v30.16b, v24.16b
+    ror w11, w11, #7
     shl v23.4s, v30.4s, #25
+    add w8, w8, w12
+    sri v23.4s, v30.4s, #7
+    eor w21, w21, w8
+    ldr q29, [sp, #368]
     ror w21, w21, #8
     add w16, w16, w21
-    sri v23.4s, v30.4s, #7
-    eor w12, w12, w16
-    ldr q29, [sp, #368]
-    ror w12, w12, #7
     add v19.4s, v19.4s, v20.4s
-    ldr w23, [sp, #4]
+    eor w12, w12, w16
     eor v29.16b, v29.16b, v19.16b
+    ror w12, w12, #7
+    rev32 v29.8h, v29.8h
+    ldr w23, [sp, #4]
+    add v25.4s, v25.4s, v29.4s
     add w9, w9, w23
     add w9, w9, w13
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w9
-    add v25.4s, v25.4s, v29.4s
-    ror w22, w22, #8
     eor v20.16b, v20.16b, v25.16b
-    add w17, w17, w22
+    eor w22, w22, w9
     shl v30.4s, v20.4s, #20
+    ror w22, w22, #8
+    sri v30.4s, v20.4s, #12
+    add w17, w17, w22
+    add v19.4s, v19.4s, v30.4s
     eor w13, w13, w17
     ror w13, w13, #7
-    sri v30.4s, v20.4s, #12
-    add w6, w6, w11
-    add v19.4s, v19.4s, v30.4s
-    eor w22, w22, w6
     eor v29.16b, v29.16b, v19.16b
-    ror w22, w22, #16
+    add w6, w6, w11
     tbl v29.16b, {v29.16b}, v31.16b
+    eor w22, w22, w6
+    add v25.4s, v25.4s, v29.4s
+    ror w22, w22, #16
+    str q29, [sp, #368]
     add w16, w16, w22
     eor w11, w11, w16
-    add v25.4s, v25.4s, v29.4s
-    ror w11, w11, #12
-    str q29, [sp, #368]
-    ldr w23, [sp, #0]
     eor v30.16b, v30.16b, v25.16b
-    add w7, w7, w23
+    ror w11, w11, #12
     shl v20.4s, v30.4s, #25
+    ldr w23, [sp, #0]
+    sri v20.4s, v30.4s, #7
+    add w7, w7, w23
+    ldr q28, [sp, #448]
     add w7, w7, w12
     eor w19, w19, w7
-    sri v20.4s, v30.4s, #7
-    ror w19, w19, #16
-    ldr q28, [sp, #448]
-    add w17, w17, w19
     add v0.4s, v0.4s, v28.4s
-    eor w12, w12, w17
+    ror w19, w19, #16
     add v0.4s, v0.4s, v4.4s
+    add w17, w17, w19
+    add v1.4s, v1.4s, v5.4s
+    eor w12, w12, w17
+    add v2.4s, v2.4s, v6.4s
     ror w12, w12, #12
     ldr w23, [sp, #8]
-    add v1.4s, v1.4s, v5.4s
-    add w8, w8, w23
-    add v2.4s, v2.4s, v6.4s
-    add w8, w8, w13
     add v3.4s, v3.4s, v7.4s
-    eor w20, w20, w8
+    add w8, w8, w23
     eor v12.16b, v12.16b, v0.16b
+    add w8, w8, w13
+    eor v13.16b, v13.16b, v1.16b
+    eor w20, w20, w8
+    eor v14.16b, v14.16b, v2.16b
     ror w20, w20, #16
     add w14, w14, w20
-    eor v13.16b, v13.16b, v1.16b
-    eor w13, w13, w14
-    eor v14.16b, v14.16b, v2.16b
-    ror w13, w13, #12
     eor v15.16b, v15.16b, v3.16b
-    add w9, w9, w10
+    eor w13, w13, w14
     rev32 v12.8h, v12.8h
+    ror w13, w13, #12
+    rev32 v13.8h, v13.8h
+    add w9, w9, w10
+    rev32 v14.8h, v14.8h
     eor w21, w21, w9
     ror w21, w21, #16
-    rev32 v13.8h, v13.8h
-    add w15, w15, w21
-    rev32 v14.8h, v14.8h
-    eor w10, w10, w15
     rev32 v15.8h, v15.8h
-    ror w10, w10, #12
+    add w15, w15, w21
     add v8.4s, v8.4s, v12.4s
+    eor w10, w10, w15
+    add v9.4s, v9.4s, v13.4s
+    ror w10, w10, #12
+    add v10.4s, v10.4s, v14.4s
     ldr w23, [sp, #12]
     add w6, w6, w23
-    add v9.4s, v9.4s, v13.4s
-    add w6, w6, w11
-    add v10.4s, v10.4s, v14.4s
-    eor w22, w22, w6
     add v11.4s, v11.4s, v15.4s
-    ror w22, w22, #8
+    add w6, w6, w11
     eor v4.16b, v4.16b, v8.16b
-    add w16, w16, w22
-    eor w11, w11, w16
+    eor w22, w22, w6
     eor v5.16b, v5.16b, v9.16b
-    ror w11, w11, #7
+    ror w22, w22, #8
     eor v6.16b, v6.16b, v10.16b
-    add w7, w7, w12
+    add w16, w16, w22
+    eor w11, w11, w16
     eor v7.16b, v7.16b, v11.16b
-    eor w19, w19, w7
+    ror w11, w11, #7
     shl v30.4s, v4.4s, #20
-    ror w19, w19, #8
-    add w17, w17, w19
+    add w7, w7, w12
     sri v30.4s, v4.4s, #12
-    eor w12, w12, w17
+    eor w19, w19, w7
     shl v4.4s, v5.4s, #20
-    ror w12, w12, #7
+    ror w19, w19, #8
+    add w17, w17, w19
     sri v4.4s, v5.4s, #12
-    add w8, w8, w13
+    eor w12, w12, w17
     shl v5.4s, v6.4s, #20
-    eor w20, w20, w8
-    ror w20, w20, #8
+    ror w12, w12, #7
     sri v5.4s, v6.4s, #12
-    add w14, w14, w20
+    add w8, w8, w13
     shl v6.4s, v7.4s, #20
-    eor w13, w13, w14
+    eor w20, w20, w8
+    ror w20, w20, #8
     sri v6.4s, v7.4s, #12
-    ror w13, w13, #7
+    add w14, w14, w20
     ldr q28, [sp, #432]
-    add w9, w9, w10
-    eor w21, w21, w9
+    eor w13, w13, w14
     add v2.4s, v2.4s, v28.4s
-    ror w21, w21, #8
+    ror w13, w13, #7
     add v0.4s, v0.4s, v30.4s
-    add w15, w15, w21
+    add w9, w9, w10
+    eor w21, w21, w9
     add v1.4s, v1.4s, v4.4s
-    eor w10, w10, w15
+    ror w21, w21, #8
     add v2.4s, v2.4s, v5.4s
-    ror w10, w10, #7
-    add w6, w6, w10
+    add w15, w15, w21
     add v3.4s, v3.4s, v6.4s
-    eor w19, w19, w6
+    eor w10, w10, w15
     eor v12.16b, v12.16b, v0.16b
-    ror w19, w19, #16
+    ror w10, w10, #7
     eor v13.16b, v13.16b, v1.16b
-    add w14, w14, w19
-    eor v14.16b, v14.16b, v2.16b
-    eor w10, w10, w14
-    ror w10, w10, #12
-    eor v15.16b, v15.16b, v3.16b
-    add w7, w7, w11
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w20, w20, w7
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w20, w20, #16
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w15, w15, w20
-    eor w11, w11, w15
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w11, w11, #12
-    add v8.4s, v8.4s, v12.4s
-    ldr w23, [sp, #4]
-    add v9.4s, v9.4s, v13.4s
-    add w8, w8, w23
-    add v10.4s, v10.4s, v14.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    add v11.4s, v11.4s, v15.4s
-    ror w21, w21, #16
-    eor v30.16b, v30.16b, v8.16b
-    add w16, w16, w21
-    eor v4.16b, v4.16b, v9.16b
-    eor w12, w12, w16
-    eor v5.16b, v5.16b, v10.16b
-    ror w12, w12, #12
-    add w9, w9, w13
-    eor v6.16b, v6.16b, v11.16b
-    eor w22, w22, w9
-    shl v7.4s, v6.4s, #25
-    ror w22, w22, #16
-    sri v7.4s, v6.4s, #7
-    add w17, w17, w22
-    shl v6.4s, v5.4s, #25
-    eor w13, w13, w17
-    ror w13, w13, #12
-    sri v6.4s, v5.4s, #7
     add w6, w6, w10
-    shl v5.4s, v4.4s, #25
     eor w19, w19, w6
-    sri v5.4s, v4.4s, #7
-    ror w19, w19, #8
-    shl v4.4s, v30.4s, #25
-    add w14, w14, w19
-    eor w10, w10, w14
-    sri v4.4s, v30.4s, #7
-    ror w10, w10, #7
-    ldr q29, [sp, #336]
-    ldr w23, [sp, #0]
-    ldr q28, [sp, #512]
-    add w7, w7, w23
-    add v16.4s, v16.4s, v28.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v16.4s, v16.4s, v20.4s
-    ror w20, w20, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w20
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w15
-    add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #7
-    add w8, w8, w12
-    eor v20.16b, v20.16b, v24.16b
-    eor w21, w21, w8
-    shl v30.4s, v20.4s, #20
-    ror w21, w21, #8
-    sri v30.4s, v20.4s, #12
-    add w16, w16, w21
-    add v16.4s, v16.4s, v30.4s
-    eor w12, w12, w16
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w9, w9, w13
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w22, w22, w9
-    add v24.4s, v24.4s, v29.4s
-    ror w22, w22, #8
-    str q29, [sp, #336]
-    add w17, w17, w22
-    eor w13, w13, w17
-    eor v30.16b, v30.16b, v24.16b
-    ror w13, w13, #7
-    shl v20.4s, v30.4s, #25
-    add w6, w6, w11
-    sri v20.4s, v30.4s, #7
-    eor w22, w22, w6
-    ldr q29, [sp, #352]
-    ror w22, w22, #16
-    add w16, w16, w22
-    add v17.4s, v17.4s, v21.4s
-    eor w11, w11, w16
-    eor v29.16b, v29.16b, v17.16b
-    ror w11, w11, #12
-    rev32 v29.8h, v29.8h
-    ldr w23, [sp, #8]
-    add v25.4s, v25.4s, v29.4s
-    add w7, w7, w23
-    add w7, w7, w12
-    eor v21.16b, v21.16b, v25.16b
-    eor w19, w19, w7
-    shl v30.4s, v21.4s, #20
+    eor v14.16b, v14.16b, v2.16b
     ror w19, w19, #16
-    sri v30.4s, v21.4s, #12
-    add w17, w17, w19
-    add v17.4s, v17.4s, v30.4s
-    eor w12, w12, w17
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v17.16b
-    ldr w23, [sp, #12]
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w8, w8, w23
-    add v25.4s, v25.4s, v29.4s
-    add w8, w8, w13
-    str q29, [sp, #352]
-    eor w20, w20, w8
-    ror w20, w20, #16
-    eor v30.16b, v30.16b, v25.16b
-    add w14, w14, w20
-    shl v21.4s, v30.4s, #25
-    eor w13, w13, w14
-    sri v21.4s, v30.4s, #7
-    ror w13, w13, #12
-    ldr q29, [sp, #368]
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v18.4s, v18.4s, v22.4s
-    ror w21, w21, #16
-    eor v29.16b, v29.16b, v18.16b
-    add w15, w15, w21
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w15
-    add v26.4s, v26.4s, v29.4s
+    eor v15.16b, v15.16b, v3.16b
+    add w14, w14, w19
+    tbl v12.16b, {v12.16b}, v31.16b
+    eor w10, w10, w14
+    tbl v13.16b, {v13.16b}, v31.16b
     ror w10, w10, #12
-    add w6, w6, w11
-    eor v22.16b, v22.16b, v26.16b
-    eor w22, w22, w6
-    shl v30.4s, v22.4s, #20
-    ror w22, w22, #8
-    sri v30.4s, v22.4s, #12
-    add w16, w16, w22
-    ldr q28, [sp, #496]
-    eor w11, w11, w16
-    ror w11, w11, #7
-    add v18.4s, v18.4s, v28.4s
-    add w7, w7, w12
-    add v18.4s, v18.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v18.16b
+    add w7, w7, w11
+    tbl v14.16b, {v14.16b}, v31.16b
+    eor w20, w20, w7
+    tbl v15.16b, {v15.16b}, v31.16b
+    ror w20, w20, #16
+    add v8.4s, v8.4s, v12.4s
+    add w15, w15, w20
+    add v9.4s, v9.4s, v13.4s
+    eor w11, w11, w15
+    ror w11, w11, #12
+    add v10.4s, v10.4s, v14.4s
+    ldr w23, [sp, #4]
+    add v11.4s, v11.4s, v15.4s
+    add w8, w8, w23
+    eor v30.16b, v30.16b, v8.16b
+    add w8, w8, w12
+    eor v4.16b, v4.16b, v9.16b
+    eor w21, w21, w8
+    ror w21, w21, #16
+    eor v5.16b, v5.16b, v10.16b
+    add w16, w16, w21
+    eor v6.16b, v6.16b, v11.16b
+    eor w12, w12, w16
+    shl v7.4s, v6.4s, #25
+    ror w12, w12, #12
+    sri v7.4s, v6.4s, #7
+    add w9, w9, w13
+    eor w22, w22, w9
+    shl v6.4s, v5.4s, #25
+    ror w22, w22, #16
+    sri v6.4s, v5.4s, #7
+    add w17, w17, w22
+    shl v5.4s, v4.4s, #25
+    eor w13, w13, w17
+    sri v5.4s, v4.4s, #7
+    ror w13, w13, #12
+    add w6, w6, w10
+    shl v4.4s, v30.4s, #25
+    eor w19, w19, w6
+    sri v4.4s, v30.4s, #7
     ror w19, w19, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v26.4s, v26.4s, v29.4s
-    ror w12, w12, #7
-    str q29, [sp, #368]
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v26.16b
-    eor w20, w20, w8
-    shl v22.4s, v30.4s, #25
-    ror w20, w20, #8
-    add w14, w14, w20
-    sri v22.4s, v30.4s, #7
-    eor w13, w13, w14
-    ldr q29, [sp, #384]
-    ror w13, w13, #7
-    add v19.4s, v19.4s, v23.4s
-    add w9, w9, w10
-    eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w9
-    ror w21, w21, #8
-    rev32 v29.8h, v29.8h
-    add w15, w15, w21
-    add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w15
-    eor v23.16b, v23.16b, v27.16b
+    ldr q29, [sp, #336]
+    add w14, w14, w19
+    ldr q28, [sp, #512]
+    eor w10, w10, w14
     ror w10, w10, #7
-    shl v30.4s, v23.4s, #20
-    eor w6, w6, w14
-    eor w7, w7, w15
-    sri v30.4s, v23.4s, #12
-    eor w8, w8, w16
-    add v19.4s, v19.4s, v30.4s
-    eor w9, w9, w17
-    eor v29.16b, v29.16b, v19.16b
-    stp w6, w7, [sp, #0]
+    add v16.4s, v16.4s, v28.4s
+    ldr w23, [sp, #0]
+    add v16.4s, v16.4s, v20.4s
+    add w7, w7, w23
+    eor v29.16b, v29.16b, v16.16b
+    add w7, w7, w11
+    rev32 v29.8h, v29.8h
+    eor w20, w20, w7
+    ror w20, w20, #8
+    add v24.4s, v24.4s, v29.4s
+    add w15, w15, w20
+    eor v20.16b, v20.16b, v24.16b
+    eor w11, w11, w15
+    shl v30.4s, v20.4s, #20
+    ror w11, w11, #7
+    sri v30.4s, v20.4s, #12
+    add w8, w8, w12
+    eor w21, w21, w8
+    add v16.4s, v16.4s, v30.4s
+    ror w21, w21, #8
+    eor v29.16b, v29.16b, v16.16b
+    add w16, w16, w21
     tbl v29.16b, {v29.16b}, v31.16b
-    stp w8, w9, [sp, #8]
-    ldr x6, [sp, #16]
+    eor w12, w12, w16
+    add v24.4s, v24.4s, v29.4s
+    ror w12, w12, #7
+    add w9, w9, w13
+    str q29, [sp, #336]
+    eor w22, w22, w9
+    eor v30.16b, v30.16b, v24.16b
+    ror w22, w22, #8
+    shl v20.4s, v30.4s, #25
+    add w17, w17, w22
+    sri v20.4s, v30.4s, #7
+    eor w13, w13, w17
+    ror w13, w13, #7
+    ldr q29, [sp, #352]
+    add w6, w6, w11
+    add v17.4s, v17.4s, v21.4s
+    eor w22, w22, w6
+    eor v29.16b, v29.16b, v17.16b
+    ror w22, w22, #16
+    rev32 v29.8h, v29.8h
+    add w16, w16, w22
+    eor w11, w11, w16
+    add v25.4s, v25.4s, v29.4s
+    ror w11, w11, #12
+    eor v21.16b, v21.16b, v25.16b
+    ldr w23, [sp, #8]
+    shl v30.4s, v21.4s, #20
+    add w7, w7, w23
+    sri v30.4s, v21.4s, #12
+    add w7, w7, w12
+    eor w19, w19, w7
+    add v17.4s, v17.4s, v30.4s
+    ror w19, w19, #16
+    eor v29.16b, v29.16b, v17.16b
+    add w17, w17, w19
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w12, w12, w17
+    add v25.4s, v25.4s, v29.4s
+    ror w12, w12, #12
+    str q29, [sp, #352]
+    ldr w23, [sp, #12]
+    add w8, w8, w23
+    eor v30.16b, v30.16b, v25.16b
+    add w8, w8, w13
+    shl v21.4s, v30.4s, #25
+    eor w20, w20, w8
+    sri v21.4s, v30.4s, #7
+    ror w20, w20, #16
+    ldr q29, [sp, #368]
+    add w14, w14, w20
+    eor w13, w13, w14
+    add v18.4s, v18.4s, v22.4s
+    ror w13, w13, #12
+    eor v29.16b, v29.16b, v18.16b
+    add w9, w9, w10
+    rev32 v29.8h, v29.8h
+    eor w21, w21, w9
+    add v26.4s, v26.4s, v29.4s
+    ror w21, w21, #16
+    add w15, w15, w21
+    eor v22.16b, v22.16b, v26.16b
+    eor w10, w10, w15
+    shl v30.4s, v22.4s, #20
+    ror w10, w10, #12
+    sri v30.4s, v22.4s, #12
+    add w6, w6, w11
+    ldr q28, [sp, #496]
+    eor w22, w22, w6
+    ror w22, w22, #8
+    add v18.4s, v18.4s, v28.4s
+    add w16, w16, w22
+    add v18.4s, v18.4s, v30.4s
+    eor w11, w11, w16
+    eor v29.16b, v29.16b, v18.16b
+    ror w11, w11, #7
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w7, w7, w12
+    eor w19, w19, w7
+    add v26.4s, v26.4s, v29.4s
+    ror w19, w19, #8
+    str q29, [sp, #368]
+    add w17, w17, w19
+    eor v30.16b, v30.16b, v26.16b
+    eor w12, w12, w17
+    shl v22.4s, v30.4s, #25
+    ror w12, w12, #7
+    add w8, w8, w13
+    sri v22.4s, v30.4s, #7
+    eor w20, w20, w8
+    ldr q29, [sp, #384]
+    ror w20, w20, #8
+    add v19.4s, v19.4s, v23.4s
+    add w14, w14, w20
+    eor v29.16b, v29.16b, v19.16b
+    eor w13, w13, w14
+    ror w13, w13, #7
+    rev32 v29.8h, v29.8h
+    add w9, w9, w10
     add v27.4s, v27.4s, v29.4s
-    add x6, x6, #1
+    eor w21, w21, w9
+    eor v23.16b, v23.16b, v27.16b
+    ror w21, w21, #8
+    shl v30.4s, v23.4s, #20
+    add w15, w15, w21
+    eor w10, w10, w15
+    sri v30.4s, v23.4s, #12
+    ror w10, w10, #7
+    add v19.4s, v19.4s, v30.4s
+    eor w6, w6, w14
+    eor v29.16b, v29.16b, v19.16b
+    eor w7, w7, w15
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w8, w8, w16
+    eor w9, w9, w17
+    add v27.4s, v27.4s, v29.4s
+    stp w6, w7, [sp, #0]
     str q29, [sp, #384]
-    str x6, [sp, #16]
+    stp w8, w9, [sp, #8]
     eor v30.16b, v30.16b, v27.16b
     ldp w6, w7, [sp, #96]
     shl v23.4s, v30.4s, #25
@@ -31798,8 +31856,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ldr w23, [sp, #36]
     eor v7.16b, v7.16b, v8.16b
     add w6, w6, w23
-    add w6, w6, w10
     eor v4.16b, v4.16b, v9.16b
+    add w6, w6, w10
     eor w19, w19, w6
     shl v30.4s, v5.4s, #20
     ror w19, w19, #8
@@ -31807,8 +31865,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w14, w14, w19
     shl v5.4s, v6.4s, #20
     eor w10, w10, w14
-    ror w10, w10, #7
     sri v5.4s, v6.4s, #12
+    ror w10, w10, #7
     ldr w23, [sp, #44]
     shl v6.4s, v7.4s, #20
     add w7, w7, w23
@@ -31816,8 +31874,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w7, w7, w11
     shl v7.4s, v4.4s, #20
     eor w20, w20, w7
-    ror w20, w20, #8
     sri v7.4s, v4.4s, #12
+    ror w20, w20, #8
     add w15, w15, w20
     ldr q28, [sp, #400]
     eor w11, w11, w15
@@ -31825,8 +31883,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w11, w11, #7
     ldr q28, [sp, #416]
     add w6, w6, w11
-    eor w22, w22, w6
     add v3.4s, v3.4s, v28.4s
+    eor w22, w22, w6
     ror w22, w22, #16
     add v0.4s, v0.4s, v30.4s
     add w16, w16, w22
@@ -31834,8 +31892,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w11, w11, w16
     add v2.4s, v2.4s, v6.4s
     ror w11, w11, #12
-    add w7, w7, w12
     add v3.4s, v3.4s, v7.4s
+    add w7, w7, w12
     eor w19, w19, w7
     eor v15.16b, v15.16b, v0.16b
     ror w19, w19, #16
@@ -31843,8 +31901,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w17, w17, w19
     eor v13.16b, v13.16b, v2.16b
     eor w12, w12, w17
-    ror w12, w12, #12
     eor v14.16b, v14.16b, v3.16b
+    ror w12, w12, #12
     add w8, w8, w13
     tbl v15.16b, {v15.16b}, v31.16b
     eor w20, w20, w8
@@ -31852,8 +31910,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w20, w20, #16
     tbl v13.16b, {v13.16b}, v31.16b
     add w14, w14, w20
-    eor w13, w13, w14
     tbl v14.16b, {v14.16b}, v31.16b
+    eor w13, w13, w14
     ror w13, w13, #12
     add v10.4s, v10.4s, v15.4s
     add w9, w9, w10
@@ -31861,8 +31919,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w21, w21, w9
     add v8.4s, v8.4s, v13.4s
     ror w21, w21, #16
-    add w15, w15, w21
     add v9.4s, v9.4s, v14.4s
+    add w15, w15, w21
     eor w10, w10, w15
     eor v30.16b, v30.16b, v10.16b
     ror w10, w10, #12
@@ -31870,8 +31928,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w6, w6, w11
     eor v6.16b, v6.16b, v8.16b
     eor w22, w22, w6
-    ror w22, w22, #8
     eor v7.16b, v7.16b, v9.16b
+    ror w22, w22, #8
     add w16, w16, w22
     shl v4.4s, v7.4s, #25
     eor w11, w11, w16
@@ -31879,8 +31937,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w11, w11, #7
     shl v7.4s, v6.4s, #25
     add w7, w7, w12
-    eor w19, w19, w7
     sri v7.4s, v6.4s, #7
+    eor w19, w19, w7
     ror w19, w19, #8
     shl v6.4s, v5.4s, #25
     add w17, w17, w19
@@ -31888,8 +31946,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w12, w12, w17
     shl v5.4s, v30.4s, #25
     ror w12, w12, #7
-    add w8, w8, w13
     sri v5.4s, v30.4s, #7
+    add w8, w8, w13
     eor w20, w20, w8
     ldr q29, [sp, #384]
     ror w20, w20, #8
@@ -31897,8 +31955,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w14, w14, w20
     eor v29.16b, v29.16b, v16.16b
     eor w13, w13, w14
-    ror w13, w13, #7
     rev32 v29.8h, v29.8h
+    ror w13, w13, #7
     add w9, w9, w10
     add v26.4s, v26.4s, v29.4s
     eor w21, w21, w9
@@ -31906,8 +31964,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w21, w21, #8
     shl v30.4s, v21.4s, #20
     add w15, w15, w21
-    eor w10, w10, w15
     sri v30.4s, v21.4s, #12
+    eor w10, w10, w15
     ror w10, w10, #7
     add v16.4s, v16.4s, v30.4s
     ldr w23, [sp, #40]
@@ -31915,1139 +31973,1136 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w6, w6, w23
     tbl v29.16b, {v29.16b}, v31.16b
     add w6, w6, w10
-    eor w19, w19, w6
     add v26.4s, v26.4s, v29.4s
-    ror w19, w19, #16
+    eor w19, w19, w6
     str q29, [sp, #384]
+    ror w19, w19, #16
     add w14, w14, w19
     eor v30.16b, v30.16b, v26.16b
     eor w10, w10, w14
     shl v21.4s, v30.4s, #25
     ror w10, w10, #12
-    ldr w23, [sp, #44]
     sri v21.4s, v30.4s, #7
-    add w7, w7, w23
+    ldr w23, [sp, #44]
     ldr q29, [sp, #336]
+    add w7, w7, w23
     add w7, w7, w11
     add v17.4s, v17.4s, v22.4s
     eor w20, w20, w7
     eor v29.16b, v29.16b, v17.16b
     ror w20, w20, #16
-    add w15, w15, w20
     rev32 v29.8h, v29.8h
-    eor w11, w11, w15
+    add w15, w15, w20
     add v27.4s, v27.4s, v29.4s
+    eor w11, w11, w15
     ror w11, w11, #12
     eor v22.16b, v22.16b, v27.16b
     add w8, w8, w12
     shl v30.4s, v22.4s, #20
     eor w21, w21, w8
-    ror w21, w21, #16
     sri v30.4s, v22.4s, #12
-    add w16, w16, w21
+    ror w21, w21, #16
     ldr q28, [sp, #464]
+    add w16, w16, w21
     eor w12, w12, w16
     add v17.4s, v17.4s, v28.4s
     ror w12, w12, #12
     add v17.4s, v17.4s, v30.4s
     add w9, w9, w13
-    eor w22, w22, w9
     eor v29.16b, v29.16b, v17.16b
-    ror w22, w22, #16
+    eor w22, w22, w9
     tbl v29.16b, {v29.16b}, v31.16b
+    ror w22, w22, #16
     add w17, w17, w22
     add v27.4s, v27.4s, v29.4s
     eor w13, w13, w17
     str q29, [sp, #336]
     ror w13, w13, #12
-    add w6, w6, w10
     eor v30.16b, v30.16b, v27.16b
-    eor w19, w19, w6
+    add w6, w6, w10
     shl v22.4s, v30.4s, #25
+    eor w19, w19, w6
     ror w19, w19, #8
     sri v22.4s, v30.4s, #7
     add w14, w14, w19
     ldr q29, [sp, #352]
     eor w10, w10, w14
-    ror w10, w10, #7
     add v18.4s, v18.4s, v23.4s
-    add w7, w7, w11
+    ror w10, w10, #7
     eor v29.16b, v29.16b, v18.16b
+    add w7, w7, w11
     eor w20, w20, w7
     rev32 v29.8h, v29.8h
     ror w20, w20, #8
     add v24.4s, v24.4s, v29.4s
     add w15, w15, w20
-    eor w11, w11, w15
     eor v23.16b, v23.16b, v24.16b
-    ror w11, w11, #7
+    eor w11, w11, w15
     shl v30.4s, v23.4s, #20
+    ror w11, w11, #7
     ldr w23, [sp, #32]
     sri v30.4s, v23.4s, #12
     add w8, w8, w23
     add v18.4s, v18.4s, v30.4s
     add w8, w8, w12
-    eor w21, w21, w8
     eor v29.16b, v29.16b, v18.16b
-    ror w21, w21, #8
+    eor w21, w21, w8
     tbl v29.16b, {v29.16b}, v31.16b
+    ror w21, w21, #8
     add w16, w16, w21
     add v24.4s, v24.4s, v29.4s
     eor w12, w12, w16
     str q29, [sp, #352]
     ror w12, w12, #7
-    add w9, w9, w13
     eor v30.16b, v30.16b, v24.16b
-    eor w22, w22, w9
+    add w9, w9, w13
     shl v23.4s, v30.4s, #25
+    eor w22, w22, w9
     ror w22, w22, #8
     sri v23.4s, v30.4s, #7
     add w17, w17, w22
     ldr q29, [sp, #368]
     eor w13, w13, w17
-    ror w13, w13, #7
     add v19.4s, v19.4s, v20.4s
-    ldr w23, [sp, #36]
+    ror w13, w13, #7
     eor v29.16b, v29.16b, v19.16b
+    ldr w23, [sp, #36]
     add w6, w6, w23
     rev32 v29.8h, v29.8h
     add w6, w6, w11
     add v25.4s, v25.4s, v29.4s
     eor w22, w22, w6
-    ror w22, w22, #16
     eor v20.16b, v20.16b, v25.16b
-    add w16, w16, w22
+    ror w22, w22, #16
     shl v30.4s, v20.4s, #20
+    add w16, w16, w22
     eor w11, w11, w16
     sri v30.4s, v20.4s, #12
     ror w11, w11, #12
     ldr q28, [sp, #480]
     add w7, w7, w12
-    eor w19, w19, w7
     add v19.4s, v19.4s, v28.4s
-    ror w19, w19, #16
+    eor w19, w19, w7
     add v19.4s, v19.4s, v30.4s
+    ror w19, w19, #16
     add w17, w17, w19
     eor v29.16b, v29.16b, v19.16b
     eor w12, w12, w17
     tbl v29.16b, {v29.16b}, v31.16b
     ror w12, w12, #12
-    add w8, w8, w13
     add v25.4s, v25.4s, v29.4s
-    eor w20, w20, w8
+    add w8, w8, w13
     str q29, [sp, #368]
-    ror w20, w20, #16
+    eor w20, w20, w8
     eor v30.16b, v30.16b, v25.16b
+    ror w20, w20, #16
     add w14, w14, w20
     shl v20.4s, v30.4s, #25
     eor w13, w13, w14
-    ror w13, w13, #12
     sri v20.4s, v30.4s, #7
-    add w9, w9, w10
+    ror w13, w13, #12
     add v0.4s, v0.4s, v4.4s
-    eor w21, w21, w9
+    add w9, w9, w10
     add v1.4s, v1.4s, v5.4s
+    eor w21, w21, w9
     ror w21, w21, #16
     add v2.4s, v2.4s, v6.4s
     add w15, w15, w21
-    eor w10, w10, w15
     add v3.4s, v3.4s, v7.4s
-    ror w10, w10, #12
+    eor w10, w10, w15
     eor v12.16b, v12.16b, v0.16b
-    add w6, w6, w11
+    ror w10, w10, #12
     eor v13.16b, v13.16b, v1.16b
+    add w6, w6, w11
     eor w22, w22, w6
     eor v14.16b, v14.16b, v2.16b
     ror w22, w22, #8
-    add w16, w16, w22
     eor v15.16b, v15.16b, v3.16b
-    eor w11, w11, w16
+    add w16, w16, w22
     rev32 v12.8h, v12.8h
-    ror w11, w11, #7
+    eor w11, w11, w16
     rev32 v13.8h, v13.8h
+    ror w11, w11, #7
     add w7, w7, w12
     rev32 v14.8h, v14.8h
     eor w19, w19, w7
-    ror w19, w19, #8
     rev32 v15.8h, v15.8h
-    add w17, w17, w19
+    ror w19, w19, #8
     add v8.4s, v8.4s, v12.4s
-    eor w12, w12, w17
+    add w17, w17, w19
     add v9.4s, v9.4s, v13.4s
+    eor w12, w12, w17
     ror w12, w12, #7
     add v10.4s, v10.4s, v14.4s
     add w8, w8, w13
-    eor w20, w20, w8
     add v11.4s, v11.4s, v15.4s
-    ror w20, w20, #8
+    eor w20, w20, w8
     eor v4.16b, v4.16b, v8.16b
-    add w14, w14, w20
+    ror w20, w20, #8
     eor v5.16b, v5.16b, v9.16b
+    add w14, w14, w20
     eor w13, w13, w14
     eor v6.16b, v6.16b, v10.16b
     ror w13, w13, #7
-    add w9, w9, w10
     eor v7.16b, v7.16b, v11.16b
-    eor w21, w21, w9
+    add w9, w9, w10
     shl v30.4s, v4.4s, #20
-    ror w21, w21, #8
+    eor w21, w21, w9
     sri v30.4s, v4.4s, #12
+    ror w21, w21, #8
     add w15, w15, w21
     shl v4.4s, v5.4s, #20
     eor w10, w10, w15
-    ror w10, w10, #7
     sri v4.4s, v5.4s, #12
-    ldr w23, [sp, #44]
+    ror w10, w10, #7
     shl v5.4s, v6.4s, #20
-    add w6, w6, w23
+    ldr w23, [sp, #44]
     sri v5.4s, v6.4s, #12
+    add w6, w6, w23
     add w6, w6, w10
     shl v6.4s, v7.4s, #20
     eor w19, w19, w6
-    ror w19, w19, #16
     sri v6.4s, v7.4s, #12
-    add w14, w14, w19
+    ror w19, w19, #16
     ldr q28, [sp, #448]
-    eor w10, w10, w14
+    add w14, w14, w19
     add v2.4s, v2.4s, v28.4s
+    eor w10, w10, w14
     ror w10, w10, #12
     add v0.4s, v0.4s, v30.4s
     add w7, w7, w11
-    eor w20, w20, w7
     add v1.4s, v1.4s, v4.4s
-    ror w20, w20, #16
+    eor w20, w20, w7
     add v2.4s, v2.4s, v5.4s
-    add w15, w15, w20
+    ror w20, w20, #16
     add v3.4s, v3.4s, v6.4s
+    add w15, w15, w20
     eor w11, w11, w15
     eor v12.16b, v12.16b, v0.16b
     ror w11, w11, #12
-    add w8, w8, w12
     eor v13.16b, v13.16b, v1.16b
-    eor w21, w21, w8
+    add w8, w8, w12
     eor v14.16b, v14.16b, v2.16b
-    ror w21, w21, #16
+    eor w21, w21, w8
     eor v15.16b, v15.16b, v3.16b
+    ror w21, w21, #16
     add w16, w16, w21
     tbl v12.16b, {v12.16b}, v31.16b
     eor w12, w12, w16
-    ror w12, w12, #12
     tbl v13.16b, {v13.16b}, v31.16b
-    add w9, w9, w13
+    ror w12, w12, #12
     tbl v14.16b, {v14.16b}, v31.16b
-    eor w22, w22, w9
+    add w9, w9, w13
     tbl v15.16b, {v15.16b}, v31.16b
+    eor w22, w22, w9
     ror w22, w22, #16
     add v8.4s, v8.4s, v12.4s
     add w17, w17, w22
-    eor w13, w13, w17
     add v9.4s, v9.4s, v13.4s
-    ror w13, w13, #12
+    eor w13, w13, w17
     add v10.4s, v10.4s, v14.4s
-    add w6, w6, w10
+    ror w13, w13, #12
     add v11.4s, v11.4s, v15.4s
+    add w6, w6, w10
     eor w19, w19, w6
     eor v30.16b, v30.16b, v8.16b
     ror w19, w19, #8
-    add w14, w14, w19
     eor v4.16b, v4.16b, v9.16b
-    eor w10, w10, w14
+    add w14, w14, w19
     eor v5.16b, v5.16b, v10.16b
-    ror w10, w10, #7
+    eor w10, w10, w14
     eor v6.16b, v6.16b, v11.16b
-    add w7, w7, w11
+    ror w10, w10, #7
     shl v7.4s, v6.4s, #25
+    add w7, w7, w11
     eor w20, w20, w7
-    ror w20, w20, #8
     sri v7.4s, v6.4s, #7
-    add w15, w15, w20
-    shl v6.4s, v5.4s, #25
-    eor w11, w11, w15
-    sri v6.4s, v5.4s, #7
-    ror w11, w11, #7
-    shl v5.4s, v4.4s, #25
-    ldr w23, [sp, #40]
-    add w8, w8, w23
-    sri v5.4s, v4.4s, #7
-    add w8, w8, w12
-    shl v4.4s, v30.4s, #25
-    eor w21, w21, w8
-    sri v4.4s, v30.4s, #7
-    ror w21, w21, #8
-    ldr q29, [sp, #336]
-    add w16, w16, w21
-    eor w12, w12, w16
-    add v16.4s, v16.4s, v20.4s
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w9, w9, w13
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w9
-    add v24.4s, v24.4s, v29.4s
-    ror w22, w22, #8
-    add w17, w17, w22
-    eor v20.16b, v20.16b, v24.16b
-    eor w13, w13, w17
-    shl v30.4s, v20.4s, #20
-    ror w13, w13, #7
-    sri v30.4s, v20.4s, #12
-    add w6, w6, w11
-    add v16.4s, v16.4s, v30.4s
-    eor w22, w22, w6
-    ror w22, w22, #16
-    eor v29.16b, v29.16b, v16.16b
-    add w16, w16, w22
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w16
-    add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #12
-    str q29, [sp, #336]
-    add w7, w7, w12
-    eor w19, w19, w7
-    eor v30.16b, v30.16b, v24.16b
-    ror w19, w19, #16
-    shl v20.4s, v30.4s, #25
-    add w17, w17, w19
-    sri v20.4s, v30.4s, #7
-    eor w12, w12, w17
-    ldr q29, [sp, #352]
-    ror w12, w12, #12
-    add w8, w8, w13
-    add v17.4s, v17.4s, v21.4s
-    eor w20, w20, w8
-    eor v29.16b, v29.16b, v17.16b
-    ror w20, w20, #16
-    rev32 v29.8h, v29.8h
-    add w14, w14, w20
-    add v25.4s, v25.4s, v29.4s
-    eor w13, w13, w14
-    ror w13, w13, #12
-    eor v21.16b, v21.16b, v25.16b
-    add w9, w9, w10
-    shl v30.4s, v21.4s, #20
-    eor w21, w21, w9
-    sri v30.4s, v21.4s, #12
-    ror w21, w21, #16
-    add v17.4s, v17.4s, v30.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v29.16b, v29.16b, v17.16b
-    ror w10, w10, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #352]
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v25.16b
-    eor w11, w11, w16
-    shl v21.4s, v30.4s, #25
-    ror w11, w11, #7
-    sri v21.4s, v30.4s, #7
-    ldr w23, [sp, #32]
-    ldr q29, [sp, #368]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v18.4s, v18.4s, v22.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w19
-    add v26.4s, v26.4s, v29.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v22.16b, v22.16b, v26.16b
-    add w8, w8, w13
-    shl v30.4s, v22.4s, #20
-    eor w20, w20, w8
-    sri v30.4s, v22.4s, #12
     ror w20, w20, #8
+    shl v6.4s, v5.4s, #25
+    add w15, w15, w20
+    sri v6.4s, v5.4s, #7
+    eor w11, w11, w15
+    shl v5.4s, v4.4s, #25
+    ror w11, w11, #7
+    ldr w23, [sp, #40]
+    sri v5.4s, v4.4s, #7
+    add w8, w8, w23
+    shl v4.4s, v30.4s, #25
+    add w8, w8, w12
+    sri v4.4s, v30.4s, #7
+    eor w21, w21, w8
+    ldr q29, [sp, #336]
+    ror w21, w21, #8
+    add w16, w16, w21
+    add v16.4s, v16.4s, v20.4s
+    eor w12, w12, w16
+    eor v29.16b, v29.16b, v16.16b
+    ror w12, w12, #7
+    rev32 v29.8h, v29.8h
+    add w9, w9, w13
+    add v24.4s, v24.4s, v29.4s
+    eor w22, w22, w9
+    ror w22, w22, #8
+    eor v20.16b, v20.16b, v24.16b
+    add w17, w17, w22
+    shl v30.4s, v20.4s, #20
+    eor w13, w13, w17
+    sri v30.4s, v20.4s, #12
+    ror w13, w13, #7
+    add v16.4s, v16.4s, v30.4s
+    add w6, w6, w11
+    eor w22, w22, w6
+    eor v29.16b, v29.16b, v16.16b
+    ror w22, w22, #16
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w16, w16, w22
+    add v24.4s, v24.4s, v29.4s
+    eor w11, w11, w16
+    str q29, [sp, #336]
+    ror w11, w11, #12
+    add w7, w7, w12
+    eor v30.16b, v30.16b, v24.16b
+    eor w19, w19, w7
+    shl v20.4s, v30.4s, #25
+    ror w19, w19, #16
+    sri v20.4s, v30.4s, #7
+    add w17, w17, w19
+    ldr q29, [sp, #352]
+    eor w12, w12, w17
+    ror w12, w12, #12
+    add v17.4s, v17.4s, v21.4s
+    add w8, w8, w13
+    eor v29.16b, v29.16b, v17.16b
+    eor w20, w20, w8
+    rev32 v29.8h, v29.8h
+    ror w20, w20, #16
+    add v25.4s, v25.4s, v29.4s
+    add w14, w14, w20
+    eor w13, w13, w14
+    eor v21.16b, v21.16b, v25.16b
+    ror w13, w13, #12
+    shl v30.4s, v21.4s, #20
+    add w9, w9, w10
+    sri v30.4s, v21.4s, #12
+    eor w21, w21, w9
+    add v17.4s, v17.4s, v30.4s
+    ror w21, w21, #16
+    add w15, w15, w21
+    eor v29.16b, v29.16b, v17.16b
+    eor w10, w10, w15
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w10, w10, #12
+    add v25.4s, v25.4s, v29.4s
+    add w6, w6, w11
+    str q29, [sp, #352]
+    eor w22, w22, w6
+    ror w22, w22, #8
+    eor v30.16b, v30.16b, v25.16b
+    add w16, w16, w22
+    shl v21.4s, v30.4s, #25
+    eor w11, w11, w16
+    sri v21.4s, v30.4s, #7
+    ror w11, w11, #7
+    ldr q29, [sp, #368]
+    ldr w23, [sp, #32]
+    add w7, w7, w23
+    add v18.4s, v18.4s, v22.4s
+    add w7, w7, w12
+    eor v29.16b, v29.16b, v18.16b
+    eor w19, w19, w7
+    rev32 v29.8h, v29.8h
+    ror w19, w19, #8
+    add v26.4s, v26.4s, v29.4s
+    add w17, w17, w19
+    eor w12, w12, w17
+    eor v22.16b, v22.16b, v26.16b
+    ror w12, w12, #7
+    shl v30.4s, v22.4s, #20
+    add w8, w8, w13
+    sri v30.4s, v22.4s, #12
+    eor w20, w20, w8
     ldr q28, [sp, #512]
+    ror w20, w20, #8
     add w14, w14, w20
-    eor w13, w13, w14
     add v18.4s, v18.4s, v28.4s
-    ror w13, w13, #7
+    eor w13, w13, w14
     add v18.4s, v18.4s, v30.4s
-    ldr w23, [sp, #36]
+    ror w13, w13, #7
     eor v29.16b, v29.16b, v18.16b
-    add w9, w9, w23
+    ldr w23, [sp, #36]
     tbl v29.16b, {v29.16b}, v31.16b
+    add w9, w9, w23
     add w9, w9, w10
-    eor w21, w21, w9
     add v26.4s, v26.4s, v29.4s
-    ror w21, w21, #8
+    eor w21, w21, w9
     str q29, [sp, #368]
-    add w15, w15, w21
+    ror w21, w21, #8
     eor v30.16b, v30.16b, v26.16b
-    eor w10, w10, w15
+    add w15, w15, w21
     shl v22.4s, v30.4s, #25
+    eor w10, w10, w15
+    sri v22.4s, v30.4s, #7
     ror w10, w10, #7
     add w6, w6, w10
-    sri v22.4s, v30.4s, #7
-    eor w19, w19, w6
     ldr q29, [sp, #384]
-    ror w19, w19, #16
+    eor w19, w19, w6
     add v19.4s, v19.4s, v23.4s
-    add w14, w14, w19
+    ror w19, w19, #16
     eor v29.16b, v29.16b, v19.16b
+    add w14, w14, w19
+    rev32 v29.8h, v29.8h
     eor w10, w10, w14
     ror w10, w10, #12
-    rev32 v29.8h, v29.8h
-    add w7, w7, w11
     add v27.4s, v27.4s, v29.4s
-    eor w20, w20, w7
+    add w7, w7, w11
     eor v23.16b, v23.16b, v27.16b
-    ror w20, w20, #16
+    eor w20, w20, w7
     shl v30.4s, v23.4s, #20
+    ror w20, w20, #16
+    sri v30.4s, v23.4s, #12
     add w15, w15, w20
     eor w11, w11, w15
-    sri v30.4s, v23.4s, #12
-    ror w11, w11, #12
     add v19.4s, v19.4s, v30.4s
-    add w8, w8, w12
+    ror w11, w11, #12
     eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w8
+    add w8, w8, w12
     tbl v29.16b, {v29.16b}, v31.16b
+    eor w21, w21, w8
+    add v27.4s, v27.4s, v29.4s
     ror w21, w21, #16
     add w16, w16, w21
-    add v27.4s, v27.4s, v29.4s
-    eor w12, w12, w16
     str q29, [sp, #384]
-    ror w12, w12, #12
+    eor w12, w12, w16
     eor v30.16b, v30.16b, v27.16b
-    add w9, w9, w13
+    ror w12, w12, #12
     shl v23.4s, v30.4s, #25
+    add w9, w9, w13
+    sri v23.4s, v30.4s, #7
     eor w22, w22, w9
     ror w22, w22, #16
-    sri v23.4s, v30.4s, #7
-    add w17, w17, w22
     ldr q28, [sp, #416]
-    eor w13, w13, w17
+    add w17, w17, w22
     add v3.4s, v3.4s, v28.4s
-    ror w13, w13, #12
+    eor w13, w13, w17
     add v0.4s, v0.4s, v5.4s
+    ror w13, w13, #12
+    add v1.4s, v1.4s, v6.4s
     add w6, w6, w10
     eor w19, w19, w6
-    add v1.4s, v1.4s, v6.4s
-    ror w19, w19, #8
     add v2.4s, v2.4s, v7.4s
-    add w14, w14, w19
+    ror w19, w19, #8
     add v3.4s, v3.4s, v4.4s
-    eor w10, w10, w14
+    add w14, w14, w19
     eor v15.16b, v15.16b, v0.16b
+    eor w10, w10, w14
+    eor v12.16b, v12.16b, v1.16b
     ror w10, w10, #7
     add w7, w7, w11
-    eor v12.16b, v12.16b, v1.16b
-    eor w20, w20, w7
     eor v13.16b, v13.16b, v2.16b
-    ror w20, w20, #8
+    eor w20, w20, w7
     eor v14.16b, v14.16b, v3.16b
-    add w15, w15, w20
+    ror w20, w20, #8
     rev32 v15.8h, v15.8h
+    add w15, w15, w20
+    rev32 v12.8h, v12.8h
     eor w11, w11, w15
     ror w11, w11, #7
-    rev32 v12.8h, v12.8h
-    ldr w23, [sp, #44]
     rev32 v13.8h, v13.8h
-    add w8, w8, w23
+    ldr w23, [sp, #44]
     rev32 v14.8h, v14.8h
-    add w8, w8, w12
+    add w8, w8, w23
     add v10.4s, v10.4s, v15.4s
+    add w8, w8, w12
+    add v11.4s, v11.4s, v12.4s
     eor w21, w21, w8
     ror w21, w21, #8
-    add v11.4s, v11.4s, v12.4s
-    add w16, w16, w21
     add v8.4s, v8.4s, v13.4s
-    eor w12, w12, w16
+    add w16, w16, w21
     add v9.4s, v9.4s, v14.4s
-    ror w12, w12, #7
+    eor w12, w12, w16
     eor v5.16b, v5.16b, v10.16b
+    ror w12, w12, #7
+    eor v6.16b, v6.16b, v11.16b
     add w9, w9, w13
     eor w22, w22, w9
-    eor v6.16b, v6.16b, v11.16b
-    ror w22, w22, #8
     eor v7.16b, v7.16b, v8.16b
-    add w17, w17, w22
+    ror w22, w22, #8
     eor v4.16b, v4.16b, v9.16b
-    eor w13, w13, w17
+    add w17, w17, w22
     shl v30.4s, v5.4s, #20
+    eor w13, w13, w17
+    sri v30.4s, v5.4s, #12
     ror w13, w13, #7
     add w6, w6, w11
-    sri v30.4s, v5.4s, #12
-    eor w22, w22, w6
     shl v5.4s, v6.4s, #20
-    ror w22, w22, #16
+    eor w22, w22, w6
     sri v5.4s, v6.4s, #12
-    add w16, w16, w22
+    ror w22, w22, #16
     shl v6.4s, v7.4s, #20
+    add w16, w16, w22
+    sri v6.4s, v7.4s, #12
     eor w11, w11, w16
     ror w11, w11, #12
-    sri v6.4s, v7.4s, #12
-    add w7, w7, w12
     shl v7.4s, v4.4s, #20
-    eor w19, w19, w7
-    sri v7.4s, v4.4s, #12
-    ror w19, w19, #16
-    ldr q28, [sp, #400]
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v0.4s, v0.4s, v28.4s
-    ror w12, w12, #12
-    ldr q28, [sp, #432]
-    add w8, w8, w13
-    add v1.4s, v1.4s, v28.4s
-    eor w20, w20, w8
-    add v0.4s, v0.4s, v30.4s
-    ror w20, w20, #16
-    add w14, w14, w20
-    add v1.4s, v1.4s, v5.4s
-    eor w13, w13, w14
-    add v2.4s, v2.4s, v6.4s
-    ror w13, w13, #12
-    add v3.4s, v3.4s, v7.4s
-    ldr w23, [sp, #36]
-    add w9, w9, w23
-    eor v15.16b, v15.16b, v0.16b
-    add w9, w9, w10
-    eor v12.16b, v12.16b, v1.16b
-    eor w21, w21, w9
-    eor v13.16b, v13.16b, v2.16b
-    ror w21, w21, #16
-    eor v14.16b, v14.16b, v3.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w10, w10, #12
-    tbl v12.16b, {v12.16b}, v31.16b
-    ldr w23, [sp, #32]
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w6, w6, w23
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v10.4s, v10.4s, v15.4s
-    ror w22, w22, #8
-    add v11.4s, v11.4s, v12.4s
-    add w16, w16, w22
-    add v8.4s, v8.4s, v13.4s
-    eor w11, w11, w16
-    add v9.4s, v9.4s, v14.4s
-    ror w11, w11, #7
-    ldr w23, [sp, #40]
-    eor v30.16b, v30.16b, v10.16b
-    add w7, w7, w23
-    eor v5.16b, v5.16b, v11.16b
     add w7, w7, w12
-    eor v6.16b, v6.16b, v8.16b
+    sri v7.4s, v4.4s, #12
     eor w19, w19, w7
-    eor v7.16b, v7.16b, v9.16b
-    ror w19, w19, #8
+    ldr q28, [sp, #400]
+    ror w19, w19, #16
+    add v0.4s, v0.4s, v28.4s
     add w17, w17, w19
-    shl v4.4s, v7.4s, #25
     eor w12, w12, w17
-    sri v4.4s, v7.4s, #7
-    ror w12, w12, #7
-    shl v7.4s, v6.4s, #25
+    ldr q28, [sp, #432]
+    ror w12, w12, #12
+    add v1.4s, v1.4s, v28.4s
     add w8, w8, w13
-    sri v7.4s, v6.4s, #7
+    add v0.4s, v0.4s, v30.4s
     eor w20, w20, w8
-    ror w20, w20, #8
-    shl v6.4s, v5.4s, #25
+    add v1.4s, v1.4s, v5.4s
+    ror w20, w20, #16
+    add v2.4s, v2.4s, v6.4s
     add w14, w14, w20
-    sri v6.4s, v5.4s, #7
     eor w13, w13, w14
-    shl v5.4s, v30.4s, #25
-    ror w13, w13, #7
-    sri v5.4s, v30.4s, #7
+    add v3.4s, v3.4s, v7.4s
+    ror w13, w13, #12
+    eor v15.16b, v15.16b, v0.16b
+    ldr w23, [sp, #36]
+    eor v12.16b, v12.16b, v1.16b
+    add w9, w9, w23
+    eor v13.16b, v13.16b, v2.16b
     add w9, w9, w10
     eor w21, w21, w9
-    ldr q29, [sp, #384]
-    ror w21, w21, #8
-    add v16.4s, v16.4s, v21.4s
+    eor v14.16b, v14.16b, v3.16b
+    ror w21, w21, #16
+    tbl v15.16b, {v15.16b}, v31.16b
     add w15, w15, w21
-    eor v29.16b, v29.16b, v16.16b
+    tbl v12.16b, {v12.16b}, v31.16b
     eor w10, w10, w15
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #7
-    add w6, w6, w10
-    add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w6
-    eor v21.16b, v21.16b, v26.16b
-    ror w19, w19, #16
-    shl v30.4s, v21.4s, #20
-    add w14, w14, w19
-    sri v30.4s, v21.4s, #12
-    eor w10, w10, w14
+    tbl v13.16b, {v13.16b}, v31.16b
     ror w10, w10, #12
+    ldr w23, [sp, #32]
+    tbl v14.16b, {v14.16b}, v31.16b
+    add w6, w6, w23
+    add v10.4s, v10.4s, v15.4s
+    add w6, w6, w11
+    add v11.4s, v11.4s, v12.4s
+    eor w22, w22, w6
+    add v8.4s, v8.4s, v13.4s
+    ror w22, w22, #8
+    add w16, w16, w22
+    add v9.4s, v9.4s, v14.4s
+    eor w11, w11, w16
+    eor v30.16b, v30.16b, v10.16b
+    ror w11, w11, #7
+    eor v5.16b, v5.16b, v11.16b
+    ldr w23, [sp, #40]
+    eor v6.16b, v6.16b, v8.16b
+    add w7, w7, w23
+    add w7, w7, w12
+    eor v7.16b, v7.16b, v9.16b
+    eor w19, w19, w7
+    shl v4.4s, v7.4s, #25
+    ror w19, w19, #8
+    sri v4.4s, v7.4s, #7
+    add w17, w17, w19
+    shl v7.4s, v6.4s, #25
+    eor w12, w12, w17
+    ror w12, w12, #7
+    sri v7.4s, v6.4s, #7
+    add w8, w8, w13
+    shl v6.4s, v5.4s, #25
+    eor w20, w20, w8
+    sri v6.4s, v5.4s, #7
+    ror w20, w20, #8
+    shl v5.4s, v30.4s, #25
+    add w14, w14, w20
+    eor w13, w13, w14
+    sri v5.4s, v30.4s, #7
+    ror w13, w13, #7
+    ldr q29, [sp, #384]
+    add w9, w9, w10
+    add v16.4s, v16.4s, v21.4s
+    eor w21, w21, w9
+    eor v29.16b, v29.16b, v16.16b
+    ror w21, w21, #8
+    add w15, w15, w21
+    rev32 v29.8h, v29.8h
+    eor w10, w10, w15
+    add v26.4s, v26.4s, v29.4s
+    ror w10, w10, #7
+    eor v21.16b, v21.16b, v26.16b
+    add w6, w6, w10
+    shl v30.4s, v21.4s, #20
+    eor w19, w19, w6
+    ror w19, w19, #16
+    sri v30.4s, v21.4s, #12
+    add w14, w14, w19
     ldr q28, [sp, #464]
-    add w7, w7, w11
+    eor w10, w10, w14
     add v16.4s, v16.4s, v28.4s
-    eor w20, w20, w7
+    ror w10, w10, #12
     add v16.4s, v16.4s, v30.4s
-    ror w20, w20, #16
+    add w7, w7, w11
+    eor w20, w20, w7
     eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w20
-    eor w11, w11, w15
+    ror w20, w20, #16
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #12
+    add w15, w15, w20
     add v26.4s, v26.4s, v29.4s
-    add w8, w8, w12
+    eor w11, w11, w15
     str q29, [sp, #384]
-    eor w21, w21, w8
+    ror w11, w11, #12
+    add w8, w8, w12
     eor v30.16b, v30.16b, v26.16b
-    ror w21, w21, #16
-    add w16, w16, w21
+    eor w21, w21, w8
     shl v21.4s, v30.4s, #25
-    eor w12, w12, w16
+    ror w21, w21, #16
     sri v21.4s, v30.4s, #7
-    ror w12, w12, #12
+    add w16, w16, w21
     ldr q29, [sp, #336]
-    add w9, w9, w13
+    eor w12, w12, w16
+    ror w12, w12, #12
     add v17.4s, v17.4s, v22.4s
-    eor w22, w22, w9
-    ror w22, w22, #16
+    add w9, w9, w13
     eor v29.16b, v29.16b, v17.16b
-    add w17, w17, w22
+    eor w22, w22, w9
     rev32 v29.8h, v29.8h
-    eor w13, w13, w17
+    ror w22, w22, #16
     add v27.4s, v27.4s, v29.4s
-    ror w13, w13, #12
+    add w17, w17, w22
+    eor w13, w13, w17
     eor v22.16b, v22.16b, v27.16b
-    add w6, w6, w10
-    eor w19, w19, w6
+    ror w13, w13, #12
     shl v30.4s, v22.4s, #20
-    ror w19, w19, #8
+    add w6, w6, w10
     sri v30.4s, v22.4s, #12
-    add w14, w14, w19
+    eor w19, w19, w6
     ldr q28, [sp, #496]
-    eor w10, w10, w14
+    ror w19, w19, #8
     add v17.4s, v17.4s, v28.4s
-    ror w10, w10, #7
-    add w7, w7, w11
+    add w14, w14, w19
+    eor w10, w10, w14
     add v17.4s, v17.4s, v30.4s
-    eor w20, w20, w7
+    ror w10, w10, #7
     eor v29.16b, v29.16b, v17.16b
-    ror w20, w20, #8
+    add w7, w7, w11
     tbl v29.16b, {v29.16b}, v31.16b
-    add w15, w15, w20
+    eor w20, w20, w7
     add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w15
-    ror w11, w11, #7
+    ror w20, w20, #8
+    add w15, w15, w20
     str q29, [sp, #336]
-    add w8, w8, w12
+    eor w11, w11, w15
     eor v30.16b, v30.16b, v27.16b
-    eor w21, w21, w8
+    ror w11, w11, #7
     shl v22.4s, v30.4s, #25
-    ror w21, w21, #8
+    add w8, w8, w12
     sri v22.4s, v30.4s, #7
-    add w16, w16, w21
-    eor w12, w12, w16
+    eor w21, w21, w8
+    ror w21, w21, #8
     ldr q29, [sp, #352]
-    ror w12, w12, #7
+    add w16, w16, w21
     add v18.4s, v18.4s, v23.4s
-    add w9, w9, w13
+    eor w12, w12, w16
     eor v29.16b, v29.16b, v18.16b
-    eor w22, w22, w9
+    ror w12, w12, #7
     rev32 v29.8h, v29.8h
-    ror w22, w22, #8
-    add w17, w17, w22
+    add w9, w9, w13
+    eor w22, w22, w9
     add v24.4s, v24.4s, v29.4s
-    eor w13, w13, w17
+    ror w22, w22, #8
     eor v23.16b, v23.16b, v24.16b
-    ror w13, w13, #7
+    add w17, w17, w22
     shl v30.4s, v23.4s, #20
-    add w6, w6, w11
+    eor w13, w13, w17
     sri v30.4s, v23.4s, #12
-    eor w22, w22, w6
-    ror w22, w22, #16
+    ror w13, w13, #7
+    add w6, w6, w11
     add v18.4s, v18.4s, v30.4s
-    add w16, w16, w22
+    eor w22, w22, w6
     eor v29.16b, v29.16b, v18.16b
-    eor w11, w11, w16
+    ror w22, w22, #16
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #12
+    add w16, w16, w22
     add v24.4s, v24.4s, v29.4s
-    add w7, w7, w12
-    eor w19, w19, w7
+    eor w11, w11, w16
+    ror w11, w11, #12
     str q29, [sp, #352]
-    ror w19, w19, #16
+    add w7, w7, w12
     eor v30.16b, v30.16b, v24.16b
-    add w17, w17, w19
+    eor w19, w19, w7
     shl v23.4s, v30.4s, #25
-    eor w12, w12, w17
+    ror w19, w19, #16
     sri v23.4s, v30.4s, #7
-    ror w12, w12, #12
-    ldr w23, [sp, #32]
+    add w17, w17, w19
+    eor w12, w12, w17
     ldr q29, [sp, #368]
-    add w8, w8, w23
+    ror w12, w12, #12
     ldr q28, [sp, #480]
-    add w8, w8, w13
+    ldr w23, [sp, #32]
     add v19.4s, v19.4s, v28.4s
-    eor w20, w20, w8
+    add w8, w8, w23
     add v19.4s, v19.4s, v20.4s
-    ror w20, w20, #16
-    add w14, w14, w20
+    add w8, w8, w13
+    eor w20, w20, w8
     eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w14
+    ror w20, w20, #16
     rev32 v29.8h, v29.8h
-    ror w13, w13, #12
+    add w14, w14, w20
     add v25.4s, v25.4s, v29.4s
-    add w9, w9, w10
+    eor w13, w13, w14
     eor v20.16b, v20.16b, v25.16b
-    eor w21, w21, w9
-    ror w21, w21, #16
+    ror w13, w13, #12
+    add w9, w9, w10
     shl v30.4s, v20.4s, #20
-    add w15, w15, w21
+    eor w21, w21, w9
     sri v30.4s, v20.4s, #12
-    eor w10, w10, w15
+    ror w21, w21, #16
     add v19.4s, v19.4s, v30.4s
-    ror w10, w10, #12
+    add w15, w15, w21
     eor v29.16b, v29.16b, v19.16b
-    ldr w23, [sp, #40]
-    add w6, w6, w23
+    eor w10, w10, w15
+    ror w10, w10, #12
     tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
+    ldr w23, [sp, #40]
     add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w6
+    add w6, w6, w23
     str q29, [sp, #368]
-    ror w22, w22, #8
+    add w6, w6, w11
     eor v30.16b, v30.16b, v25.16b
-    add w16, w16, w22
-    eor w11, w11, w16
+    eor w22, w22, w6
+    ror w22, w22, #8
     shl v20.4s, v30.4s, #25
-    ror w11, w11, #7
+    add w16, w16, w22
     sri v20.4s, v30.4s, #7
-    ldr w23, [sp, #44]
+    eor w11, w11, w16
     add v0.4s, v0.4s, v4.4s
-    add w7, w7, w23
+    ror w11, w11, #7
     add v1.4s, v1.4s, v5.4s
-    add w7, w7, w12
-    eor w19, w19, w7
+    ldr w23, [sp, #44]
+    add w7, w7, w23
     add v2.4s, v2.4s, v6.4s
-    ror w19, w19, #8
+    add w7, w7, w12
     add v3.4s, v3.4s, v7.4s
-    add w17, w17, w19
+    eor w19, w19, w7
     eor v12.16b, v12.16b, v0.16b
-    eor w12, w12, w17
+    ror w19, w19, #8
     eor v13.16b, v13.16b, v1.16b
-    ror w12, w12, #7
-    ldr w23, [sp, #36]
+    add w17, w17, w19
+    eor w12, w12, w17
     eor v14.16b, v14.16b, v2.16b
-    add w8, w8, w23
+    ror w12, w12, #7
     eor v15.16b, v15.16b, v3.16b
-    add w8, w8, w13
+    ldr w23, [sp, #36]
     rev32 v12.8h, v12.8h
-    eor w20, w20, w8
+    add w8, w8, w23
     rev32 v13.8h, v13.8h
-    ror w20, w20, #8
-    add w14, w14, w20
+    add w8, w8, w13
+    eor w20, w20, w8
     rev32 v14.8h, v14.8h
-    eor w13, w13, w14
+    ror w20, w20, #8
     rev32 v15.8h, v15.8h
-    ror w13, w13, #7
+    add w14, w14, w20
     add v8.4s, v8.4s, v12.4s
-    add w9, w9, w10
+    eor w13, w13, w14
     add v9.4s, v9.4s, v13.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
+    ror w13, w13, #7
     add v10.4s, v10.4s, v14.4s
-    add w15, w15, w21
+    add w9, w9, w10
+    eor w21, w21, w9
     add v11.4s, v11.4s, v15.4s
-    eor w10, w10, w15
+    ror w21, w21, #8
     eor v4.16b, v4.16b, v8.16b
-    ror w10, w10, #7
+    add w15, w15, w21
     eor v5.16b, v5.16b, v9.16b
-    add w6, w6, w10
-    eor w19, w19, w6
+    eor w10, w10, w15
     eor v6.16b, v6.16b, v10.16b
-    ror w19, w19, #16
+    ror w10, w10, #7
+    add w6, w6, w10
     eor v7.16b, v7.16b, v11.16b
-    add w14, w14, w19
+    eor w19, w19, w6
     shl v30.4s, v4.4s, #20
-    eor w10, w10, w14
+    ror w19, w19, #16
     sri v30.4s, v4.4s, #12
-    ror w10, w10, #12
-    add w7, w7, w11
+    add w14, w14, w19
     shl v4.4s, v5.4s, #20
-    eor w20, w20, w7
+    eor w10, w10, w14
+    ror w10, w10, #12
     sri v4.4s, v5.4s, #12
-    ror w20, w20, #16
+    add w7, w7, w11
     shl v5.4s, v6.4s, #20
-    add w15, w15, w20
+    eor w20, w20, w7
     sri v5.4s, v6.4s, #12
-    eor w11, w11, w15
-    ror w11, w11, #12
+    ror w20, w20, #16
     shl v6.4s, v7.4s, #20
-    add w8, w8, w12
+    add w15, w15, w20
+    eor w11, w11, w15
     sri v6.4s, v7.4s, #12
-    eor w21, w21, w8
+    ror w11, w11, #12
     add v0.4s, v0.4s, v30.4s
-    ror w21, w21, #16
+    add w8, w8, w12
     add v1.4s, v1.4s, v4.4s
-    add w16, w16, w21
-    eor w12, w12, w16
+    eor w21, w21, w8
     add v2.4s, v2.4s, v5.4s
-    ror w12, w12, #12
+    ror w21, w21, #16
+    add w16, w16, w21
     add v3.4s, v3.4s, v6.4s
-    add w9, w9, w13
+    eor w12, w12, w16
     eor v12.16b, v12.16b, v0.16b
-    eor w22, w22, w9
+    ror w12, w12, #12
     eor v13.16b, v13.16b, v1.16b
-    ror w22, w22, #16
-    add w17, w17, w22
+    add w9, w9, w13
     eor v14.16b, v14.16b, v2.16b
-    eor w13, w13, w17
+    eor w22, w22, w9
+    ror w22, w22, #16
     eor v15.16b, v15.16b, v3.16b
-    ror w13, w13, #12
+    add w17, w17, w22
     tbl v12.16b, {v12.16b}, v31.16b
-    add w6, w6, w10
+    eor w13, w13, w17
     tbl v13.16b, {v13.16b}, v31.16b
-    eor w19, w19, w6
-    ror w19, w19, #8
+    ror w13, w13, #12
     tbl v14.16b, {v14.16b}, v31.16b
-    add w14, w14, w19
+    add w6, w6, w10
+    eor w19, w19, w6
     tbl v15.16b, {v15.16b}, v31.16b
-    eor w10, w10, w14
+    ror w19, w19, #8
     add v8.4s, v8.4s, v12.4s
-    ror w10, w10, #7
+    add w14, w14, w19
     add v9.4s, v9.4s, v13.4s
-    add w7, w7, w11
-    eor w20, w20, w7
+    eor w10, w10, w14
     add v10.4s, v10.4s, v14.4s
-    ror w20, w20, #8
+    ror w10, w10, #7
+    add w7, w7, w11
     add v11.4s, v11.4s, v15.4s
-    add w15, w15, w20
+    eor w20, w20, w7
     eor v30.16b, v30.16b, v8.16b
-    eor w11, w11, w15
+    ror w20, w20, #8
     eor v4.16b, v4.16b, v9.16b
-    ror w11, w11, #7
-    add w8, w8, w12
+    add w15, w15, w20
     eor v5.16b, v5.16b, v10.16b
-    eor w21, w21, w8
+    eor w11, w11, w15
+    ror w11, w11, #7
     eor v6.16b, v6.16b, v11.16b
-    ror w21, w21, #8
+    add w8, w8, w12
     shl v7.4s, v6.4s, #25
-    add w16, w16, w21
+    eor w21, w21, w8
     sri v7.4s, v6.4s, #7
-    eor w12, w12, w16
-    ror w12, w12, #7
+    ror w21, w21, #8
     shl v6.4s, v5.4s, #25
-    ldr w23, [sp, #36]
+    add w16, w16, w21
+    eor w12, w12, w16
     sri v6.4s, v5.4s, #7
-    add w9, w9, w23
+    ror w12, w12, #7
     shl v5.4s, v4.4s, #25
-    add w9, w9, w13
+    ldr w23, [sp, #36]
     sri v5.4s, v4.4s, #7
-    eor w22, w22, w9
-    ror w22, w22, #8
+    add w9, w9, w23
     shl v4.4s, v30.4s, #25
-    add w17, w17, w22
+    add w9, w9, w13
+    eor w22, w22, w9
     sri v4.4s, v30.4s, #7
-    eor w13, w13, w17
+    ror w22, w22, #8
     ldr q29, [sp, #336]
-    ror w13, w13, #7
+    add w17, w17, w22
     add v16.4s, v16.4s, v20.4s
+    eor w13, w13, w17
+    eor v29.16b, v29.16b, v16.16b
+    ror w13, w13, #7
     add w6, w6, w11
-    eor w22, w22, w6
-    eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #16
     rev32 v29.8h, v29.8h
-    add w16, w16, w22
+    eor w22, w22, w6
     add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w16
+    ror w22, w22, #16
     eor v20.16b, v20.16b, v24.16b
-    ror w11, w11, #12
-    ldr w23, [sp, #32]
+    add w16, w16, w22
     shl v30.4s, v20.4s, #20
-    add w7, w7, w23
+    eor w11, w11, w16
+    ror w11, w11, #12
     sri v30.4s, v20.4s, #12
-    add w7, w7, w12
+    ldr w23, [sp, #32]
     add v16.4s, v16.4s, v30.4s
-    eor w19, w19, w7
+    add w7, w7, w23
     eor v29.16b, v29.16b, v16.16b
+    add w7, w7, w12
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w19, w19, w7
+    add v24.4s, v24.4s, v29.4s
     ror w19, w19, #16
     add w17, w17, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w12, w12, w17
-    add v24.4s, v24.4s, v29.4s
-    ror w12, w12, #12
     str q29, [sp, #336]
-    ldr w23, [sp, #40]
+    eor w12, w12, w17
     eor v30.16b, v30.16b, v24.16b
+    ror w12, w12, #12
+    shl v20.4s, v30.4s, #25
+    ldr w23, [sp, #40]
+    sri v20.4s, v30.4s, #7
     add w8, w8, w23
     add w8, w8, w13
-    shl v20.4s, v30.4s, #25
-    eor w20, w20, w8
-    sri v20.4s, v30.4s, #7
-    ror w20, w20, #16
     ldr q29, [sp, #352]
-    add w14, w14, w20
+    eor w20, w20, w8
     add v17.4s, v17.4s, v21.4s
+    ror w20, w20, #16
+    eor v29.16b, v29.16b, v17.16b
+    add w14, w14, w20
+    rev32 v29.8h, v29.8h
     eor w13, w13, w14
     ror w13, w13, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w9, w9, w10
-    rev32 v29.8h, v29.8h
-    eor w21, w21, w9
     add v25.4s, v25.4s, v29.4s
-    ror w21, w21, #16
+    add w9, w9, w10
     eor v21.16b, v21.16b, v25.16b
+    eor w21, w21, w9
+    shl v30.4s, v21.4s, #20
+    ror w21, w21, #16
+    sri v30.4s, v21.4s, #12
     add w15, w15, w21
     eor w10, w10, w15
-    shl v30.4s, v21.4s, #20
-    ror w10, w10, #12
-    sri v30.4s, v21.4s, #12
-    ldr w23, [sp, #44]
     add v17.4s, v17.4s, v30.4s
-    add w6, w6, w23
+    ror w10, w10, #12
     eor v29.16b, v29.16b, v17.16b
+    ldr w23, [sp, #44]
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w6, w6, w23
+    add v25.4s, v25.4s, v29.4s
     add w6, w6, w11
     eor w22, w22, w6
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w22, w22, #8
-    add v25.4s, v25.4s, v29.4s
-    add w16, w16, w22
     str q29, [sp, #352]
-    eor w11, w11, w16
+    ror w22, w22, #8
     eor v30.16b, v30.16b, v25.16b
+    add w16, w16, w22
+    shl v21.4s, v30.4s, #25
+    eor w11, w11, w16
+    sri v21.4s, v30.4s, #7
     ror w11, w11, #7
     add w7, w7, w12
-    shl v21.4s, v30.4s, #25
-    eor w19, w19, w7
-    sri v21.4s, v30.4s, #7
-    ror w19, w19, #8
     ldr q29, [sp, #368]
-    add w17, w17, w19
+    eor w19, w19, w7
     add v18.4s, v18.4s, v22.4s
+    ror w19, w19, #8
+    eor v29.16b, v29.16b, v18.16b
+    add w17, w17, w19
+    rev32 v29.8h, v29.8h
     eor w12, w12, w17
     ror w12, w12, #7
-    eor v29.16b, v29.16b, v18.16b
-    add w8, w8, w13
-    rev32 v29.8h, v29.8h
-    eor w20, w20, w8
     add v26.4s, v26.4s, v29.4s
-    ror w20, w20, #8
+    add w8, w8, w13
     eor v22.16b, v22.16b, v26.16b
+    eor w20, w20, w8
+    shl v30.4s, v22.4s, #20
+    ror w20, w20, #8
+    sri v30.4s, v22.4s, #12
     add w14, w14, w20
     eor w13, w13, w14
-    shl v30.4s, v22.4s, #20
-    ror w13, w13, #7
-    sri v30.4s, v22.4s, #12
-    add w9, w9, w10
     add v18.4s, v18.4s, v30.4s
-    eor w21, w21, w9
+    ror w13, w13, #7
     eor v29.16b, v29.16b, v18.16b
+    add w9, w9, w10
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w21, w21, w9
+    add v26.4s, v26.4s, v29.4s
     ror w21, w21, #8
     add w15, w15, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
-    add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #7
     str q29, [sp, #368]
-    add w6, w6, w10
+    eor w10, w10, w15
     eor v30.16b, v30.16b, v26.16b
+    ror w10, w10, #7
+    shl v22.4s, v30.4s, #25
+    add w6, w6, w10
+    sri v22.4s, v30.4s, #7
     eor w19, w19, w6
     ror w19, w19, #16
-    shl v22.4s, v30.4s, #25
-    add w14, w14, w19
-    sri v22.4s, v30.4s, #7
-    eor w10, w10, w14
     ldr q29, [sp, #384]
-    ror w10, w10, #12
+    add w14, w14, w19
     add v19.4s, v19.4s, v23.4s
+    eor w10, w10, w14
+    eor v29.16b, v29.16b, v19.16b
+    ror w10, w10, #12
+    rev32 v29.8h, v29.8h
     add w7, w7, w11
     eor w20, w20, w7
-    eor v29.16b, v29.16b, v19.16b
-    ror w20, w20, #16
-    rev32 v29.8h, v29.8h
-    add w15, w15, w20
     add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w15
+    ror w20, w20, #16
     eor v23.16b, v23.16b, v27.16b
+    add w15, w15, w20
+    shl v30.4s, v23.4s, #20
+    eor w11, w11, w15
+    sri v30.4s, v23.4s, #12
     ror w11, w11, #12
     ldr w23, [sp, #36]
-    shl v30.4s, v23.4s, #20
-    add w8, w8, w23
-    sri v30.4s, v23.4s, #12
-    add w8, w8, w12
     add v19.4s, v19.4s, v30.4s
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v19.16b
-    ror w21, w21, #16
-    add w16, w16, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w12, w12, w16
-    add v27.4s, v27.4s, v29.4s
-    ror w12, w12, #12
-    str q29, [sp, #384]
-    add w9, w9, w13
-    eor v30.16b, v30.16b, v27.16b
-    eor w22, w22, w9
-    ror w22, w22, #16
-    shl v23.4s, v30.4s, #25
-    add w17, w17, w22
-    sri v23.4s, v30.4s, #7
-    eor w13, w13, w17
-    ldr q28, [sp, #400]
-    ror w13, w13, #12
-    add v2.4s, v2.4s, v28.4s
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v0.4s, v0.4s, v5.4s
-    ror w19, w19, #8
-    add v1.4s, v1.4s, v6.4s
-    add w14, w14, w19
-    add v2.4s, v2.4s, v7.4s
-    eor w10, w10, w14
-    add v3.4s, v3.4s, v4.4s
-    ror w10, w10, #7
-    ldr w23, [sp, #32]
-    eor v15.16b, v15.16b, v0.16b
-    add w7, w7, w23
-    eor v12.16b, v12.16b, v1.16b
-    add w7, w7, w11
-    eor v13.16b, v13.16b, v2.16b
-    eor w20, w20, w7
-    eor v14.16b, v14.16b, v3.16b
-    ror w20, w20, #8
-    add w15, w15, w20
-    rev32 v15.8h, v15.8h
-    eor w11, w11, w15
-    rev32 v12.8h, v12.8h
-    ror w11, w11, #7
-    rev32 v13.8h, v13.8h
-    add w8, w8, w12
-    rev32 v14.8h, v14.8h
-    eor w21, w21, w8
-    ror w21, w21, #8
-    add v10.4s, v10.4s, v15.4s
-    add w16, w16, w21
-    add v11.4s, v11.4s, v12.4s
-    eor w12, w12, w16
-    add v8.4s, v8.4s, v13.4s
-    ror w12, w12, #7
-    add v9.4s, v9.4s, v14.4s
-    add w9, w9, w13
-    eor w22, w22, w9
-    eor v5.16b, v5.16b, v10.16b
-    ror w22, w22, #8
-    eor v6.16b, v6.16b, v11.16b
-    add w17, w17, w22
-    eor v7.16b, v7.16b, v8.16b
-    eor w13, w13, w17
-    eor v4.16b, v4.16b, v9.16b
-    ror w13, w13, #7
-    add w6, w6, w11
-    shl v30.4s, v5.4s, #20
-    eor w22, w22, w6
-    sri v30.4s, v5.4s, #12
-    ror w22, w22, #16
-    shl v5.4s, v6.4s, #20
-    add w16, w16, w22
-    sri v5.4s, v6.4s, #12
-    eor w11, w11, w16
-    ror w11, w11, #12
-    shl v6.4s, v7.4s, #20
-    ldr w23, [sp, #40]
-    sri v6.4s, v7.4s, #12
-    add w7, w7, w23
-    shl v7.4s, v4.4s, #20
-    add w7, w7, w12
-    sri v7.4s, v4.4s, #12
-    eor w19, w19, w7
-    ror w19, w19, #16
-    ldr q28, [sp, #432]
-    add w17, w17, w19
-    add v0.4s, v0.4s, v28.4s
-    eor w12, w12, w17
-    ldr q28, [sp, #448]
-    ror w12, w12, #12
-    add v1.4s, v1.4s, v28.4s
-    ldr w23, [sp, #44]
     add w8, w8, w23
-    ldr q28, [sp, #416]
-    add w8, w8, w13
-    add v2.4s, v2.4s, v28.4s
-    eor w20, w20, w8
-    add v0.4s, v0.4s, v30.4s
-    ror w20, w20, #16
-    add v1.4s, v1.4s, v5.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    add v2.4s, v2.4s, v6.4s
-    ror w13, w13, #12
-    add v3.4s, v3.4s, v7.4s
-    add w9, w9, w10
-    eor v15.16b, v15.16b, v0.16b
-    eor w21, w21, w9
-    eor v12.16b, v12.16b, v1.16b
+    eor v29.16b, v29.16b, v19.16b
+    add w8, w8, w12
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w21, w21, w8
+    add v27.4s, v27.4s, v29.4s
     ror w21, w21, #16
-    add w15, w15, w21
-    eor v13.16b, v13.16b, v2.16b
-    eor w10, w10, w15
-    eor v14.16b, v14.16b, v3.16b
-    ror w10, w10, #12
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w6, w6, w11
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w22, w22, w6
-    ror w22, w22, #8
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w16, w16, w22
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w11, w11, w16
-    add v10.4s, v10.4s, v15.4s
-    ror w11, w11, #7
-    add v11.4s, v11.4s, v12.4s
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v8.4s, v8.4s, v13.4s
+    add w16, w16, w21
+    str q29, [sp, #384]
+    eor w12, w12, w16
+    eor v30.16b, v30.16b, v27.16b
+    ror w12, w12, #12
+    shl v23.4s, v30.4s, #25
+    add w9, w9, w13
+    sri v23.4s, v30.4s, #7
+    eor w22, w22, w9
+    ldr q28, [sp, #400]
+    ror w22, w22, #16
+    add w17, w17, w22
+    add v2.4s, v2.4s, v28.4s
+    eor w13, w13, w17
+    add v0.4s, v0.4s, v5.4s
+    ror w13, w13, #12
+    add v1.4s, v1.4s, v6.4s
+    add w6, w6, w10
+    add v2.4s, v2.4s, v7.4s
+    eor w19, w19, w6
     ror w19, w19, #8
-    add v9.4s, v9.4s, v14.4s
-    add w17, w17, w19
-    eor v30.16b, v30.16b, v10.16b
-    eor w12, w12, w17
-    eor v5.16b, v5.16b, v11.16b
-    ror w12, w12, #7
-    add w8, w8, w13
-    eor v6.16b, v6.16b, v8.16b
-    eor w20, w20, w8
-    eor v7.16b, v7.16b, v9.16b
+    add v3.4s, v3.4s, v4.4s
+    add w14, w14, w19
+    eor v15.16b, v15.16b, v0.16b
+    eor w10, w10, w14
+    eor v12.16b, v12.16b, v1.16b
+    ror w10, w10, #7
+    eor v13.16b, v13.16b, v2.16b
+    ldr w23, [sp, #32]
+    add w7, w7, w23
+    eor v14.16b, v14.16b, v3.16b
+    add w7, w7, w11
+    rev32 v15.8h, v15.8h
+    eor w20, w20, w7
+    rev32 v12.8h, v12.8h
     ror w20, w20, #8
-    shl v4.4s, v7.4s, #25
-    add w14, w14, w20
-    sri v4.4s, v7.4s, #7
-    eor w13, w13, w14
-    ror w13, w13, #7
-    shl v7.4s, v6.4s, #25
-    add w9, w9, w10
-    sri v7.4s, v6.4s, #7
-    eor w21, w21, w9
-    shl v6.4s, v5.4s, #25
+    rev32 v13.8h, v13.8h
+    add w15, w15, w20
+    eor w11, w11, w15
+    rev32 v14.8h, v14.8h
+    ror w11, w11, #7
+    add v10.4s, v10.4s, v15.4s
+    add w8, w8, w12
+    add v11.4s, v11.4s, v12.4s
+    eor w21, w21, w8
+    add v8.4s, v8.4s, v13.4s
     ror w21, w21, #8
-    sri v6.4s, v5.4s, #7
+    add w16, w16, w21
+    add v9.4s, v9.4s, v14.4s
+    eor w12, w12, w16
+    eor v5.16b, v5.16b, v10.16b
+    ror w12, w12, #7
+    eor v6.16b, v6.16b, v11.16b
+    add w9, w9, w13
+    eor v7.16b, v7.16b, v8.16b
+    eor w22, w22, w9
+    ror w22, w22, #8
+    eor v4.16b, v4.16b, v9.16b
+    add w17, w17, w22
+    shl v30.4s, v5.4s, #20
+    eor w13, w13, w17
+    sri v30.4s, v5.4s, #12
+    ror w13, w13, #7
+    shl v5.4s, v6.4s, #20
+    add w6, w6, w11
+    eor w22, w22, w6
+    sri v5.4s, v6.4s, #12
+    ror w22, w22, #16
+    shl v6.4s, v7.4s, #20
+    add w16, w16, w22
+    sri v6.4s, v7.4s, #12
+    eor w11, w11, w16
+    shl v7.4s, v4.4s, #20
+    ror w11, w11, #12
+    ldr w23, [sp, #40]
+    sri v7.4s, v4.4s, #12
+    add w7, w7, w23
+    ldr q28, [sp, #432]
+    add w7, w7, w12
+    add v0.4s, v0.4s, v28.4s
+    eor w19, w19, w7
+    ldr q28, [sp, #448]
+    ror w19, w19, #16
+    add w17, w17, w19
+    add v1.4s, v1.4s, v28.4s
+    eor w12, w12, w17
+    ldr q28, [sp, #416]
+    ror w12, w12, #12
+    add v2.4s, v2.4s, v28.4s
+    ldr w23, [sp, #44]
+    add v0.4s, v0.4s, v30.4s
+    add w8, w8, w23
+    add w8, w8, w13
+    add v1.4s, v1.4s, v5.4s
+    eor w20, w20, w8
+    add v2.4s, v2.4s, v6.4s
+    ror w20, w20, #16
+    add v3.4s, v3.4s, v7.4s
+    add w14, w14, w20
+    eor v15.16b, v15.16b, v0.16b
+    eor w13, w13, w14
+    ror w13, w13, #12
+    eor v12.16b, v12.16b, v1.16b
+    add w9, w9, w10
+    eor v13.16b, v13.16b, v2.16b
+    eor w21, w21, w9
+    eor v14.16b, v14.16b, v3.16b
+    ror w21, w21, #16
+    tbl v15.16b, {v15.16b}, v31.16b
     add w15, w15, w21
     eor w10, w10, w15
+    tbl v12.16b, {v12.16b}, v31.16b
+    ror w10, w10, #12
+    tbl v13.16b, {v13.16b}, v31.16b
+    add w6, w6, w11
+    tbl v14.16b, {v14.16b}, v31.16b
+    eor w22, w22, w6
+    add v10.4s, v10.4s, v15.4s
+    ror w22, w22, #8
+    add w16, w16, w22
+    add v11.4s, v11.4s, v12.4s
+    eor w11, w11, w16
+    add v8.4s, v8.4s, v13.4s
+    ror w11, w11, #7
+    add v9.4s, v9.4s, v14.4s
+    add w7, w7, w12
+    eor v30.16b, v30.16b, v10.16b
+    eor w19, w19, w7
+    eor v5.16b, v5.16b, v11.16b
+    ror w19, w19, #8
+    add w17, w17, w19
+    eor v6.16b, v6.16b, v8.16b
+    eor w12, w12, w17
+    eor v7.16b, v7.16b, v9.16b
+    ror w12, w12, #7
+    shl v4.4s, v7.4s, #25
+    add w8, w8, w13
+    sri v4.4s, v7.4s, #7
+    eor w20, w20, w8
+    ror w20, w20, #8
+    shl v7.4s, v6.4s, #25
+    add w14, w14, w20
+    sri v7.4s, v6.4s, #7
+    eor w13, w13, w14
+    shl v6.4s, v5.4s, #25
+    ror w13, w13, #7
+    sri v6.4s, v5.4s, #7
+    add w9, w9, w10
+    eor w21, w21, w9
     shl v5.4s, v30.4s, #25
-    ror w10, w10, #7
+    ror w21, w21, #8
     sri v5.4s, v30.4s, #7
-    eor w6, w6, w14
+    add w15, w15, w21
     ldr q29, [sp, #384]
-    eor w7, w7, w15
+    eor w10, w10, w15
     add v16.4s, v16.4s, v21.4s
-    eor w8, w8, w16
-    eor w9, w9, w17
+    ror w10, w10, #7
+    eor w6, w6, w14
     eor v29.16b, v29.16b, v16.16b
-    stp w6, w7, [sp, #32]
+    eor w7, w7, w15
     rev32 v29.8h, v29.8h
-    stp w8, w9, [sp, #40]
+    eor w8, w8, w16
     add v26.4s, v26.4s, v29.4s
-    ldr x6, [sp, #48]
+    eor w9, w9, w17
     eor v21.16b, v21.16b, v26.16b
-    add x6, x6, #1
-    str x6, [sp, #48]
+    stp w6, w7, [sp, #32]
+    stp w8, w9, [sp, #40]
     shl v30.4s, v21.4s, #20
     ldp w6, w7, [sp, #96]
     sri v30.4s, v21.4s, #12
@@ -33137,8 +33192,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w7, w7, w12
     sri v30.4s, v23.4s, #12
     eor w19, w19, w7
-    ror w19, w19, #16
     ldr q28, [sp, #480]
+    ror w19, w19, #16
     add w17, w17, w19
     add v18.4s, v18.4s, v28.4s
     eor w12, w12, w17
@@ -33146,8 +33201,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w12, w12, #12
     eor v29.16b, v29.16b, v18.16b
     add w8, w8, w13
-    eor w20, w20, w8
     tbl v29.16b, {v29.16b}, v31.16b
+    eor w20, w20, w8
     ror w20, w20, #16
     add v24.4s, v24.4s, v29.4s
     add w14, w14, w20
@@ -33155,8 +33210,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w13, w13, w14
     eor v30.16b, v30.16b, v24.16b
     ror w13, w13, #12
-    add w9, w9, w10
     shl v23.4s, v30.4s, #25
+    add w9, w9, w10
     eor w21, w21, w9
     sri v23.4s, v30.4s, #7
     ror w21, w21, #16
@@ -33164,8 +33219,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w15, w15, w21
     add v19.4s, v19.4s, v20.4s
     eor w10, w10, w15
-    ror w10, w10, #12
     eor v29.16b, v29.16b, v19.16b
+    ror w10, w10, #12
     add w6, w6, w11
     rev32 v29.8h, v29.8h
     eor w22, w22, w6
@@ -33173,8 +33228,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w22, w22, #8
     eor v20.16b, v20.16b, v25.16b
     add w16, w16, w22
-    eor w11, w11, w16
     shl v30.4s, v20.4s, #20
+    eor w11, w11, w16
     ror w11, w11, #7
     sri v30.4s, v20.4s, #12
     add w7, w7, w12
@@ -33182,8 +33237,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w19, w19, w7
     eor v29.16b, v29.16b, v19.16b
     ror w19, w19, #8
-    add w17, w17, w19
     tbl v29.16b, {v29.16b}, v31.16b
+    add w17, w17, w19
     eor w12, w12, w17
     add v25.4s, v25.4s, v29.4s
     ror w12, w12, #7
@@ -33191,8 +33246,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w8, w8, w13
     eor v30.16b, v30.16b, v25.16b
     eor w20, w20, w8
-    ror w20, w20, #8
     shl v20.4s, v30.4s, #25
+    ror w20, w20, #8
     add w14, w14, w20
     sri v20.4s, v30.4s, #7
     eor w13, w13, w14
@@ -33200,8 +33255,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w13, w13, #7
     add v1.4s, v1.4s, v5.4s
     add w9, w9, w10
-    eor w21, w21, w9
     add v2.4s, v2.4s, v6.4s
+    eor w21, w21, w9
     ror w21, w21, #8
     add v3.4s, v3.4s, v7.4s
     add w15, w15, w21
@@ -33209,8 +33264,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w10, w10, w15
     eor v13.16b, v13.16b, v1.16b
     ror w10, w10, #7
-    ldr w23, [sp, #72]
     eor v14.16b, v14.16b, v2.16b
+    ldr w23, [sp, #72]
     add w6, w6, w23
     eor v15.16b, v15.16b, v3.16b
     add w6, w6, w10
@@ -33218,8 +33273,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w19, w19, w6
     rev32 v13.8h, v13.8h
     ror w19, w19, #16
-    add w14, w14, w19
     rev32 v14.8h, v14.8h
+    add w14, w14, w19
     eor w10, w10, w14
     rev32 v15.8h, v15.8h
     ror w10, w10, #12
@@ -33227,8 +33282,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ldr w23, [sp, #76]
     add v9.4s, v9.4s, v13.4s
     add w7, w7, w23
-    add w7, w7, w11
     add v10.4s, v10.4s, v14.4s
+    add w7, w7, w11
     eor w20, w20, w7
     add v11.4s, v11.4s, v15.4s
     ror w20, w20, #16
@@ -33236,8 +33291,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add w15, w15, w20
     eor v5.16b, v5.16b, v9.16b
     eor w11, w11, w15
-    ror w11, w11, #12
     eor v6.16b, v6.16b, v10.16b
+    ror w11, w11, #12
     add w8, w8, w12
     eor v7.16b, v7.16b, v11.16b
     eor w21, w21, w8
@@ -33245,8 +33300,8 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ror w21, w21, #16
     sri v30.4s, v4.4s, #12
     add w16, w16, w21
-    eor w12, w12, w16
     shl v4.4s, v5.4s, #20
+    eor w12, w12, w16
     ror w12, w12, #12
     sri v4.4s, v5.4s, #12
     add w9, w9, w13
@@ -33254,1100 +33309,1097 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     eor w22, w22, w9
     sri v5.4s, v6.4s, #12
     ror w22, w22, #16
-    add w17, w17, w22
     shl v6.4s, v7.4s, #20
-    eor w13, w13, w17
+    add w17, w17, w22
     sri v6.4s, v7.4s, #12
+    eor w13, w13, w17
     ror w13, w13, #12
     ldr q28, [sp, #416]
     add w6, w6, w10
     add v3.4s, v3.4s, v28.4s
     eor w19, w19, w6
-    ror w19, w19, #8
     add v0.4s, v0.4s, v30.4s
-    add w14, w14, w19
+    ror w19, w19, #8
     add v1.4s, v1.4s, v4.4s
+    add w14, w14, w19
     eor w10, w10, w14
     add v2.4s, v2.4s, v5.4s
     ror w10, w10, #7
     add v3.4s, v3.4s, v6.4s
     add w7, w7, w11
-    eor w20, w20, w7
     eor v12.16b, v12.16b, v0.16b
-    ror w20, w20, #8
+    eor w20, w20, w7
     eor v13.16b, v13.16b, v1.16b
+    ror w20, w20, #8
     add w15, w15, w20
     eor v14.16b, v14.16b, v2.16b
     eor w11, w11, w15
     eor v15.16b, v15.16b, v3.16b
     ror w11, w11, #7
-    ldr w23, [sp, #64]
     tbl v12.16b, {v12.16b}, v31.16b
-    add w8, w8, w23
+    ldr w23, [sp, #64]
     tbl v13.16b, {v13.16b}, v31.16b
+    add w8, w8, w23
     add w8, w8, w12
     tbl v14.16b, {v14.16b}, v31.16b
     eor w21, w21, w8
     tbl v15.16b, {v15.16b}, v31.16b
     ror w21, w21, #8
-    add w16, w16, w21
     add v8.4s, v8.4s, v12.4s
-    eor w12, w12, w16
+    add w16, w16, w21
     add v9.4s, v9.4s, v13.4s
+    eor w12, w12, w16
     ror w12, w12, #7
     add v10.4s, v10.4s, v14.4s
     add w9, w9, w13
     add v11.4s, v11.4s, v15.4s
     eor w22, w22, w9
-    ror w22, w22, #8
     eor v30.16b, v30.16b, v8.16b
-    add w17, w17, w22
+    ror w22, w22, #8
     eor v4.16b, v4.16b, v9.16b
+    add w17, w17, w22
     eor w13, w13, w17
     eor v5.16b, v5.16b, v10.16b
     ror w13, w13, #7
     eor v6.16b, v6.16b, v11.16b
     ldr w23, [sp, #68]
-    add w6, w6, w23
     shl v7.4s, v6.4s, #25
-    add w6, w6, w11
+    add w6, w6, w23
     sri v7.4s, v6.4s, #7
+    add w6, w6, w11
     eor w22, w22, w6
     shl v6.4s, v5.4s, #25
     ror w22, w22, #16
     sri v6.4s, v5.4s, #7
     add w16, w16, w22
-    eor w11, w11, w16
     shl v5.4s, v4.4s, #25
-    ror w11, w11, #12
+    eor w11, w11, w16
     sri v5.4s, v4.4s, #7
+    ror w11, w11, #12
     add w7, w7, w12
     shl v4.4s, v30.4s, #25
     eor w19, w19, w7
     sri v4.4s, v30.4s, #7
     ror w19, w19, #16
-    add w17, w17, w19
     ldr q29, [sp, #336]
-    eor w12, w12, w17
+    add w17, w17, w19
     add v16.4s, v16.4s, v20.4s
+    eor w12, w12, w17
     ror w12, w12, #12
     eor v29.16b, v29.16b, v16.16b
     add w8, w8, w13
     rev32 v29.8h, v29.8h
     eor w20, w20, w8
-    ror w20, w20, #16
     add v24.4s, v24.4s, v29.4s
-    add w14, w14, w20
+    ror w20, w20, #16
     eor v20.16b, v20.16b, v24.16b
+    add w14, w14, w20
     eor w13, w13, w14
     shl v30.4s, v20.4s, #20
     ror w13, w13, #12
     sri v30.4s, v20.4s, #12
     add w9, w9, w10
-    eor w21, w21, w9
     add v16.4s, v16.4s, v30.4s
-    ror w21, w21, #16
+    eor w21, w21, w9
     eor v29.16b, v29.16b, v16.16b
+    ror w21, w21, #16
     add w15, w15, w21
     tbl v29.16b, {v29.16b}, v31.16b
     eor w10, w10, w15
     add v24.4s, v24.4s, v29.4s
     ror w10, w10, #12
-    add w6, w6, w11
     str q29, [sp, #336]
-    eor w22, w22, w6
+    add w6, w6, w11
     eor v30.16b, v30.16b, v24.16b
+    eor w22, w22, w6
     ror w22, w22, #8
     shl v20.4s, v30.4s, #25
     add w16, w16, w22
     sri v20.4s, v30.4s, #7
     eor w11, w11, w16
-    ror w11, w11, #7
     ldr q29, [sp, #352]
-    add w7, w7, w12
+    ror w11, w11, #7
     add v17.4s, v17.4s, v21.4s
+    add w7, w7, w12
     eor w19, w19, w7
     eor v29.16b, v29.16b, v17.16b
     ror w19, w19, #8
     rev32 v29.8h, v29.8h
     add w17, w17, w19
+    add v25.4s, v25.4s, v29.4s
     eor w12, w12, w17
-    add v25.4s, v25.4s, v29.4s
-    ror w12, w12, #7
     eor v21.16b, v21.16b, v25.16b
-    add w8, w8, w13
+    ror w12, w12, #7
     shl v30.4s, v21.4s, #20
+    add w8, w8, w13
     eor w20, w20, w8
-    ror w20, w20, #8
     sri v30.4s, v21.4s, #12
-    add w14, w14, w20
+    ror w20, w20, #8
     add v17.4s, v17.4s, v30.4s
-    eor w13, w13, w14
+    add w14, w14, w20
     eor v29.16b, v29.16b, v17.16b
+    eor w13, w13, w14
+    tbl v29.16b, {v29.16b}, v31.16b
     ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
     add w9, w9, w10
-    eor w21, w21, w9
     add v25.4s, v25.4s, v29.4s
-    ror w21, w21, #8
+    eor w21, w21, w9
     str q29, [sp, #352]
-    add w15, w15, w21
+    ror w21, w21, #8
     eor v30.16b, v30.16b, v25.16b
-    eor w10, w10, w15
+    add w15, w15, w21
     shl v21.4s, v30.4s, #25
+    eor w10, w10, w15
     ror w10, w10, #7
-    ldr w23, [sp, #76]
     sri v21.4s, v30.4s, #7
-    add w6, w6, w23
+    ldr w23, [sp, #76]
     ldr q29, [sp, #368]
-    add w6, w6, w10
+    add w6, w6, w23
     add v18.4s, v18.4s, v22.4s
-    eor w19, w19, w6
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #16
-    add w14, w14, w19
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w14
-    add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #12
-    eor v22.16b, v22.16b, v26.16b
-    add w7, w7, w11
-    shl v30.4s, v22.4s, #20
-    eor w20, w20, w7
-    ror w20, w20, #16
-    sri v30.4s, v22.4s, #12
-    add w15, w15, w20
-    add v18.4s, v18.4s, v30.4s
-    eor w11, w11, w15
-    eor v29.16b, v29.16b, v18.16b
-    ror w11, w11, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w8, w8, w12
-    eor w21, w21, w8
-    add v26.4s, v26.4s, v29.4s
-    ror w21, w21, #16
-    str q29, [sp, #368]
-    add w16, w16, w21
-    eor v30.16b, v30.16b, v26.16b
-    eor w12, w12, w16
-    shl v22.4s, v30.4s, #25
-    ror w12, w12, #12
-    add w9, w9, w13
-    sri v22.4s, v30.4s, #7
-    eor w22, w22, w9
-    ldr q29, [sp, #384]
-    ror w22, w22, #16
-    add v19.4s, v19.4s, v23.4s
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w17
-    ror w13, w13, #12
-    rev32 v29.8h, v29.8h
     add w6, w6, w10
-    add v27.4s, v27.4s, v29.4s
+    eor v29.16b, v29.16b, v18.16b
     eor w19, w19, w6
-    eor v23.16b, v23.16b, v27.16b
-    ror w19, w19, #8
-    shl v30.4s, v23.4s, #20
+    ror w19, w19, #16
+    rev32 v29.8h, v29.8h
     add w14, w14, w19
+    add v26.4s, v26.4s, v29.4s
     eor w10, w10, w14
-    sri v30.4s, v23.4s, #12
-    ror w10, w10, #7
-    ldr q28, [sp, #480]
+    eor v22.16b, v22.16b, v26.16b
+    ror w10, w10, #12
+    shl v30.4s, v22.4s, #20
     add w7, w7, w11
+    eor w20, w20, w7
+    sri v30.4s, v22.4s, #12
+    ror w20, w20, #16
+    add v18.4s, v18.4s, v30.4s
+    add w15, w15, w20
+    eor v29.16b, v29.16b, v18.16b
+    eor w11, w11, w15
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w11, w11, #12
+    add w8, w8, w12
+    add v26.4s, v26.4s, v29.4s
+    eor w21, w21, w8
+    str q29, [sp, #368]
+    ror w21, w21, #16
+    eor v30.16b, v30.16b, v26.16b
+    add w16, w16, w21
+    shl v22.4s, v30.4s, #25
+    eor w12, w12, w16
+    ror w12, w12, #12
+    sri v22.4s, v30.4s, #7
+    add w9, w9, w13
+    ldr q29, [sp, #384]
+    eor w22, w22, w9
+    add v19.4s, v19.4s, v23.4s
+    ror w22, w22, #16
+    eor v29.16b, v29.16b, v19.16b
+    add w17, w17, w22
+    eor w13, w13, w17
+    rev32 v29.8h, v29.8h
+    ror w13, w13, #12
+    add v27.4s, v27.4s, v29.4s
+    add w6, w6, w10
+    eor v23.16b, v23.16b, v27.16b
+    eor w19, w19, w6
+    shl v30.4s, v23.4s, #20
+    ror w19, w19, #8
+    add w14, w14, w19
+    sri v30.4s, v23.4s, #12
+    eor w10, w10, w14
+    ldr q28, [sp, #480]
+    ror w10, w10, #7
     add v19.4s, v19.4s, v28.4s
-    eor w20, w20, w7
+    add w7, w7, w11
     add v19.4s, v19.4s, v30.4s
+    eor w20, w20, w7
     ror w20, w20, #8
-    add w15, w15, w20
     eor v29.16b, v29.16b, v19.16b
-    eor w11, w11, w15
+    add w15, w15, w20
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #7
+    eor w11, w11, w15
     add v27.4s, v27.4s, v29.4s
-    ldr w23, [sp, #72]
+    ror w11, w11, #7
     str q29, [sp, #384]
+    ldr w23, [sp, #72]
     add w8, w8, w23
-    add w8, w8, w12
     eor v30.16b, v30.16b, v27.16b
-    eor w21, w21, w8
+    add w8, w8, w12
     shl v23.4s, v30.4s, #25
-    ror w21, w21, #8
+    eor w21, w21, w8
     sri v23.4s, v30.4s, #7
-    add w16, w16, w21
+    ror w21, w21, #8
     ldr q28, [sp, #400]
+    add w16, w16, w21
     eor w12, w12, w16
-    ror w12, w12, #7
     add v1.4s, v1.4s, v28.4s
-    add w9, w9, w13
+    ror w12, w12, #7
     ldr q28, [sp, #432]
-    eor w22, w22, w9
+    add w9, w9, w13
     add v2.4s, v2.4s, v28.4s
-    ror w22, w22, #8
+    eor w22, w22, w9
     add v0.4s, v0.4s, v5.4s
+    ror w22, w22, #8
     add w17, w17, w22
-    eor w13, w13, w17
     add v1.4s, v1.4s, v6.4s
-    ror w13, w13, #7
+    eor w13, w13, w17
     add v2.4s, v2.4s, v7.4s
-    add w6, w6, w11
+    ror w13, w13, #7
     add v3.4s, v3.4s, v4.4s
-    eor w22, w22, w6
+    add w6, w6, w11
     eor v15.16b, v15.16b, v0.16b
+    eor w22, w22, w6
     ror w22, w22, #16
-    add w16, w16, w22
     eor v12.16b, v12.16b, v1.16b
-    eor w11, w11, w16
+    add w16, w16, w22
     eor v13.16b, v13.16b, v2.16b
-    ror w11, w11, #12
+    eor w11, w11, w16
     eor v14.16b, v14.16b, v3.16b
-    add w7, w7, w12
+    ror w11, w11, #12
     rev32 v15.8h, v15.8h
+    add w7, w7, w12
+    rev32 v12.8h, v12.8h
     eor w19, w19, w7
     ror w19, w19, #16
-    rev32 v12.8h, v12.8h
-    add w17, w17, w19
     rev32 v13.8h, v13.8h
-    eor w12, w12, w17
+    add w17, w17, w19
     rev32 v14.8h, v14.8h
-    ror w12, w12, #12
+    eor w12, w12, w17
     add v10.4s, v10.4s, v15.4s
+    ror w12, w12, #12
+    add v11.4s, v11.4s, v12.4s
     add w8, w8, w13
     eor w20, w20, w8
-    add v11.4s, v11.4s, v12.4s
-    ror w20, w20, #16
     add v8.4s, v8.4s, v13.4s
-    add w14, w14, w20
+    ror w20, w20, #16
     add v9.4s, v9.4s, v14.4s
-    eor w13, w13, w14
+    add w14, w14, w20
     eor v5.16b, v5.16b, v10.16b
+    eor w13, w13, w14
+    eor v6.16b, v6.16b, v11.16b
     ror w13, w13, #12
     add w9, w9, w10
-    eor v6.16b, v6.16b, v11.16b
-    eor w21, w21, w9
     eor v7.16b, v7.16b, v8.16b
-    ror w21, w21, #16
+    eor w21, w21, w9
     eor v4.16b, v4.16b, v9.16b
-    add w15, w15, w21
+    ror w21, w21, #16
     shl v30.4s, v5.4s, #20
+    add w15, w15, w21
+    sri v30.4s, v5.4s, #12
     eor w10, w10, w15
     ror w10, w10, #12
-    sri v30.4s, v5.4s, #12
-    add w6, w6, w11
     shl v5.4s, v6.4s, #20
-    eor w22, w22, w6
+    add w6, w6, w11
     sri v5.4s, v6.4s, #12
-    ror w22, w22, #8
+    eor w22, w22, w6
     shl v6.4s, v7.4s, #20
+    ror w22, w22, #8
+    sri v6.4s, v7.4s, #12
     add w16, w16, w22
     eor w11, w11, w16
-    sri v6.4s, v7.4s, #12
-    ror w11, w11, #7
     shl v7.4s, v4.4s, #20
-    ldr w23, [sp, #64]
+    ror w11, w11, #7
     sri v7.4s, v4.4s, #12
-    add w7, w7, w23
+    ldr w23, [sp, #64]
     ldr q28, [sp, #448]
-    add w7, w7, w12
-    eor w19, w19, w7
+    add w7, w7, w23
     add v0.4s, v0.4s, v28.4s
-    ror w19, w19, #8
+    add w7, w7, w12
+    eor w19, w19, w7
     add v0.4s, v0.4s, v30.4s
-    add w17, w17, w19
+    ror w19, w19, #8
     add v1.4s, v1.4s, v5.4s
-    eor w12, w12, w17
+    add w17, w17, w19
     add v2.4s, v2.4s, v6.4s
+    eor w12, w12, w17
+    add v3.4s, v3.4s, v7.4s
     ror w12, w12, #7
     add w8, w8, w13
-    add v3.4s, v3.4s, v7.4s
-    eor w20, w20, w8
     eor v15.16b, v15.16b, v0.16b
-    ror w20, w20, #8
+    eor w20, w20, w8
     eor v12.16b, v12.16b, v1.16b
-    add w14, w14, w20
+    ror w20, w20, #8
     eor v13.16b, v13.16b, v2.16b
+    add w14, w14, w20
+    eor v14.16b, v14.16b, v3.16b
     eor w13, w13, w14
     ror w13, w13, #7
-    eor v14.16b, v14.16b, v3.16b
-    ldr w23, [sp, #68]
     tbl v15.16b, {v15.16b}, v31.16b
-    add w9, w9, w23
+    ldr w23, [sp, #68]
     tbl v12.16b, {v12.16b}, v31.16b
-    add w9, w9, w10
+    add w9, w9, w23
     tbl v13.16b, {v13.16b}, v31.16b
+    add w9, w9, w10
+    tbl v14.16b, {v14.16b}, v31.16b
     eor w21, w21, w9
     ror w21, w21, #8
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w15, w15, w21
     add v10.4s, v10.4s, v15.4s
-    eor w10, w10, w15
+    add w15, w15, w21
     add v11.4s, v11.4s, v12.4s
-    ror w10, w10, #7
+    eor w10, w10, w15
     add v8.4s, v8.4s, v13.4s
+    ror w10, w10, #7
+    add v9.4s, v9.4s, v14.4s
     add w6, w6, w10
     eor w19, w19, w6
-    add v9.4s, v9.4s, v14.4s
-    ror w19, w19, #16
     eor v30.16b, v30.16b, v10.16b
-    add w14, w14, w19
+    ror w19, w19, #16
     eor v5.16b, v5.16b, v11.16b
-    eor w10, w10, w14
+    add w14, w14, w19
     eor v6.16b, v6.16b, v8.16b
+    eor w10, w10, w14
+    eor v7.16b, v7.16b, v9.16b
     ror w10, w10, #12
     add w7, w7, w11
-    eor v7.16b, v7.16b, v9.16b
-    eor w20, w20, w7
     shl v4.4s, v7.4s, #25
-    ror w20, w20, #16
+    eor w20, w20, w7
     sri v4.4s, v7.4s, #7
-    add w15, w15, w20
+    ror w20, w20, #16
     shl v7.4s, v6.4s, #25
+    add w15, w15, w20
+    sri v7.4s, v6.4s, #7
     eor w11, w11, w15
     ror w11, w11, #12
-    sri v7.4s, v6.4s, #7
-    add w8, w8, w12
     shl v6.4s, v5.4s, #25
-    eor w21, w21, w8
+    add w8, w8, w12
     sri v6.4s, v5.4s, #7
-    ror w21, w21, #16
+    eor w21, w21, w8
     shl v5.4s, v30.4s, #25
+    ror w21, w21, #16
+    sri v5.4s, v30.4s, #7
     add w16, w16, w21
     eor w12, w12, w16
-    sri v5.4s, v30.4s, #7
-    ror w12, w12, #12
     ldr q29, [sp, #384]
-    add w9, w9, w13
+    ror w12, w12, #12
     add v16.4s, v16.4s, v21.4s
-    eor w22, w22, w9
+    add w9, w9, w13
     eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #16
-    add w17, w17, w22
+    eor w22, w22, w9
     rev32 v29.8h, v29.8h
-    eor w13, w13, w17
+    ror w22, w22, #16
     add v26.4s, v26.4s, v29.4s
-    ror w13, w13, #12
+    add w17, w17, w22
+    eor w13, w13, w17
     eor v21.16b, v21.16b, v26.16b
-    add w6, w6, w10
+    ror w13, w13, #12
     shl v30.4s, v21.4s, #20
-    eor w19, w19, w6
-    ror w19, w19, #8
+    add w6, w6, w10
     sri v30.4s, v21.4s, #12
-    add w14, w14, w19
+    eor w19, w19, w6
     ldr q28, [sp, #512]
-    eor w10, w10, w14
+    ror w19, w19, #8
+    add w14, w14, w19
     add v16.4s, v16.4s, v28.4s
-    ror w10, w10, #7
+    eor w10, w10, w14
     add v16.4s, v16.4s, v30.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v16.16b
-    ror w20, w20, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w15, w15, w20
-    add v26.4s, v26.4s, v29.4s
-    eor w11, w11, w15
-    str q29, [sp, #384]
-    ror w11, w11, #7
-    ldr w23, [sp, #76]
-    eor v30.16b, v30.16b, v26.16b
-    add w8, w8, w23
-    shl v21.4s, v30.4s, #25
-    add w8, w8, w12
-    sri v21.4s, v30.4s, #7
-    eor w21, w21, w8
-    ldr q29, [sp, #336]
-    ror w21, w21, #8
-    add w16, w16, w21
-    ldr q28, [sp, #464]
-    eor w12, w12, w16
-    add v17.4s, v17.4s, v28.4s
-    ror w12, w12, #7
-    add v17.4s, v17.4s, v22.4s
-    add w9, w9, w13
-    eor v29.16b, v29.16b, v17.16b
-    eor w22, w22, w9
-    ror w22, w22, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w22
-    add v27.4s, v27.4s, v29.4s
-    eor w13, w13, w17
-    eor v22.16b, v22.16b, v27.16b
-    ror w13, w13, #7
-    shl v30.4s, v22.4s, #20
-    add w6, w6, w11
-    eor w22, w22, w6
-    sri v30.4s, v22.4s, #12
-    ror w22, w22, #16
-    add v17.4s, v17.4s, v30.4s
-    add w16, w16, w22
-    eor v29.16b, v29.16b, v17.16b
-    eor w11, w11, w16
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #12
-    add w7, w7, w12
-    add v27.4s, v27.4s, v29.4s
-    eor w19, w19, w7
-    str q29, [sp, #336]
-    ror w19, w19, #16
-    eor v30.16b, v30.16b, v27.16b
-    add w17, w17, w19
-    shl v22.4s, v30.4s, #25
-    eor w12, w12, w17
-    ror w12, w12, #12
-    sri v22.4s, v30.4s, #7
-    add w8, w8, w13
-    ldr q29, [sp, #352]
-    eor w20, w20, w8
-    ldr q28, [sp, #496]
-    ror w20, w20, #16
-    add v18.4s, v18.4s, v28.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    add v18.4s, v18.4s, v23.4s
-    ror w13, w13, #12
-    eor v29.16b, v29.16b, v18.16b
-    ldr w23, [sp, #68]
-    rev32 v29.8h, v29.8h
-    add w9, w9, w23
-    add v24.4s, v24.4s, v29.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    eor v23.16b, v23.16b, v24.16b
-    ror w21, w21, #16
-    shl v30.4s, v23.4s, #20
-    add w15, w15, w21
-    sri v30.4s, v23.4s, #12
-    eor w10, w10, w15
-    add v18.4s, v18.4s, v30.4s
-    ror w10, w10, #12
-    ldr w23, [sp, #64]
-    eor v29.16b, v29.16b, v18.16b
-    add w6, w6, w23
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v24.4s, v24.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #352]
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v24.16b
-    eor w11, w11, w16
-    shl v23.4s, v30.4s, #25
-    ror w11, w11, #7
-    sri v23.4s, v30.4s, #7
-    ldr w23, [sp, #72]
-    ldr q29, [sp, #368]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v19.4s, v19.4s, v20.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v19.16b
-    ror w19, w19, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w19
-    add v25.4s, v25.4s, v29.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v20.16b, v20.16b, v25.16b
-    add w8, w8, w13
-    shl v30.4s, v20.4s, #20
-    eor w20, w20, w8
-    sri v30.4s, v20.4s, #12
-    ror w20, w20, #8
-    add v19.4s, v19.4s, v30.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    eor v29.16b, v29.16b, v19.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w10
-    add v25.4s, v25.4s, v29.4s
-    eor w21, w21, w9
-    str q29, [sp, #368]
-    ror w21, w21, #8
-    add w15, w15, w21
-    eor v30.16b, v30.16b, v25.16b
-    eor w10, w10, w15
-    shl v20.4s, v30.4s, #25
     ror w10, w10, #7
+    eor v29.16b, v29.16b, v16.16b
+    add w7, w7, w11
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w20, w20, w7
+    ror w20, w20, #8
+    add v26.4s, v26.4s, v29.4s
+    add w15, w15, w20
+    str q29, [sp, #384]
+    eor w11, w11, w15
+    eor v30.16b, v30.16b, v26.16b
+    ror w11, w11, #7
+    shl v21.4s, v30.4s, #25
+    ldr w23, [sp, #76]
+    add w8, w8, w23
+    sri v21.4s, v30.4s, #7
+    add w8, w8, w12
+    ldr q29, [sp, #336]
+    eor w21, w21, w8
+    ldr q28, [sp, #464]
+    ror w21, w21, #8
+    add v17.4s, v17.4s, v28.4s
+    add w16, w16, w21
+    eor w12, w12, w16
+    add v17.4s, v17.4s, v22.4s
+    ror w12, w12, #7
+    eor v29.16b, v29.16b, v17.16b
+    add w9, w9, w13
+    rev32 v29.8h, v29.8h
+    eor w22, w22, w9
+    add v27.4s, v27.4s, v29.4s
+    ror w22, w22, #8
+    add w17, w17, w22
+    eor v22.16b, v22.16b, v27.16b
+    eor w13, w13, w17
+    shl v30.4s, v22.4s, #20
+    ror w13, w13, #7
+    sri v30.4s, v22.4s, #12
+    add w6, w6, w11
+    add v17.4s, v17.4s, v30.4s
+    eor w22, w22, w6
+    ror w22, w22, #16
+    eor v29.16b, v29.16b, v17.16b
+    add w16, w16, w22
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w11, w11, w16
+    add v27.4s, v27.4s, v29.4s
+    ror w11, w11, #12
+    str q29, [sp, #336]
+    add w7, w7, w12
+    eor w19, w19, w7
+    eor v30.16b, v30.16b, v27.16b
+    ror w19, w19, #16
+    shl v22.4s, v30.4s, #25
+    add w17, w17, w19
+    sri v22.4s, v30.4s, #7
+    eor w12, w12, w17
+    ldr q29, [sp, #352]
+    ror w12, w12, #12
+    add w8, w8, w13
+    ldr q28, [sp, #496]
+    eor w20, w20, w8
+    add v18.4s, v18.4s, v28.4s
+    ror w20, w20, #16
+    add v18.4s, v18.4s, v23.4s
+    add w14, w14, w20
+    eor v29.16b, v29.16b, v18.16b
+    eor w13, w13, w14
+    ror w13, w13, #12
+    rev32 v29.8h, v29.8h
+    ldr w23, [sp, #68]
+    add v24.4s, v24.4s, v29.4s
+    add w9, w9, w23
+    eor v23.16b, v23.16b, v24.16b
+    add w9, w9, w10
+    shl v30.4s, v23.4s, #20
+    eor w21, w21, w9
+    ror w21, w21, #16
+    sri v30.4s, v23.4s, #12
+    add w15, w15, w21
+    add v18.4s, v18.4s, v30.4s
+    eor w10, w10, w15
+    eor v29.16b, v29.16b, v18.16b
+    ror w10, w10, #12
+    tbl v29.16b, {v29.16b}, v31.16b
+    ldr w23, [sp, #64]
+    add w6, w6, w23
+    add v24.4s, v24.4s, v29.4s
+    add w6, w6, w11
+    str q29, [sp, #352]
+    eor w22, w22, w6
+    eor v30.16b, v30.16b, v24.16b
+    ror w22, w22, #8
+    shl v23.4s, v30.4s, #25
+    add w16, w16, w22
+    eor w11, w11, w16
+    sri v23.4s, v30.4s, #7
+    ror w11, w11, #7
+    ldr q29, [sp, #368]
+    ldr w23, [sp, #72]
+    add v19.4s, v19.4s, v20.4s
+    add w7, w7, w23
+    eor v29.16b, v29.16b, v19.16b
+    add w7, w7, w12
+    rev32 v29.8h, v29.8h
+    eor w19, w19, w7
+    ror w19, w19, #8
+    add v25.4s, v25.4s, v29.4s
+    add w17, w17, w19
+    eor v20.16b, v20.16b, v25.16b
+    eor w12, w12, w17
+    shl v30.4s, v20.4s, #20
+    ror w12, w12, #7
+    sri v30.4s, v20.4s, #12
+    add w8, w8, w13
+    eor w20, w20, w8
+    add v19.4s, v19.4s, v30.4s
+    ror w20, w20, #8
+    eor v29.16b, v29.16b, v19.16b
+    add w14, w14, w20
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w13, w13, w14
+    add v25.4s, v25.4s, v29.4s
+    ror w13, w13, #7
+    add w9, w9, w10
+    str q29, [sp, #368]
+    eor w21, w21, w9
+    eor v30.16b, v30.16b, v25.16b
+    ror w21, w21, #8
+    shl v20.4s, v30.4s, #25
+    add w15, w15, w21
     sri v20.4s, v30.4s, #7
-    add w6, w6, w10
+    eor w10, w10, w15
+    ror w10, w10, #7
     ldr q28, [sp, #416]
-    eor w19, w19, w6
-    ror w19, w19, #16
+    add w6, w6, w10
     add v2.4s, v2.4s, v28.4s
-    add w14, w14, w19
+    eor w19, w19, w6
     add v0.4s, v0.4s, v4.4s
-    eor w10, w10, w14
+    ror w19, w19, #16
     add v1.4s, v1.4s, v5.4s
-    ror w10, w10, #12
+    add w14, w14, w19
+    eor w10, w10, w14
     add v2.4s, v2.4s, v6.4s
-    add w7, w7, w11
-    eor w20, w20, w7
+    ror w10, w10, #12
     add v3.4s, v3.4s, v7.4s
-    ror w20, w20, #16
+    add w7, w7, w11
     eor v12.16b, v12.16b, v0.16b
-    add w15, w15, w20
+    eor w20, w20, w7
     eor v13.16b, v13.16b, v1.16b
-    eor w11, w11, w15
+    ror w20, w20, #16
+    add w15, w15, w20
     eor v14.16b, v14.16b, v2.16b
-    ror w11, w11, #12
-    add w8, w8, w12
+    eor w11, w11, w15
     eor v15.16b, v15.16b, v3.16b
-    eor w21, w21, w8
+    ror w11, w11, #12
     rev32 v12.8h, v12.8h
-    ror w21, w21, #16
+    add w8, w8, w12
     rev32 v13.8h, v13.8h
-    add w16, w16, w21
+    eor w21, w21, w8
+    ror w21, w21, #16
     rev32 v14.8h, v14.8h
-    eor w12, w12, w16
-    ror w12, w12, #12
+    add w16, w16, w21
     rev32 v15.8h, v15.8h
-    add w9, w9, w13
+    eor w12, w12, w16
     add v8.4s, v8.4s, v12.4s
-    eor w22, w22, w9
+    ror w12, w12, #12
     add v9.4s, v9.4s, v13.4s
-    ror w22, w22, #16
+    add w9, w9, w13
+    eor w22, w22, w9
     add v10.4s, v10.4s, v14.4s
-    add w17, w17, w22
-    eor w13, w13, w17
+    ror w22, w22, #16
     add v11.4s, v11.4s, v15.4s
-    ror w13, w13, #12
+    add w17, w17, w22
     eor v4.16b, v4.16b, v8.16b
-    add w6, w6, w10
+    eor w13, w13, w17
     eor v5.16b, v5.16b, v9.16b
-    eor w19, w19, w6
+    ror w13, w13, #12
+    add w6, w6, w10
     eor v6.16b, v6.16b, v10.16b
-    ror w19, w19, #8
-    add w14, w14, w19
+    eor w19, w19, w6
     eor v7.16b, v7.16b, v11.16b
-    eor w10, w10, w14
+    ror w19, w19, #8
     shl v30.4s, v4.4s, #20
-    ror w10, w10, #7
+    add w14, w14, w19
     sri v30.4s, v4.4s, #12
-    add w7, w7, w11
+    eor w10, w10, w14
+    ror w10, w10, #7
     shl v4.4s, v5.4s, #20
-    eor w20, w20, w7
-    ror w20, w20, #8
+    add w7, w7, w11
     sri v4.4s, v5.4s, #12
-    add w15, w15, w20
+    eor w20, w20, w7
     shl v5.4s, v6.4s, #20
-    eor w11, w11, w15
+    ror w20, w20, #8
     sri v5.4s, v6.4s, #12
-    ror w11, w11, #7
+    add w15, w15, w20
+    eor w11, w11, w15
     shl v6.4s, v7.4s, #20
-    add w8, w8, w12
-    eor w21, w21, w8
+    ror w11, w11, #7
     sri v6.4s, v7.4s, #12
-    ror w21, w21, #8
+    add w8, w8, w12
     ldr q28, [sp, #400]
-    add w16, w16, w21
+    eor w21, w21, w8
     add v1.4s, v1.4s, v28.4s
-    eor w12, w12, w16
+    ror w21, w21, #8
+    add w16, w16, w21
     add v0.4s, v0.4s, v30.4s
-    ror w12, w12, #7
-    add w9, w9, w13
+    eor w12, w12, w16
     add v1.4s, v1.4s, v4.4s
-    eor w22, w22, w9
+    ror w12, w12, #7
     add v2.4s, v2.4s, v5.4s
-    ror w22, w22, #8
+    add w9, w9, w13
     add v3.4s, v3.4s, v6.4s
-    add w17, w17, w22
+    eor w22, w22, w9
+    ror w22, w22, #8
     eor v12.16b, v12.16b, v0.16b
-    eor w13, w13, w17
-    ror w13, w13, #7
+    add w17, w17, w22
     eor v13.16b, v13.16b, v1.16b
-    add w6, w6, w11
+    eor w13, w13, w17
     eor v14.16b, v14.16b, v2.16b
-    eor w22, w22, w6
+    ror w13, w13, #7
     eor v15.16b, v15.16b, v3.16b
-    ror w22, w22, #16
+    add w6, w6, w11
     tbl v12.16b, {v12.16b}, v31.16b
-    add w16, w16, w22
-    eor w11, w11, w16
+    eor w22, w22, w6
+    ror w22, w22, #16
     tbl v13.16b, {v13.16b}, v31.16b
-    ror w11, w11, #12
+    add w16, w16, w22
     tbl v14.16b, {v14.16b}, v31.16b
-    add w7, w7, w12
+    eor w11, w11, w16
     tbl v15.16b, {v15.16b}, v31.16b
-    eor w19, w19, w7
+    ror w11, w11, #12
     add v8.4s, v8.4s, v12.4s
-    ror w19, w19, #16
-    add w17, w17, w19
+    add w7, w7, w12
+    eor w19, w19, w7
     add v9.4s, v9.4s, v13.4s
-    eor w12, w12, w17
+    ror w19, w19, #16
     add v10.4s, v10.4s, v14.4s
-    ror w12, w12, #12
+    add w17, w17, w19
     add v11.4s, v11.4s, v15.4s
-    ldr w23, [sp, #64]
+    eor w12, w12, w17
     eor v30.16b, v30.16b, v8.16b
-    add w8, w8, w23
-    add w8, w8, w13
+    ror w12, w12, #12
+    ldr w23, [sp, #64]
     eor v4.16b, v4.16b, v9.16b
-    eor w20, w20, w8
+    add w8, w8, w23
     eor v5.16b, v5.16b, v10.16b
-    ror w20, w20, #16
+    add w8, w8, w13
     eor v6.16b, v6.16b, v11.16b
-    add w14, w14, w20
+    eor w20, w20, w8
     shl v7.4s, v6.4s, #25
-    eor w13, w13, w14
-    ror w13, w13, #12
+    ror w20, w20, #16
+    add w14, w14, w20
     sri v7.4s, v6.4s, #7
-    add w9, w9, w10
+    eor w13, w13, w14
     shl v6.4s, v5.4s, #25
-    eor w21, w21, w9
+    ror w13, w13, #12
     sri v6.4s, v5.4s, #7
-    ror w21, w21, #16
+    add w9, w9, w10
     shl v5.4s, v4.4s, #25
-    add w15, w15, w21
-    eor w10, w10, w15
+    eor w21, w21, w9
+    ror w21, w21, #16
     sri v5.4s, v4.4s, #7
-    ror w10, w10, #12
+    add w15, w15, w21
     shl v4.4s, v30.4s, #25
-    ldr w23, [sp, #72]
+    eor w10, w10, w15
     sri v4.4s, v30.4s, #7
-    add w6, w6, w23
+    ror w10, w10, #12
     ldr q29, [sp, #336]
-    add w6, w6, w11
-    eor w22, w22, w6
+    ldr w23, [sp, #72]
+    add w6, w6, w23
     add v16.4s, v16.4s, v20.4s
-    ror w22, w22, #8
+    add w6, w6, w11
     eor v29.16b, v29.16b, v16.16b
-    add w16, w16, w22
+    eor w22, w22, w6
     rev32 v29.8h, v29.8h
-    eor w11, w11, w16
+    ror w22, w22, #8
     add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #7
-    ldr w23, [sp, #76]
+    add w16, w16, w22
+    eor w11, w11, w16
     eor v20.16b, v20.16b, v24.16b
-    add w7, w7, w23
+    ror w11, w11, #7
     shl v30.4s, v20.4s, #20
-    add w7, w7, w12
+    ldr w23, [sp, #76]
     sri v30.4s, v20.4s, #12
-    eor w19, w19, w7
+    add w7, w7, w23
     add v16.4s, v16.4s, v30.4s
-    ror w19, w19, #8
-    add w17, w17, w19
+    add w7, w7, w12
+    eor w19, w19, w7
     eor v29.16b, v29.16b, v16.16b
-    eor w12, w12, w17
+    ror w19, w19, #8
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #7
+    add w17, w17, w19
     add v24.4s, v24.4s, v29.4s
-    ldr w23, [sp, #68]
+    eor w12, w12, w17
     str q29, [sp, #336]
-    add w8, w8, w23
-    add w8, w8, w13
+    ror w12, w12, #7
+    ldr w23, [sp, #68]
     eor v30.16b, v30.16b, v24.16b
-    eor w20, w20, w8
+    add w8, w8, w23
     shl v20.4s, v30.4s, #25
-    ror w20, w20, #8
+    add w8, w8, w13
     sri v20.4s, v30.4s, #7
-    add w14, w14, w20
+    eor w20, w20, w8
     ldr q29, [sp, #352]
-    eor w13, w13, w14
-    ror w13, w13, #7
+    ror w20, w20, #8
+    add w14, w14, w20
     add v17.4s, v17.4s, v21.4s
-    add w9, w9, w10
+    eor w13, w13, w14
     eor v29.16b, v29.16b, v17.16b
-    eor w21, w21, w9
+    ror w13, w13, #7
     rev32 v29.8h, v29.8h
-    ror w21, w21, #8
+    add w9, w9, w10
     add v25.4s, v25.4s, v29.4s
-    add w15, w15, w21
-    eor w10, w10, w15
+    eor w21, w21, w9
+    ror w21, w21, #8
     eor v21.16b, v21.16b, v25.16b
-    ror w10, w10, #7
+    add w15, w15, w21
     shl v30.4s, v21.4s, #20
-    add w6, w6, w10
+    eor w10, w10, w15
     sri v30.4s, v21.4s, #12
-    eor w19, w19, w6
+    ror w10, w10, #7
     ldr q28, [sp, #464]
-    ror w19, w19, #16
-    add w14, w14, w19
+    add w6, w6, w10
+    eor w19, w19, w6
     add v17.4s, v17.4s, v28.4s
-    eor w10, w10, w14
+    ror w19, w19, #16
     add v17.4s, v17.4s, v30.4s
-    ror w10, w10, #12
+    add w14, w14, w19
     eor v29.16b, v29.16b, v17.16b
-    add w7, w7, w11
+    eor w10, w10, w14
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w7
-    ror w20, w20, #16
+    ror w10, w10, #12
+    add w7, w7, w11
     add v25.4s, v25.4s, v29.4s
-    add w15, w15, w20
+    eor w20, w20, w7
     str q29, [sp, #352]
-    eor w11, w11, w15
+    ror w20, w20, #16
     eor v30.16b, v30.16b, v25.16b
-    ror w11, w11, #12
+    add w15, w15, w20
     shl v21.4s, v30.4s, #25
-    add w8, w8, w12
-    eor w21, w21, w8
+    eor w11, w11, w15
+    ror w11, w11, #12
     sri v21.4s, v30.4s, #7
-    ror w21, w21, #16
+    add w8, w8, w12
     ldr q29, [sp, #368]
-    add w16, w16, w21
+    eor w21, w21, w8
     ldr q28, [sp, #480]
-    eor w12, w12, w16
+    ror w21, w21, #16
     add v18.4s, v18.4s, v28.4s
-    ror w12, w12, #12
-    add w9, w9, w13
+    add w16, w16, w21
     add v18.4s, v18.4s, v22.4s
-    eor w22, w22, w9
+    eor w12, w12, w16
+    ror w12, w12, #12
     eor v29.16b, v29.16b, v18.16b
-    ror w22, w22, #16
+    add w9, w9, w13
     rev32 v29.8h, v29.8h
-    add w17, w17, w22
+    eor w22, w22, w9
     add v26.4s, v26.4s, v29.4s
-    eor w13, w13, w17
-    ror w13, w13, #12
+    ror w22, w22, #16
     eor v22.16b, v22.16b, v26.16b
-    add w6, w6, w10
+    add w17, w17, w22
+    eor w13, w13, w17
     shl v30.4s, v22.4s, #20
-    eor w19, w19, w6
+    ror w13, w13, #12
     sri v30.4s, v22.4s, #12
-    ror w19, w19, #8
+    add w6, w6, w10
     add v18.4s, v18.4s, v30.4s
-    add w14, w14, w19
-    eor w10, w10, w14
+    eor w19, w19, w6
     eor v29.16b, v29.16b, v18.16b
-    ror w10, w10, #7
+    ror w19, w19, #8
+    add w14, w14, w19
     tbl v29.16b, {v29.16b}, v31.16b
-    add w7, w7, w11
+    eor w10, w10, w14
     add v26.4s, v26.4s, v29.4s
-    eor w20, w20, w7
+    ror w10, w10, #7
     str q29, [sp, #368]
-    ror w20, w20, #8
-    add w15, w15, w20
+    add w7, w7, w11
     eor v30.16b, v30.16b, v26.16b
-    eor w11, w11, w15
+    eor w20, w20, w7
+    ror w20, w20, #8
     shl v22.4s, v30.4s, #25
-    ror w11, w11, #7
+    add w15, w15, w20
     sri v22.4s, v30.4s, #7
-    add w8, w8, w12
+    eor w11, w11, w15
     ldr q29, [sp, #384]
-    eor w21, w21, w8
-    ror w21, w21, #8
+    ror w11, w11, #7
     add v19.4s, v19.4s, v23.4s
-    add w16, w16, w21
+    add w8, w8, w12
+    eor w21, w21, w8
     eor v29.16b, v29.16b, v19.16b
-    eor w12, w12, w16
+    ror w21, w21, #8
     rev32 v29.8h, v29.8h
-    ror w12, w12, #7
+    add w16, w16, w21
     add v27.4s, v27.4s, v29.4s
-    ldr w23, [sp, #68]
-    add w9, w9, w23
+    eor w12, w12, w16
     eor v23.16b, v23.16b, v27.16b
-    add w9, w9, w13
-    shl v30.4s, v23.4s, #20
-    eor w22, w22, w9
-    sri v30.4s, v23.4s, #12
-    ror w22, w22, #8
-    add v19.4s, v19.4s, v30.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    eor v29.16b, v29.16b, v19.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v27.4s, v27.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #384]
-    ror w22, w22, #16
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v27.16b
-    eor w11, w11, w16
-    shl v23.4s, v30.4s, #25
-    ror w11, w11, #12
-    sri v23.4s, v30.4s, #7
-    ldr w23, [sp, #64]
-    ldr q28, [sp, #432]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v1.4s, v1.4s, v28.4s
-    eor w19, w19, w7
-    ldr q28, [sp, #448]
-    ror w19, w19, #16
-    add v2.4s, v2.4s, v28.4s
-    add w17, w17, w19
-    add v0.4s, v0.4s, v5.4s
-    eor w12, w12, w17
-    ror w12, w12, #12
-    add v1.4s, v1.4s, v6.4s
-    ldr w23, [sp, #72]
-    add v2.4s, v2.4s, v7.4s
-    add w8, w8, w23
-    add v3.4s, v3.4s, v4.4s
-    add w8, w8, w13
-    eor v15.16b, v15.16b, v0.16b
-    eor w20, w20, w8
-    ror w20, w20, #16
-    eor v12.16b, v12.16b, v1.16b
-    add w14, w14, w20
-    eor v13.16b, v13.16b, v2.16b
-    eor w13, w13, w14
-    eor v14.16b, v14.16b, v3.16b
-    ror w13, w13, #12
-    rev32 v15.8h, v15.8h
-    add w9, w9, w10
-    eor w21, w21, w9
-    rev32 v12.8h, v12.8h
-    ror w21, w21, #16
-    rev32 v13.8h, v13.8h
-    add w15, w15, w21
-    rev32 v14.8h, v14.8h
-    eor w10, w10, w15
-    add v10.4s, v10.4s, v15.4s
-    ror w10, w10, #12
-    ldr w23, [sp, #76]
-    add v11.4s, v11.4s, v12.4s
-    add w6, w6, w23
-    add v8.4s, v8.4s, v13.4s
-    add w6, w6, w11
-    add v9.4s, v9.4s, v14.4s
-    eor w22, w22, w6
-    eor v5.16b, v5.16b, v10.16b
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v6.16b, v6.16b, v11.16b
-    eor w11, w11, w16
-    eor v7.16b, v7.16b, v8.16b
-    ror w11, w11, #7
-    eor v4.16b, v4.16b, v9.16b
-    add w7, w7, w12
-    shl v30.4s, v5.4s, #20
-    eor w19, w19, w7
-    ror w19, w19, #8
-    sri v30.4s, v5.4s, #12
-    add w17, w17, w19
-    shl v5.4s, v6.4s, #20
-    eor w12, w12, w17
-    sri v5.4s, v6.4s, #12
     ror w12, w12, #7
-    shl v6.4s, v7.4s, #20
-    add w8, w8, w13
-    eor w20, w20, w8
-    sri v6.4s, v7.4s, #12
-    ror w20, w20, #8
-    shl v7.4s, v4.4s, #20
-    add w14, w14, w20
-    sri v7.4s, v4.4s, #12
-    eor w13, w13, w14
-    add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
-    add w9, w9, w10
-    add v1.4s, v1.4s, v5.4s
-    eor w21, w21, w9
-    add v2.4s, v2.4s, v6.4s
-    ror w21, w21, #8
-    add v3.4s, v3.4s, v7.4s
-    add w15, w15, w21
-    eor v15.16b, v15.16b, v0.16b
-    eor w10, w10, w15
-    ror w10, w10, #7
-    eor v12.16b, v12.16b, v1.16b
-    add w6, w6, w10
-    eor v13.16b, v13.16b, v2.16b
-    eor w19, w19, w6
-    eor v14.16b, v14.16b, v3.16b
-    ror w19, w19, #16
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w14, w14, w19
-    eor w10, w10, w14
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w10, w10, #12
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w7, w7, w11
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w20, w20, w7
-    add v10.4s, v10.4s, v15.4s
-    ror w20, w20, #16
-    add w15, w15, w20
-    add v11.4s, v11.4s, v12.4s
-    eor w11, w11, w15
-    add v8.4s, v8.4s, v13.4s
-    ror w11, w11, #12
-    add v9.4s, v9.4s, v14.4s
     ldr w23, [sp, #68]
-    eor v30.16b, v30.16b, v10.16b
-    add w8, w8, w23
-    add w8, w8, w12
-    eor v5.16b, v5.16b, v11.16b
-    eor w21, w21, w8
-    eor v6.16b, v6.16b, v8.16b
-    ror w21, w21, #16
-    eor v7.16b, v7.16b, v9.16b
-    add w16, w16, w21
-    shl v4.4s, v7.4s, #25
-    eor w12, w12, w16
-    ror w12, w12, #12
-    sri v4.4s, v7.4s, #7
+    shl v30.4s, v23.4s, #20
+    add w9, w9, w23
+    sri v30.4s, v23.4s, #12
     add w9, w9, w13
-    shl v7.4s, v6.4s, #25
+    add v19.4s, v19.4s, v30.4s
     eor w22, w22, w9
-    sri v7.4s, v6.4s, #7
-    ror w22, w22, #16
-    shl v6.4s, v5.4s, #25
-    add w17, w17, w22
-    eor w13, w13, w17
-    sri v6.4s, v5.4s, #7
-    ror w13, w13, #12
-    shl v5.4s, v30.4s, #25
-    add w6, w6, w10
-    sri v5.4s, v30.4s, #7
-    eor w19, w19, w6
-    ldr q29, [sp, #384]
-    ror w19, w19, #8
-    add w14, w14, w19
-    add v16.4s, v16.4s, v21.4s
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v16.16b
-    ror w10, w10, #7
-    rev32 v29.8h, v29.8h
-    ldr w23, [sp, #64]
-    add v26.4s, v26.4s, v29.4s
-    add w7, w7, w23
-    add w7, w7, w11
-    eor v21.16b, v21.16b, v26.16b
-    eor w20, w20, w7
-    shl v30.4s, v21.4s, #20
-    ror w20, w20, #8
-    sri v30.4s, v21.4s, #12
-    add w15, w15, w20
-    add v16.4s, v16.4s, v30.4s
-    eor w11, w11, w15
-    ror w11, w11, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w8, w8, w12
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w21, w21, w8
-    add v26.4s, v26.4s, v29.4s
-    ror w21, w21, #8
-    str q29, [sp, #384]
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v30.16b, v30.16b, v26.16b
-    ror w12, w12, #7
-    shl v21.4s, v30.4s, #25
-    add w9, w9, w13
-    sri v21.4s, v30.4s, #7
-    eor w22, w22, w9
-    ldr q29, [sp, #336]
+    eor v29.16b, v29.16b, v19.16b
     ror w22, w22, #8
     add w17, w17, w22
-    ldr q28, [sp, #496]
+    tbl v29.16b, {v29.16b}, v31.16b
     eor w13, w13, w17
-    add v17.4s, v17.4s, v28.4s
+    add v27.4s, v27.4s, v29.4s
     ror w13, w13, #7
-    add v17.4s, v17.4s, v22.4s
+    str q29, [sp, #384]
     add w6, w6, w11
-    eor v29.16b, v29.16b, v17.16b
+    eor v30.16b, v30.16b, v27.16b
     eor w22, w22, w6
     ror w22, w22, #16
-    rev32 v29.8h, v29.8h
+    shl v23.4s, v30.4s, #25
     add w16, w16, w22
-    add v27.4s, v27.4s, v29.4s
+    sri v23.4s, v30.4s, #7
     eor w11, w11, w16
-    eor v22.16b, v22.16b, v27.16b
+    ldr q28, [sp, #432]
     ror w11, w11, #12
-    shl v30.4s, v22.4s, #20
-    ldr w23, [sp, #72]
+    add v1.4s, v1.4s, v28.4s
+    ldr w23, [sp, #64]
     add w7, w7, w23
-    sri v30.4s, v22.4s, #12
+    ldr q28, [sp, #448]
     add w7, w7, w12
-    add v17.4s, v17.4s, v30.4s
+    add v2.4s, v2.4s, v28.4s
     eor w19, w19, w7
-    eor v29.16b, v29.16b, v17.16b
+    add v0.4s, v0.4s, v5.4s
     ror w19, w19, #16
-    tbl v29.16b, {v29.16b}, v31.16b
+    add v1.4s, v1.4s, v6.4s
     add w17, w17, w19
     eor w12, w12, w17
-    add v27.4s, v27.4s, v29.4s
+    add v2.4s, v2.4s, v7.4s
     ror w12, w12, #12
-    str q29, [sp, #336]
-    ldr w23, [sp, #76]
-    eor v30.16b, v30.16b, v27.16b
+    add v3.4s, v3.4s, v4.4s
+    ldr w23, [sp, #72]
+    eor v15.16b, v15.16b, v0.16b
     add w8, w8, w23
-    shl v22.4s, v30.4s, #25
+    eor v12.16b, v12.16b, v1.16b
     add w8, w8, w13
     eor w20, w20, w8
-    sri v22.4s, v30.4s, #7
+    eor v13.16b, v13.16b, v2.16b
     ror w20, w20, #16
-    ldr q29, [sp, #352]
+    eor v14.16b, v14.16b, v3.16b
     add w14, w14, w20
-    ldr q28, [sp, #512]
+    rev32 v15.8h, v15.8h
     eor w13, w13, w14
-    add v18.4s, v18.4s, v28.4s
+    rev32 v12.8h, v12.8h
     ror w13, w13, #12
     add w9, w9, w10
-    add v18.4s, v18.4s, v23.4s
+    rev32 v13.8h, v13.8h
     eor w21, w21, w9
-    eor v29.16b, v29.16b, v18.16b
+    rev32 v14.8h, v14.8h
     ror w21, w21, #16
-    rev32 v29.8h, v29.8h
+    add v10.4s, v10.4s, v15.4s
     add w15, w15, w21
-    add v24.4s, v24.4s, v29.4s
+    add v11.4s, v11.4s, v12.4s
     eor w10, w10, w15
     ror w10, w10, #12
-    eor v23.16b, v23.16b, v24.16b
+    add v8.4s, v8.4s, v13.4s
+    ldr w23, [sp, #76]
+    add v9.4s, v9.4s, v14.4s
+    add w6, w6, w23
+    eor v5.16b, v5.16b, v10.16b
     add w6, w6, w11
-    shl v30.4s, v23.4s, #20
+    eor v6.16b, v6.16b, v11.16b
     eor w22, w22, w6
-    sri v30.4s, v23.4s, #12
+    eor v7.16b, v7.16b, v8.16b
     ror w22, w22, #8
-    add v18.4s, v18.4s, v30.4s
     add w16, w16, w22
+    eor v4.16b, v4.16b, v9.16b
     eor w11, w11, w16
-    eor v29.16b, v29.16b, v18.16b
+    shl v30.4s, v5.4s, #20
     ror w11, w11, #7
-    tbl v29.16b, {v29.16b}, v31.16b
+    sri v30.4s, v5.4s, #12
     add w7, w7, w12
-    add v24.4s, v24.4s, v29.4s
+    shl v5.4s, v6.4s, #20
     eor w19, w19, w7
-    str q29, [sp, #352]
     ror w19, w19, #8
+    sri v5.4s, v6.4s, #12
     add w17, w17, w19
-    eor v30.16b, v30.16b, v24.16b
+    shl v6.4s, v7.4s, #20
     eor w12, w12, w17
-    shl v23.4s, v30.4s, #25
+    sri v6.4s, v7.4s, #12
     ror w12, w12, #7
-    sri v23.4s, v30.4s, #7
+    shl v7.4s, v4.4s, #20
     add w8, w8, w13
-    ldr q29, [sp, #368]
     eor w20, w20, w8
+    sri v7.4s, v4.4s, #12
     ror w20, w20, #8
-    add v19.4s, v19.4s, v20.4s
+    add v0.4s, v0.4s, v30.4s
     add w14, w14, w20
-    eor v29.16b, v29.16b, v19.16b
+    add v1.4s, v1.4s, v5.4s
     eor w13, w13, w14
-    rev32 v29.8h, v29.8h
+    add v2.4s, v2.4s, v6.4s
     ror w13, w13, #7
-    add v25.4s, v25.4s, v29.4s
+    add w9, w9, w10
+    add v3.4s, v3.4s, v7.4s
+    eor w21, w21, w9
+    eor v15.16b, v15.16b, v0.16b
+    ror w21, w21, #8
+    eor v12.16b, v12.16b, v1.16b
+    add w15, w15, w21
+    eor v13.16b, v13.16b, v2.16b
+    eor w10, w10, w15
+    ror w10, w10, #7
+    eor v14.16b, v14.16b, v3.16b
+    add w6, w6, w10
+    tbl v15.16b, {v15.16b}, v31.16b
+    eor w19, w19, w6
+    tbl v12.16b, {v12.16b}, v31.16b
+    ror w19, w19, #16
+    tbl v13.16b, {v13.16b}, v31.16b
+    add w14, w14, w19
+    eor w10, w10, w14
+    tbl v14.16b, {v14.16b}, v31.16b
+    ror w10, w10, #12
+    add v10.4s, v10.4s, v15.4s
+    add w7, w7, w11
+    add v11.4s, v11.4s, v12.4s
+    eor w20, w20, w7
+    add v8.4s, v8.4s, v13.4s
+    ror w20, w20, #16
+    add w15, w15, w20
+    add v9.4s, v9.4s, v14.4s
+    eor w11, w11, w15
+    eor v30.16b, v30.16b, v10.16b
+    ror w11, w11, #12
+    eor v5.16b, v5.16b, v11.16b
+    ldr w23, [sp, #68]
+    eor v6.16b, v6.16b, v8.16b
+    add w8, w8, w23
+    add w8, w8, w12
+    eor v7.16b, v7.16b, v9.16b
+    eor w21, w21, w8
+    shl v4.4s, v7.4s, #25
+    ror w21, w21, #16
+    sri v4.4s, v7.4s, #7
+    add w16, w16, w21
+    shl v7.4s, v6.4s, #25
+    eor w12, w12, w16
+    ror w12, w12, #12
+    sri v7.4s, v6.4s, #7
+    add w9, w9, w13
+    shl v6.4s, v5.4s, #25
+    eor w22, w22, w9
+    sri v6.4s, v5.4s, #7
+    ror w22, w22, #16
+    shl v5.4s, v30.4s, #25
+    add w17, w17, w22
+    eor w13, w13, w17
+    sri v5.4s, v30.4s, #7
+    ror w13, w13, #12
+    ldr q29, [sp, #384]
+    add w6, w6, w10
+    add v16.4s, v16.4s, v21.4s
+    eor w19, w19, w6
+    eor v29.16b, v29.16b, v16.16b
+    ror w19, w19, #8
+    add w14, w14, w19
+    rev32 v29.8h, v29.8h
+    eor w10, w10, w14
+    add v26.4s, v26.4s, v29.4s
+    ror w10, w10, #7
+    eor v21.16b, v21.16b, v26.16b
+    ldr w23, [sp, #64]
+    shl v30.4s, v21.4s, #20
+    add w7, w7, w23
+    add w7, w7, w11
+    sri v30.4s, v21.4s, #12
+    eor w20, w20, w7
+    add v16.4s, v16.4s, v30.4s
+    ror w20, w20, #8
+    eor v29.16b, v29.16b, v16.16b
+    add w15, w15, w20
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w11, w11, w15
+    ror w11, w11, #7
+    add v26.4s, v26.4s, v29.4s
+    add w8, w8, w12
+    str q29, [sp, #384]
+    eor w21, w21, w8
+    eor v30.16b, v30.16b, v26.16b
+    ror w21, w21, #8
+    shl v21.4s, v30.4s, #25
+    add w16, w16, w21
+    sri v21.4s, v30.4s, #7
+    eor w12, w12, w16
+    ror w12, w12, #7
+    ldr q29, [sp, #336]
+    add w9, w9, w13
+    ldr q28, [sp, #496]
+    eor w22, w22, w9
+    add v17.4s, v17.4s, v28.4s
+    ror w22, w22, #8
+    add v17.4s, v17.4s, v22.4s
+    add w17, w17, w22
+    eor w13, w13, w17
+    eor v29.16b, v29.16b, v17.16b
+    ror w13, w13, #7
+    rev32 v29.8h, v29.8h
+    add w6, w6, w11
+    add v27.4s, v27.4s, v29.4s
+    eor w22, w22, w6
+    eor v22.16b, v22.16b, v27.16b
+    ror w22, w22, #16
+    add w16, w16, w22
+    shl v30.4s, v22.4s, #20
+    eor w11, w11, w16
+    sri v30.4s, v22.4s, #12
+    ror w11, w11, #12
+    add v17.4s, v17.4s, v30.4s
+    ldr w23, [sp, #72]
+    eor v29.16b, v29.16b, v17.16b
+    add w7, w7, w23
+    add w7, w7, w12
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w19, w19, w7
+    add v27.4s, v27.4s, v29.4s
+    ror w19, w19, #16
+    str q29, [sp, #336]
+    add w17, w17, w19
+    eor v30.16b, v30.16b, v27.16b
+    eor w12, w12, w17
+    ror w12, w12, #12
+    shl v22.4s, v30.4s, #25
+    ldr w23, [sp, #76]
+    sri v22.4s, v30.4s, #7
+    add w8, w8, w23
+    ldr q29, [sp, #352]
+    add w8, w8, w13
+    ldr q28, [sp, #512]
+    eor w20, w20, w8
+    ror w20, w20, #16
+    add v18.4s, v18.4s, v28.4s
+    add w14, w14, w20
+    add v18.4s, v18.4s, v23.4s
+    eor w13, w13, w14
+    eor v29.16b, v29.16b, v18.16b
+    ror w13, w13, #12
+    rev32 v29.8h, v29.8h
     add w9, w9, w10
     eor w21, w21, w9
-    eor v20.16b, v20.16b, v25.16b
-    ror w21, w21, #8
-    shl v30.4s, v20.4s, #20
+    add v24.4s, v24.4s, v29.4s
+    ror w21, w21, #16
+    eor v23.16b, v23.16b, v24.16b
     add w15, w15, w21
-    sri v30.4s, v20.4s, #12
+    shl v30.4s, v23.4s, #20
     eor w10, w10, w15
-    add v19.4s, v19.4s, v30.4s
-    ror w10, w10, #7
-    eor w6, w6, w14
-    eor v29.16b, v29.16b, v19.16b
-    eor w7, w7, w15
+    sri v30.4s, v23.4s, #12
+    ror w10, w10, #12
+    add w6, w6, w11
+    add v18.4s, v18.4s, v30.4s
+    eor w22, w22, w6
+    eor v29.16b, v29.16b, v18.16b
+    ror w22, w22, #8
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w8, w8, w16
+    add w16, w16, w22
+    add v24.4s, v24.4s, v29.4s
+    eor w11, w11, w16
+    ror w11, w11, #7
+    str q29, [sp, #352]
+    add w7, w7, w12
+    eor v30.16b, v30.16b, v24.16b
+    eor w19, w19, w7
+    shl v23.4s, v30.4s, #25
+    ror w19, w19, #8
+    sri v23.4s, v30.4s, #7
+    add w17, w17, w19
+    eor w12, w12, w17
+    ldr q29, [sp, #368]
+    ror w12, w12, #7
+    add v19.4s, v19.4s, v20.4s
+    add w8, w8, w13
+    eor v29.16b, v29.16b, v19.16b
+    eor w20, w20, w8
+    rev32 v29.8h, v29.8h
+    ror w20, w20, #8
+    add w14, w14, w20
     add v25.4s, v25.4s, v29.4s
-    eor w9, w9, w17
+    eor w13, w13, w14
+    eor v20.16b, v20.16b, v25.16b
+    ror w13, w13, #7
+    shl v30.4s, v20.4s, #20
+    add w9, w9, w10
+    sri v30.4s, v20.4s, #12
+    eor w21, w21, w9
+    ror w21, w21, #8
+    add v19.4s, v19.4s, v30.4s
+    add w15, w15, w21
+    eor v29.16b, v29.16b, v19.16b
+    eor w10, w10, w15
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w10, w10, #7
+    add v25.4s, v25.4s, v29.4s
+    eor w6, w6, w14
+    eor w7, w7, w15
     str q29, [sp, #368]
-    stp w6, w7, [sp, #64]
-    stp w8, w9, [sp, #72]
+    eor w8, w8, w16
     eor v30.16b, v30.16b, v25.16b
-    ldr x6, [sp, #80]
+    eor w9, w9, w17
     shl v20.4s, v30.4s, #25
-    add x6, x6, #1
+    stp w6, w7, [sp, #64]
     sri v20.4s, v30.4s, #7
-    str x6, [sp, #80]
+    stp w8, w9, [sp, #72]
     eor v0.16b, v0.16b, v8.16b
     eor v16.16b, v16.16b, v24.16b
     eor v1.16b, v1.16b, v9.16b
@@ -34362,6 +34414,16 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     stp q18, q19, [sp, #496]
     mov x6, #1
     dup v30.2d, x6
+    cbz x29, L_blake3_servil_neon_p11_tweak_chain16_inc_strided
+    ldr x6, [sp, #16]
+    add x6, x6, #1
+    str x6, [sp, #16]
+    ldr x6, [sp, #48]
+    add x6, x6, #1
+    str x6, [sp, #48]
+    ldr x6, [sp, #80]
+    add x6, x6, #1
+    str x6, [sp, #80]
     ldp q28, q29, [sp, #528]
     add v28.2d, v28.2d, v30.2d
     add v29.2d, v29.2d, v30.2d
@@ -34370,6 +34432,26 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     add v28.2d, v28.2d, v30.2d
     add v29.2d, v29.2d, v30.2d
     stp q28, q29, [sp, #560]
+    b L_blake3_servil_neon_p11_tweak_chain16_after_inc
+L_blake3_servil_neon_p11_tweak_chain16_inc_strided:
+    ldr w6, [sp, #16]
+    add w6, w6, #1
+    str w6, [sp, #16]
+    ldr w6, [sp, #48]
+    add w6, w6, #1
+    str w6, [sp, #48]
+    ldr w6, [sp, #80]
+    add w6, w6, #1
+    str w6, [sp, #80]
+    ldp q28, q29, [sp, #528]
+    add v28.4s, v28.4s, v30.4s
+    add v29.4s, v29.4s, v30.4s
+    stp q28, q29, [sp, #528]
+    ldp q28, q29, [sp, #560]
+    add v28.4s, v28.4s, v30.4s
+    add v29.4s, v29.4s, v30.4s
+    stp q28, q29, [sp, #560]
+L_blake3_servil_neon_p11_tweak_chain16_after_inc:
     ldr x6, [sp, #864]
     subs x6, x6, #1
     str x6, [sp, #864]
@@ -34406,7 +34488,6 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     str q7, [x25, #160]
     add x25, x25, #176
     add x30, x30, #176
-    add x29, x29, #88
     ldr x6, [sp, #848]
     subs x6, x6, #1
     str x6, [sp, #848]
@@ -34421,4237 +34502,33 @@ L_blake3_servil_neon_p11_tweak_chain16_step:
     ldp x25, x26, [sp, #224]
     ldp x27, x28, [sp, #240]
     ldp x29, x30, [sp, #256]
-    add sp, sp, #880
+    add sp, sp, #896
 L_blake3_servil_neon_p11_tweak_chain16_done:
-    ret
-.globl _blake3_servil_neon_p11_tweak_chain16_end
-.globl blake3_servil_neon_p11_tweak_chain16_end
-_blake3_servil_neon_p11_tweak_chain16_end:
-blake3_servil_neon_p11_tweak_chain16_end:
-
-.globl _blake3_servil_neon_p11_tweak_chain16_strided
-.globl blake3_servil_neon_p11_tweak_chain16_strided
-.p2align 4
-_blake3_servil_neon_p11_tweak_chain16_strided:
-blake3_servil_neon_p11_tweak_chain16_strided:
-    cbz x1, L_blake3_servil_neon_p11_tweak_chain16_strided_done
-    lsr w6, w3, #8
-    cbz w6, L_blake3_servil_neon_p11_tweak_chain16_strided_done
-    sub sp, sp, #880
-    stp x19, x20, [sp, #176]
-    stp x21, x22, [sp, #192]
-    stp x23, x24, [sp, #208]
-    stp x25, x26, [sp, #224]
-    stp x27, x28, [sp, #240]
-    stp x29, x30, [sp, #256]
-    stp d8, d9, [sp, #272]
-    stp d10, d11, [sp, #288]
-    stp d12, d13, [sp, #304]
-    stp d14, d15, [sp, #320]
-    mov x30, x0
-    str x1, [sp, #848]
-    mov x26, x2
-    and w27, w3, #0xff
-    lsr w6, w3, #8
-    str x6, [sp, #856]
-    mov x25, x4
-    mov w29, w5
-    lsr x24, x5, #32
-    lsr x28, x3, #32
-    mov w6, #11
-    mul w7, w28, w6
-    str w28, [sp, #872]
-    str w7, [sp, #876]
-    mov x6, #513
-    movk x6, #3, lsl #16
-    movk x6, #1541, lsl #32
-    movk x6, #1031, lsl #48
-    mov x7, #2569
-    movk x7, #2059, lsl #16
-    movk x7, #3597, lsl #32
-    movk x7, #3087, lsl #48
-    stp x6, x7, [sp, #160]
-    ldr q31, [sp, #160]
-    ldr w6, [x26, #0]
-    str w6, [sp, #96]
-    ldr w6, [x26, #4]
-    str w6, [sp, #100]
-    ldr w6, [x26, #16]
-    str w6, [sp, #112]
-    ldr w6, [x26, #20]
-    str w6, [sp, #116]
-    mov w6, #58983
-    movk w6, #27145, lsl #16
-    str w6, [sp, #128]
-    mov w6, #44677
-    movk w6, #47975, lsl #16
-    str w6, [sp, #132]
-    stp wzr, w24, [sp, #144]
-    ldr w6, [x26, #8]
-    ldr w7, [x26, #24]
-    add w6, w6, w7
-    mov w8, #16
-    eor w8, w8, w6
-    ror w8, w8, #16
-    mov w9, #62322
-    movk w9, #15470, lsl #16
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #12
-    add w6, w6, w7
-    eor w8, w8, w6
-    ror w8, w8, #8
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #7
-    str w6, [sp, #104]
-    str w7, [sp, #120]
-    str w9, [sp, #136]
-    str w8, [sp, #152]
-    ldr w6, [x26, #12]
-    ldr w7, [x26, #28]
-    add w6, w6, w7
-    mov w8, w27
-    eor w8, w8, w6
-    ror w8, w8, #16
-    mov w9, #62778
-    movk w9, #42319, lsl #16
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #12
-    add w6, w6, w7
-    eor w8, w8, w6
-    ror w8, w8, #8
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #7
-    str w6, [sp, #108]
-    str w7, [sp, #124]
-    str w9, [sp, #140]
-    str w8, [sp, #156]
-    ldr w6, [sp, #96]
-    dup v0.4s, w6
-    str q0, [sp, #592]
-    ldr w6, [sp, #100]
-    dup v0.4s, w6
-    str q0, [sp, #608]
-    ldr w6, [sp, #104]
-    dup v0.4s, w6
-    str q0, [sp, #624]
-    ldr w6, [sp, #108]
-    dup v0.4s, w6
-    str q0, [sp, #640]
-    ldr w6, [sp, #112]
-    dup v0.4s, w6
-    str q0, [sp, #656]
-    ldr w6, [sp, #116]
-    dup v0.4s, w6
-    str q0, [sp, #672]
-    ldr w6, [sp, #120]
-    dup v0.4s, w6
-    str q0, [sp, #688]
-    ldr w6, [sp, #124]
-    dup v0.4s, w6
-    str q0, [sp, #704]
-    ldr w6, [sp, #128]
-    dup v0.4s, w6
-    str q0, [sp, #720]
-    ldr w6, [sp, #132]
-    dup v0.4s, w6
-    str q0, [sp, #736]
-    ldr w6, [sp, #136]
-    dup v0.4s, w6
-    str q0, [sp, #752]
-    ldr w6, [sp, #140]
-    dup v0.4s, w6
-    str q0, [sp, #768]
-    ldr w6, [sp, #144]
-    dup v0.4s, w6
-    str q0, [sp, #784]
-    ldr w6, [sp, #148]
-    dup v0.4s, w6
-    str q0, [sp, #800]
-    ldr w6, [sp, #152]
-    dup v0.4s, w6
-    str q0, [sp, #816]
-    ldr w6, [sp, #156]
-    dup v0.4s, w6
-    str q0, [sp, #832]
-    add w6, w29, w28
-    add w6, w6, w28
-    add w6, w6, w28
-    str w6, [sp, #528]
-    add w6, w6, w28
-    str w6, [sp, #532]
-    add w6, w6, w28
-    str w6, [sp, #536]
-    add w6, w6, w28
-    str w6, [sp, #540]
-    add w6, w6, w28
-    str w6, [sp, #544]
-    add w6, w6, w28
-    str w6, [sp, #548]
-    add w6, w6, w28
-    str w6, [sp, #552]
-    add w6, w6, w28
-    str w6, [sp, #556]
-    add w6, w6, w28
-L_blake3_servil_neon_p11_tweak_chain16_strided_grp:
-    mov w6, w29
-    ldp x8, x9, [x30, #0]
-    stp x8, x9, [sp, #0]
-    str w6, [sp, #16]
-    add w6, w6, w28
-    ldp x8, x9, [x30, #16]
-    stp x8, x9, [sp, #32]
-    str w6, [sp, #48]
-    add w6, w6, w28
-    ldp x8, x9, [x30, #32]
-    stp x8, x9, [sp, #64]
-    str w6, [sp, #80]
-    ldr q0, [x30, #48]
-    ldr q1, [x30, #64]
-    ldr q2, [x30, #80]
-    ldr q3, [x30, #96]
-    trn1 v4.4s, v0.4s, v1.4s
-    trn2 v5.4s, v0.4s, v1.4s
-    trn1 v6.4s, v2.4s, v3.4s
-    trn2 v7.4s, v2.4s, v3.4s
-    trn1 v0.2d, v4.2d, v6.2d
-    trn1 v1.2d, v5.2d, v7.2d
-    trn2 v2.2d, v4.2d, v6.2d
-    trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #400]
-    stp q2, q3, [sp, #432]
-    ldr q0, [x30, #112]
-    ldr q1, [x30, #128]
-    ldr q2, [x30, #144]
-    ldr q3, [x30, #160]
-    trn1 v4.4s, v0.4s, v1.4s
-    trn2 v5.4s, v0.4s, v1.4s
-    trn1 v6.4s, v2.4s, v3.4s
-    trn2 v7.4s, v2.4s, v3.4s
-    trn1 v0.2d, v4.2d, v6.2d
-    trn1 v1.2d, v5.2d, v7.2d
-    trn2 v2.2d, v4.2d, v6.2d
-    trn2 v3.2d, v5.2d, v7.2d
-    stp q0, q1, [sp, #464]
-    stp q2, q3, [sp, #496]
-    ldp q0, q1, [sp, #528]
-    stp q0, q1, [sp, #560]
-    ldr x6, [sp, #856]
-    str x6, [sp, #864]
-L_blake3_servil_neon_p11_tweak_chain16_strided_step:
-    ldp q0, q1, [sp, #592]
-    mov v16.16b, v0.16b
-    mov v17.16b, v1.16b
-    ldp q2, q3, [sp, #624]
-    mov v18.16b, v2.16b
-    mov v19.16b, v3.16b
-    ldp q4, q5, [sp, #656]
-    mov v20.16b, v4.16b
-    mov v21.16b, v5.16b
-    ldp q6, q7, [sp, #688]
-    mov v22.16b, v6.16b
-    mov v23.16b, v7.16b
-    ldp q8, q9, [sp, #720]
-    mov v24.16b, v8.16b
-    mov v25.16b, v9.16b
-    ldp q10, q11, [sp, #752]
-    mov v26.16b, v10.16b
-    mov v27.16b, v11.16b
-    ldr q12, [sp, #560]
-    ldr q13, [sp, #800]
-    ldp q14, q15, [sp, #816]
-    ldr q28, [sp, #576]
-    stp q28, q13, [sp, #336]
-    stp q14, q15, [sp, #368]
-    ldr q28, [sp, #400]
-    ldp w6, w7, [sp, #96]
-    ldp w8, w9, [sp, #104]
-    add v0.4s, v0.4s, v28.4s
-    ldp w10, w11, [sp, #112]
-    ldr q28, [sp, #432]
-    ldp w12, w13, [sp, #120]
-    add v1.4s, v1.4s, v28.4s
-    ldp w14, w15, [sp, #128]
-    ldp w16, w17, [sp, #136]
-    add v0.4s, v0.4s, v4.4s
-    ldp w19, w20, [sp, #144]
-    add v1.4s, v1.4s, v5.4s
-    ldp w21, w22, [sp, #152]
-    eor v12.16b, v12.16b, v0.16b
-    ldr w19, [sp, #16]
-    eor v13.16b, v13.16b, v1.16b
-    ldr w23, [sp, #0]
-    add w6, w6, w23
-    rev32 v12.8h, v12.8h
-    add w6, w6, w10
-    rev32 v13.8h, v13.8h
-    eor w19, w19, w6
-    add v8.4s, v8.4s, v12.4s
-    ror w19, w19, #16
-    add v9.4s, v9.4s, v13.4s
-    add w14, w14, w19
-    eor w10, w10, w14
-    eor v4.16b, v4.16b, v8.16b
-    ror w10, w10, #12
-    eor v5.16b, v5.16b, v9.16b
-    ldr w23, [sp, #8]
-    shl v30.4s, v4.4s, #20
-    add w7, w7, w23
-    sri v30.4s, v4.4s, #12
-    add w7, w7, w11
-    eor w20, w20, w7
-    shl v4.4s, v5.4s, #20
-    ror w20, w20, #16
-    sri v4.4s, v5.4s, #12
-    add w15, w15, w20
-    ldr q28, [sp, #416]
-    eor w11, w11, w15
-    add v0.4s, v0.4s, v28.4s
-    ror w11, w11, #12
-    ldr w23, [sp, #4]
-    ldr q28, [sp, #448]
-    add w6, w6, w23
-    add v1.4s, v1.4s, v28.4s
-    add w6, w6, w10
-    add v0.4s, v0.4s, v30.4s
-    eor w19, w19, w6
-    add v1.4s, v1.4s, v4.4s
-    ror w19, w19, #8
-    add w14, w14, w19
-    eor v12.16b, v12.16b, v0.16b
-    eor w10, w10, w14
-    eor v13.16b, v13.16b, v1.16b
-    ror w10, w10, #7
-    tbl v12.16b, {v12.16b}, v31.16b
-    ldr w23, [sp, #12]
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w7, w7, w23
-    add w7, w7, w11
-    add v8.4s, v8.4s, v12.4s
-    eor w20, w20, w7
-    add v9.4s, v9.4s, v13.4s
-    ror w20, w20, #8
-    eor v30.16b, v30.16b, v8.16b
-    add w15, w15, w20
-    eor v4.16b, v4.16b, v9.16b
-    eor w11, w11, w15
-    ror w11, w11, #7
-    shl v5.4s, v4.4s, #25
-    add w6, w6, w11
-    sri v5.4s, v4.4s, #7
-    eor w22, w22, w6
-    shl v4.4s, v30.4s, #25
-    ror w22, w22, #16
-    sri v4.4s, v30.4s, #7
-    add w16, w16, w22
-    eor w11, w11, w16
-    ldr q29, [sp, #336]
-    ror w11, w11, #12
-    ldr q28, [sp, #464]
-    add w7, w7, w12
-    add v16.4s, v16.4s, v28.4s
-    eor w19, w19, w7
-    add v16.4s, v16.4s, v20.4s
-    ror w19, w19, #16
-    add w17, w17, w19
-    eor v29.16b, v29.16b, v16.16b
-    eor w12, w12, w17
-    rev32 v29.8h, v29.8h
-    ror w12, w12, #12
-    add v24.4s, v24.4s, v29.4s
-    add w8, w8, w13
-    eor v20.16b, v20.16b, v24.16b
-    eor w20, w20, w8
-    ror w20, w20, #16
-    shl v30.4s, v20.4s, #20
-    add w14, w14, w20
-    sri v30.4s, v20.4s, #12
-    eor w13, w13, w14
-    ldr q28, [sp, #480]
-    ror w13, w13, #12
-    add v16.4s, v16.4s, v28.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v16.4s, v16.4s, v30.4s
-    ror w21, w21, #16
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
-    add v24.4s, v24.4s, v29.4s
-    ror w10, w10, #12
-    add w6, w6, w11
-    str q29, [sp, #336]
-    eor w22, w22, w6
-    eor v30.16b, v30.16b, v24.16b
-    ror w22, w22, #8
-    shl v20.4s, v30.4s, #25
-    add w16, w16, w22
-    sri v20.4s, v30.4s, #7
-    eor w11, w11, w16
-    ror w11, w11, #7
-    ldr q29, [sp, #352]
-    add w7, w7, w12
-    ldr q28, [sp, #496]
-    eor w19, w19, w7
-    add v17.4s, v17.4s, v28.4s
-    ror w19, w19, #8
-    add v17.4s, v17.4s, v21.4s
-    add w17, w17, w19
-    eor w12, w12, w17
-    eor v29.16b, v29.16b, v17.16b
-    ror w12, w12, #7
-    rev32 v29.8h, v29.8h
-    add w8, w8, w13
-    add v25.4s, v25.4s, v29.4s
-    eor w20, w20, w8
-    eor v21.16b, v21.16b, v25.16b
-    ror w20, w20, #8
-    add w14, w14, w20
-    shl v30.4s, v21.4s, #20
-    eor w13, w13, w14
-    sri v30.4s, v21.4s, #12
-    ror w13, w13, #7
-    ldr q28, [sp, #512]
-    add w9, w9, w10
-    add v17.4s, v17.4s, v28.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
-    add v17.4s, v17.4s, v30.4s
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v17.16b
-    eor w10, w10, w15
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w10, w10, #7
-    add v25.4s, v25.4s, v29.4s
-    ldr w23, [sp, #8]
-    add w6, w6, w23
-    str q29, [sp, #352]
-    add w6, w6, w10
-    eor v30.16b, v30.16b, v25.16b
-    eor w19, w19, w6
-    shl v21.4s, v30.4s, #25
-    ror w19, w19, #16
-    sri v21.4s, v30.4s, #7
-    add w14, w14, w19
-    eor w10, w10, w14
-    add v0.4s, v0.4s, v5.4s
-    ror w10, w10, #12
-    add v1.4s, v1.4s, v6.4s
-    ldr w23, [sp, #12]
-    add v2.4s, v2.4s, v7.4s
-    add w7, w7, w23
-    add v3.4s, v3.4s, v4.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    eor v15.16b, v15.16b, v0.16b
-    ror w20, w20, #16
-    eor v12.16b, v12.16b, v1.16b
-    add w15, w15, w20
-    eor v13.16b, v13.16b, v2.16b
-    eor w11, w11, w15
-    eor v14.16b, v14.16b, v3.16b
-    ror w11, w11, #12
-    add w8, w8, w12
-    rev32 v15.8h, v15.8h
-    eor w21, w21, w8
-    rev32 v12.8h, v12.8h
-    ror w21, w21, #16
-    rev32 v13.8h, v13.8h
-    add w16, w16, w21
-    rev32 v14.8h, v14.8h
-    eor w12, w12, w16
-    ror w12, w12, #12
-    add v10.4s, v10.4s, v15.4s
-    add w9, w9, w13
-    add v11.4s, v11.4s, v12.4s
-    eor w22, w22, w9
-    add v8.4s, v8.4s, v13.4s
-    ror w22, w22, #16
-    add v9.4s, v9.4s, v14.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    eor v5.16b, v5.16b, v10.16b
-    ror w13, w13, #12
-    eor v6.16b, v6.16b, v11.16b
-    add w6, w6, w10
-    eor v7.16b, v7.16b, v8.16b
-    eor w19, w19, w6
-    eor v4.16b, v4.16b, v9.16b
-    ror w19, w19, #8
-    add w14, w14, w19
-    shl v30.4s, v5.4s, #20
-    eor w10, w10, w14
-    sri v30.4s, v5.4s, #12
-    ror w10, w10, #7
-    shl v5.4s, v6.4s, #20
-    add w7, w7, w11
-    sri v5.4s, v6.4s, #12
-    eor w20, w20, w7
-    ror w20, w20, #8
-    shl v6.4s, v7.4s, #20
-    add w15, w15, w20
-    sri v6.4s, v7.4s, #12
-    eor w11, w11, w15
-    shl v7.4s, v4.4s, #20
-    ror w11, w11, #7
-    sri v7.4s, v4.4s, #12
-    ldr w23, [sp, #0]
-    add w8, w8, w23
-    add v0.4s, v0.4s, v30.4s
-    add w8, w8, w12
-    add v1.4s, v1.4s, v5.4s
-    eor w21, w21, w8
-    add v2.4s, v2.4s, v6.4s
-    ror w21, w21, #8
-    add v3.4s, v3.4s, v7.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v15.16b, v15.16b, v0.16b
-    ror w12, w12, #7
-    eor v12.16b, v12.16b, v1.16b
-    add w9, w9, w13
-    eor v13.16b, v13.16b, v2.16b
-    eor w22, w22, w9
-    eor v14.16b, v14.16b, v3.16b
-    ror w22, w22, #8
-    add w17, w17, w22
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w13, w13, w17
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w13, w13, #7
-    tbl v13.16b, {v13.16b}, v31.16b
-    ldr w23, [sp, #4]
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w6, w6, w23
-    add w6, w6, w11
-    add v10.4s, v10.4s, v15.4s
-    eor w22, w22, w6
-    add v11.4s, v11.4s, v12.4s
-    ror w22, w22, #16
-    add v8.4s, v8.4s, v13.4s
-    add w16, w16, w22
-    add v9.4s, v9.4s, v14.4s
-    eor w11, w11, w16
-    ror w11, w11, #12
-    eor v30.16b, v30.16b, v10.16b
-    add w7, w7, w12
-    eor v5.16b, v5.16b, v11.16b
-    eor w19, w19, w7
-    eor v6.16b, v6.16b, v8.16b
-    ror w19, w19, #16
-    eor v7.16b, v7.16b, v9.16b
-    add w17, w17, w19
-    eor w12, w12, w17
-    shl v4.4s, v7.4s, #25
-    ror w12, w12, #12
-    sri v4.4s, v7.4s, #7
-    add w8, w8, w13
-    shl v7.4s, v6.4s, #25
-    eor w20, w20, w8
-    sri v7.4s, v6.4s, #7
-    ror w20, w20, #16
-    add w14, w14, w20
-    shl v6.4s, v5.4s, #25
-    eor w13, w13, w14
-    sri v6.4s, v5.4s, #7
-    ror w13, w13, #12
-    shl v5.4s, v30.4s, #25
-    add w9, w9, w10
-    sri v5.4s, v30.4s, #7
-    eor w21, w21, w9
-    ror w21, w21, #16
-    ldr q29, [sp, #384]
-    add w15, w15, w21
-    add v16.4s, v16.4s, v21.4s
-    eor w10, w10, w15
-    eor v29.16b, v29.16b, v16.16b
-    ror w10, w10, #12
-    rev32 v29.8h, v29.8h
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v26.4s, v26.4s, v29.4s
-    ror w22, w22, #8
-    eor v21.16b, v21.16b, v26.16b
-    add w16, w16, w22
-    shl v30.4s, v21.4s, #20
-    eor w11, w11, w16
-    sri v30.4s, v21.4s, #12
-    ror w11, w11, #7
-    add w7, w7, w12
-    add v16.4s, v16.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v16.16b
-    ror w19, w19, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w19
-    add v26.4s, v26.4s, v29.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    str q29, [sp, #384]
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v26.16b
-    eor w20, w20, w8
-    shl v21.4s, v30.4s, #25
-    ror w20, w20, #8
-    sri v21.4s, v30.4s, #7
-    add w14, w14, w20
-    eor w13, w13, w14
-    ldr q29, [sp, #336]
-    ror w13, w13, #7
-    add v17.4s, v17.4s, v22.4s
-    add w9, w9, w10
-    eor v29.16b, v29.16b, v17.16b
-    eor w21, w21, w9
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #8
-    add w15, w15, w21
-    add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w15
-    eor v22.16b, v22.16b, v27.16b
-    ror w10, w10, #7
-    shl v30.4s, v22.4s, #20
-    ldr w23, [sp, #12]
-    sri v30.4s, v22.4s, #12
-    add w6, w6, w23
-    add w6, w6, w10
-    add v17.4s, v17.4s, v30.4s
-    eor w19, w19, w6
-    eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w14, w14, w19
-    add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w14
-    ror w10, w10, #12
-    str q29, [sp, #336]
-    add w7, w7, w11
-    eor v30.16b, v30.16b, v27.16b
-    eor w20, w20, w7
-    shl v22.4s, v30.4s, #25
-    ror w20, w20, #16
-    sri v22.4s, v30.4s, #7
-    add w15, w15, w20
-    eor w11, w11, w15
-    ldr q29, [sp, #352]
-    ror w11, w11, #12
-    add v18.4s, v18.4s, v23.4s
-    add w8, w8, w12
-    eor v29.16b, v29.16b, v18.16b
-    eor w21, w21, w8
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #16
-    add w16, w16, w21
-    add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w16
-    eor v23.16b, v23.16b, v24.16b
-    ror w12, w12, #12
-    shl v30.4s, v23.4s, #20
-    add w9, w9, w13
-    sri v30.4s, v23.4s, #12
-    eor w22, w22, w9
-    ror w22, w22, #16
-    add v18.4s, v18.4s, v30.4s
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v18.16b
-    eor w13, w13, w17
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w13, w13, #12
-    add v24.4s, v24.4s, v29.4s
-    add w6, w6, w10
-    eor w19, w19, w6
-    str q29, [sp, #352]
-    ror w19, w19, #8
-    eor v30.16b, v30.16b, v24.16b
-    add w14, w14, w19
-    shl v23.4s, v30.4s, #25
-    eor w10, w10, w14
-    sri v23.4s, v30.4s, #7
-    ror w10, w10, #7
-    add w7, w7, w11
-    ldr q29, [sp, #368]
-    eor w20, w20, w7
-    add v19.4s, v19.4s, v20.4s
-    ror w20, w20, #8
-    eor v29.16b, v29.16b, v19.16b
-    add w15, w15, w20
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w15
-    ror w11, w11, #7
-    add v25.4s, v25.4s, v29.4s
-    ldr w23, [sp, #8]
-    eor v20.16b, v20.16b, v25.16b
-    add w8, w8, w23
-    shl v30.4s, v20.4s, #20
-    add w8, w8, w12
-    sri v30.4s, v20.4s, #12
-    eor w21, w21, w8
-    ror w21, w21, #8
-    add v19.4s, v19.4s, v30.4s
-    add w16, w16, w21
-    eor v29.16b, v29.16b, v19.16b
-    eor w12, w12, w16
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #7
-    add v25.4s, v25.4s, v29.4s
-    add w9, w9, w13
-    eor w22, w22, w9
-    str q29, [sp, #368]
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v25.16b
-    add w17, w17, w22
-    shl v20.4s, v30.4s, #25
-    eor w13, w13, w17
-    sri v20.4s, v30.4s, #7
-    ror w13, w13, #7
-    add w6, w6, w11
-    ldr q28, [sp, #432]
-    eor w22, w22, w6
-    add v0.4s, v0.4s, v28.4s
-    ror w22, w22, #16
-    ldr q28, [sp, #448]
-    add w16, w16, w22
-    add v1.4s, v1.4s, v28.4s
-    eor w11, w11, w16
-    ror w11, w11, #12
-    add v0.4s, v0.4s, v4.4s
-    add w7, w7, w12
-    add v1.4s, v1.4s, v5.4s
-    eor w19, w19, w7
-    add v2.4s, v2.4s, v6.4s
-    ror w19, w19, #16
-    add v3.4s, v3.4s, v7.4s
-    add w17, w17, w19
-    eor w12, w12, w17
-    eor v12.16b, v12.16b, v0.16b
-    ror w12, w12, #12
-    eor v13.16b, v13.16b, v1.16b
-    add w8, w8, w13
-    eor v14.16b, v14.16b, v2.16b
-    eor w20, w20, w8
-    eor v15.16b, v15.16b, v3.16b
-    ror w20, w20, #16
-    add w14, w14, w20
-    rev32 v12.8h, v12.8h
-    eor w13, w13, w14
-    rev32 v13.8h, v13.8h
-    ror w13, w13, #12
-    rev32 v14.8h, v14.8h
-    add w9, w9, w10
-    rev32 v15.8h, v15.8h
-    eor w21, w21, w9
-    ror w21, w21, #16
-    add v8.4s, v8.4s, v12.4s
-    add w15, w15, w21
-    add v9.4s, v9.4s, v13.4s
-    eor w10, w10, w15
-    add v10.4s, v10.4s, v14.4s
-    ror w10, w10, #12
-    add v11.4s, v11.4s, v15.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v4.16b, v4.16b, v8.16b
-    ror w22, w22, #8
-    eor v5.16b, v5.16b, v9.16b
-    add w16, w16, w22
-    eor v6.16b, v6.16b, v10.16b
-    eor w11, w11, w16
-    eor v7.16b, v7.16b, v11.16b
-    ror w11, w11, #7
-    ldr w23, [sp, #0]
-    shl v30.4s, v4.4s, #20
-    add w7, w7, w23
-    sri v30.4s, v4.4s, #12
-    add w7, w7, w12
-    shl v4.4s, v5.4s, #20
-    eor w19, w19, w7
-    sri v4.4s, v5.4s, #12
-    ror w19, w19, #8
-    add w17, w17, w19
-    shl v5.4s, v6.4s, #20
-    eor w12, w12, w17
-    sri v5.4s, v6.4s, #12
-    ror w12, w12, #7
-    shl v6.4s, v7.4s, #20
-    add w8, w8, w13
-    sri v6.4s, v7.4s, #12
-    eor w20, w20, w8
-    ror w20, w20, #8
-    ldr q28, [sp, #400]
-    add w14, w14, w20
-    add v2.4s, v2.4s, v28.4s
-    eor w13, w13, w14
-    add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
-    add v1.4s, v1.4s, v4.4s
-    ldr w23, [sp, #4]
-    add w9, w9, w23
-    add v2.4s, v2.4s, v5.4s
-    add w9, w9, w10
-    add v3.4s, v3.4s, v6.4s
-    eor w21, w21, w9
-    eor v12.16b, v12.16b, v0.16b
-    ror w21, w21, #8
-    eor v13.16b, v13.16b, v1.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v14.16b, v14.16b, v2.16b
-    ror w10, w10, #7
-    eor v15.16b, v15.16b, v3.16b
-    add w6, w6, w10
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w19, w19, w6
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w19, w19, #16
-    add w14, w14, w19
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w10, w10, w14
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w10, w10, #12
-    add v8.4s, v8.4s, v12.4s
-    add w7, w7, w11
-    add v9.4s, v9.4s, v13.4s
-    eor w20, w20, w7
-    ror w20, w20, #16
-    add v10.4s, v10.4s, v14.4s
-    add w15, w15, w20
-    add v11.4s, v11.4s, v15.4s
-    eor w11, w11, w15
-    eor v30.16b, v30.16b, v8.16b
-    ror w11, w11, #12
-    eor v4.16b, v4.16b, v9.16b
-    add w8, w8, w12
-    eor w21, w21, w8
-    eor v5.16b, v5.16b, v10.16b
-    ror w21, w21, #16
-    eor v6.16b, v6.16b, v11.16b
-    add w16, w16, w21
-    shl v7.4s, v6.4s, #25
-    eor w12, w12, w16
-    sri v7.4s, v6.4s, #7
-    ror w12, w12, #12
-    add w9, w9, w13
-    shl v6.4s, v5.4s, #25
-    eor w22, w22, w9
-    sri v6.4s, v5.4s, #7
-    ror w22, w22, #16
-    shl v5.4s, v4.4s, #25
-    add w17, w17, w22
-    sri v5.4s, v4.4s, #7
-    eor w13, w13, w17
-    ror w13, w13, #12
-    shl v4.4s, v30.4s, #25
-    add w6, w6, w10
-    sri v4.4s, v30.4s, #7
-    eor w19, w19, w6
-    ldr q29, [sp, #336]
-    ror w19, w19, #8
-    ldr q28, [sp, #496]
-    add w14, w14, w19
-    eor w10, w10, w14
-    add v16.4s, v16.4s, v28.4s
-    ror w10, w10, #7
-    add v16.4s, v16.4s, v20.4s
-    add w7, w7, w11
-    eor v29.16b, v29.16b, v16.16b
-    eor w20, w20, w7
-    rev32 v29.8h, v29.8h
-    ror w20, w20, #8
-    add w15, w15, w20
-    add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w15
-    eor v20.16b, v20.16b, v24.16b
-    ror w11, w11, #7
-    shl v30.4s, v20.4s, #20
-    ldr w23, [sp, #12]
-    sri v30.4s, v20.4s, #12
-    add w8, w8, w23
-    add w8, w8, w12
-    add v16.4s, v16.4s, v30.4s
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v16.16b
-    ror w21, w21, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w21
-    add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w16
-    ror w12, w12, #7
-    str q29, [sp, #336]
-    add w9, w9, w13
-    eor v30.16b, v30.16b, v24.16b
-    eor w22, w22, w9
-    shl v20.4s, v30.4s, #25
-    ror w22, w22, #8
-    sri v20.4s, v30.4s, #7
-    add w17, w17, w22
-    eor w13, w13, w17
-    ldr q29, [sp, #352]
-    ror w13, w13, #7
-    ldr q28, [sp, #512]
-    add w6, w6, w11
-    add v17.4s, v17.4s, v28.4s
-    eor w22, w22, w6
-    add v17.4s, v17.4s, v21.4s
-    ror w22, w22, #16
-    add w16, w16, w22
-    eor v29.16b, v29.16b, v17.16b
-    eor w11, w11, w16
-    rev32 v29.8h, v29.8h
-    ror w11, w11, #12
-    add v25.4s, v25.4s, v29.4s
-    add w7, w7, w12
-    eor v21.16b, v21.16b, v25.16b
-    eor w19, w19, w7
-    ror w19, w19, #16
-    shl v30.4s, v21.4s, #20
-    add w17, w17, w19
-    sri v30.4s, v21.4s, #12
-    eor w12, w12, w17
-    add v17.4s, v17.4s, v30.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w8, w8, w13
-    eor w20, w20, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #16
-    add v25.4s, v25.4s, v29.4s
-    add w14, w14, w20
-    str q29, [sp, #352]
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v25.16b
-    ror w13, w13, #12
-    ldr w23, [sp, #4]
-    shl v21.4s, v30.4s, #25
-    add w9, w9, w23
-    sri v21.4s, v30.4s, #7
-    add w9, w9, w10
-    ldr q29, [sp, #368]
-    eor w21, w21, w9
-    add v18.4s, v18.4s, v22.4s
-    ror w21, w21, #16
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v18.16b
-    eor w10, w10, w15
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #12
-    add v26.4s, v26.4s, v29.4s
-    ldr w23, [sp, #0]
-    eor v22.16b, v22.16b, v26.16b
-    add w6, w6, w23
-    add w6, w6, w11
-    shl v30.4s, v22.4s, #20
-    eor w22, w22, w6
-    sri v30.4s, v22.4s, #12
-    ror w22, w22, #8
-    ldr q28, [sp, #464]
-    add w16, w16, w22
-    add v18.4s, v18.4s, v28.4s
-    eor w11, w11, w16
-    ror w11, w11, #7
-    add v18.4s, v18.4s, v30.4s
-    ldr w23, [sp, #8]
-    eor v29.16b, v29.16b, v18.16b
-    add w7, w7, w23
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w7, w7, w12
-    add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w7
-    ror w19, w19, #8
-    str q29, [sp, #368]
-    add w17, w17, w19
-    eor v30.16b, v30.16b, v26.16b
-    eor w12, w12, w17
-    shl v22.4s, v30.4s, #25
-    ror w12, w12, #7
-    sri v22.4s, v30.4s, #7
-    add w8, w8, w13
-    eor w20, w20, w8
-    ldr q29, [sp, #384]
-    ror w20, w20, #8
-    add v19.4s, v19.4s, v23.4s
-    add w14, w14, w20
-    eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w14
-    rev32 v29.8h, v29.8h
-    ror w13, w13, #7
-    add w9, w9, w10
-    add v27.4s, v27.4s, v29.4s
-    eor w21, w21, w9
-    eor v23.16b, v23.16b, v27.16b
-    ror w21, w21, #8
-    shl v30.4s, v23.4s, #20
-    add w15, w15, w21
-    sri v30.4s, v23.4s, #12
-    eor w10, w10, w15
-    ror w10, w10, #7
-    add v19.4s, v19.4s, v30.4s
-    add w6, w6, w10
-    eor v29.16b, v29.16b, v19.16b
-    eor w19, w19, w6
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w19, w19, #16
-    add v27.4s, v27.4s, v29.4s
-    add w14, w14, w19
-    eor w10, w10, w14
-    str q29, [sp, #384]
-    ror w10, w10, #12
-    eor v30.16b, v30.16b, v27.16b
-    add w7, w7, w11
-    shl v23.4s, v30.4s, #25
-    eor w20, w20, w7
-    sri v23.4s, v30.4s, #7
-    ror w20, w20, #16
-    add w15, w15, w20
-    ldr q28, [sp, #416]
-    eor w11, w11, w15
-    add v0.4s, v0.4s, v28.4s
-    ror w11, w11, #12
-    add v0.4s, v0.4s, v5.4s
-    add w8, w8, w12
-    add v1.4s, v1.4s, v6.4s
-    eor w21, w21, w8
-    ror w21, w21, #16
-    add v2.4s, v2.4s, v7.4s
-    add w16, w16, w21
-    add v3.4s, v3.4s, v4.4s
-    eor w12, w12, w16
-    eor v15.16b, v15.16b, v0.16b
-    ror w12, w12, #12
-    eor v12.16b, v12.16b, v1.16b
-    add w9, w9, w13
-    eor w22, w22, w9
-    eor v13.16b, v13.16b, v2.16b
-    ror w22, w22, #16
-    eor v14.16b, v14.16b, v3.16b
-    add w17, w17, w22
-    rev32 v15.8h, v15.8h
-    eor w13, w13, w17
-    rev32 v12.8h, v12.8h
-    ror w13, w13, #12
-    add w6, w6, w10
-    rev32 v13.8h, v13.8h
-    eor w19, w19, w6
-    rev32 v14.8h, v14.8h
-    ror w19, w19, #8
-    add v10.4s, v10.4s, v15.4s
-    add w14, w14, w19
-    add v11.4s, v11.4s, v12.4s
-    eor w10, w10, w14
-    ror w10, w10, #7
-    add v8.4s, v8.4s, v13.4s
-    add w7, w7, w11
-    add v9.4s, v9.4s, v14.4s
-    eor w20, w20, w7
-    eor v5.16b, v5.16b, v10.16b
-    ror w20, w20, #8
-    eor v6.16b, v6.16b, v11.16b
-    add w15, w15, w20
-    eor w11, w11, w15
-    eor v7.16b, v7.16b, v8.16b
-    ror w11, w11, #7
-    eor v4.16b, v4.16b, v9.16b
-    add w8, w8, w12
-    shl v30.4s, v5.4s, #20
-    eor w21, w21, w8
-    sri v30.4s, v5.4s, #12
-    ror w21, w21, #8
-    add w16, w16, w21
-    shl v5.4s, v6.4s, #20
-    eor w12, w12, w16
-    sri v5.4s, v6.4s, #12
-    ror w12, w12, #7
-    shl v6.4s, v7.4s, #20
-    add w9, w9, w13
-    sri v6.4s, v7.4s, #12
-    eor w22, w22, w9
-    ror w22, w22, #8
-    shl v7.4s, v4.4s, #20
-    add w17, w17, w22
-    sri v7.4s, v4.4s, #12
-    eor w13, w13, w17
-    add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
-    add v1.4s, v1.4s, v5.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v2.4s, v2.4s, v6.4s
-    ror w22, w22, #16
-    add v3.4s, v3.4s, v7.4s
-    add w16, w16, w22
-    eor v15.16b, v15.16b, v0.16b
-    eor w11, w11, w16
-    eor v12.16b, v12.16b, v1.16b
-    ror w11, w11, #12
-    add w7, w7, w12
-    eor v13.16b, v13.16b, v2.16b
-    eor w19, w19, w7
-    eor v14.16b, v14.16b, v3.16b
-    ror w19, w19, #16
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w17, w17, w19
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w12, w12, w17
-    ror w12, w12, #12
-    tbl v13.16b, {v13.16b}, v31.16b
-    ldr w23, [sp, #0]
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w8, w8, w23
-    add v10.4s, v10.4s, v15.4s
-    add w8, w8, w13
-    add v11.4s, v11.4s, v12.4s
-    eor w20, w20, w8
-    ror w20, w20, #16
-    add v8.4s, v8.4s, v13.4s
-    add w14, w14, w20
-    add v9.4s, v9.4s, v14.4s
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v10.16b
-    ror w13, w13, #12
-    eor v5.16b, v5.16b, v11.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    eor v6.16b, v6.16b, v8.16b
-    ror w21, w21, #16
-    eor v7.16b, v7.16b, v9.16b
-    add w15, w15, w21
-    shl v4.4s, v7.4s, #25
-    eor w10, w10, w15
-    sri v4.4s, v7.4s, #7
-    ror w10, w10, #12
-    ldr w23, [sp, #8]
-    shl v7.4s, v6.4s, #25
-    add w6, w6, w23
-    sri v7.4s, v6.4s, #7
-    add w6, w6, w11
-    shl v6.4s, v5.4s, #25
-    eor w22, w22, w6
-    sri v6.4s, v5.4s, #7
-    ror w22, w22, #8
-    add w16, w16, w22
-    shl v5.4s, v30.4s, #25
-    eor w11, w11, w16
-    sri v5.4s, v30.4s, #7
-    ror w11, w11, #7
-    ldr q29, [sp, #384]
-    ldr w23, [sp, #12]
-    ldr q28, [sp, #480]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v16.4s, v16.4s, v28.4s
-    eor w19, w19, w7
-    add v16.4s, v16.4s, v21.4s
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w17, w17, w19
-    rev32 v29.8h, v29.8h
-    eor w12, w12, w17
-    ror w12, w12, #7
-    add v26.4s, v26.4s, v29.4s
-    ldr w23, [sp, #4]
-    eor v21.16b, v21.16b, v26.16b
-    add w8, w8, w23
-    shl v30.4s, v21.4s, #20
-    add w8, w8, w13
-    sri v30.4s, v21.4s, #12
-    eor w20, w20, w8
-    ror w20, w20, #8
-    add v16.4s, v16.4s, v30.4s
-    add w14, w14, w20
-    eor v29.16b, v29.16b, v16.16b
-    eor w13, w13, w14
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w13, w13, #7
-    add v26.4s, v26.4s, v29.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    str q29, [sp, #384]
-    ror w21, w21, #8
-    eor v30.16b, v30.16b, v26.16b
-    add w15, w15, w21
-    shl v21.4s, v30.4s, #25
-    eor w10, w10, w15
-    sri v21.4s, v30.4s, #7
-    ror w10, w10, #7
-    add w6, w6, w10
-    ldr q29, [sp, #336]
-    eor w19, w19, w6
-    add v17.4s, v17.4s, v22.4s
-    ror w19, w19, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w14, w14, w19
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w14
-    ror w10, w10, #12
-    add v27.4s, v27.4s, v29.4s
-    add w7, w7, w11
-    eor v22.16b, v22.16b, v27.16b
-    eor w20, w20, w7
-    shl v30.4s, v22.4s, #20
-    ror w20, w20, #16
-    sri v30.4s, v22.4s, #12
-    add w15, w15, w20
-    eor w11, w11, w15
-    add v17.4s, v17.4s, v30.4s
-    ror w11, w11, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w8, w8, w12
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w21, w21, w8
-    add v27.4s, v27.4s, v29.4s
-    ror w21, w21, #16
-    add w16, w16, w21
-    str q29, [sp, #336]
-    eor w12, w12, w16
-    eor v30.16b, v30.16b, v27.16b
-    ror w12, w12, #12
-    shl v22.4s, v30.4s, #25
-    add w9, w9, w13
-    sri v22.4s, v30.4s, #7
-    eor w22, w22, w9
-    ror w22, w22, #16
-    ldr q29, [sp, #352]
-    add w17, w17, w22
-    add v18.4s, v18.4s, v23.4s
-    eor w13, w13, w17
-    eor v29.16b, v29.16b, v18.16b
-    ror w13, w13, #12
-    rev32 v29.8h, v29.8h
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v24.4s, v24.4s, v29.4s
-    ror w19, w19, #8
-    eor v23.16b, v23.16b, v24.16b
-    add w14, w14, w19
-    shl v30.4s, v23.4s, #20
-    eor w10, w10, w14
-    sri v30.4s, v23.4s, #12
-    ror w10, w10, #7
-    add w7, w7, w11
-    add v18.4s, v18.4s, v30.4s
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v18.16b
-    ror w20, w20, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w15, w15, w20
-    add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w15
-    ror w11, w11, #7
-    str q29, [sp, #352]
-    add w8, w8, w12
-    eor v30.16b, v30.16b, v24.16b
-    eor w21, w21, w8
-    shl v23.4s, v30.4s, #25
-    ror w21, w21, #8
-    add w16, w16, w21
-    sri v23.4s, v30.4s, #7
-    eor w12, w12, w16
-    ldr q29, [sp, #368]
-    ror w12, w12, #7
-    add v19.4s, v19.4s, v20.4s
-    ldr w23, [sp, #4]
-    eor v29.16b, v29.16b, v19.16b
-    add w9, w9, w23
-    add w9, w9, w13
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w9
-    add v25.4s, v25.4s, v29.4s
-    ror w22, w22, #8
-    eor v20.16b, v20.16b, v25.16b
-    add w17, w17, w22
-    shl v30.4s, v20.4s, #20
-    eor w13, w13, w17
-    ror w13, w13, #7
-    sri v30.4s, v20.4s, #12
-    add w6, w6, w11
-    add v19.4s, v19.4s, v30.4s
-    eor w22, w22, w6
-    eor v29.16b, v29.16b, v19.16b
-    ror w22, w22, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    add v25.4s, v25.4s, v29.4s
-    ror w11, w11, #12
-    str q29, [sp, #368]
-    ldr w23, [sp, #0]
-    eor v30.16b, v30.16b, v25.16b
-    add w7, w7, w23
-    shl v20.4s, v30.4s, #25
-    add w7, w7, w12
-    eor w19, w19, w7
-    sri v20.4s, v30.4s, #7
-    ror w19, w19, #16
-    ldr q28, [sp, #448]
-    add w17, w17, w19
-    add v0.4s, v0.4s, v28.4s
-    eor w12, w12, w17
-    add v0.4s, v0.4s, v4.4s
-    ror w12, w12, #12
-    ldr w23, [sp, #8]
-    add v1.4s, v1.4s, v5.4s
-    add w8, w8, w23
-    add v2.4s, v2.4s, v6.4s
-    add w8, w8, w13
-    add v3.4s, v3.4s, v7.4s
-    eor w20, w20, w8
-    eor v12.16b, v12.16b, v0.16b
-    ror w20, w20, #16
-    add w14, w14, w20
-    eor v13.16b, v13.16b, v1.16b
-    eor w13, w13, w14
-    eor v14.16b, v14.16b, v2.16b
-    ror w13, w13, #12
-    eor v15.16b, v15.16b, v3.16b
-    add w9, w9, w10
-    rev32 v12.8h, v12.8h
-    eor w21, w21, w9
-    ror w21, w21, #16
-    rev32 v13.8h, v13.8h
-    add w15, w15, w21
-    rev32 v14.8h, v14.8h
-    eor w10, w10, w15
-    rev32 v15.8h, v15.8h
-    ror w10, w10, #12
-    add v8.4s, v8.4s, v12.4s
-    ldr w23, [sp, #12]
-    add w6, w6, w23
-    add v9.4s, v9.4s, v13.4s
-    add w6, w6, w11
-    add v10.4s, v10.4s, v14.4s
-    eor w22, w22, w6
-    add v11.4s, v11.4s, v15.4s
-    ror w22, w22, #8
-    eor v4.16b, v4.16b, v8.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    eor v5.16b, v5.16b, v9.16b
-    ror w11, w11, #7
-    eor v6.16b, v6.16b, v10.16b
-    add w7, w7, w12
-    eor v7.16b, v7.16b, v11.16b
-    eor w19, w19, w7
-    shl v30.4s, v4.4s, #20
-    ror w19, w19, #8
-    add w17, w17, w19
-    sri v30.4s, v4.4s, #12
-    eor w12, w12, w17
-    shl v4.4s, v5.4s, #20
-    ror w12, w12, #7
-    sri v4.4s, v5.4s, #12
-    add w8, w8, w13
-    shl v5.4s, v6.4s, #20
-    eor w20, w20, w8
-    ror w20, w20, #8
-    sri v5.4s, v6.4s, #12
-    add w14, w14, w20
-    shl v6.4s, v7.4s, #20
-    eor w13, w13, w14
-    sri v6.4s, v7.4s, #12
-    ror w13, w13, #7
-    ldr q28, [sp, #432]
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v2.4s, v2.4s, v28.4s
-    ror w21, w21, #8
-    add v0.4s, v0.4s, v30.4s
-    add w15, w15, w21
-    add v1.4s, v1.4s, v4.4s
-    eor w10, w10, w15
-    add v2.4s, v2.4s, v5.4s
-    ror w10, w10, #7
-    add w6, w6, w10
-    add v3.4s, v3.4s, v6.4s
-    eor w19, w19, w6
-    eor v12.16b, v12.16b, v0.16b
-    ror w19, w19, #16
-    eor v13.16b, v13.16b, v1.16b
-    add w14, w14, w19
-    eor v14.16b, v14.16b, v2.16b
-    eor w10, w10, w14
-    ror w10, w10, #12
-    eor v15.16b, v15.16b, v3.16b
-    add w7, w7, w11
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w20, w20, w7
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w20, w20, #16
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w15, w15, w20
-    eor w11, w11, w15
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w11, w11, #12
-    add v8.4s, v8.4s, v12.4s
-    ldr w23, [sp, #4]
-    add v9.4s, v9.4s, v13.4s
-    add w8, w8, w23
-    add v10.4s, v10.4s, v14.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    add v11.4s, v11.4s, v15.4s
-    ror w21, w21, #16
-    eor v30.16b, v30.16b, v8.16b
-    add w16, w16, w21
-    eor v4.16b, v4.16b, v9.16b
-    eor w12, w12, w16
-    eor v5.16b, v5.16b, v10.16b
-    ror w12, w12, #12
-    add w9, w9, w13
-    eor v6.16b, v6.16b, v11.16b
-    eor w22, w22, w9
-    shl v7.4s, v6.4s, #25
-    ror w22, w22, #16
-    sri v7.4s, v6.4s, #7
-    add w17, w17, w22
-    shl v6.4s, v5.4s, #25
-    eor w13, w13, w17
-    ror w13, w13, #12
-    sri v6.4s, v5.4s, #7
-    add w6, w6, w10
-    shl v5.4s, v4.4s, #25
-    eor w19, w19, w6
-    sri v5.4s, v4.4s, #7
-    ror w19, w19, #8
-    shl v4.4s, v30.4s, #25
-    add w14, w14, w19
-    eor w10, w10, w14
-    sri v4.4s, v30.4s, #7
-    ror w10, w10, #7
-    ldr q29, [sp, #336]
-    ldr w23, [sp, #0]
-    ldr q28, [sp, #512]
-    add w7, w7, w23
-    add v16.4s, v16.4s, v28.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v16.4s, v16.4s, v20.4s
-    ror w20, w20, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w20
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w15
-    add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #7
-    add w8, w8, w12
-    eor v20.16b, v20.16b, v24.16b
-    eor w21, w21, w8
-    shl v30.4s, v20.4s, #20
-    ror w21, w21, #8
-    sri v30.4s, v20.4s, #12
-    add w16, w16, w21
-    add v16.4s, v16.4s, v30.4s
-    eor w12, w12, w16
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w9, w9, w13
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w22, w22, w9
-    add v24.4s, v24.4s, v29.4s
-    ror w22, w22, #8
-    str q29, [sp, #336]
-    add w17, w17, w22
-    eor w13, w13, w17
-    eor v30.16b, v30.16b, v24.16b
-    ror w13, w13, #7
-    shl v20.4s, v30.4s, #25
-    add w6, w6, w11
-    sri v20.4s, v30.4s, #7
-    eor w22, w22, w6
-    ldr q29, [sp, #352]
-    ror w22, w22, #16
-    add w16, w16, w22
-    add v17.4s, v17.4s, v21.4s
-    eor w11, w11, w16
-    eor v29.16b, v29.16b, v17.16b
-    ror w11, w11, #12
-    rev32 v29.8h, v29.8h
-    ldr w23, [sp, #8]
-    add v25.4s, v25.4s, v29.4s
-    add w7, w7, w23
-    add w7, w7, w12
-    eor v21.16b, v21.16b, v25.16b
-    eor w19, w19, w7
-    shl v30.4s, v21.4s, #20
-    ror w19, w19, #16
-    sri v30.4s, v21.4s, #12
-    add w17, w17, w19
-    add v17.4s, v17.4s, v30.4s
-    eor w12, w12, w17
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v17.16b
-    ldr w23, [sp, #12]
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w8, w8, w23
-    add v25.4s, v25.4s, v29.4s
-    add w8, w8, w13
-    str q29, [sp, #352]
-    eor w20, w20, w8
-    ror w20, w20, #16
-    eor v30.16b, v30.16b, v25.16b
-    add w14, w14, w20
-    shl v21.4s, v30.4s, #25
-    eor w13, w13, w14
-    sri v21.4s, v30.4s, #7
-    ror w13, w13, #12
-    ldr q29, [sp, #368]
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v18.4s, v18.4s, v22.4s
-    ror w21, w21, #16
-    eor v29.16b, v29.16b, v18.16b
-    add w15, w15, w21
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w15
-    add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #12
-    add w6, w6, w11
-    eor v22.16b, v22.16b, v26.16b
-    eor w22, w22, w6
-    shl v30.4s, v22.4s, #20
-    ror w22, w22, #8
-    sri v30.4s, v22.4s, #12
-    add w16, w16, w22
-    ldr q28, [sp, #496]
-    eor w11, w11, w16
-    ror w11, w11, #7
-    add v18.4s, v18.4s, v28.4s
-    add w7, w7, w12
-    add v18.4s, v18.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v26.4s, v26.4s, v29.4s
-    ror w12, w12, #7
-    str q29, [sp, #368]
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v26.16b
-    eor w20, w20, w8
-    shl v22.4s, v30.4s, #25
-    ror w20, w20, #8
-    add w14, w14, w20
-    sri v22.4s, v30.4s, #7
-    eor w13, w13, w14
-    ldr q29, [sp, #384]
-    ror w13, w13, #7
-    add v19.4s, v19.4s, v23.4s
-    add w9, w9, w10
-    eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w9
-    ror w21, w21, #8
-    rev32 v29.8h, v29.8h
-    add w15, w15, w21
-    add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w15
-    eor v23.16b, v23.16b, v27.16b
-    ror w10, w10, #7
-    shl v30.4s, v23.4s, #20
-    eor w6, w6, w14
-    eor w7, w7, w15
-    sri v30.4s, v23.4s, #12
-    eor w8, w8, w16
-    add v19.4s, v19.4s, v30.4s
-    eor w9, w9, w17
-    eor v29.16b, v29.16b, v19.16b
-    stp w6, w7, [sp, #0]
-    tbl v29.16b, {v29.16b}, v31.16b
-    stp w8, w9, [sp, #8]
-    ldr w6, [sp, #16]
-    add v27.4s, v27.4s, v29.4s
-    add w6, w6, #1
-    str q29, [sp, #384]
-    str w6, [sp, #16]
-    eor v30.16b, v30.16b, v27.16b
-    ldp w6, w7, [sp, #96]
-    shl v23.4s, v30.4s, #25
-    ldp w8, w9, [sp, #104]
-    ldp w10, w11, [sp, #112]
-    sri v23.4s, v30.4s, #7
-    ldp w12, w13, [sp, #120]
-    add v0.4s, v0.4s, v5.4s
-    ldp w14, w15, [sp, #128]
-    add v1.4s, v1.4s, v6.4s
-    ldp w16, w17, [sp, #136]
-    add v2.4s, v2.4s, v7.4s
-    ldp w19, w20, [sp, #144]
-    ldp w21, w22, [sp, #152]
-    add v3.4s, v3.4s, v4.4s
-    ldr w19, [sp, #48]
-    eor v15.16b, v15.16b, v0.16b
-    ldr w23, [sp, #32]
-    eor v12.16b, v12.16b, v1.16b
-    add w6, w6, w23
-    eor v13.16b, v13.16b, v2.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    eor v14.16b, v14.16b, v3.16b
-    ror w19, w19, #16
-    rev32 v15.8h, v15.8h
-    add w14, w14, w19
-    rev32 v12.8h, v12.8h
-    eor w10, w10, w14
-    rev32 v13.8h, v13.8h
-    ror w10, w10, #12
-    ldr w23, [sp, #40]
-    rev32 v14.8h, v14.8h
-    add w7, w7, w23
-    add v10.4s, v10.4s, v15.4s
-    add w7, w7, w11
-    add v11.4s, v11.4s, v12.4s
-    eor w20, w20, w7
-    add v8.4s, v8.4s, v13.4s
-    ror w20, w20, #16
-    add w15, w15, w20
-    add v9.4s, v9.4s, v14.4s
-    eor w11, w11, w15
-    eor v5.16b, v5.16b, v10.16b
-    ror w11, w11, #12
-    eor v6.16b, v6.16b, v11.16b
-    ldr w23, [sp, #36]
-    eor v7.16b, v7.16b, v8.16b
-    add w6, w6, w23
-    add w6, w6, w10
-    eor v4.16b, v4.16b, v9.16b
-    eor w19, w19, w6
-    shl v30.4s, v5.4s, #20
-    ror w19, w19, #8
-    sri v30.4s, v5.4s, #12
-    add w14, w14, w19
-    shl v5.4s, v6.4s, #20
-    eor w10, w10, w14
-    ror w10, w10, #7
-    sri v5.4s, v6.4s, #12
-    ldr w23, [sp, #44]
-    shl v6.4s, v7.4s, #20
-    add w7, w7, w23
-    sri v6.4s, v7.4s, #12
-    add w7, w7, w11
-    shl v7.4s, v4.4s, #20
-    eor w20, w20, w7
-    ror w20, w20, #8
-    sri v7.4s, v4.4s, #12
-    add w15, w15, w20
-    ldr q28, [sp, #400]
-    eor w11, w11, w15
-    add v1.4s, v1.4s, v28.4s
-    ror w11, w11, #7
-    ldr q28, [sp, #416]
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v3.4s, v3.4s, v28.4s
-    ror w22, w22, #16
-    add v0.4s, v0.4s, v30.4s
-    add w16, w16, w22
-    add v1.4s, v1.4s, v5.4s
-    eor w11, w11, w16
-    add v2.4s, v2.4s, v6.4s
-    ror w11, w11, #12
-    add w7, w7, w12
-    add v3.4s, v3.4s, v7.4s
-    eor w19, w19, w7
-    eor v15.16b, v15.16b, v0.16b
-    ror w19, w19, #16
-    eor v12.16b, v12.16b, v1.16b
-    add w17, w17, w19
-    eor v13.16b, v13.16b, v2.16b
-    eor w12, w12, w17
-    ror w12, w12, #12
-    eor v14.16b, v14.16b, v3.16b
-    add w8, w8, w13
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w20, w20, w8
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w20, w20, #16
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w14, w14, w20
-    eor w13, w13, w14
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w13, w13, #12
-    add v10.4s, v10.4s, v15.4s
-    add w9, w9, w10
-    add v11.4s, v11.4s, v12.4s
-    eor w21, w21, w9
-    add v8.4s, v8.4s, v13.4s
-    ror w21, w21, #16
-    add w15, w15, w21
-    add v9.4s, v9.4s, v14.4s
-    eor w10, w10, w15
-    eor v30.16b, v30.16b, v10.16b
-    ror w10, w10, #12
-    eor v5.16b, v5.16b, v11.16b
-    add w6, w6, w11
-    eor v6.16b, v6.16b, v8.16b
-    eor w22, w22, w6
-    ror w22, w22, #8
-    eor v7.16b, v7.16b, v9.16b
-    add w16, w16, w22
-    shl v4.4s, v7.4s, #25
-    eor w11, w11, w16
-    sri v4.4s, v7.4s, #7
-    ror w11, w11, #7
-    shl v7.4s, v6.4s, #25
-    add w7, w7, w12
-    eor w19, w19, w7
-    sri v7.4s, v6.4s, #7
-    ror w19, w19, #8
-    shl v6.4s, v5.4s, #25
-    add w17, w17, w19
-    sri v6.4s, v5.4s, #7
-    eor w12, w12, w17
-    shl v5.4s, v30.4s, #25
-    ror w12, w12, #7
-    add w8, w8, w13
-    sri v5.4s, v30.4s, #7
-    eor w20, w20, w8
-    ldr q29, [sp, #384]
-    ror w20, w20, #8
-    add v16.4s, v16.4s, v21.4s
-    add w14, w14, w20
-    eor v29.16b, v29.16b, v16.16b
-    eor w13, w13, w14
-    ror w13, w13, #7
-    rev32 v29.8h, v29.8h
-    add w9, w9, w10
-    add v26.4s, v26.4s, v29.4s
-    eor w21, w21, w9
-    eor v21.16b, v21.16b, v26.16b
-    ror w21, w21, #8
-    shl v30.4s, v21.4s, #20
-    add w15, w15, w21
-    eor w10, w10, w15
-    sri v30.4s, v21.4s, #12
-    ror w10, w10, #7
-    add v16.4s, v16.4s, v30.4s
-    ldr w23, [sp, #40]
-    eor v29.16b, v29.16b, v16.16b
-    add w6, w6, w23
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v26.4s, v26.4s, v29.4s
-    ror w19, w19, #16
-    str q29, [sp, #384]
-    add w14, w14, w19
-    eor v30.16b, v30.16b, v26.16b
-    eor w10, w10, w14
-    shl v21.4s, v30.4s, #25
-    ror w10, w10, #12
-    ldr w23, [sp, #44]
-    sri v21.4s, v30.4s, #7
-    add w7, w7, w23
-    ldr q29, [sp, #336]
-    add w7, w7, w11
-    add v17.4s, v17.4s, v22.4s
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v17.16b
-    ror w20, w20, #16
-    add w15, w15, w20
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w15
-    add v27.4s, v27.4s, v29.4s
-    ror w11, w11, #12
-    eor v22.16b, v22.16b, v27.16b
-    add w8, w8, w12
-    shl v30.4s, v22.4s, #20
-    eor w21, w21, w8
-    ror w21, w21, #16
-    sri v30.4s, v22.4s, #12
-    add w16, w16, w21
-    ldr q28, [sp, #464]
-    eor w12, w12, w16
-    add v17.4s, v17.4s, v28.4s
-    ror w12, w12, #12
-    add v17.4s, v17.4s, v30.4s
-    add w9, w9, w13
-    eor w22, w22, w9
-    eor v29.16b, v29.16b, v17.16b
-    ror w22, w22, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w22
-    add v27.4s, v27.4s, v29.4s
-    eor w13, w13, w17
-    str q29, [sp, #336]
-    ror w13, w13, #12
-    add w6, w6, w10
-    eor v30.16b, v30.16b, v27.16b
-    eor w19, w19, w6
-    shl v22.4s, v30.4s, #25
-    ror w19, w19, #8
-    sri v22.4s, v30.4s, #7
-    add w14, w14, w19
-    ldr q29, [sp, #352]
-    eor w10, w10, w14
-    ror w10, w10, #7
-    add v18.4s, v18.4s, v23.4s
-    add w7, w7, w11
-    eor v29.16b, v29.16b, v18.16b
-    eor w20, w20, w7
-    rev32 v29.8h, v29.8h
-    ror w20, w20, #8
-    add v24.4s, v24.4s, v29.4s
-    add w15, w15, w20
-    eor w11, w11, w15
-    eor v23.16b, v23.16b, v24.16b
-    ror w11, w11, #7
-    shl v30.4s, v23.4s, #20
-    ldr w23, [sp, #32]
-    sri v30.4s, v23.4s, #12
-    add w8, w8, w23
-    add v18.4s, v18.4s, v30.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v18.16b
-    ror w21, w21, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w21
-    add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w16
-    str q29, [sp, #352]
-    ror w12, w12, #7
-    add w9, w9, w13
-    eor v30.16b, v30.16b, v24.16b
-    eor w22, w22, w9
-    shl v23.4s, v30.4s, #25
-    ror w22, w22, #8
-    sri v23.4s, v30.4s, #7
-    add w17, w17, w22
-    ldr q29, [sp, #368]
-    eor w13, w13, w17
-    ror w13, w13, #7
-    add v19.4s, v19.4s, v20.4s
-    ldr w23, [sp, #36]
-    eor v29.16b, v29.16b, v19.16b
-    add w6, w6, w23
-    rev32 v29.8h, v29.8h
-    add w6, w6, w11
-    add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w6
-    ror w22, w22, #16
-    eor v20.16b, v20.16b, v25.16b
-    add w16, w16, w22
-    shl v30.4s, v20.4s, #20
-    eor w11, w11, w16
-    sri v30.4s, v20.4s, #12
-    ror w11, w11, #12
-    ldr q28, [sp, #480]
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v19.4s, v19.4s, v28.4s
-    ror w19, w19, #16
-    add v19.4s, v19.4s, v30.4s
-    add w17, w17, w19
-    eor v29.16b, v29.16b, v19.16b
-    eor w12, w12, w17
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #12
-    add w8, w8, w13
-    add v25.4s, v25.4s, v29.4s
-    eor w20, w20, w8
-    str q29, [sp, #368]
-    ror w20, w20, #16
-    eor v30.16b, v30.16b, v25.16b
-    add w14, w14, w20
-    shl v20.4s, v30.4s, #25
-    eor w13, w13, w14
-    ror w13, w13, #12
-    sri v20.4s, v30.4s, #7
-    add w9, w9, w10
-    add v0.4s, v0.4s, v4.4s
-    eor w21, w21, w9
-    add v1.4s, v1.4s, v5.4s
-    ror w21, w21, #16
-    add v2.4s, v2.4s, v6.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    add v3.4s, v3.4s, v7.4s
-    ror w10, w10, #12
-    eor v12.16b, v12.16b, v0.16b
-    add w6, w6, w11
-    eor v13.16b, v13.16b, v1.16b
-    eor w22, w22, w6
-    eor v14.16b, v14.16b, v2.16b
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v15.16b, v15.16b, v3.16b
-    eor w11, w11, w16
-    rev32 v12.8h, v12.8h
-    ror w11, w11, #7
-    rev32 v13.8h, v13.8h
-    add w7, w7, w12
-    rev32 v14.8h, v14.8h
-    eor w19, w19, w7
-    ror w19, w19, #8
-    rev32 v15.8h, v15.8h
-    add w17, w17, w19
-    add v8.4s, v8.4s, v12.4s
-    eor w12, w12, w17
-    add v9.4s, v9.4s, v13.4s
-    ror w12, w12, #7
-    add v10.4s, v10.4s, v14.4s
-    add w8, w8, w13
-    eor w20, w20, w8
-    add v11.4s, v11.4s, v15.4s
-    ror w20, w20, #8
-    eor v4.16b, v4.16b, v8.16b
-    add w14, w14, w20
-    eor v5.16b, v5.16b, v9.16b
-    eor w13, w13, w14
-    eor v6.16b, v6.16b, v10.16b
-    ror w13, w13, #7
-    add w9, w9, w10
-    eor v7.16b, v7.16b, v11.16b
-    eor w21, w21, w9
-    shl v30.4s, v4.4s, #20
-    ror w21, w21, #8
-    sri v30.4s, v4.4s, #12
-    add w15, w15, w21
-    shl v4.4s, v5.4s, #20
-    eor w10, w10, w15
-    ror w10, w10, #7
-    sri v4.4s, v5.4s, #12
-    ldr w23, [sp, #44]
-    shl v5.4s, v6.4s, #20
-    add w6, w6, w23
-    sri v5.4s, v6.4s, #12
-    add w6, w6, w10
-    shl v6.4s, v7.4s, #20
-    eor w19, w19, w6
-    ror w19, w19, #16
-    sri v6.4s, v7.4s, #12
-    add w14, w14, w19
-    ldr q28, [sp, #448]
-    eor w10, w10, w14
-    add v2.4s, v2.4s, v28.4s
-    ror w10, w10, #12
-    add v0.4s, v0.4s, v30.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v1.4s, v1.4s, v4.4s
-    ror w20, w20, #16
-    add v2.4s, v2.4s, v5.4s
-    add w15, w15, w20
-    add v3.4s, v3.4s, v6.4s
-    eor w11, w11, w15
-    eor v12.16b, v12.16b, v0.16b
-    ror w11, w11, #12
-    add w8, w8, w12
-    eor v13.16b, v13.16b, v1.16b
-    eor w21, w21, w8
-    eor v14.16b, v14.16b, v2.16b
-    ror w21, w21, #16
-    eor v15.16b, v15.16b, v3.16b
-    add w16, w16, w21
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w12, w12, w16
-    ror w12, w12, #12
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w9, w9, w13
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w22, w22, w9
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w22, w22, #16
-    add v8.4s, v8.4s, v12.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    add v9.4s, v9.4s, v13.4s
-    ror w13, w13, #12
-    add v10.4s, v10.4s, v14.4s
-    add w6, w6, w10
-    add v11.4s, v11.4s, v15.4s
-    eor w19, w19, w6
-    eor v30.16b, v30.16b, v8.16b
-    ror w19, w19, #8
-    add w14, w14, w19
-    eor v4.16b, v4.16b, v9.16b
-    eor w10, w10, w14
-    eor v5.16b, v5.16b, v10.16b
-    ror w10, w10, #7
-    eor v6.16b, v6.16b, v11.16b
-    add w7, w7, w11
-    shl v7.4s, v6.4s, #25
-    eor w20, w20, w7
-    ror w20, w20, #8
-    sri v7.4s, v6.4s, #7
-    add w15, w15, w20
-    shl v6.4s, v5.4s, #25
-    eor w11, w11, w15
-    sri v6.4s, v5.4s, #7
-    ror w11, w11, #7
-    shl v5.4s, v4.4s, #25
-    ldr w23, [sp, #40]
-    add w8, w8, w23
-    sri v5.4s, v4.4s, #7
-    add w8, w8, w12
-    shl v4.4s, v30.4s, #25
-    eor w21, w21, w8
-    sri v4.4s, v30.4s, #7
-    ror w21, w21, #8
-    ldr q29, [sp, #336]
-    add w16, w16, w21
-    eor w12, w12, w16
-    add v16.4s, v16.4s, v20.4s
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w9, w9, w13
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w9
-    add v24.4s, v24.4s, v29.4s
-    ror w22, w22, #8
-    add w17, w17, w22
-    eor v20.16b, v20.16b, v24.16b
-    eor w13, w13, w17
-    shl v30.4s, v20.4s, #20
-    ror w13, w13, #7
-    sri v30.4s, v20.4s, #12
-    add w6, w6, w11
-    add v16.4s, v16.4s, v30.4s
-    eor w22, w22, w6
-    ror w22, w22, #16
-    eor v29.16b, v29.16b, v16.16b
-    add w16, w16, w22
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w16
-    add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #12
-    str q29, [sp, #336]
-    add w7, w7, w12
-    eor w19, w19, w7
-    eor v30.16b, v30.16b, v24.16b
-    ror w19, w19, #16
-    shl v20.4s, v30.4s, #25
-    add w17, w17, w19
-    sri v20.4s, v30.4s, #7
-    eor w12, w12, w17
-    ldr q29, [sp, #352]
-    ror w12, w12, #12
-    add w8, w8, w13
-    add v17.4s, v17.4s, v21.4s
-    eor w20, w20, w8
-    eor v29.16b, v29.16b, v17.16b
-    ror w20, w20, #16
-    rev32 v29.8h, v29.8h
-    add w14, w14, w20
-    add v25.4s, v25.4s, v29.4s
-    eor w13, w13, w14
-    ror w13, w13, #12
-    eor v21.16b, v21.16b, v25.16b
-    add w9, w9, w10
-    shl v30.4s, v21.4s, #20
-    eor w21, w21, w9
-    sri v30.4s, v21.4s, #12
-    ror w21, w21, #16
-    add v17.4s, v17.4s, v30.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v29.16b, v29.16b, v17.16b
-    ror w10, w10, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #352]
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v25.16b
-    eor w11, w11, w16
-    shl v21.4s, v30.4s, #25
-    ror w11, w11, #7
-    sri v21.4s, v30.4s, #7
-    ldr w23, [sp, #32]
-    ldr q29, [sp, #368]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v18.4s, v18.4s, v22.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w19
-    add v26.4s, v26.4s, v29.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v22.16b, v22.16b, v26.16b
-    add w8, w8, w13
-    shl v30.4s, v22.4s, #20
-    eor w20, w20, w8
-    sri v30.4s, v22.4s, #12
-    ror w20, w20, #8
-    ldr q28, [sp, #512]
-    add w14, w14, w20
-    eor w13, w13, w14
-    add v18.4s, v18.4s, v28.4s
-    ror w13, w13, #7
-    add v18.4s, v18.4s, v30.4s
-    ldr w23, [sp, #36]
-    eor v29.16b, v29.16b, v18.16b
-    add w9, w9, w23
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v26.4s, v26.4s, v29.4s
-    ror w21, w21, #8
-    str q29, [sp, #368]
-    add w15, w15, w21
-    eor v30.16b, v30.16b, v26.16b
-    eor w10, w10, w15
-    shl v22.4s, v30.4s, #25
-    ror w10, w10, #7
-    add w6, w6, w10
-    sri v22.4s, v30.4s, #7
-    eor w19, w19, w6
-    ldr q29, [sp, #384]
-    ror w19, w19, #16
-    add v19.4s, v19.4s, v23.4s
-    add w14, w14, w19
-    eor v29.16b, v29.16b, v19.16b
-    eor w10, w10, w14
-    ror w10, w10, #12
-    rev32 v29.8h, v29.8h
-    add w7, w7, w11
-    add v27.4s, v27.4s, v29.4s
-    eor w20, w20, w7
-    eor v23.16b, v23.16b, v27.16b
-    ror w20, w20, #16
-    shl v30.4s, v23.4s, #20
-    add w15, w15, w20
-    eor w11, w11, w15
-    sri v30.4s, v23.4s, #12
-    ror w11, w11, #12
-    add v19.4s, v19.4s, v30.4s
-    add w8, w8, w12
-    eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w21, w21, #16
-    add w16, w16, w21
-    add v27.4s, v27.4s, v29.4s
-    eor w12, w12, w16
-    str q29, [sp, #384]
-    ror w12, w12, #12
-    eor v30.16b, v30.16b, v27.16b
-    add w9, w9, w13
-    shl v23.4s, v30.4s, #25
-    eor w22, w22, w9
-    ror w22, w22, #16
-    sri v23.4s, v30.4s, #7
-    add w17, w17, w22
-    ldr q28, [sp, #416]
-    eor w13, w13, w17
-    add v3.4s, v3.4s, v28.4s
-    ror w13, w13, #12
-    add v0.4s, v0.4s, v5.4s
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v1.4s, v1.4s, v6.4s
-    ror w19, w19, #8
-    add v2.4s, v2.4s, v7.4s
-    add w14, w14, w19
-    add v3.4s, v3.4s, v4.4s
-    eor w10, w10, w14
-    eor v15.16b, v15.16b, v0.16b
-    ror w10, w10, #7
-    add w7, w7, w11
-    eor v12.16b, v12.16b, v1.16b
-    eor w20, w20, w7
-    eor v13.16b, v13.16b, v2.16b
-    ror w20, w20, #8
-    eor v14.16b, v14.16b, v3.16b
-    add w15, w15, w20
-    rev32 v15.8h, v15.8h
-    eor w11, w11, w15
-    ror w11, w11, #7
-    rev32 v12.8h, v12.8h
-    ldr w23, [sp, #44]
-    rev32 v13.8h, v13.8h
-    add w8, w8, w23
-    rev32 v14.8h, v14.8h
-    add w8, w8, w12
-    add v10.4s, v10.4s, v15.4s
-    eor w21, w21, w8
-    ror w21, w21, #8
-    add v11.4s, v11.4s, v12.4s
-    add w16, w16, w21
-    add v8.4s, v8.4s, v13.4s
-    eor w12, w12, w16
-    add v9.4s, v9.4s, v14.4s
-    ror w12, w12, #7
-    eor v5.16b, v5.16b, v10.16b
-    add w9, w9, w13
-    eor w22, w22, w9
-    eor v6.16b, v6.16b, v11.16b
-    ror w22, w22, #8
-    eor v7.16b, v7.16b, v8.16b
-    add w17, w17, w22
-    eor v4.16b, v4.16b, v9.16b
-    eor w13, w13, w17
-    shl v30.4s, v5.4s, #20
-    ror w13, w13, #7
-    add w6, w6, w11
-    sri v30.4s, v5.4s, #12
-    eor w22, w22, w6
-    shl v5.4s, v6.4s, #20
-    ror w22, w22, #16
-    sri v5.4s, v6.4s, #12
-    add w16, w16, w22
-    shl v6.4s, v7.4s, #20
-    eor w11, w11, w16
-    ror w11, w11, #12
-    sri v6.4s, v7.4s, #12
-    add w7, w7, w12
-    shl v7.4s, v4.4s, #20
-    eor w19, w19, w7
-    sri v7.4s, v4.4s, #12
-    ror w19, w19, #16
-    ldr q28, [sp, #400]
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v0.4s, v0.4s, v28.4s
-    ror w12, w12, #12
-    ldr q28, [sp, #432]
-    add w8, w8, w13
-    add v1.4s, v1.4s, v28.4s
-    eor w20, w20, w8
-    add v0.4s, v0.4s, v30.4s
-    ror w20, w20, #16
-    add w14, w14, w20
-    add v1.4s, v1.4s, v5.4s
-    eor w13, w13, w14
-    add v2.4s, v2.4s, v6.4s
-    ror w13, w13, #12
-    add v3.4s, v3.4s, v7.4s
-    ldr w23, [sp, #36]
-    add w9, w9, w23
-    eor v15.16b, v15.16b, v0.16b
-    add w9, w9, w10
-    eor v12.16b, v12.16b, v1.16b
-    eor w21, w21, w9
-    eor v13.16b, v13.16b, v2.16b
-    ror w21, w21, #16
-    eor v14.16b, v14.16b, v3.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w10, w10, #12
-    tbl v12.16b, {v12.16b}, v31.16b
-    ldr w23, [sp, #32]
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w6, w6, w23
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v10.4s, v10.4s, v15.4s
-    ror w22, w22, #8
-    add v11.4s, v11.4s, v12.4s
-    add w16, w16, w22
-    add v8.4s, v8.4s, v13.4s
-    eor w11, w11, w16
-    add v9.4s, v9.4s, v14.4s
-    ror w11, w11, #7
-    ldr w23, [sp, #40]
-    eor v30.16b, v30.16b, v10.16b
-    add w7, w7, w23
-    eor v5.16b, v5.16b, v11.16b
-    add w7, w7, w12
-    eor v6.16b, v6.16b, v8.16b
-    eor w19, w19, w7
-    eor v7.16b, v7.16b, v9.16b
-    ror w19, w19, #8
-    add w17, w17, w19
-    shl v4.4s, v7.4s, #25
-    eor w12, w12, w17
-    sri v4.4s, v7.4s, #7
-    ror w12, w12, #7
-    shl v7.4s, v6.4s, #25
-    add w8, w8, w13
-    sri v7.4s, v6.4s, #7
-    eor w20, w20, w8
-    ror w20, w20, #8
-    shl v6.4s, v5.4s, #25
-    add w14, w14, w20
-    sri v6.4s, v5.4s, #7
-    eor w13, w13, w14
-    shl v5.4s, v30.4s, #25
-    ror w13, w13, #7
-    sri v5.4s, v30.4s, #7
-    add w9, w9, w10
-    eor w21, w21, w9
-    ldr q29, [sp, #384]
-    ror w21, w21, #8
-    add v16.4s, v16.4s, v21.4s
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v16.16b
-    eor w10, w10, w15
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #7
-    add w6, w6, w10
-    add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w6
-    eor v21.16b, v21.16b, v26.16b
-    ror w19, w19, #16
-    shl v30.4s, v21.4s, #20
-    add w14, w14, w19
-    sri v30.4s, v21.4s, #12
-    eor w10, w10, w14
-    ror w10, w10, #12
-    ldr q28, [sp, #464]
-    add w7, w7, w11
-    add v16.4s, v16.4s, v28.4s
-    eor w20, w20, w7
-    add v16.4s, v16.4s, v30.4s
-    ror w20, w20, #16
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w20
-    eor w11, w11, w15
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #12
-    add v26.4s, v26.4s, v29.4s
-    add w8, w8, w12
-    str q29, [sp, #384]
-    eor w21, w21, w8
-    eor v30.16b, v30.16b, v26.16b
-    ror w21, w21, #16
-    add w16, w16, w21
-    shl v21.4s, v30.4s, #25
-    eor w12, w12, w16
-    sri v21.4s, v30.4s, #7
-    ror w12, w12, #12
-    ldr q29, [sp, #336]
-    add w9, w9, w13
-    add v17.4s, v17.4s, v22.4s
-    eor w22, w22, w9
-    ror w22, w22, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w17, w17, w22
-    rev32 v29.8h, v29.8h
-    eor w13, w13, w17
-    add v27.4s, v27.4s, v29.4s
-    ror w13, w13, #12
-    eor v22.16b, v22.16b, v27.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    shl v30.4s, v22.4s, #20
-    ror w19, w19, #8
-    sri v30.4s, v22.4s, #12
-    add w14, w14, w19
-    ldr q28, [sp, #496]
-    eor w10, w10, w14
-    add v17.4s, v17.4s, v28.4s
-    ror w10, w10, #7
-    add w7, w7, w11
-    add v17.4s, v17.4s, v30.4s
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v17.16b
-    ror w20, w20, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w15, w15, w20
-    add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w15
-    ror w11, w11, #7
-    str q29, [sp, #336]
-    add w8, w8, w12
-    eor v30.16b, v30.16b, v27.16b
-    eor w21, w21, w8
-    shl v22.4s, v30.4s, #25
-    ror w21, w21, #8
-    sri v22.4s, v30.4s, #7
-    add w16, w16, w21
-    eor w12, w12, w16
-    ldr q29, [sp, #352]
-    ror w12, w12, #7
-    add v18.4s, v18.4s, v23.4s
-    add w9, w9, w13
-    eor v29.16b, v29.16b, v18.16b
-    eor w22, w22, w9
-    rev32 v29.8h, v29.8h
-    ror w22, w22, #8
-    add w17, w17, w22
-    add v24.4s, v24.4s, v29.4s
-    eor w13, w13, w17
-    eor v23.16b, v23.16b, v24.16b
-    ror w13, w13, #7
-    shl v30.4s, v23.4s, #20
-    add w6, w6, w11
-    sri v30.4s, v23.4s, #12
-    eor w22, w22, w6
-    ror w22, w22, #16
-    add v18.4s, v18.4s, v30.4s
-    add w16, w16, w22
-    eor v29.16b, v29.16b, v18.16b
-    eor w11, w11, w16
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #12
-    add v24.4s, v24.4s, v29.4s
-    add w7, w7, w12
-    eor w19, w19, w7
-    str q29, [sp, #352]
-    ror w19, w19, #16
-    eor v30.16b, v30.16b, v24.16b
-    add w17, w17, w19
-    shl v23.4s, v30.4s, #25
-    eor w12, w12, w17
-    sri v23.4s, v30.4s, #7
-    ror w12, w12, #12
-    ldr w23, [sp, #32]
-    ldr q29, [sp, #368]
-    add w8, w8, w23
-    ldr q28, [sp, #480]
-    add w8, w8, w13
-    add v19.4s, v19.4s, v28.4s
-    eor w20, w20, w8
-    add v19.4s, v19.4s, v20.4s
-    ror w20, w20, #16
-    add w14, w14, w20
-    eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w14
-    rev32 v29.8h, v29.8h
-    ror w13, w13, #12
-    add v25.4s, v25.4s, v29.4s
-    add w9, w9, w10
-    eor v20.16b, v20.16b, v25.16b
-    eor w21, w21, w9
-    ror w21, w21, #16
-    shl v30.4s, v20.4s, #20
-    add w15, w15, w21
-    sri v30.4s, v20.4s, #12
-    eor w10, w10, w15
-    add v19.4s, v19.4s, v30.4s
-    ror w10, w10, #12
-    eor v29.16b, v29.16b, v19.16b
-    ldr w23, [sp, #40]
-    add w6, w6, w23
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #368]
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v25.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    shl v20.4s, v30.4s, #25
-    ror w11, w11, #7
-    sri v20.4s, v30.4s, #7
-    ldr w23, [sp, #44]
-    add v0.4s, v0.4s, v4.4s
-    add w7, w7, w23
-    add v1.4s, v1.4s, v5.4s
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v2.4s, v2.4s, v6.4s
-    ror w19, w19, #8
-    add v3.4s, v3.4s, v7.4s
-    add w17, w17, w19
-    eor v12.16b, v12.16b, v0.16b
-    eor w12, w12, w17
-    eor v13.16b, v13.16b, v1.16b
-    ror w12, w12, #7
-    ldr w23, [sp, #36]
-    eor v14.16b, v14.16b, v2.16b
-    add w8, w8, w23
-    eor v15.16b, v15.16b, v3.16b
-    add w8, w8, w13
-    rev32 v12.8h, v12.8h
-    eor w20, w20, w8
-    rev32 v13.8h, v13.8h
-    ror w20, w20, #8
-    add w14, w14, w20
-    rev32 v14.8h, v14.8h
-    eor w13, w13, w14
-    rev32 v15.8h, v15.8h
-    ror w13, w13, #7
-    add v8.4s, v8.4s, v12.4s
-    add w9, w9, w10
-    add v9.4s, v9.4s, v13.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
-    add v10.4s, v10.4s, v14.4s
-    add w15, w15, w21
-    add v11.4s, v11.4s, v15.4s
-    eor w10, w10, w15
-    eor v4.16b, v4.16b, v8.16b
-    ror w10, w10, #7
-    eor v5.16b, v5.16b, v9.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    eor v6.16b, v6.16b, v10.16b
-    ror w19, w19, #16
-    eor v7.16b, v7.16b, v11.16b
-    add w14, w14, w19
-    shl v30.4s, v4.4s, #20
-    eor w10, w10, w14
-    sri v30.4s, v4.4s, #12
-    ror w10, w10, #12
-    add w7, w7, w11
-    shl v4.4s, v5.4s, #20
-    eor w20, w20, w7
-    sri v4.4s, v5.4s, #12
-    ror w20, w20, #16
-    shl v5.4s, v6.4s, #20
-    add w15, w15, w20
-    sri v5.4s, v6.4s, #12
-    eor w11, w11, w15
-    ror w11, w11, #12
-    shl v6.4s, v7.4s, #20
-    add w8, w8, w12
-    sri v6.4s, v7.4s, #12
-    eor w21, w21, w8
-    add v0.4s, v0.4s, v30.4s
-    ror w21, w21, #16
-    add v1.4s, v1.4s, v4.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    add v2.4s, v2.4s, v5.4s
-    ror w12, w12, #12
-    add v3.4s, v3.4s, v6.4s
-    add w9, w9, w13
-    eor v12.16b, v12.16b, v0.16b
-    eor w22, w22, w9
-    eor v13.16b, v13.16b, v1.16b
-    ror w22, w22, #16
-    add w17, w17, w22
-    eor v14.16b, v14.16b, v2.16b
-    eor w13, w13, w17
-    eor v15.16b, v15.16b, v3.16b
-    ror w13, w13, #12
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w6, w6, w10
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w19, w19, w6
-    ror w19, w19, #8
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w14, w14, w19
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w10, w10, w14
-    add v8.4s, v8.4s, v12.4s
-    ror w10, w10, #7
-    add v9.4s, v9.4s, v13.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v10.4s, v10.4s, v14.4s
-    ror w20, w20, #8
-    add v11.4s, v11.4s, v15.4s
-    add w15, w15, w20
-    eor v30.16b, v30.16b, v8.16b
-    eor w11, w11, w15
-    eor v4.16b, v4.16b, v9.16b
-    ror w11, w11, #7
-    add w8, w8, w12
-    eor v5.16b, v5.16b, v10.16b
-    eor w21, w21, w8
-    eor v6.16b, v6.16b, v11.16b
-    ror w21, w21, #8
-    shl v7.4s, v6.4s, #25
-    add w16, w16, w21
-    sri v7.4s, v6.4s, #7
-    eor w12, w12, w16
-    ror w12, w12, #7
-    shl v6.4s, v5.4s, #25
-    ldr w23, [sp, #36]
-    sri v6.4s, v5.4s, #7
-    add w9, w9, w23
-    shl v5.4s, v4.4s, #25
-    add w9, w9, w13
-    sri v5.4s, v4.4s, #7
-    eor w22, w22, w9
-    ror w22, w22, #8
-    shl v4.4s, v30.4s, #25
-    add w17, w17, w22
-    sri v4.4s, v30.4s, #7
-    eor w13, w13, w17
-    ldr q29, [sp, #336]
-    ror w13, w13, #7
-    add v16.4s, v16.4s, v20.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #16
-    rev32 v29.8h, v29.8h
-    add w16, w16, w22
-    add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w16
-    eor v20.16b, v20.16b, v24.16b
-    ror w11, w11, #12
-    ldr w23, [sp, #32]
-    shl v30.4s, v20.4s, #20
-    add w7, w7, w23
-    sri v30.4s, v20.4s, #12
-    add w7, w7, w12
-    add v16.4s, v16.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v16.16b
-    ror w19, w19, #16
-    add w17, w17, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w12, w12, w17
-    add v24.4s, v24.4s, v29.4s
-    ror w12, w12, #12
-    str q29, [sp, #336]
-    ldr w23, [sp, #40]
-    eor v30.16b, v30.16b, v24.16b
-    add w8, w8, w23
-    add w8, w8, w13
-    shl v20.4s, v30.4s, #25
-    eor w20, w20, w8
-    sri v20.4s, v30.4s, #7
-    ror w20, w20, #16
-    ldr q29, [sp, #352]
-    add w14, w14, w20
-    add v17.4s, v17.4s, v21.4s
-    eor w13, w13, w14
-    ror w13, w13, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w9, w9, w10
-    rev32 v29.8h, v29.8h
-    eor w21, w21, w9
-    add v25.4s, v25.4s, v29.4s
-    ror w21, w21, #16
-    eor v21.16b, v21.16b, v25.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    shl v30.4s, v21.4s, #20
-    ror w10, w10, #12
-    sri v30.4s, v21.4s, #12
-    ldr w23, [sp, #44]
-    add v17.4s, v17.4s, v30.4s
-    add w6, w6, w23
-    eor v29.16b, v29.16b, v17.16b
-    add w6, w6, w11
-    eor w22, w22, w6
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w22, w22, #8
-    add v25.4s, v25.4s, v29.4s
-    add w16, w16, w22
-    str q29, [sp, #352]
-    eor w11, w11, w16
-    eor v30.16b, v30.16b, v25.16b
-    ror w11, w11, #7
-    add w7, w7, w12
-    shl v21.4s, v30.4s, #25
-    eor w19, w19, w7
-    sri v21.4s, v30.4s, #7
-    ror w19, w19, #8
-    ldr q29, [sp, #368]
-    add w17, w17, w19
-    add v18.4s, v18.4s, v22.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v18.16b
-    add w8, w8, w13
-    rev32 v29.8h, v29.8h
-    eor w20, w20, w8
-    add v26.4s, v26.4s, v29.4s
-    ror w20, w20, #8
-    eor v22.16b, v22.16b, v26.16b
-    add w14, w14, w20
-    eor w13, w13, w14
-    shl v30.4s, v22.4s, #20
-    ror w13, w13, #7
-    sri v30.4s, v22.4s, #12
-    add w9, w9, w10
-    add v18.4s, v18.4s, v30.4s
-    eor w21, w21, w9
-    eor v29.16b, v29.16b, v18.16b
-    ror w21, w21, #8
-    add w15, w15, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
-    add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #7
-    str q29, [sp, #368]
-    add w6, w6, w10
-    eor v30.16b, v30.16b, v26.16b
-    eor w19, w19, w6
-    ror w19, w19, #16
-    shl v22.4s, v30.4s, #25
-    add w14, w14, w19
-    sri v22.4s, v30.4s, #7
-    eor w10, w10, w14
-    ldr q29, [sp, #384]
-    ror w10, w10, #12
-    add v19.4s, v19.4s, v23.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v19.16b
-    ror w20, w20, #16
-    rev32 v29.8h, v29.8h
-    add w15, w15, w20
-    add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w15
-    eor v23.16b, v23.16b, v27.16b
-    ror w11, w11, #12
-    ldr w23, [sp, #36]
-    shl v30.4s, v23.4s, #20
-    add w8, w8, w23
-    sri v30.4s, v23.4s, #12
-    add w8, w8, w12
-    add v19.4s, v19.4s, v30.4s
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v19.16b
-    ror w21, w21, #16
-    add w16, w16, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w12, w12, w16
-    add v27.4s, v27.4s, v29.4s
-    ror w12, w12, #12
-    str q29, [sp, #384]
-    add w9, w9, w13
-    eor v30.16b, v30.16b, v27.16b
-    eor w22, w22, w9
-    ror w22, w22, #16
-    shl v23.4s, v30.4s, #25
-    add w17, w17, w22
-    sri v23.4s, v30.4s, #7
-    eor w13, w13, w17
-    ldr q28, [sp, #400]
-    ror w13, w13, #12
-    add v2.4s, v2.4s, v28.4s
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v0.4s, v0.4s, v5.4s
-    ror w19, w19, #8
-    add v1.4s, v1.4s, v6.4s
-    add w14, w14, w19
-    add v2.4s, v2.4s, v7.4s
-    eor w10, w10, w14
-    add v3.4s, v3.4s, v4.4s
-    ror w10, w10, #7
-    ldr w23, [sp, #32]
-    eor v15.16b, v15.16b, v0.16b
-    add w7, w7, w23
-    eor v12.16b, v12.16b, v1.16b
-    add w7, w7, w11
-    eor v13.16b, v13.16b, v2.16b
-    eor w20, w20, w7
-    eor v14.16b, v14.16b, v3.16b
-    ror w20, w20, #8
-    add w15, w15, w20
-    rev32 v15.8h, v15.8h
-    eor w11, w11, w15
-    rev32 v12.8h, v12.8h
-    ror w11, w11, #7
-    rev32 v13.8h, v13.8h
-    add w8, w8, w12
-    rev32 v14.8h, v14.8h
-    eor w21, w21, w8
-    ror w21, w21, #8
-    add v10.4s, v10.4s, v15.4s
-    add w16, w16, w21
-    add v11.4s, v11.4s, v12.4s
-    eor w12, w12, w16
-    add v8.4s, v8.4s, v13.4s
-    ror w12, w12, #7
-    add v9.4s, v9.4s, v14.4s
-    add w9, w9, w13
-    eor w22, w22, w9
-    eor v5.16b, v5.16b, v10.16b
-    ror w22, w22, #8
-    eor v6.16b, v6.16b, v11.16b
-    add w17, w17, w22
-    eor v7.16b, v7.16b, v8.16b
-    eor w13, w13, w17
-    eor v4.16b, v4.16b, v9.16b
-    ror w13, w13, #7
-    add w6, w6, w11
-    shl v30.4s, v5.4s, #20
-    eor w22, w22, w6
-    sri v30.4s, v5.4s, #12
-    ror w22, w22, #16
-    shl v5.4s, v6.4s, #20
-    add w16, w16, w22
-    sri v5.4s, v6.4s, #12
-    eor w11, w11, w16
-    ror w11, w11, #12
-    shl v6.4s, v7.4s, #20
-    ldr w23, [sp, #40]
-    sri v6.4s, v7.4s, #12
-    add w7, w7, w23
-    shl v7.4s, v4.4s, #20
-    add w7, w7, w12
-    sri v7.4s, v4.4s, #12
-    eor w19, w19, w7
-    ror w19, w19, #16
-    ldr q28, [sp, #432]
-    add w17, w17, w19
-    add v0.4s, v0.4s, v28.4s
-    eor w12, w12, w17
-    ldr q28, [sp, #448]
-    ror w12, w12, #12
-    add v1.4s, v1.4s, v28.4s
-    ldr w23, [sp, #44]
-    add w8, w8, w23
-    ldr q28, [sp, #416]
-    add w8, w8, w13
-    add v2.4s, v2.4s, v28.4s
-    eor w20, w20, w8
-    add v0.4s, v0.4s, v30.4s
-    ror w20, w20, #16
-    add v1.4s, v1.4s, v5.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    add v2.4s, v2.4s, v6.4s
-    ror w13, w13, #12
-    add v3.4s, v3.4s, v7.4s
-    add w9, w9, w10
-    eor v15.16b, v15.16b, v0.16b
-    eor w21, w21, w9
-    eor v12.16b, v12.16b, v1.16b
-    ror w21, w21, #16
-    add w15, w15, w21
-    eor v13.16b, v13.16b, v2.16b
-    eor w10, w10, w15
-    eor v14.16b, v14.16b, v3.16b
-    ror w10, w10, #12
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w6, w6, w11
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w22, w22, w6
-    ror w22, w22, #8
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w16, w16, w22
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w11, w11, w16
-    add v10.4s, v10.4s, v15.4s
-    ror w11, w11, #7
-    add v11.4s, v11.4s, v12.4s
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v8.4s, v8.4s, v13.4s
-    ror w19, w19, #8
-    add v9.4s, v9.4s, v14.4s
-    add w17, w17, w19
-    eor v30.16b, v30.16b, v10.16b
-    eor w12, w12, w17
-    eor v5.16b, v5.16b, v11.16b
-    ror w12, w12, #7
-    add w8, w8, w13
-    eor v6.16b, v6.16b, v8.16b
-    eor w20, w20, w8
-    eor v7.16b, v7.16b, v9.16b
-    ror w20, w20, #8
-    shl v4.4s, v7.4s, #25
-    add w14, w14, w20
-    sri v4.4s, v7.4s, #7
-    eor w13, w13, w14
-    ror w13, w13, #7
-    shl v7.4s, v6.4s, #25
-    add w9, w9, w10
-    sri v7.4s, v6.4s, #7
-    eor w21, w21, w9
-    shl v6.4s, v5.4s, #25
-    ror w21, w21, #8
-    sri v6.4s, v5.4s, #7
-    add w15, w15, w21
-    eor w10, w10, w15
-    shl v5.4s, v30.4s, #25
-    ror w10, w10, #7
-    sri v5.4s, v30.4s, #7
-    eor w6, w6, w14
-    ldr q29, [sp, #384]
-    eor w7, w7, w15
-    add v16.4s, v16.4s, v21.4s
-    eor w8, w8, w16
-    eor w9, w9, w17
-    eor v29.16b, v29.16b, v16.16b
-    stp w6, w7, [sp, #32]
-    rev32 v29.8h, v29.8h
-    stp w8, w9, [sp, #40]
-    add v26.4s, v26.4s, v29.4s
-    ldr w6, [sp, #48]
-    eor v21.16b, v21.16b, v26.16b
-    add w6, w6, #1
-    str w6, [sp, #48]
-    shl v30.4s, v21.4s, #20
-    ldp w6, w7, [sp, #96]
-    sri v30.4s, v21.4s, #12
-    ldp w8, w9, [sp, #104]
-    ldr q28, [sp, #496]
-    ldp w10, w11, [sp, #112]
-    add v16.4s, v16.4s, v28.4s
-    ldp w12, w13, [sp, #120]
-    ldp w14, w15, [sp, #128]
-    add v16.4s, v16.4s, v30.4s
-    ldp w16, w17, [sp, #136]
-    eor v29.16b, v29.16b, v16.16b
-    ldp w19, w20, [sp, #144]
-    tbl v29.16b, {v29.16b}, v31.16b
-    ldp w21, w22, [sp, #152]
-    add v26.4s, v26.4s, v29.4s
-    ldr w19, [sp, #80]
-    ldr w23, [sp, #64]
-    str q29, [sp, #384]
-    add w6, w6, w23
-    eor v30.16b, v30.16b, v26.16b
-    add w6, w6, w10
-    shl v21.4s, v30.4s, #25
-    eor w19, w19, w6
-    sri v21.4s, v30.4s, #7
-    ror w19, w19, #16
-    add w14, w14, w19
-    ldr q29, [sp, #336]
-    eor w10, w10, w14
-    add v17.4s, v17.4s, v22.4s
-    ror w10, w10, #12
-    eor v29.16b, v29.16b, v17.16b
-    ldr w23, [sp, #72]
-    rev32 v29.8h, v29.8h
-    add w7, w7, w23
-    add w7, w7, w11
-    add v27.4s, v27.4s, v29.4s
-    eor w20, w20, w7
-    eor v22.16b, v22.16b, v27.16b
-    ror w20, w20, #16
-    shl v30.4s, v22.4s, #20
-    add w15, w15, w20
-    sri v30.4s, v22.4s, #12
-    eor w11, w11, w15
-    ror w11, w11, #12
-    ldr q28, [sp, #512]
-    ldr w23, [sp, #68]
-    add v17.4s, v17.4s, v28.4s
-    add w6, w6, w23
-    add v17.4s, v17.4s, v30.4s
-    add w6, w6, w10
-    eor v29.16b, v29.16b, v17.16b
-    eor w19, w19, w6
-    ror w19, w19, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w14, w14, w19
-    add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w14
-    str q29, [sp, #336]
-    ror w10, w10, #7
-    eor v30.16b, v30.16b, v27.16b
-    ldr w23, [sp, #76]
-    add w7, w7, w23
-    shl v22.4s, v30.4s, #25
-    add w7, w7, w11
-    sri v22.4s, v30.4s, #7
-    eor w20, w20, w7
-    ldr q29, [sp, #352]
-    ror w20, w20, #8
-    ldr q28, [sp, #464]
-    add w15, w15, w20
-    eor w11, w11, w15
-    add v18.4s, v18.4s, v28.4s
-    ror w11, w11, #7
-    add v18.4s, v18.4s, v23.4s
-    add w6, w6, w11
-    eor v29.16b, v29.16b, v18.16b
-    eor w22, w22, w6
-    rev32 v29.8h, v29.8h
-    ror w22, w22, #16
-    add w16, w16, w22
-    add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w16
-    eor v23.16b, v23.16b, v24.16b
-    ror w11, w11, #12
-    shl v30.4s, v23.4s, #20
-    add w7, w7, w12
-    sri v30.4s, v23.4s, #12
-    eor w19, w19, w7
-    ror w19, w19, #16
-    ldr q28, [sp, #480]
-    add w17, w17, w19
-    add v18.4s, v18.4s, v28.4s
-    eor w12, w12, w17
-    add v18.4s, v18.4s, v30.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v18.16b
-    add w8, w8, w13
-    eor w20, w20, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #16
-    add v24.4s, v24.4s, v29.4s
-    add w14, w14, w20
-    str q29, [sp, #352]
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v24.16b
-    ror w13, w13, #12
-    add w9, w9, w10
-    shl v23.4s, v30.4s, #25
-    eor w21, w21, w9
-    sri v23.4s, v30.4s, #7
-    ror w21, w21, #16
-    ldr q29, [sp, #368]
-    add w15, w15, w21
-    add v19.4s, v19.4s, v20.4s
-    eor w10, w10, w15
-    ror w10, w10, #12
-    eor v29.16b, v29.16b, v19.16b
-    add w6, w6, w11
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w6
-    add v25.4s, v25.4s, v29.4s
-    ror w22, w22, #8
-    eor v20.16b, v20.16b, v25.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    shl v30.4s, v20.4s, #20
-    ror w11, w11, #7
-    sri v30.4s, v20.4s, #12
-    add w7, w7, w12
-    add v19.4s, v19.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v19.16b
-    ror w19, w19, #8
-    add w17, w17, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w12, w12, w17
-    add v25.4s, v25.4s, v29.4s
-    ror w12, w12, #7
-    str q29, [sp, #368]
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v25.16b
-    eor w20, w20, w8
-    ror w20, w20, #8
-    shl v20.4s, v30.4s, #25
-    add w14, w14, w20
-    sri v20.4s, v30.4s, #7
-    eor w13, w13, w14
-    add v0.4s, v0.4s, v4.4s
-    ror w13, w13, #7
-    add v1.4s, v1.4s, v5.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v2.4s, v2.4s, v6.4s
-    ror w21, w21, #8
-    add v3.4s, v3.4s, v7.4s
-    add w15, w15, w21
-    eor v12.16b, v12.16b, v0.16b
-    eor w10, w10, w15
-    eor v13.16b, v13.16b, v1.16b
-    ror w10, w10, #7
-    ldr w23, [sp, #72]
-    eor v14.16b, v14.16b, v2.16b
-    add w6, w6, w23
-    eor v15.16b, v15.16b, v3.16b
-    add w6, w6, w10
-    rev32 v12.8h, v12.8h
-    eor w19, w19, w6
-    rev32 v13.8h, v13.8h
-    ror w19, w19, #16
-    add w14, w14, w19
-    rev32 v14.8h, v14.8h
-    eor w10, w10, w14
-    rev32 v15.8h, v15.8h
-    ror w10, w10, #12
-    add v8.4s, v8.4s, v12.4s
-    ldr w23, [sp, #76]
-    add v9.4s, v9.4s, v13.4s
-    add w7, w7, w23
-    add w7, w7, w11
-    add v10.4s, v10.4s, v14.4s
-    eor w20, w20, w7
-    add v11.4s, v11.4s, v15.4s
-    ror w20, w20, #16
-    eor v4.16b, v4.16b, v8.16b
-    add w15, w15, w20
-    eor v5.16b, v5.16b, v9.16b
-    eor w11, w11, w15
-    ror w11, w11, #12
-    eor v6.16b, v6.16b, v10.16b
-    add w8, w8, w12
-    eor v7.16b, v7.16b, v11.16b
-    eor w21, w21, w8
-    shl v30.4s, v4.4s, #20
-    ror w21, w21, #16
-    sri v30.4s, v4.4s, #12
-    add w16, w16, w21
-    eor w12, w12, w16
-    shl v4.4s, v5.4s, #20
-    ror w12, w12, #12
-    sri v4.4s, v5.4s, #12
-    add w9, w9, w13
-    shl v5.4s, v6.4s, #20
-    eor w22, w22, w9
-    sri v5.4s, v6.4s, #12
-    ror w22, w22, #16
-    add w17, w17, w22
-    shl v6.4s, v7.4s, #20
-    eor w13, w13, w17
-    sri v6.4s, v7.4s, #12
-    ror w13, w13, #12
-    ldr q28, [sp, #416]
-    add w6, w6, w10
-    add v3.4s, v3.4s, v28.4s
-    eor w19, w19, w6
-    ror w19, w19, #8
-    add v0.4s, v0.4s, v30.4s
-    add w14, w14, w19
-    add v1.4s, v1.4s, v4.4s
-    eor w10, w10, w14
-    add v2.4s, v2.4s, v5.4s
-    ror w10, w10, #7
-    add v3.4s, v3.4s, v6.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    eor v12.16b, v12.16b, v0.16b
-    ror w20, w20, #8
-    eor v13.16b, v13.16b, v1.16b
-    add w15, w15, w20
-    eor v14.16b, v14.16b, v2.16b
-    eor w11, w11, w15
-    eor v15.16b, v15.16b, v3.16b
-    ror w11, w11, #7
-    ldr w23, [sp, #64]
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w8, w8, w23
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w8, w8, w12
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w21, w21, w8
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w21, w21, #8
-    add w16, w16, w21
-    add v8.4s, v8.4s, v12.4s
-    eor w12, w12, w16
-    add v9.4s, v9.4s, v13.4s
-    ror w12, w12, #7
-    add v10.4s, v10.4s, v14.4s
-    add w9, w9, w13
-    add v11.4s, v11.4s, v15.4s
-    eor w22, w22, w9
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v8.16b
-    add w17, w17, w22
-    eor v4.16b, v4.16b, v9.16b
-    eor w13, w13, w17
-    eor v5.16b, v5.16b, v10.16b
-    ror w13, w13, #7
-    eor v6.16b, v6.16b, v11.16b
-    ldr w23, [sp, #68]
-    add w6, w6, w23
-    shl v7.4s, v6.4s, #25
-    add w6, w6, w11
-    sri v7.4s, v6.4s, #7
-    eor w22, w22, w6
-    shl v6.4s, v5.4s, #25
-    ror w22, w22, #16
-    sri v6.4s, v5.4s, #7
-    add w16, w16, w22
-    eor w11, w11, w16
-    shl v5.4s, v4.4s, #25
-    ror w11, w11, #12
-    sri v5.4s, v4.4s, #7
-    add w7, w7, w12
-    shl v4.4s, v30.4s, #25
-    eor w19, w19, w7
-    sri v4.4s, v30.4s, #7
-    ror w19, w19, #16
-    add w17, w17, w19
-    ldr q29, [sp, #336]
-    eor w12, w12, w17
-    add v16.4s, v16.4s, v20.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v16.16b
-    add w8, w8, w13
-    rev32 v29.8h, v29.8h
-    eor w20, w20, w8
-    ror w20, w20, #16
-    add v24.4s, v24.4s, v29.4s
-    add w14, w14, w20
-    eor v20.16b, v20.16b, v24.16b
-    eor w13, w13, w14
-    shl v30.4s, v20.4s, #20
-    ror w13, w13, #12
-    sri v30.4s, v20.4s, #12
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v16.4s, v16.4s, v30.4s
-    ror w21, w21, #16
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
-    add v24.4s, v24.4s, v29.4s
-    ror w10, w10, #12
-    add w6, w6, w11
-    str q29, [sp, #336]
-    eor w22, w22, w6
-    eor v30.16b, v30.16b, v24.16b
-    ror w22, w22, #8
-    shl v20.4s, v30.4s, #25
-    add w16, w16, w22
-    sri v20.4s, v30.4s, #7
-    eor w11, w11, w16
-    ror w11, w11, #7
-    ldr q29, [sp, #352]
-    add w7, w7, w12
-    add v17.4s, v17.4s, v21.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v25.4s, v25.4s, v29.4s
-    ror w12, w12, #7
-    eor v21.16b, v21.16b, v25.16b
-    add w8, w8, w13
-    shl v30.4s, v21.4s, #20
-    eor w20, w20, w8
-    ror w20, w20, #8
-    sri v30.4s, v21.4s, #12
-    add w14, w14, w20
-    add v17.4s, v17.4s, v30.4s
-    eor w13, w13, w14
-    eor v29.16b, v29.16b, v17.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v25.4s, v25.4s, v29.4s
-    ror w21, w21, #8
-    str q29, [sp, #352]
-    add w15, w15, w21
-    eor v30.16b, v30.16b, v25.16b
-    eor w10, w10, w15
-    shl v21.4s, v30.4s, #25
-    ror w10, w10, #7
-    ldr w23, [sp, #76]
-    sri v21.4s, v30.4s, #7
-    add w6, w6, w23
-    ldr q29, [sp, #368]
-    add w6, w6, w10
-    add v18.4s, v18.4s, v22.4s
-    eor w19, w19, w6
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #16
-    add w14, w14, w19
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w14
-    add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #12
-    eor v22.16b, v22.16b, v26.16b
-    add w7, w7, w11
-    shl v30.4s, v22.4s, #20
-    eor w20, w20, w7
-    ror w20, w20, #16
-    sri v30.4s, v22.4s, #12
-    add w15, w15, w20
-    add v18.4s, v18.4s, v30.4s
-    eor w11, w11, w15
-    eor v29.16b, v29.16b, v18.16b
-    ror w11, w11, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w8, w8, w12
-    eor w21, w21, w8
-    add v26.4s, v26.4s, v29.4s
-    ror w21, w21, #16
-    str q29, [sp, #368]
-    add w16, w16, w21
-    eor v30.16b, v30.16b, v26.16b
-    eor w12, w12, w16
-    shl v22.4s, v30.4s, #25
-    ror w12, w12, #12
-    add w9, w9, w13
-    sri v22.4s, v30.4s, #7
-    eor w22, w22, w9
-    ldr q29, [sp, #384]
-    ror w22, w22, #16
-    add v19.4s, v19.4s, v23.4s
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w17
-    ror w13, w13, #12
-    rev32 v29.8h, v29.8h
-    add w6, w6, w10
-    add v27.4s, v27.4s, v29.4s
-    eor w19, w19, w6
-    eor v23.16b, v23.16b, v27.16b
-    ror w19, w19, #8
-    shl v30.4s, v23.4s, #20
-    add w14, w14, w19
-    eor w10, w10, w14
-    sri v30.4s, v23.4s, #12
-    ror w10, w10, #7
-    ldr q28, [sp, #480]
-    add w7, w7, w11
-    add v19.4s, v19.4s, v28.4s
-    eor w20, w20, w7
-    add v19.4s, v19.4s, v30.4s
-    ror w20, w20, #8
-    add w15, w15, w20
-    eor v29.16b, v29.16b, v19.16b
-    eor w11, w11, w15
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #7
-    add v27.4s, v27.4s, v29.4s
-    ldr w23, [sp, #72]
-    str q29, [sp, #384]
-    add w8, w8, w23
-    add w8, w8, w12
-    eor v30.16b, v30.16b, v27.16b
-    eor w21, w21, w8
-    shl v23.4s, v30.4s, #25
-    ror w21, w21, #8
-    sri v23.4s, v30.4s, #7
-    add w16, w16, w21
-    ldr q28, [sp, #400]
-    eor w12, w12, w16
-    ror w12, w12, #7
-    add v1.4s, v1.4s, v28.4s
-    add w9, w9, w13
-    ldr q28, [sp, #432]
-    eor w22, w22, w9
-    add v2.4s, v2.4s, v28.4s
-    ror w22, w22, #8
-    add v0.4s, v0.4s, v5.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    add v1.4s, v1.4s, v6.4s
-    ror w13, w13, #7
-    add v2.4s, v2.4s, v7.4s
-    add w6, w6, w11
-    add v3.4s, v3.4s, v4.4s
-    eor w22, w22, w6
-    eor v15.16b, v15.16b, v0.16b
-    ror w22, w22, #16
-    add w16, w16, w22
-    eor v12.16b, v12.16b, v1.16b
-    eor w11, w11, w16
-    eor v13.16b, v13.16b, v2.16b
-    ror w11, w11, #12
-    eor v14.16b, v14.16b, v3.16b
-    add w7, w7, w12
-    rev32 v15.8h, v15.8h
-    eor w19, w19, w7
-    ror w19, w19, #16
-    rev32 v12.8h, v12.8h
-    add w17, w17, w19
-    rev32 v13.8h, v13.8h
-    eor w12, w12, w17
-    rev32 v14.8h, v14.8h
-    ror w12, w12, #12
-    add v10.4s, v10.4s, v15.4s
-    add w8, w8, w13
-    eor w20, w20, w8
-    add v11.4s, v11.4s, v12.4s
-    ror w20, w20, #16
-    add v8.4s, v8.4s, v13.4s
-    add w14, w14, w20
-    add v9.4s, v9.4s, v14.4s
-    eor w13, w13, w14
-    eor v5.16b, v5.16b, v10.16b
-    ror w13, w13, #12
-    add w9, w9, w10
-    eor v6.16b, v6.16b, v11.16b
-    eor w21, w21, w9
-    eor v7.16b, v7.16b, v8.16b
-    ror w21, w21, #16
-    eor v4.16b, v4.16b, v9.16b
-    add w15, w15, w21
-    shl v30.4s, v5.4s, #20
-    eor w10, w10, w15
-    ror w10, w10, #12
-    sri v30.4s, v5.4s, #12
-    add w6, w6, w11
-    shl v5.4s, v6.4s, #20
-    eor w22, w22, w6
-    sri v5.4s, v6.4s, #12
-    ror w22, w22, #8
-    shl v6.4s, v7.4s, #20
-    add w16, w16, w22
-    eor w11, w11, w16
-    sri v6.4s, v7.4s, #12
-    ror w11, w11, #7
-    shl v7.4s, v4.4s, #20
-    ldr w23, [sp, #64]
-    sri v7.4s, v4.4s, #12
-    add w7, w7, w23
-    ldr q28, [sp, #448]
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v0.4s, v0.4s, v28.4s
-    ror w19, w19, #8
-    add v0.4s, v0.4s, v30.4s
-    add w17, w17, w19
-    add v1.4s, v1.4s, v5.4s
-    eor w12, w12, w17
-    add v2.4s, v2.4s, v6.4s
-    ror w12, w12, #7
-    add w8, w8, w13
-    add v3.4s, v3.4s, v7.4s
-    eor w20, w20, w8
-    eor v15.16b, v15.16b, v0.16b
-    ror w20, w20, #8
-    eor v12.16b, v12.16b, v1.16b
-    add w14, w14, w20
-    eor v13.16b, v13.16b, v2.16b
-    eor w13, w13, w14
-    ror w13, w13, #7
-    eor v14.16b, v14.16b, v3.16b
-    ldr w23, [sp, #68]
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w9, w9, w23
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w9, w9, w10
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w21, w21, w9
-    ror w21, w21, #8
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w15, w15, w21
-    add v10.4s, v10.4s, v15.4s
-    eor w10, w10, w15
-    add v11.4s, v11.4s, v12.4s
-    ror w10, w10, #7
-    add v8.4s, v8.4s, v13.4s
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v9.4s, v9.4s, v14.4s
-    ror w19, w19, #16
-    eor v30.16b, v30.16b, v10.16b
-    add w14, w14, w19
-    eor v5.16b, v5.16b, v11.16b
-    eor w10, w10, w14
-    eor v6.16b, v6.16b, v8.16b
-    ror w10, w10, #12
-    add w7, w7, w11
-    eor v7.16b, v7.16b, v9.16b
-    eor w20, w20, w7
-    shl v4.4s, v7.4s, #25
-    ror w20, w20, #16
-    sri v4.4s, v7.4s, #7
-    add w15, w15, w20
-    shl v7.4s, v6.4s, #25
-    eor w11, w11, w15
-    ror w11, w11, #12
-    sri v7.4s, v6.4s, #7
-    add w8, w8, w12
-    shl v6.4s, v5.4s, #25
-    eor w21, w21, w8
-    sri v6.4s, v5.4s, #7
-    ror w21, w21, #16
-    shl v5.4s, v30.4s, #25
-    add w16, w16, w21
-    eor w12, w12, w16
-    sri v5.4s, v30.4s, #7
-    ror w12, w12, #12
-    ldr q29, [sp, #384]
-    add w9, w9, w13
-    add v16.4s, v16.4s, v21.4s
-    eor w22, w22, w9
-    eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #16
-    add w17, w17, w22
-    rev32 v29.8h, v29.8h
-    eor w13, w13, w17
-    add v26.4s, v26.4s, v29.4s
-    ror w13, w13, #12
-    eor v21.16b, v21.16b, v26.16b
-    add w6, w6, w10
-    shl v30.4s, v21.4s, #20
-    eor w19, w19, w6
-    ror w19, w19, #8
-    sri v30.4s, v21.4s, #12
-    add w14, w14, w19
-    ldr q28, [sp, #512]
-    eor w10, w10, w14
-    add v16.4s, v16.4s, v28.4s
-    ror w10, w10, #7
-    add v16.4s, v16.4s, v30.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v16.16b
-    ror w20, w20, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w15, w15, w20
-    add v26.4s, v26.4s, v29.4s
-    eor w11, w11, w15
-    str q29, [sp, #384]
-    ror w11, w11, #7
-    ldr w23, [sp, #76]
-    eor v30.16b, v30.16b, v26.16b
-    add w8, w8, w23
-    shl v21.4s, v30.4s, #25
-    add w8, w8, w12
-    sri v21.4s, v30.4s, #7
-    eor w21, w21, w8
-    ldr q29, [sp, #336]
-    ror w21, w21, #8
-    add w16, w16, w21
-    ldr q28, [sp, #464]
-    eor w12, w12, w16
-    add v17.4s, v17.4s, v28.4s
-    ror w12, w12, #7
-    add v17.4s, v17.4s, v22.4s
-    add w9, w9, w13
-    eor v29.16b, v29.16b, v17.16b
-    eor w22, w22, w9
-    ror w22, w22, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w22
-    add v27.4s, v27.4s, v29.4s
-    eor w13, w13, w17
-    eor v22.16b, v22.16b, v27.16b
-    ror w13, w13, #7
-    shl v30.4s, v22.4s, #20
-    add w6, w6, w11
-    eor w22, w22, w6
-    sri v30.4s, v22.4s, #12
-    ror w22, w22, #16
-    add v17.4s, v17.4s, v30.4s
-    add w16, w16, w22
-    eor v29.16b, v29.16b, v17.16b
-    eor w11, w11, w16
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #12
-    add w7, w7, w12
-    add v27.4s, v27.4s, v29.4s
-    eor w19, w19, w7
-    str q29, [sp, #336]
-    ror w19, w19, #16
-    eor v30.16b, v30.16b, v27.16b
-    add w17, w17, w19
-    shl v22.4s, v30.4s, #25
-    eor w12, w12, w17
-    ror w12, w12, #12
-    sri v22.4s, v30.4s, #7
-    add w8, w8, w13
-    ldr q29, [sp, #352]
-    eor w20, w20, w8
-    ldr q28, [sp, #496]
-    ror w20, w20, #16
-    add v18.4s, v18.4s, v28.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    add v18.4s, v18.4s, v23.4s
-    ror w13, w13, #12
-    eor v29.16b, v29.16b, v18.16b
-    ldr w23, [sp, #68]
-    rev32 v29.8h, v29.8h
-    add w9, w9, w23
-    add v24.4s, v24.4s, v29.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    eor v23.16b, v23.16b, v24.16b
-    ror w21, w21, #16
-    shl v30.4s, v23.4s, #20
-    add w15, w15, w21
-    sri v30.4s, v23.4s, #12
-    eor w10, w10, w15
-    add v18.4s, v18.4s, v30.4s
-    ror w10, w10, #12
-    ldr w23, [sp, #64]
-    eor v29.16b, v29.16b, v18.16b
-    add w6, w6, w23
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v24.4s, v24.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #352]
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v24.16b
-    eor w11, w11, w16
-    shl v23.4s, v30.4s, #25
-    ror w11, w11, #7
-    sri v23.4s, v30.4s, #7
-    ldr w23, [sp, #72]
-    ldr q29, [sp, #368]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v19.4s, v19.4s, v20.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v19.16b
-    ror w19, w19, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w19
-    add v25.4s, v25.4s, v29.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v20.16b, v20.16b, v25.16b
-    add w8, w8, w13
-    shl v30.4s, v20.4s, #20
-    eor w20, w20, w8
-    sri v30.4s, v20.4s, #12
-    ror w20, w20, #8
-    add v19.4s, v19.4s, v30.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    eor v29.16b, v29.16b, v19.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w10
-    add v25.4s, v25.4s, v29.4s
-    eor w21, w21, w9
-    str q29, [sp, #368]
-    ror w21, w21, #8
-    add w15, w15, w21
-    eor v30.16b, v30.16b, v25.16b
-    eor w10, w10, w15
-    shl v20.4s, v30.4s, #25
-    ror w10, w10, #7
-    sri v20.4s, v30.4s, #7
-    add w6, w6, w10
-    ldr q28, [sp, #416]
-    eor w19, w19, w6
-    ror w19, w19, #16
-    add v2.4s, v2.4s, v28.4s
-    add w14, w14, w19
-    add v0.4s, v0.4s, v4.4s
-    eor w10, w10, w14
-    add v1.4s, v1.4s, v5.4s
-    ror w10, w10, #12
-    add v2.4s, v2.4s, v6.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v3.4s, v3.4s, v7.4s
-    ror w20, w20, #16
-    eor v12.16b, v12.16b, v0.16b
-    add w15, w15, w20
-    eor v13.16b, v13.16b, v1.16b
-    eor w11, w11, w15
-    eor v14.16b, v14.16b, v2.16b
-    ror w11, w11, #12
-    add w8, w8, w12
-    eor v15.16b, v15.16b, v3.16b
-    eor w21, w21, w8
-    rev32 v12.8h, v12.8h
-    ror w21, w21, #16
-    rev32 v13.8h, v13.8h
-    add w16, w16, w21
-    rev32 v14.8h, v14.8h
-    eor w12, w12, w16
-    ror w12, w12, #12
-    rev32 v15.8h, v15.8h
-    add w9, w9, w13
-    add v8.4s, v8.4s, v12.4s
-    eor w22, w22, w9
-    add v9.4s, v9.4s, v13.4s
-    ror w22, w22, #16
-    add v10.4s, v10.4s, v14.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    add v11.4s, v11.4s, v15.4s
-    ror w13, w13, #12
-    eor v4.16b, v4.16b, v8.16b
-    add w6, w6, w10
-    eor v5.16b, v5.16b, v9.16b
-    eor w19, w19, w6
-    eor v6.16b, v6.16b, v10.16b
-    ror w19, w19, #8
-    add w14, w14, w19
-    eor v7.16b, v7.16b, v11.16b
-    eor w10, w10, w14
-    shl v30.4s, v4.4s, #20
-    ror w10, w10, #7
-    sri v30.4s, v4.4s, #12
-    add w7, w7, w11
-    shl v4.4s, v5.4s, #20
-    eor w20, w20, w7
-    ror w20, w20, #8
-    sri v4.4s, v5.4s, #12
-    add w15, w15, w20
-    shl v5.4s, v6.4s, #20
-    eor w11, w11, w15
-    sri v5.4s, v6.4s, #12
-    ror w11, w11, #7
-    shl v6.4s, v7.4s, #20
-    add w8, w8, w12
-    eor w21, w21, w8
-    sri v6.4s, v7.4s, #12
-    ror w21, w21, #8
-    ldr q28, [sp, #400]
-    add w16, w16, w21
-    add v1.4s, v1.4s, v28.4s
-    eor w12, w12, w16
-    add v0.4s, v0.4s, v30.4s
-    ror w12, w12, #7
-    add w9, w9, w13
-    add v1.4s, v1.4s, v4.4s
-    eor w22, w22, w9
-    add v2.4s, v2.4s, v5.4s
-    ror w22, w22, #8
-    add v3.4s, v3.4s, v6.4s
-    add w17, w17, w22
-    eor v12.16b, v12.16b, v0.16b
-    eor w13, w13, w17
-    ror w13, w13, #7
-    eor v13.16b, v13.16b, v1.16b
-    add w6, w6, w11
-    eor v14.16b, v14.16b, v2.16b
-    eor w22, w22, w6
-    eor v15.16b, v15.16b, v3.16b
-    ror w22, w22, #16
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w11, w11, #12
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w7, w7, w12
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w19, w19, w7
-    add v8.4s, v8.4s, v12.4s
-    ror w19, w19, #16
-    add w17, w17, w19
-    add v9.4s, v9.4s, v13.4s
-    eor w12, w12, w17
-    add v10.4s, v10.4s, v14.4s
-    ror w12, w12, #12
-    add v11.4s, v11.4s, v15.4s
-    ldr w23, [sp, #64]
-    eor v30.16b, v30.16b, v8.16b
-    add w8, w8, w23
-    add w8, w8, w13
-    eor v4.16b, v4.16b, v9.16b
-    eor w20, w20, w8
-    eor v5.16b, v5.16b, v10.16b
-    ror w20, w20, #16
-    eor v6.16b, v6.16b, v11.16b
-    add w14, w14, w20
-    shl v7.4s, v6.4s, #25
-    eor w13, w13, w14
-    ror w13, w13, #12
-    sri v7.4s, v6.4s, #7
-    add w9, w9, w10
-    shl v6.4s, v5.4s, #25
-    eor w21, w21, w9
-    sri v6.4s, v5.4s, #7
-    ror w21, w21, #16
-    shl v5.4s, v4.4s, #25
-    add w15, w15, w21
-    eor w10, w10, w15
-    sri v5.4s, v4.4s, #7
-    ror w10, w10, #12
-    shl v4.4s, v30.4s, #25
-    ldr w23, [sp, #72]
-    sri v4.4s, v30.4s, #7
-    add w6, w6, w23
-    ldr q29, [sp, #336]
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v16.4s, v16.4s, v20.4s
-    ror w22, w22, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w16, w16, w22
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w16
-    add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #7
-    ldr w23, [sp, #76]
-    eor v20.16b, v20.16b, v24.16b
-    add w7, w7, w23
-    shl v30.4s, v20.4s, #20
-    add w7, w7, w12
-    sri v30.4s, v20.4s, #12
-    eor w19, w19, w7
-    add v16.4s, v16.4s, v30.4s
-    ror w19, w19, #8
-    add w17, w17, w19
-    eor v29.16b, v29.16b, v16.16b
-    eor w12, w12, w17
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #7
-    add v24.4s, v24.4s, v29.4s
-    ldr w23, [sp, #68]
-    str q29, [sp, #336]
-    add w8, w8, w23
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v24.16b
-    eor w20, w20, w8
-    shl v20.4s, v30.4s, #25
-    ror w20, w20, #8
-    sri v20.4s, v30.4s, #7
-    add w14, w14, w20
-    ldr q29, [sp, #352]
-    eor w13, w13, w14
-    ror w13, w13, #7
-    add v17.4s, v17.4s, v21.4s
-    add w9, w9, w10
-    eor v29.16b, v29.16b, v17.16b
-    eor w21, w21, w9
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #8
-    add v25.4s, v25.4s, v29.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v21.16b, v21.16b, v25.16b
-    ror w10, w10, #7
-    shl v30.4s, v21.4s, #20
-    add w6, w6, w10
-    sri v30.4s, v21.4s, #12
-    eor w19, w19, w6
-    ldr q28, [sp, #464]
-    ror w19, w19, #16
-    add w14, w14, w19
-    add v17.4s, v17.4s, v28.4s
-    eor w10, w10, w14
-    add v17.4s, v17.4s, v30.4s
-    ror w10, w10, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w7, w7, w11
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w7
-    ror w20, w20, #16
-    add v25.4s, v25.4s, v29.4s
-    add w15, w15, w20
-    str q29, [sp, #352]
-    eor w11, w11, w15
-    eor v30.16b, v30.16b, v25.16b
-    ror w11, w11, #12
-    shl v21.4s, v30.4s, #25
-    add w8, w8, w12
-    eor w21, w21, w8
-    sri v21.4s, v30.4s, #7
-    ror w21, w21, #16
-    ldr q29, [sp, #368]
-    add w16, w16, w21
-    ldr q28, [sp, #480]
-    eor w12, w12, w16
-    add v18.4s, v18.4s, v28.4s
-    ror w12, w12, #12
-    add w9, w9, w13
-    add v18.4s, v18.4s, v22.4s
-    eor w22, w22, w9
-    eor v29.16b, v29.16b, v18.16b
-    ror w22, w22, #16
-    rev32 v29.8h, v29.8h
-    add w17, w17, w22
-    add v26.4s, v26.4s, v29.4s
-    eor w13, w13, w17
-    ror w13, w13, #12
-    eor v22.16b, v22.16b, v26.16b
-    add w6, w6, w10
-    shl v30.4s, v22.4s, #20
-    eor w19, w19, w6
-    sri v30.4s, v22.4s, #12
-    ror w19, w19, #8
-    add v18.4s, v18.4s, v30.4s
-    add w14, w14, w19
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v18.16b
-    ror w10, w10, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w7, w7, w11
-    add v26.4s, v26.4s, v29.4s
-    eor w20, w20, w7
-    str q29, [sp, #368]
-    ror w20, w20, #8
-    add w15, w15, w20
-    eor v30.16b, v30.16b, v26.16b
-    eor w11, w11, w15
-    shl v22.4s, v30.4s, #25
-    ror w11, w11, #7
-    sri v22.4s, v30.4s, #7
-    add w8, w8, w12
-    ldr q29, [sp, #384]
-    eor w21, w21, w8
-    ror w21, w21, #8
-    add v19.4s, v19.4s, v23.4s
-    add w16, w16, w21
-    eor v29.16b, v29.16b, v19.16b
-    eor w12, w12, w16
-    rev32 v29.8h, v29.8h
-    ror w12, w12, #7
-    add v27.4s, v27.4s, v29.4s
-    ldr w23, [sp, #68]
-    add w9, w9, w23
-    eor v23.16b, v23.16b, v27.16b
-    add w9, w9, w13
-    shl v30.4s, v23.4s, #20
-    eor w22, w22, w9
-    sri v30.4s, v23.4s, #12
-    ror w22, w22, #8
-    add v19.4s, v19.4s, v30.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    eor v29.16b, v29.16b, v19.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v27.4s, v27.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #384]
-    ror w22, w22, #16
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v27.16b
-    eor w11, w11, w16
-    shl v23.4s, v30.4s, #25
-    ror w11, w11, #12
-    sri v23.4s, v30.4s, #7
-    ldr w23, [sp, #64]
-    ldr q28, [sp, #432]
-    add w7, w7, w23
-    add w7, w7, w12
-    add v1.4s, v1.4s, v28.4s
-    eor w19, w19, w7
-    ldr q28, [sp, #448]
-    ror w19, w19, #16
-    add v2.4s, v2.4s, v28.4s
-    add w17, w17, w19
-    add v0.4s, v0.4s, v5.4s
-    eor w12, w12, w17
-    ror w12, w12, #12
-    add v1.4s, v1.4s, v6.4s
-    ldr w23, [sp, #72]
-    add v2.4s, v2.4s, v7.4s
-    add w8, w8, w23
-    add v3.4s, v3.4s, v4.4s
-    add w8, w8, w13
-    eor v15.16b, v15.16b, v0.16b
-    eor w20, w20, w8
-    ror w20, w20, #16
-    eor v12.16b, v12.16b, v1.16b
-    add w14, w14, w20
-    eor v13.16b, v13.16b, v2.16b
-    eor w13, w13, w14
-    eor v14.16b, v14.16b, v3.16b
-    ror w13, w13, #12
-    rev32 v15.8h, v15.8h
-    add w9, w9, w10
-    eor w21, w21, w9
-    rev32 v12.8h, v12.8h
-    ror w21, w21, #16
-    rev32 v13.8h, v13.8h
-    add w15, w15, w21
-    rev32 v14.8h, v14.8h
-    eor w10, w10, w15
-    add v10.4s, v10.4s, v15.4s
-    ror w10, w10, #12
-    ldr w23, [sp, #76]
-    add v11.4s, v11.4s, v12.4s
-    add w6, w6, w23
-    add v8.4s, v8.4s, v13.4s
-    add w6, w6, w11
-    add v9.4s, v9.4s, v14.4s
-    eor w22, w22, w6
-    eor v5.16b, v5.16b, v10.16b
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v6.16b, v6.16b, v11.16b
-    eor w11, w11, w16
-    eor v7.16b, v7.16b, v8.16b
-    ror w11, w11, #7
-    eor v4.16b, v4.16b, v9.16b
-    add w7, w7, w12
-    shl v30.4s, v5.4s, #20
-    eor w19, w19, w7
-    ror w19, w19, #8
-    sri v30.4s, v5.4s, #12
-    add w17, w17, w19
-    shl v5.4s, v6.4s, #20
-    eor w12, w12, w17
-    sri v5.4s, v6.4s, #12
-    ror w12, w12, #7
-    shl v6.4s, v7.4s, #20
-    add w8, w8, w13
-    eor w20, w20, w8
-    sri v6.4s, v7.4s, #12
-    ror w20, w20, #8
-    shl v7.4s, v4.4s, #20
-    add w14, w14, w20
-    sri v7.4s, v4.4s, #12
-    eor w13, w13, w14
-    add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
-    add w9, w9, w10
-    add v1.4s, v1.4s, v5.4s
-    eor w21, w21, w9
-    add v2.4s, v2.4s, v6.4s
-    ror w21, w21, #8
-    add v3.4s, v3.4s, v7.4s
-    add w15, w15, w21
-    eor v15.16b, v15.16b, v0.16b
-    eor w10, w10, w15
-    ror w10, w10, #7
-    eor v12.16b, v12.16b, v1.16b
-    add w6, w6, w10
-    eor v13.16b, v13.16b, v2.16b
-    eor w19, w19, w6
-    eor v14.16b, v14.16b, v3.16b
-    ror w19, w19, #16
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w14, w14, w19
-    eor w10, w10, w14
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w10, w10, #12
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w7, w7, w11
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w20, w20, w7
-    add v10.4s, v10.4s, v15.4s
-    ror w20, w20, #16
-    add w15, w15, w20
-    add v11.4s, v11.4s, v12.4s
-    eor w11, w11, w15
-    add v8.4s, v8.4s, v13.4s
-    ror w11, w11, #12
-    add v9.4s, v9.4s, v14.4s
-    ldr w23, [sp, #68]
-    eor v30.16b, v30.16b, v10.16b
-    add w8, w8, w23
-    add w8, w8, w12
-    eor v5.16b, v5.16b, v11.16b
-    eor w21, w21, w8
-    eor v6.16b, v6.16b, v8.16b
-    ror w21, w21, #16
-    eor v7.16b, v7.16b, v9.16b
-    add w16, w16, w21
-    shl v4.4s, v7.4s, #25
-    eor w12, w12, w16
-    ror w12, w12, #12
-    sri v4.4s, v7.4s, #7
-    add w9, w9, w13
-    shl v7.4s, v6.4s, #25
-    eor w22, w22, w9
-    sri v7.4s, v6.4s, #7
-    ror w22, w22, #16
-    shl v6.4s, v5.4s, #25
-    add w17, w17, w22
-    eor w13, w13, w17
-    sri v6.4s, v5.4s, #7
-    ror w13, w13, #12
-    shl v5.4s, v30.4s, #25
-    add w6, w6, w10
-    sri v5.4s, v30.4s, #7
-    eor w19, w19, w6
-    ldr q29, [sp, #384]
-    ror w19, w19, #8
-    add w14, w14, w19
-    add v16.4s, v16.4s, v21.4s
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v16.16b
-    ror w10, w10, #7
-    rev32 v29.8h, v29.8h
-    ldr w23, [sp, #64]
-    add v26.4s, v26.4s, v29.4s
-    add w7, w7, w23
-    add w7, w7, w11
-    eor v21.16b, v21.16b, v26.16b
-    eor w20, w20, w7
-    shl v30.4s, v21.4s, #20
-    ror w20, w20, #8
-    sri v30.4s, v21.4s, #12
-    add w15, w15, w20
-    add v16.4s, v16.4s, v30.4s
-    eor w11, w11, w15
-    ror w11, w11, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w8, w8, w12
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w21, w21, w8
-    add v26.4s, v26.4s, v29.4s
-    ror w21, w21, #8
-    str q29, [sp, #384]
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v30.16b, v30.16b, v26.16b
-    ror w12, w12, #7
-    shl v21.4s, v30.4s, #25
-    add w9, w9, w13
-    sri v21.4s, v30.4s, #7
-    eor w22, w22, w9
-    ldr q29, [sp, #336]
-    ror w22, w22, #8
-    add w17, w17, w22
-    ldr q28, [sp, #496]
-    eor w13, w13, w17
-    add v17.4s, v17.4s, v28.4s
-    ror w13, w13, #7
-    add v17.4s, v17.4s, v22.4s
-    add w6, w6, w11
-    eor v29.16b, v29.16b, v17.16b
-    eor w22, w22, w6
-    ror w22, w22, #16
-    rev32 v29.8h, v29.8h
-    add w16, w16, w22
-    add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w16
-    eor v22.16b, v22.16b, v27.16b
-    ror w11, w11, #12
-    shl v30.4s, v22.4s, #20
-    ldr w23, [sp, #72]
-    add w7, w7, w23
-    sri v30.4s, v22.4s, #12
-    add w7, w7, w12
-    add v17.4s, v17.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v27.4s, v27.4s, v29.4s
-    ror w12, w12, #12
-    str q29, [sp, #336]
-    ldr w23, [sp, #76]
-    eor v30.16b, v30.16b, v27.16b
-    add w8, w8, w23
-    shl v22.4s, v30.4s, #25
-    add w8, w8, w13
-    eor w20, w20, w8
-    sri v22.4s, v30.4s, #7
-    ror w20, w20, #16
-    ldr q29, [sp, #352]
-    add w14, w14, w20
-    ldr q28, [sp, #512]
-    eor w13, w13, w14
-    add v18.4s, v18.4s, v28.4s
-    ror w13, w13, #12
-    add w9, w9, w10
-    add v18.4s, v18.4s, v23.4s
-    eor w21, w21, w9
-    eor v29.16b, v29.16b, v18.16b
-    ror w21, w21, #16
-    rev32 v29.8h, v29.8h
-    add w15, w15, w21
-    add v24.4s, v24.4s, v29.4s
-    eor w10, w10, w15
-    ror w10, w10, #12
-    eor v23.16b, v23.16b, v24.16b
-    add w6, w6, w11
-    shl v30.4s, v23.4s, #20
-    eor w22, w22, w6
-    sri v30.4s, v23.4s, #12
-    ror w22, w22, #8
-    add v18.4s, v18.4s, v30.4s
-    add w16, w16, w22
-    eor w11, w11, w16
-    eor v29.16b, v29.16b, v18.16b
-    ror w11, w11, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w7, w7, w12
-    add v24.4s, v24.4s, v29.4s
-    eor w19, w19, w7
-    str q29, [sp, #352]
-    ror w19, w19, #8
-    add w17, w17, w19
-    eor v30.16b, v30.16b, v24.16b
-    eor w12, w12, w17
-    shl v23.4s, v30.4s, #25
-    ror w12, w12, #7
-    sri v23.4s, v30.4s, #7
-    add w8, w8, w13
-    ldr q29, [sp, #368]
-    eor w20, w20, w8
-    ror w20, w20, #8
-    add v19.4s, v19.4s, v20.4s
-    add w14, w14, w20
-    eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w14
-    rev32 v29.8h, v29.8h
-    ror w13, w13, #7
-    add v25.4s, v25.4s, v29.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    eor v20.16b, v20.16b, v25.16b
-    ror w21, w21, #8
-    shl v30.4s, v20.4s, #20
-    add w15, w15, w21
-    sri v30.4s, v20.4s, #12
-    eor w10, w10, w15
-    add v19.4s, v19.4s, v30.4s
-    ror w10, w10, #7
-    eor w6, w6, w14
-    eor v29.16b, v29.16b, v19.16b
-    eor w7, w7, w15
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w8, w8, w16
-    add v25.4s, v25.4s, v29.4s
-    eor w9, w9, w17
-    str q29, [sp, #368]
-    stp w6, w7, [sp, #64]
-    stp w8, w9, [sp, #72]
-    eor v30.16b, v30.16b, v25.16b
-    ldr w6, [sp, #80]
-    shl v20.4s, v30.4s, #25
-    add w6, w6, #1
-    sri v20.4s, v30.4s, #7
-    str w6, [sp, #80]
-    eor v0.16b, v0.16b, v8.16b
-    eor v16.16b, v16.16b, v24.16b
-    eor v1.16b, v1.16b, v9.16b
-    eor v17.16b, v17.16b, v25.16b
-    eor v2.16b, v2.16b, v10.16b
-    eor v18.16b, v18.16b, v26.16b
-    eor v3.16b, v3.16b, v11.16b
-    eor v19.16b, v19.16b, v27.16b
-    stp q0, q1, [sp, #400]
-    stp q2, q3, [sp, #432]
-    stp q16, q17, [sp, #464]
-    stp q18, q19, [sp, #496]
-    mov w6, #1
-    dup v30.4s, w6
-    ldp q28, q29, [sp, #560]
-    add v28.4s, v28.4s, v30.4s
-    add v29.4s, v29.4s, v30.4s
-    stp q28, q29, [sp, #560]
-    ldr x6, [sp, #864]
-    subs x6, x6, #1
-    str x6, [sp, #864]
-    b.ne L_blake3_servil_neon_p11_tweak_chain16_strided_step
-    ldr q28, [sp, #0]
-    str q28, [x25, #0]
-    ldr q28, [sp, #32]
-    str q28, [x25, #16]
-    ldr q28, [sp, #64]
-    str q28, [x25, #32]
-    trn1 v8.4s, v0.4s, v1.4s
-    trn2 v9.4s, v0.4s, v1.4s
-    trn1 v10.4s, v2.4s, v3.4s
-    trn2 v11.4s, v2.4s, v3.4s
-    trn1 v12.2d, v8.2d, v10.2d
-    trn1 v13.2d, v9.2d, v11.2d
-    trn2 v14.2d, v8.2d, v10.2d
-    trn2 v15.2d, v9.2d, v11.2d
-    str q12, [x25, #48]
-    str q13, [x25, #64]
-    str q14, [x25, #80]
-    str q15, [x25, #96]
-    trn1 v0.4s, v16.4s, v17.4s
-    trn2 v1.4s, v16.4s, v17.4s
-    trn1 v2.4s, v18.4s, v19.4s
-    trn2 v3.4s, v18.4s, v19.4s
-    trn1 v4.2d, v0.2d, v2.2d
-    trn1 v5.2d, v1.2d, v3.2d
-    trn2 v6.2d, v0.2d, v2.2d
-    trn2 v7.2d, v1.2d, v3.2d
-    str q4, [x25, #112]
-    str q5, [x25, #128]
-    str q6, [x25, #144]
-    str q7, [x25, #160]
-    add x25, x25, #176
-    add x30, x30, #176
-    ldr w7, [sp, #876]
-    add w29, w29, w7
-    dup v30.4s, w7
-    ldp q28, q29, [sp, #528]
-    add v28.4s, v28.4s, v30.4s
-    add v29.4s, v29.4s, v30.4s
-    stp q28, q29, [sp, #528]
-    ldr x6, [sp, #848]
-    subs x6, x6, #1
-    str x6, [sp, #848]
-    b.ne L_blake3_servil_neon_p11_tweak_chain16_strided_grp
-    ldp d8, d9, [sp, #272]
-    ldp d10, d11, [sp, #288]
-    ldp d12, d13, [sp, #304]
-    ldp d14, d15, [sp, #320]
-    ldp x19, x20, [sp, #176]
-    ldp x21, x22, [sp, #192]
-    ldp x23, x24, [sp, #208]
-    ldp x25, x26, [sp, #224]
-    ldp x27, x28, [sp, #240]
-    ldp x29, x30, [sp, #256]
-    add sp, sp, #880
-L_blake3_servil_neon_p11_tweak_chain16_strided_done:
     ret
 .globl _blake3_servil_neon_p11_tweak_chain16_strided_end
 .globl blake3_servil_neon_p11_tweak_chain16_strided_end
 _blake3_servil_neon_p11_tweak_chain16_strided_end:
 blake3_servil_neon_p11_tweak_chain16_strided_end:
+.globl _blake3_servil_neon_p11_tweak_chain16_end
+.globl blake3_servil_neon_p11_tweak_chain16_end
+_blake3_servil_neon_p11_tweak_chain16_end:
+blake3_servil_neon_p11_tweak_chain16_end:
 
 .globl _blake3_servil_neon_p11_xof0
 .globl blake3_servil_neon_p11_xof0
 .p2align 4
 _blake3_servil_neon_p11_xof0:
 blake3_servil_neon_p11_xof0:
+    and w3, w3, #0xff
+    orr w3, w3, #0x200
+    b L_blake3_servil_neon_p11_xof0_body
+.globl _blake3_servil_neon_p11_tweak_range0
+.globl blake3_servil_neon_p11_tweak_range0
+.p2align 4
+_blake3_servil_neon_p11_tweak_range0:
+blake3_servil_neon_p11_tweak_range0:
+    and w3, w3, #0x1ff
+L_blake3_servil_neon_p11_xof0_body:
     cbz x1, L_blake3_servil_neon_p11_xof0_done
     sub sp, sp, #944
     stp x19, x20, [sp, #272]
@@ -38850,8 +34727,8 @@ L_blake3_servil_neon_p11_xof0_loop:
     ldp w12, w13, [sp, #216]
     add v8.4s, v8.4s, v12.4s
     ldp w14, w15, [sp, #224]
-    ldp w16, w17, [sp, #232]
     eor v4.16b, v4.16b, v8.16b
+    ldp w16, w17, [sp, #232]
     ldp w19, w20, [sp, #240]
     shl v30.4s, v4.4s, #20
     ldp w21, w22, [sp, #248]
@@ -38859,8 +34736,8 @@ L_blake3_servil_neon_p11_xof0_loop:
     mov w19, w29
     add v0.4s, v0.4s, v30.4s
     add w6, w6, w10
-    eor w19, w19, w6
     eor v12.16b, v12.16b, v0.16b
+    eor w19, w19, w6
     ror w19, w19, #16
     tbl v12.16b, {v12.16b}, v31.16b
     add w14, w14, w19
@@ -38868,1180 +34745,1168 @@ L_blake3_servil_neon_p11_xof0_loop:
     eor w10, w10, w14
     eor v30.16b, v30.16b, v8.16b
     ror w10, w10, #12
-    add w6, w6, w10
     shl v4.4s, v30.4s, #25
+    add w6, w6, w10
     eor w19, w19, w6
     sri v4.4s, v30.4s, #7
     ror w19, w19, #8
     ldr q29, [sp, #432]
     add w14, w14, w19
-    eor w10, w10, w14
     add v16.4s, v16.4s, v20.4s
-    ror w10, w10, #7
+    eor w10, w10, w14
     eor v29.16b, v29.16b, v16.16b
+    ror w10, w10, #7
     add w6, w6, w11
     rev32 v29.8h, v29.8h
     eor w22, w22, w6
     add v24.4s, v24.4s, v29.4s
     ror w22, w22, #16
-    add w16, w16, w22
     eor v20.16b, v20.16b, v24.16b
-    eor w11, w11, w16
+    add w16, w16, w22
     shl v30.4s, v20.4s, #20
+    eor w11, w11, w16
     ror w11, w11, #12
     sri v30.4s, v20.4s, #12
     add w7, w7, w12
     add v16.4s, v16.4s, v30.4s
     eor w19, w19, w7
-    ror w19, w19, #16
     eor v29.16b, v29.16b, v16.16b
-    add w17, w17, w19
+    ror w19, w19, #16
     tbl v29.16b, {v29.16b}, v31.16b
+    add w17, w17, w19
     eor w12, w12, w17
     add v24.4s, v24.4s, v29.4s
     ror w12, w12, #12
-    add w8, w8, w13
     str q29, [sp, #432]
-    eor w20, w20, w8
+    add w8, w8, w13
     eor v30.16b, v30.16b, v24.16b
-    ror w20, w20, #16
+    eor w20, w20, w8
     shl v20.4s, v30.4s, #25
+    ror w20, w20, #16
     add w14, w14, w20
     sri v20.4s, v30.4s, #7
     eor w13, w13, w14
-    ror w13, w13, #12
     add v0.4s, v0.4s, v5.4s
-    add w9, w9, w10
+    ror w13, w13, #12
     add v1.4s, v1.4s, v6.4s
-    eor w21, w21, w9
+    add w9, w9, w10
     add v2.4s, v2.4s, v7.4s
+    eor w21, w21, w9
     ror w21, w21, #16
     add v3.4s, v3.4s, v4.4s
     add w15, w15, w21
-    eor w10, w10, w15
     eor v15.16b, v15.16b, v0.16b
-    ror w10, w10, #12
+    eor w10, w10, w15
     eor v12.16b, v12.16b, v1.16b
-    add w6, w6, w11
+    ror w10, w10, #12
     eor v13.16b, v13.16b, v2.16b
+    add w6, w6, w11
     eor w22, w22, w6
     eor v14.16b, v14.16b, v3.16b
     ror w22, w22, #8
-    add w16, w16, w22
     rev32 v15.8h, v15.8h
-    eor w11, w11, w16
+    add w16, w16, w22
     rev32 v12.8h, v12.8h
-    ror w11, w11, #7
+    eor w11, w11, w16
     rev32 v13.8h, v13.8h
+    ror w11, w11, #7
     add w7, w7, w12
-    eor w19, w19, w7
     rev32 v14.8h, v14.8h
-    ror w19, w19, #8
+    eor w19, w19, w7
     add v10.4s, v10.4s, v15.4s
-    add w17, w17, w19
+    ror w19, w19, #8
     add v11.4s, v11.4s, v12.4s
-    eor w12, w12, w17
+    add w17, w17, w19
     add v8.4s, v8.4s, v13.4s
+    eor w12, w12, w17
     ror w12, w12, #7
-    add w8, w8, w13
     add v9.4s, v9.4s, v14.4s
-    eor w20, w20, w8
+    add w8, w8, w13
     eor v5.16b, v5.16b, v10.16b
-    ror w20, w20, #8
+    eor w20, w20, w8
     eor v6.16b, v6.16b, v11.16b
-    add w14, w14, w20
+    ror w20, w20, #8
     eor v7.16b, v7.16b, v8.16b
+    add w14, w14, w20
     eor w13, w13, w14
-    ror w13, w13, #7
     eor v4.16b, v4.16b, v9.16b
-    add w9, w9, w10
+    ror w13, w13, #7
     shl v30.4s, v5.4s, #20
-    eor w21, w21, w9
+    add w9, w9, w10
     sri v30.4s, v5.4s, #12
+    eor w21, w21, w9
+    shl v5.4s, v6.4s, #20
     ror w21, w21, #8
     add w15, w15, w21
-    shl v5.4s, v6.4s, #20
-    eor w10, w10, w15
     sri v5.4s, v6.4s, #12
-    ror w10, w10, #7
+    eor w10, w10, w15
     shl v6.4s, v7.4s, #20
-    add w6, w6, w10
+    ror w10, w10, #7
     sri v6.4s, v7.4s, #12
-    eor w19, w19, w6
-    ror w19, w19, #16
+    add w6, w6, w10
     shl v7.4s, v4.4s, #20
-    add w14, w14, w19
+    eor w19, w19, w6
+    ror w19, w19, #16
     sri v7.4s, v4.4s, #12
-    eor w10, w10, w14
+    add w14, w14, w19
     add v0.4s, v0.4s, v30.4s
-    ror w10, w10, #12
+    eor w10, w10, w14
     add v1.4s, v1.4s, v5.4s
+    ror w10, w10, #12
+    add v2.4s, v2.4s, v6.4s
     add w7, w7, w11
     eor w20, w20, w7
-    add v2.4s, v2.4s, v6.4s
-    ror w20, w20, #16
     add v3.4s, v3.4s, v7.4s
-    add w15, w15, w20
+    ror w20, w20, #16
     eor v15.16b, v15.16b, v0.16b
-    eor w11, w11, w15
+    add w15, w15, w20
     eor v12.16b, v12.16b, v1.16b
-    ror w11, w11, #12
-    add w8, w8, w12
+    eor w11, w11, w15
     eor v13.16b, v13.16b, v2.16b
-    eor w21, w21, w8
+    ror w11, w11, #12
+    add w8, w8, w12
     eor v14.16b, v14.16b, v3.16b
-    ror w21, w21, #16
+    eor w21, w21, w8
     tbl v15.16b, {v15.16b}, v31.16b
-    add w16, w16, w21
-    eor w12, w12, w16
+    ror w21, w21, #16
     tbl v12.16b, {v12.16b}, v31.16b
-    ror w12, w12, #12
+    add w16, w16, w21
     tbl v13.16b, {v13.16b}, v31.16b
-    add w9, w9, w13
+    eor w12, w12, w16
+    ror w12, w12, #12
     tbl v14.16b, {v14.16b}, v31.16b
-    eor w22, w22, w9
+    add w9, w9, w13
     add v10.4s, v10.4s, v15.4s
-    ror w22, w22, #16
-    add w17, w17, w22
+    eor w22, w22, w9
     add v11.4s, v11.4s, v12.4s
-    eor w13, w13, w17
+    ror w22, w22, #16
     add v8.4s, v8.4s, v13.4s
-    ror w13, w13, #12
+    add w17, w17, w22
+    eor w13, w13, w17
     add v9.4s, v9.4s, v14.4s
-    add w6, w6, w10
+    ror w13, w13, #12
     eor v30.16b, v30.16b, v10.16b
-    eor w19, w19, w6
-    ror w19, w19, #8
+    add w6, w6, w10
     eor v5.16b, v5.16b, v11.16b
-    add w14, w14, w19
+    eor w19, w19, w6
     eor v6.16b, v6.16b, v8.16b
-    eor w10, w10, w14
+    ror w19, w19, #8
+    add w14, w14, w19
     eor v7.16b, v7.16b, v9.16b
-    ror w10, w10, #7
-    add w7, w7, w11
+    eor w10, w10, w14
     shl v4.4s, v7.4s, #25
-    eor w20, w20, w7
+    ror w10, w10, #7
     sri v4.4s, v7.4s, #7
-    ror w20, w20, #8
+    add w7, w7, w11
     shl v7.4s, v6.4s, #25
-    add w15, w15, w20
+    eor w20, w20, w7
+    ror w20, w20, #8
     sri v7.4s, v6.4s, #7
-    eor w11, w11, w15
-    ror w11, w11, #7
+    add w15, w15, w20
     shl v6.4s, v5.4s, #25
-    add w8, w8, w12
+    eor w11, w11, w15
     sri v6.4s, v5.4s, #7
-    eor w21, w21, w8
+    ror w11, w11, #7
     shl v5.4s, v30.4s, #25
-    ror w21, w21, #8
+    add w8, w8, w12
+    eor w21, w21, w8
     sri v5.4s, v30.4s, #7
-    add w16, w16, w21
-    eor w12, w12, w16
+    ror w21, w21, #8
     ldr q29, [sp, #480]
-    ror w12, w12, #7
+    add w16, w16, w21
     add v16.4s, v16.4s, v21.4s
-    add w9, w9, w13
+    eor w12, w12, w16
     eor v29.16b, v29.16b, v16.16b
-    eor w22, w22, w9
-    ror w22, w22, #8
+    ror w12, w12, #7
     rev32 v29.8h, v29.8h
-    add w17, w17, w22
+    add w9, w9, w13
+    eor w22, w22, w9
     add v26.4s, v26.4s, v29.4s
-    eor w13, w13, w17
+    ror w22, w22, #8
     eor v21.16b, v21.16b, v26.16b
-    ror w13, w13, #7
+    add w17, w17, w22
     shl v30.4s, v21.4s, #20
-    add w6, w6, w11
-    eor w22, w22, w6
+    eor w13, w13, w17
     sri v30.4s, v21.4s, #12
-    ror w22, w22, #16
+    ror w13, w13, #7
+    add w6, w6, w11
     add v16.4s, v16.4s, v30.4s
-    add w16, w16, w22
+    eor w22, w22, w6
     eor v29.16b, v29.16b, v16.16b
-    eor w11, w11, w16
+    ror w22, w22, #16
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #12
-    add w7, w7, w12
+    add w16, w16, w22
     add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w7
+    eor w11, w11, w16
+    ror w11, w11, #12
     str q29, [sp, #480]
-    ror w19, w19, #16
+    add w7, w7, w12
     eor v30.16b, v30.16b, v26.16b
-    add w17, w17, w19
+    eor w19, w19, w7
     shl v21.4s, v30.4s, #25
-    eor w12, w12, w17
-    ror w12, w12, #12
+    ror w19, w19, #16
     sri v21.4s, v30.4s, #7
-    add w8, w8, w13
+    add w17, w17, w19
+    eor w12, w12, w17
     ldr q29, [sp, #432]
-    eor w20, w20, w8
+    ror w12, w12, #12
     add v17.4s, v17.4s, v22.4s
+    add w8, w8, w13
+    eor v29.16b, v29.16b, v17.16b
+    eor w20, w20, w8
+    rev32 v29.8h, v29.8h
     ror w20, w20, #16
     add w14, w14, w20
-    eor v29.16b, v29.16b, v17.16b
-    eor w13, w13, w14
-    rev32 v29.8h, v29.8h
-    ror w13, w13, #12
     add v27.4s, v27.4s, v29.4s
-    add w9, w9, w10
+    eor w13, w13, w14
     eor v22.16b, v22.16b, v27.16b
+    ror w13, w13, #12
+    shl v30.4s, v22.4s, #20
+    add w9, w9, w10
+    sri v30.4s, v22.4s, #12
     eor w21, w21, w9
     ror w21, w21, #16
-    shl v30.4s, v22.4s, #20
-    add w15, w15, w21
-    sri v30.4s, v22.4s, #12
-    eor w10, w10, w15
     add v17.4s, v17.4s, v30.4s
-    ror w10, w10, #12
+    add w15, w15, w21
     eor v29.16b, v29.16b, v17.16b
+    eor w10, w10, w15
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w10, w10, #12
+    add v27.4s, v27.4s, v29.4s
     add w6, w6, w11
     eor w22, w22, w6
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w22, w22, #8
-    add v27.4s, v27.4s, v29.4s
-    add w16, w16, w22
     str q29, [sp, #432]
-    eor w11, w11, w16
-    ror w11, w11, #7
+    ror w22, w22, #8
     eor v30.16b, v30.16b, v27.16b
-    add w7, w7, w12
+    add w16, w16, w22
     shl v22.4s, v30.4s, #25
-    eor w19, w19, w7
+    eor w11, w11, w16
     sri v22.4s, v30.4s, #7
-    ror w19, w19, #8
+    ror w11, w11, #7
+    add w7, w7, w12
     ldr q29, [sp, #448]
-    add w17, w17, w19
-    eor w12, w12, w17
+    eor w19, w19, w7
     add v18.4s, v18.4s, v23.4s
-    ror w12, w12, #7
+    ror w19, w19, #8
     eor v29.16b, v29.16b, v18.16b
-    add w8, w8, w13
+    add w17, w17, w19
     rev32 v29.8h, v29.8h
-    eor w20, w20, w8
+    eor w12, w12, w17
+    ror w12, w12, #7
     add v24.4s, v24.4s, v29.4s
-    ror w20, w20, #8
-    add w14, w14, w20
+    add w8, w8, w13
     eor v23.16b, v23.16b, v24.16b
-    eor w13, w13, w14
+    eor w20, w20, w8
     shl v30.4s, v23.4s, #20
-    ror w13, w13, #7
+    ror w20, w20, #8
     sri v30.4s, v23.4s, #12
-    add w9, w9, w10
+    add w14, w14, w20
+    eor w13, w13, w14
     add v18.4s, v18.4s, v30.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
+    ror w13, w13, #7
     eor v29.16b, v29.16b, v18.16b
-    add w15, w15, w21
+    add w9, w9, w10
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
+    eor w21, w21, w9
     add v24.4s, v24.4s, v29.4s
-    ror w10, w10, #7
-    add w6, w6, w10
+    ror w21, w21, #8
+    add w15, w15, w21
     str q29, [sp, #448]
-    eor w19, w19, w6
+    eor w10, w10, w15
     eor v30.16b, v30.16b, v24.16b
-    ror w19, w19, #16
+    ror w10, w10, #7
     shl v23.4s, v30.4s, #25
-    add w14, w14, w19
+    add w6, w6, w10
     sri v23.4s, v30.4s, #7
-    eor w10, w10, w14
-    ror w10, w10, #12
+    eor w19, w19, w6
+    ror w19, w19, #16
     ldr q29, [sp, #464]
-    add w7, w7, w11
+    add w14, w14, w19
     add v19.4s, v19.4s, v20.4s
-    eor w20, w20, w7
+    eor w10, w10, w14
     eor v29.16b, v29.16b, v19.16b
-    ror w20, w20, #16
+    ror w10, w10, #12
     rev32 v29.8h, v29.8h
-    add w15, w15, w20
-    eor w11, w11, w15
+    add w7, w7, w11
+    eor w20, w20, w7
     add v25.4s, v25.4s, v29.4s
-    ror w11, w11, #12
+    ror w20, w20, #16
     eor v20.16b, v20.16b, v25.16b
-    add w8, w8, w12
+    add w15, w15, w20
     shl v30.4s, v20.4s, #20
-    eor w21, w21, w8
-    ror w21, w21, #16
+    eor w11, w11, w15
     sri v30.4s, v20.4s, #12
-    add w16, w16, w21
+    ror w11, w11, #12
+    add w8, w8, w12
     add v19.4s, v19.4s, v30.4s
-    eor w12, w12, w16
+    eor w21, w21, w8
     eor v29.16b, v29.16b, v19.16b
-    ror w12, w12, #12
+    ror w21, w21, #16
     tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w13
-    eor w22, w22, w9
+    add w16, w16, w21
     add v25.4s, v25.4s, v29.4s
-    ror w22, w22, #16
+    eor w12, w12, w16
+    ror w12, w12, #12
     str q29, [sp, #464]
-    add w17, w17, w22
+    add w9, w9, w13
     eor v30.16b, v30.16b, v25.16b
-    eor w13, w13, w17
+    eor w22, w22, w9
     shl v20.4s, v30.4s, #25
-    ror w13, w13, #12
-    add w6, w6, w10
+    ror w22, w22, #16
     sri v20.4s, v30.4s, #7
-    eor w19, w19, w6
+    add w17, w17, w22
+    eor w13, w13, w17
     add v0.4s, v0.4s, v4.4s
-    ror w19, w19, #8
+    ror w13, w13, #12
     add v1.4s, v1.4s, v5.4s
-    add w14, w14, w19
-    eor w10, w10, w14
+    add w6, w6, w10
     add v2.4s, v2.4s, v6.4s
-    ror w10, w10, #7
+    eor w19, w19, w6
     add v3.4s, v3.4s, v7.4s
-    add w7, w7, w11
+    ror w19, w19, #8
+    add w14, w14, w19
     eor v12.16b, v12.16b, v0.16b
-    eor w20, w20, w7
+    eor w10, w10, w14
     eor v13.16b, v13.16b, v1.16b
-    ror w20, w20, #8
-    add w15, w15, w20
+    ror w10, w10, #7
     eor v14.16b, v14.16b, v2.16b
-    eor w11, w11, w15
+    add w7, w7, w11
     eor v15.16b, v15.16b, v3.16b
-    ror w11, w11, #7
+    eor w20, w20, w7
+    ror w20, w20, #8
     rev32 v12.8h, v12.8h
-    add w8, w8, w12
+    add w15, w15, w20
     rev32 v13.8h, v13.8h
-    eor w21, w21, w8
-    ror w21, w21, #8
+    eor w11, w11, w15
     rev32 v14.8h, v14.8h
-    add w16, w16, w21
+    ror w11, w11, #7
     rev32 v15.8h, v15.8h
-    eor w12, w12, w16
+    add w8, w8, w12
+    eor w21, w21, w8
     add v8.4s, v8.4s, v12.4s
-    ror w12, w12, #7
+    ror w21, w21, #8
     add v9.4s, v9.4s, v13.4s
-    add w9, w9, w13
-    eor w22, w22, w9
+    add w16, w16, w21
     add v10.4s, v10.4s, v14.4s
-    ror w22, w22, #8
+    eor w12, w12, w16
     add v11.4s, v11.4s, v15.4s
-    add w17, w17, w22
+    ror w12, w12, #7
+    add w9, w9, w13
     eor v4.16b, v4.16b, v8.16b
-    eor w13, w13, w17
-    ror w13, w13, #7
+    eor w22, w22, w9
     eor v5.16b, v5.16b, v9.16b
-    add w6, w6, w11
+    ror w22, w22, #8
     eor v6.16b, v6.16b, v10.16b
-    eor w22, w22, w6
+    add w17, w17, w22
     eor v7.16b, v7.16b, v11.16b
-    ror w22, w22, #16
+    eor w13, w13, w17
+    ror w13, w13, #7
     shl v30.4s, v4.4s, #20
-    add w16, w16, w22
-    eor w11, w11, w16
+    add w6, w6, w11
     sri v30.4s, v4.4s, #12
-    ror w11, w11, #12
+    eor w22, w22, w6
     shl v4.4s, v5.4s, #20
-    add w7, w7, w12
+    ror w22, w22, #16
     sri v4.4s, v5.4s, #12
-    eor w19, w19, w7
+    add w16, w16, w22
+    eor w11, w11, w16
     shl v5.4s, v6.4s, #20
-    ror w19, w19, #16
-    add w17, w17, w19
+    ror w11, w11, #12
     sri v5.4s, v6.4s, #12
-    eor w12, w12, w17
+    add w7, w7, w12
     shl v6.4s, v7.4s, #20
-    ror w12, w12, #12
+    eor w19, w19, w7
     sri v6.4s, v7.4s, #12
-    add w8, w8, w13
-    eor w20, w20, w8
+    ror w19, w19, #16
     add v0.4s, v0.4s, v30.4s
-    ror w20, w20, #16
+    add w17, w17, w19
+    eor w12, w12, w17
     add v1.4s, v1.4s, v4.4s
-    add w14, w14, w20
+    ror w12, w12, #12
     add v2.4s, v2.4s, v5.4s
-    eor w13, w13, w14
+    add w8, w8, w13
     add v3.4s, v3.4s, v6.4s
-    ror w13, w13, #12
-    add w9, w9, w10
+    eor w20, w20, w8
     eor v12.16b, v12.16b, v0.16b
-    eor w21, w21, w9
+    ror w20, w20, #16
+    add w14, w14, w20
     eor v13.16b, v13.16b, v1.16b
-    ror w21, w21, #16
+    eor w13, w13, w14
     eor v14.16b, v14.16b, v2.16b
-    add w15, w15, w21
+    ror w13, w13, #12
     eor v15.16b, v15.16b, v3.16b
-    eor w10, w10, w15
-    ror w10, w10, #12
+    add w9, w9, w10
     tbl v12.16b, {v12.16b}, v31.16b
-    add w6, w6, w11
+    eor w21, w21, w9
+    ror w21, w21, #16
     tbl v13.16b, {v13.16b}, v31.16b
-    eor w22, w22, w6
+    add w15, w15, w21
     tbl v14.16b, {v14.16b}, v31.16b
-    ror w22, w22, #8
+    eor w10, w10, w15
     tbl v15.16b, {v15.16b}, v31.16b
-    add w16, w16, w22
-    eor w11, w11, w16
+    ror w10, w10, #12
     add v8.4s, v8.4s, v12.4s
-    ror w11, w11, #7
+    add w6, w6, w11
+    eor w22, w22, w6
     add v9.4s, v9.4s, v13.4s
-    add w7, w7, w12
+    ror w22, w22, #8
     add v10.4s, v10.4s, v14.4s
-    eor w19, w19, w7
-    ror w19, w19, #8
+    add w16, w16, w22
     add v11.4s, v11.4s, v15.4s
-    add w17, w17, w19
+    eor w11, w11, w16
     eor v30.16b, v30.16b, v8.16b
-    eor w12, w12, w17
+    ror w11, w11, #7
+    add w7, w7, w12
     eor v4.16b, v4.16b, v9.16b
-    ror w12, w12, #7
+    eor w19, w19, w7
     eor v5.16b, v5.16b, v10.16b
-    add w8, w8, w13
-    eor w20, w20, w8
+    ror w19, w19, #8
     eor v6.16b, v6.16b, v11.16b
-    ror w20, w20, #8
+    add w17, w17, w19
     shl v7.4s, v6.4s, #25
-    add w14, w14, w20
-    sri v7.4s, v6.4s, #7
-    eor w13, w13, w14
-    shl v6.4s, v5.4s, #25
-    ror w13, w13, #7
-    add w9, w9, w10
-    sri v6.4s, v5.4s, #7
-    eor w21, w21, w9
-    shl v5.4s, v4.4s, #25
-    ror w21, w21, #8
-    sri v5.4s, v4.4s, #7
-    add w15, w15, w21
-    eor w10, w10, w15
-    shl v4.4s, v30.4s, #25
-    ror w10, w10, #7
-    sri v4.4s, v30.4s, #7
-    add w6, w6, w10
-    ldr q29, [sp, #432]
-    eor w19, w19, w6
-    add v16.4s, v16.4s, v20.4s
-    ror w19, w19, #16
-    add w14, w14, w19
-    eor v29.16b, v29.16b, v16.16b
-    eor w10, w10, w14
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #12
-    add v24.4s, v24.4s, v29.4s
-    add w7, w7, w11
-    eor v20.16b, v20.16b, v24.16b
-    eor w20, w20, w7
-    ror w20, w20, #16
-    shl v30.4s, v20.4s, #20
-    add w15, w15, w20
-    sri v30.4s, v20.4s, #12
-    eor w11, w11, w15
-    add v16.4s, v16.4s, v30.4s
-    ror w11, w11, #12
-    add w8, w8, w12
-    eor v29.16b, v29.16b, v16.16b
-    eor w21, w21, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w21, w21, #16
-    add v24.4s, v24.4s, v29.4s
-    add w16, w16, w21
-    str q29, [sp, #432]
-    eor w12, w12, w16
-    ror w12, w12, #12
-    eor v30.16b, v30.16b, v24.16b
-    add w9, w9, w13
-    shl v20.4s, v30.4s, #25
-    eor w22, w22, w9
-    sri v20.4s, v30.4s, #7
-    ror w22, w22, #16
-    ldr q29, [sp, #448]
-    add w17, w17, w22
-    eor w13, w13, w17
-    add v17.4s, v17.4s, v21.4s
-    ror w13, w13, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w6, w6, w10
-    rev32 v29.8h, v29.8h
-    eor w19, w19, w6
-    add v25.4s, v25.4s, v29.4s
-    ror w19, w19, #8
-    add w14, w14, w19
-    eor v21.16b, v21.16b, v25.16b
-    eor w10, w10, w14
-    shl v30.4s, v21.4s, #20
-    ror w10, w10, #7
-    sri v30.4s, v21.4s, #12
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v17.4s, v17.4s, v30.4s
-    ror w20, w20, #8
-    eor v29.16b, v29.16b, v17.16b
-    add w15, w15, w20
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w15
-    add v25.4s, v25.4s, v29.4s
-    ror w11, w11, #7
-    add w8, w8, w12
-    str q29, [sp, #448]
-    eor w21, w21, w8
-    eor v30.16b, v30.16b, v25.16b
-    ror w21, w21, #8
-    shl v21.4s, v30.4s, #25
-    add w16, w16, w21
-    sri v21.4s, v30.4s, #7
-    eor w12, w12, w16
-    ror w12, w12, #7
-    ldr q29, [sp, #464]
-    add w9, w9, w13
-    add v18.4s, v18.4s, v22.4s
-    eor w22, w22, w9
-    eor v29.16b, v29.16b, v18.16b
-    ror w22, w22, #8
-    add w17, w17, w22
-    rev32 v29.8h, v29.8h
-    eor w13, w13, w17
-    add v26.4s, v26.4s, v29.4s
-    ror w13, w13, #7
-    eor v22.16b, v22.16b, v26.16b
-    add w6, w6, w11
-    shl v30.4s, v22.4s, #20
-    eor w22, w22, w6
-    ror w22, w22, #16
-    sri v30.4s, v22.4s, #12
-    add w16, w16, w22
-    add v18.4s, v18.4s, v30.4s
-    eor w11, w11, w16
-    eor v29.16b, v29.16b, v18.16b
-    ror w11, w11, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v26.4s, v26.4s, v29.4s
-    ror w19, w19, #16
-    str q29, [sp, #464]
-    add w17, w17, w19
-    eor v30.16b, v30.16b, v26.16b
     eor w12, w12, w17
-    shl v22.4s, v30.4s, #25
-    ror w12, w12, #12
+    ror w12, w12, #7
+    sri v7.4s, v6.4s, #7
     add w8, w8, w13
-    sri v22.4s, v30.4s, #7
+    shl v6.4s, v5.4s, #25
     eor w20, w20, w8
-    ldr q29, [sp, #480]
-    ror w20, w20, #16
-    add v19.4s, v19.4s, v23.4s
+    sri v6.4s, v5.4s, #7
+    ror w20, w20, #8
+    shl v5.4s, v4.4s, #25
     add w14, w14, w20
     eor w13, w13, w14
-    eor v29.16b, v29.16b, v19.16b
-    ror w13, w13, #12
-    rev32 v29.8h, v29.8h
+    sri v5.4s, v4.4s, #7
+    ror w13, w13, #7
+    shl v4.4s, v30.4s, #25
     add w9, w9, w10
-    add v27.4s, v27.4s, v29.4s
+    sri v4.4s, v30.4s, #7
     eor w21, w21, w9
-    eor v23.16b, v23.16b, v27.16b
-    ror w21, w21, #16
+    ldr q29, [sp, #432]
+    ror w21, w21, #8
     add w15, w15, w21
-    shl v30.4s, v23.4s, #20
+    add v16.4s, v16.4s, v20.4s
     eor w10, w10, w15
-    sri v30.4s, v23.4s, #12
+    eor v29.16b, v29.16b, v16.16b
+    ror w10, w10, #7
+    rev32 v29.8h, v29.8h
+    add w6, w6, w10
+    add v24.4s, v24.4s, v29.4s
+    eor w19, w19, w6
+    ror w19, w19, #16
+    eor v20.16b, v20.16b, v24.16b
+    add w14, w14, w19
+    shl v30.4s, v20.4s, #20
+    eor w10, w10, w14
+    sri v30.4s, v20.4s, #12
     ror w10, w10, #12
-    add v19.4s, v19.4s, v30.4s
-    add w6, w6, w11
-    eor v29.16b, v29.16b, v19.16b
-    eor w22, w22, w6
-    ror w22, w22, #8
+    add v16.4s, v16.4s, v30.4s
+    add w7, w7, w11
+    eor w20, w20, w7
+    eor v29.16b, v29.16b, v16.16b
+    ror w20, w20, #16
     tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w22
-    add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w16
-    str q29, [sp, #480]
-    ror w11, w11, #7
-    add w7, w7, w12
-    eor v30.16b, v30.16b, v27.16b
-    eor w19, w19, w7
-    shl v23.4s, v30.4s, #25
+    add w15, w15, w20
+    add v24.4s, v24.4s, v29.4s
+    eor w11, w11, w15
+    str q29, [sp, #432]
+    ror w11, w11, #12
+    add w8, w8, w12
+    eor v30.16b, v30.16b, v24.16b
+    eor w21, w21, w8
+    shl v20.4s, v30.4s, #25
+    ror w21, w21, #16
+    sri v20.4s, v30.4s, #7
+    add w16, w16, w21
+    ldr q29, [sp, #448]
+    eor w12, w12, w16
+    ror w12, w12, #12
+    add v17.4s, v17.4s, v21.4s
+    add w9, w9, w13
+    eor v29.16b, v29.16b, v17.16b
+    eor w22, w22, w9
+    rev32 v29.8h, v29.8h
+    ror w22, w22, #16
+    add v25.4s, v25.4s, v29.4s
+    add w17, w17, w22
+    eor w13, w13, w17
+    eor v21.16b, v21.16b, v25.16b
+    ror w13, w13, #12
+    shl v30.4s, v21.4s, #20
+    add w6, w6, w10
+    sri v30.4s, v21.4s, #12
+    eor w19, w19, w6
+    add v17.4s, v17.4s, v30.4s
     ror w19, w19, #8
-    sri v23.4s, v30.4s, #7
+    add w14, w14, w19
+    eor v29.16b, v29.16b, v17.16b
+    eor w10, w10, w14
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w10, w10, #7
+    add v25.4s, v25.4s, v29.4s
+    add w7, w7, w11
+    str q29, [sp, #448]
+    eor w20, w20, w7
+    ror w20, w20, #8
+    eor v30.16b, v30.16b, v25.16b
+    add w15, w15, w20
+    shl v21.4s, v30.4s, #25
+    eor w11, w11, w15
+    sri v21.4s, v30.4s, #7
+    ror w11, w11, #7
+    ldr q29, [sp, #464]
+    add w8, w8, w12
+    eor w21, w21, w8
+    add v18.4s, v18.4s, v22.4s
+    ror w21, w21, #8
+    eor v29.16b, v29.16b, v18.16b
+    add w16, w16, w21
+    rev32 v29.8h, v29.8h
+    eor w12, w12, w16
+    add v26.4s, v26.4s, v29.4s
+    ror w12, w12, #7
+    add w9, w9, w13
+    eor v22.16b, v22.16b, v26.16b
+    eor w22, w22, w9
+    shl v30.4s, v22.4s, #20
+    ror w22, w22, #8
+    sri v30.4s, v22.4s, #12
+    add w17, w17, w22
+    add v18.4s, v18.4s, v30.4s
+    eor w13, w13, w17
+    ror w13, w13, #7
+    eor v29.16b, v29.16b, v18.16b
+    add w6, w6, w11
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w22, w22, w6
+    add v26.4s, v26.4s, v29.4s
+    ror w22, w22, #16
+    str q29, [sp, #464]
+    add w16, w16, w22
+    eor w11, w11, w16
+    eor v30.16b, v30.16b, v26.16b
+    ror w11, w11, #12
+    shl v22.4s, v30.4s, #25
+    add w7, w7, w12
+    sri v22.4s, v30.4s, #7
+    eor w19, w19, w7
+    ldr q29, [sp, #480]
+    ror w19, w19, #16
     add w17, w17, w19
+    add v19.4s, v19.4s, v23.4s
+    eor w12, w12, w17
+    eor v29.16b, v29.16b, v19.16b
+    ror w12, w12, #12
+    rev32 v29.8h, v29.8h
+    add w8, w8, w13
+    add v27.4s, v27.4s, v29.4s
+    eor w20, w20, w8
+    ror w20, w20, #16
+    eor v23.16b, v23.16b, v27.16b
+    add w14, w14, w20
+    shl v30.4s, v23.4s, #20
+    eor w13, w13, w14
+    sri v30.4s, v23.4s, #12
+    ror w13, w13, #12
+    add v19.4s, v19.4s, v30.4s
+    add w9, w9, w10
+    eor w21, w21, w9
+    eor v29.16b, v29.16b, v19.16b
+    ror w21, w21, #16
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w15, w15, w21
+    add v27.4s, v27.4s, v29.4s
+    eor w10, w10, w15
+    str q29, [sp, #480]
+    ror w10, w10, #12
+    eor v30.16b, v30.16b, v27.16b
+    add w6, w6, w11
+    eor w22, w22, w6
+    shl v23.4s, v30.4s, #25
+    ror w22, w22, #8
+    sri v23.4s, v30.4s, #7
+    add w16, w16, w22
     add v0.4s, v0.4s, v5.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
+    eor w11, w11, w16
     add v1.4s, v1.4s, v6.4s
-    add w8, w8, w13
+    ror w11, w11, #7
+    add w7, w7, w12
     add v2.4s, v2.4s, v7.4s
-    eor w20, w20, w8
+    eor w19, w19, w7
     add v3.4s, v3.4s, v4.4s
-    ror w20, w20, #8
+    ror w19, w19, #8
     eor v15.16b, v15.16b, v0.16b
+    add w17, w17, w19
+    eor v12.16b, v12.16b, v1.16b
+    eor w12, w12, w17
+    ror w12, w12, #7
+    eor v13.16b, v13.16b, v2.16b
+    add w8, w8, w13
+    eor v14.16b, v14.16b, v3.16b
+    eor w20, w20, w8
+    rev32 v15.8h, v15.8h
+    ror w20, w20, #8
+    rev32 v12.8h, v12.8h
     add w14, w14, w20
     eor w13, w13, w14
-    eor v12.16b, v12.16b, v1.16b
-    ror w13, w13, #7
-    eor v13.16b, v13.16b, v2.16b
-    add w9, w9, w10
-    eor v14.16b, v14.16b, v3.16b
-    eor w21, w21, w9
-    ror w21, w21, #8
-    rev32 v15.8h, v15.8h
-    add w15, w15, w21
-    rev32 v12.8h, v12.8h
-    eor w10, w10, w15
     rev32 v13.8h, v13.8h
-    ror w10, w10, #7
+    ror w13, w13, #7
     rev32 v14.8h, v14.8h
-    add w6, w6, w10
-    eor w19, w19, w6
+    add w9, w9, w10
     add v10.4s, v10.4s, v15.4s
-    ror w19, w19, #16
+    eor w21, w21, w9
     add v11.4s, v11.4s, v12.4s
-    add w14, w14, w19
+    ror w21, w21, #8
+    add w15, w15, w21
     add v8.4s, v8.4s, v13.4s
-    eor w10, w10, w14
+    eor w10, w10, w15
     add v9.4s, v9.4s, v14.4s
-    ror w10, w10, #12
-    add w7, w7, w11
+    ror w10, w10, #7
     eor v5.16b, v5.16b, v10.16b
-    eor w20, w20, w7
+    add w6, w6, w10
     eor v6.16b, v6.16b, v11.16b
-    ror w20, w20, #16
+    eor w19, w19, w6
+    ror w19, w19, #16
     eor v7.16b, v7.16b, v8.16b
-    add w15, w15, w20
+    add w14, w14, w19
     eor v4.16b, v4.16b, v9.16b
-    eor w11, w11, w15
-    ror w11, w11, #12
+    eor w10, w10, w14
     shl v30.4s, v5.4s, #20
-    add w8, w8, w12
+    ror w10, w10, #12
     sri v30.4s, v5.4s, #12
-    eor w21, w21, w8
+    add w7, w7, w11
+    eor w20, w20, w7
     shl v5.4s, v6.4s, #20
-    ror w21, w21, #16
-    add w16, w16, w21
+    ror w20, w20, #16
     sri v5.4s, v6.4s, #12
-    eor w12, w12, w16
+    add w15, w15, w20
     shl v6.4s, v7.4s, #20
-    ror w12, w12, #12
+    eor w11, w11, w15
     sri v6.4s, v7.4s, #12
-    add w9, w9, w13
+    ror w11, w11, #12
+    add w8, w8, w12
     shl v7.4s, v4.4s, #20
-    eor w22, w22, w9
-    ror w22, w22, #16
+    eor w21, w21, w8
     sri v7.4s, v4.4s, #12
-    add w17, w17, w22
+    ror w21, w21, #16
     add v0.4s, v0.4s, v30.4s
-    eor w13, w13, w17
+    add w16, w16, w21
     add v1.4s, v1.4s, v5.4s
-    ror w13, w13, #12
+    eor w12, w12, w16
+    ror w12, w12, #12
     add v2.4s, v2.4s, v6.4s
-    add w6, w6, w10
-    eor w19, w19, w6
+    add w9, w9, w13
     add v3.4s, v3.4s, v7.4s
-    ror w19, w19, #8
+    eor w22, w22, w9
     eor v15.16b, v15.16b, v0.16b
-    add w14, w14, w19
+    ror w22, w22, #16
     eor v12.16b, v12.16b, v1.16b
-    eor w10, w10, w14
-    ror w10, w10, #7
+    add w17, w17, w22
+    eor w13, w13, w17
     eor v13.16b, v13.16b, v2.16b
-    add w7, w7, w11
+    ror w13, w13, #12
     eor v14.16b, v14.16b, v3.16b
-    eor w20, w20, w7
+    add w6, w6, w10
     tbl v15.16b, {v15.16b}, v31.16b
-    ror w20, w20, #8
+    eor w19, w19, w6
     tbl v12.16b, {v12.16b}, v31.16b
-    add w15, w15, w20
-    eor w11, w11, w15
+    ror w19, w19, #8
+    add w14, w14, w19
     tbl v13.16b, {v13.16b}, v31.16b
-    ror w11, w11, #7
+    eor w10, w10, w14
     tbl v14.16b, {v14.16b}, v31.16b
-    add w8, w8, w12
+    ror w10, w10, #7
     add v10.4s, v10.4s, v15.4s
-    eor w21, w21, w8
+    add w7, w7, w11
     add v11.4s, v11.4s, v12.4s
-    ror w21, w21, #8
-    add w16, w16, w21
+    eor w20, w20, w7
+    ror w20, w20, #8
     add v8.4s, v8.4s, v13.4s
-    eor w12, w12, w16
+    add w15, w15, w20
     add v9.4s, v9.4s, v14.4s
-    ror w12, w12, #7
+    eor w11, w11, w15
     eor v30.16b, v30.16b, v10.16b
-    add w9, w9, w13
+    ror w11, w11, #7
     eor v5.16b, v5.16b, v11.16b
-    eor w22, w22, w9
-    ror w22, w22, #8
+    add w8, w8, w12
+    eor w21, w21, w8
     eor v6.16b, v6.16b, v8.16b
-    add w17, w17, w22
+    ror w21, w21, #8
     eor v7.16b, v7.16b, v9.16b
-    eor w13, w13, w17
+    add w16, w16, w21
     shl v4.4s, v7.4s, #25
-    ror w13, w13, #7
-    add w6, w6, w11
+    eor w12, w12, w16
     sri v4.4s, v7.4s, #7
-    eor w22, w22, w6
+    ror w12, w12, #7
+    add w9, w9, w13
     shl v7.4s, v6.4s, #25
-    ror w22, w22, #16
+    eor w22, w22, w9
     sri v7.4s, v6.4s, #7
-    add w16, w16, w22
+    ror w22, w22, #8
     shl v6.4s, v5.4s, #25
-    eor w11, w11, w16
-    ror w11, w11, #12
+    add w17, w17, w22
     sri v6.4s, v5.4s, #7
-    add w7, w7, w12
+    eor w13, w13, w17
+    ror w13, w13, #7
     shl v5.4s, v30.4s, #25
-    eor w19, w19, w7
+    add w6, w6, w11
     sri v5.4s, v30.4s, #7
-    ror w19, w19, #16
+    eor w22, w22, w6
     ldr q29, [sp, #480]
-    add w17, w17, w19
-    eor w12, w12, w17
+    ror w22, w22, #16
     add v16.4s, v16.4s, v21.4s
-    ror w12, w12, #12
+    add w16, w16, w22
+    eor w11, w11, w16
     eor v29.16b, v29.16b, v16.16b
-    add w8, w8, w13
+    ror w11, w11, #12
     rev32 v29.8h, v29.8h
-    eor w20, w20, w8
-    ror w20, w20, #16
+    add w7, w7, w12
     add v26.4s, v26.4s, v29.4s
-    add w14, w14, w20
+    eor w19, w19, w7
     eor v21.16b, v21.16b, v26.16b
-    eor w13, w13, w14
+    ror w19, w19, #16
+    add w17, w17, w19
     shl v30.4s, v21.4s, #20
-    ror w13, w13, #12
+    eor w12, w12, w17
     sri v30.4s, v21.4s, #12
+    ror w12, w12, #12
+    add v16.4s, v16.4s, v30.4s
+    add w8, w8, w13
+    eor v29.16b, v29.16b, v16.16b
+    eor w20, w20, w8
+    ror w20, w20, #16
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w14, w14, w20
+    add v26.4s, v26.4s, v29.4s
+    eor w13, w13, w14
+    str q29, [sp, #480]
+    ror w13, w13, #12
+    eor v30.16b, v30.16b, v26.16b
     add w9, w9, w10
     eor w21, w21, w9
-    add v16.4s, v16.4s, v30.4s
-    ror w21, w21, #16
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
-    add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #12
-    add w6, w6, w11
-    str q29, [sp, #480]
-    eor w22, w22, w6
-    eor v30.16b, v30.16b, v26.16b
-    ror w22, w22, #8
     shl v21.4s, v30.4s, #25
-    add w16, w16, w22
-    eor w11, w11, w16
+    ror w21, w21, #16
     sri v21.4s, v30.4s, #7
-    ror w11, w11, #7
+    add w15, w15, w21
     ldr q29, [sp, #432]
-    add w7, w7, w12
+    eor w10, w10, w15
     add v17.4s, v17.4s, v22.4s
-    eor w19, w19, w7
+    ror w10, w10, #12
+    add w6, w6, w11
     eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #8
-    add w17, w17, w19
+    eor w22, w22, w6
     rev32 v29.8h, v29.8h
-    eor w12, w12, w17
+    ror w22, w22, #8
     add v27.4s, v27.4s, v29.4s
-    ror w12, w12, #7
+    add w16, w16, w22
     eor v22.16b, v22.16b, v27.16b
-    add w8, w8, w13
+    eor w11, w11, w16
+    ror w11, w11, #7
     shl v30.4s, v22.4s, #20
-    eor w20, w20, w8
-    ror w20, w20, #8
+    add w7, w7, w12
     sri v30.4s, v22.4s, #12
-    add w14, w14, w20
+    eor w19, w19, w7
     add v17.4s, v17.4s, v30.4s
-    eor w13, w13, w14
+    ror w19, w19, #8
     eor v29.16b, v29.16b, v17.16b
-    ror w13, w13, #7
+    add w17, w17, w19
+    eor w12, w12, w17
     tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w10
-    eor w21, w21, w9
+    ror w12, w12, #7
     add v27.4s, v27.4s, v29.4s
-    ror w21, w21, #8
+    add w8, w8, w13
     str q29, [sp, #432]
-    add w15, w15, w21
+    eor w20, w20, w8
     eor v30.16b, v30.16b, v27.16b
-    eor w10, w10, w15
-    ror w10, w10, #7
+    ror w20, w20, #8
     shl v22.4s, v30.4s, #25
-    add w6, w6, w10
+    add w14, w14, w20
+    eor w13, w13, w14
     sri v22.4s, v30.4s, #7
-    eor w19, w19, w6
+    ror w13, w13, #7
     ldr q29, [sp, #448]
-    ror w19, w19, #16
+    add w9, w9, w10
     add v18.4s, v18.4s, v23.4s
-    add w14, w14, w19
-    eor w10, w10, w14
+    eor w21, w21, w9
     eor v29.16b, v29.16b, v18.16b
-    ror w10, w10, #12
+    ror w21, w21, #8
+    add w15, w15, w21
     rev32 v29.8h, v29.8h
-    add w7, w7, w11
+    eor w10, w10, w15
     add v24.4s, v24.4s, v29.4s
-    eor w20, w20, w7
+    ror w10, w10, #7
     eor v23.16b, v23.16b, v24.16b
-    ror w20, w20, #16
-    add w15, w15, w20
+    add w6, w6, w10
     shl v30.4s, v23.4s, #20
-    eor w11, w11, w15
+    eor w19, w19, w6
+    ror w19, w19, #16
     sri v30.4s, v23.4s, #12
-    ror w11, w11, #12
+    add w14, w14, w19
     add v18.4s, v18.4s, v30.4s
-    add w8, w8, w12
-    eor w21, w21, w8
+    eor w10, w10, w14
     eor v29.16b, v29.16b, v18.16b
-    ror w21, w21, #16
+    ror w10, w10, #12
     tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w21
+    add w7, w7, w11
+    eor w20, w20, w7
     add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w16
+    ror w20, w20, #16
     str q29, [sp, #448]
-    ror w12, w12, #12
-    add w9, w9, w13
+    add w15, w15, w20
     eor v30.16b, v30.16b, v24.16b
-    eor w22, w22, w9
+    eor w11, w11, w15
     shl v23.4s, v30.4s, #25
-    ror w22, w22, #16
+    ror w11, w11, #12
+    add w8, w8, w12
     sri v23.4s, v30.4s, #7
-    add w17, w17, w22
+    eor w21, w21, w8
     ldr q29, [sp, #464]
-    eor w13, w13, w17
-    ror w13, w13, #12
+    ror w21, w21, #16
     add v19.4s, v19.4s, v20.4s
-    add w6, w6, w10
+    add w16, w16, w21
     eor v29.16b, v29.16b, v19.16b
-    eor w19, w19, w6
+    eor w12, w12, w16
+    ror w12, w12, #12
     rev32 v29.8h, v29.8h
-    ror w19, w19, #8
+    add w9, w9, w13
     add v25.4s, v25.4s, v29.4s
-    add w14, w14, w19
-    eor w10, w10, w14
+    eor w22, w22, w9
     eor v20.16b, v20.16b, v25.16b
-    ror w10, w10, #7
+    ror w22, w22, #16
     shl v30.4s, v20.4s, #20
-    add w7, w7, w11
+    add w17, w17, w22
+    eor w13, w13, w17
     sri v30.4s, v20.4s, #12
+    ror w13, w13, #12
+    add v19.4s, v19.4s, v30.4s
+    add w6, w6, w10
+    eor v29.16b, v29.16b, v19.16b
+    eor w19, w19, w6
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w19, w19, #8
+    add w14, w14, w19
+    add v25.4s, v25.4s, v29.4s
+    eor w10, w10, w14
+    str q29, [sp, #464]
+    ror w10, w10, #7
+    eor v30.16b, v30.16b, v25.16b
+    add w7, w7, w11
+    shl v20.4s, v30.4s, #25
     eor w20, w20, w7
     ror w20, w20, #8
-    add v19.4s, v19.4s, v30.4s
-    add w15, w15, w20
-    eor v29.16b, v29.16b, v19.16b
-    eor w11, w11, w15
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w11, w11, #7
-    add v25.4s, v25.4s, v29.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    str q29, [sp, #464]
-    ror w21, w21, #8
-    eor v30.16b, v30.16b, v25.16b
-    add w16, w16, w21
-    shl v20.4s, v30.4s, #25
-    eor w12, w12, w16
     sri v20.4s, v30.4s, #7
-    ror w12, w12, #7
-    add w9, w9, w13
+    add w15, w15, w20
     add v0.4s, v0.4s, v4.4s
-    eor w22, w22, w9
+    eor w11, w11, w15
     add v1.4s, v1.4s, v5.4s
-    ror w22, w22, #8
+    ror w11, w11, #7
     add v2.4s, v2.4s, v6.4s
-    add w17, w17, w22
-    eor w13, w13, w17
+    add w8, w8, w12
+    eor w21, w21, w8
     add v3.4s, v3.4s, v7.4s
-    ror w13, w13, #7
+    ror w21, w21, #8
     eor v12.16b, v12.16b, v0.16b
-    add w6, w6, w11
+    add w16, w16, w21
     eor v13.16b, v13.16b, v1.16b
-    eor w22, w22, w6
+    eor w12, w12, w16
     eor v14.16b, v14.16b, v2.16b
-    ror w22, w22, #16
-    add w16, w16, w22
+    ror w12, w12, #7
+    add w9, w9, w13
     eor v15.16b, v15.16b, v3.16b
-    eor w11, w11, w16
+    eor w22, w22, w9
     rev32 v12.8h, v12.8h
-    ror w11, w11, #12
+    ror w22, w22, #8
     rev32 v13.8h, v13.8h
-    add w7, w7, w12
+    add w17, w17, w22
     rev32 v14.8h, v14.8h
-    eor w19, w19, w7
-    ror w19, w19, #16
+    eor w13, w13, w17
+    ror w13, w13, #7
     rev32 v15.8h, v15.8h
-    add w17, w17, w19
+    add w6, w6, w11
     add v8.4s, v8.4s, v12.4s
-    eor w12, w12, w17
+    eor w22, w22, w6
     add v9.4s, v9.4s, v13.4s
-    ror w12, w12, #12
-    add w8, w8, w13
+    ror w22, w22, #16
     add v10.4s, v10.4s, v14.4s
-    eor w20, w20, w8
+    add w16, w16, w22
+    eor w11, w11, w16
     add v11.4s, v11.4s, v15.4s
-    ror w20, w20, #16
+    ror w11, w11, #12
     eor v4.16b, v4.16b, v8.16b
-    add w14, w14, w20
+    add w7, w7, w12
     eor v5.16b, v5.16b, v9.16b
-    eor w13, w13, w14
-    ror w13, w13, #12
+    eor w19, w19, w7
     eor v6.16b, v6.16b, v10.16b
-    add w9, w9, w10
+    ror w19, w19, #16
+    add w17, w17, w19
     eor v7.16b, v7.16b, v11.16b
-    eor w21, w21, w9
+    eor w12, w12, w17
     shl v30.4s, v4.4s, #20
-    ror w21, w21, #16
+    ror w12, w12, #12
     sri v30.4s, v4.4s, #12
-    add w15, w15, w21
-    eor w10, w10, w15
+    add w8, w8, w13
     shl v4.4s, v5.4s, #20
-    ror w10, w10, #12
+    eor w20, w20, w8
+    ror w20, w20, #16
     sri v4.4s, v5.4s, #12
-    add w6, w6, w11
+    add w14, w14, w20
     shl v5.4s, v6.4s, #20
-    eor w22, w22, w6
+    eor w13, w13, w14
     sri v5.4s, v6.4s, #12
-    ror w22, w22, #8
-    add w16, w16, w22
+    ror w13, w13, #12
     shl v6.4s, v7.4s, #20
-    eor w11, w11, w16
+    add w9, w9, w10
+    eor w21, w21, w9
     sri v6.4s, v7.4s, #12
-    ror w11, w11, #7
+    ror w21, w21, #16
     add v0.4s, v0.4s, v30.4s
-    add w7, w7, w12
-    eor w19, w19, w7
+    add w15, w15, w21
     add v1.4s, v1.4s, v4.4s
-    ror w19, w19, #8
+    eor w10, w10, w15
     add v2.4s, v2.4s, v5.4s
-    add w17, w17, w19
+    ror w10, w10, #12
+    add w6, w6, w11
     add v3.4s, v3.4s, v6.4s
-    eor w12, w12, w17
+    eor w22, w22, w6
     eor v12.16b, v12.16b, v0.16b
-    ror w12, w12, #7
-    add w8, w8, w13
+    ror w22, w22, #8
     eor v13.16b, v13.16b, v1.16b
-    eor w20, w20, w8
+    add w16, w16, w22
     eor v14.16b, v14.16b, v2.16b
-    ror w20, w20, #8
+    eor w11, w11, w16
+    ror w11, w11, #7
     eor v15.16b, v15.16b, v3.16b
-    add w14, w14, w20
+    add w7, w7, w12
     tbl v12.16b, {v12.16b}, v31.16b
-    eor w13, w13, w14
-    ror w13, w13, #7
+    eor w19, w19, w7
     tbl v13.16b, {v13.16b}, v31.16b
-    add w9, w9, w10
+    ror w19, w19, #8
     tbl v14.16b, {v14.16b}, v31.16b
-    eor w21, w21, w9
+    add w17, w17, w19
+    eor w12, w12, w17
     tbl v15.16b, {v15.16b}, v31.16b
-    ror w21, w21, #8
-    add w15, w15, w21
+    ror w12, w12, #7
     add v8.4s, v8.4s, v12.4s
-    eor w10, w10, w15
+    add w8, w8, w13
     add v9.4s, v9.4s, v13.4s
-    ror w10, w10, #7
+    eor w20, w20, w8
     add v10.4s, v10.4s, v14.4s
-    add w6, w6, w10
+    ror w20, w20, #8
+    add w14, w14, w20
     add v11.4s, v11.4s, v15.4s
-    eor w19, w19, w6
-    ror w19, w19, #16
+    eor w13, w13, w14
     eor v30.16b, v30.16b, v8.16b
-    add w14, w14, w19
+    ror w13, w13, #7
     eor v4.16b, v4.16b, v9.16b
-    eor w10, w10, w14
+    add w9, w9, w10
     eor v5.16b, v5.16b, v10.16b
-    ror w10, w10, #12
+    eor w21, w21, w9
+    ror w21, w21, #8
     eor v6.16b, v6.16b, v11.16b
-    add w7, w7, w11
-    eor w20, w20, w7
+    add w15, w15, w21
     shl v7.4s, v6.4s, #25
-    ror w20, w20, #16
+    eor w10, w10, w15
     sri v7.4s, v6.4s, #7
-    add w15, w15, w20
+    ror w10, w10, #7
     shl v6.4s, v5.4s, #25
-    eor w11, w11, w15
-    sri v6.4s, v5.4s, #7
-    ror w11, w11, #12
-    add w8, w8, w12
-    shl v5.4s, v4.4s, #25
-    eor w21, w21, w8
-    sri v5.4s, v4.4s, #7
-    ror w21, w21, #16
-    shl v4.4s, v30.4s, #25
-    add w16, w16, w21
-    eor w12, w12, w16
-    sri v4.4s, v30.4s, #7
-    ror w12, w12, #12
-    ldr q29, [sp, #432]
-    add w9, w9, w13
-    add v16.4s, v16.4s, v20.4s
-    eor w22, w22, w9
-    eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #16
-    add w17, w17, w22
-    rev32 v29.8h, v29.8h
-    eor w13, w13, w17
-    add v24.4s, v24.4s, v29.4s
-    ror w13, w13, #12
-    eor v20.16b, v20.16b, v24.16b
     add w6, w6, w10
-    shl v30.4s, v20.4s, #20
     eor w19, w19, w6
-    ror w19, w19, #8
-    sri v30.4s, v20.4s, #12
-    add w14, w14, w19
-    add v16.4s, v16.4s, v30.4s
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v16.16b
-    ror w10, w10, #7
-    add w7, w7, w11
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w7
-    add v24.4s, v24.4s, v29.4s
-    ror w20, w20, #8
-    str q29, [sp, #432]
-    add w15, w15, w20
-    eor v30.16b, v30.16b, v24.16b
-    eor w11, w11, w15
-    ror w11, w11, #7
-    shl v20.4s, v30.4s, #25
-    add w8, w8, w12
-    sri v20.4s, v30.4s, #7
-    eor w21, w21, w8
-    ldr q29, [sp, #448]
-    ror w21, w21, #8
-    add v17.4s, v17.4s, v21.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v29.16b, v29.16b, v17.16b
-    ror w12, w12, #7
-    rev32 v29.8h, v29.8h
-    add w9, w9, w13
-    add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w9
-    ror w22, w22, #8
-    eor v21.16b, v21.16b, v25.16b
-    add w17, w17, w22
-    shl v30.4s, v21.4s, #20
-    eor w13, w13, w17
-    sri v30.4s, v21.4s, #12
-    ror w13, w13, #7
-    add v17.4s, v17.4s, v30.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v29.16b, v29.16b, v17.16b
-    ror w22, w22, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w22
-    add v25.4s, v25.4s, v29.4s
-    eor w11, w11, w16
-    str q29, [sp, #448]
-    ror w11, w11, #12
-    add w7, w7, w12
-    eor v30.16b, v30.16b, v25.16b
-    eor w19, w19, w7
-    shl v21.4s, v30.4s, #25
+    sri v6.4s, v5.4s, #7
     ror w19, w19, #16
-    sri v21.4s, v30.4s, #7
-    add w17, w17, w19
-    ldr q29, [sp, #464]
-    eor w12, w12, w17
-    ror w12, w12, #12
-    add v18.4s, v18.4s, v22.4s
-    add w8, w8, w13
-    eor v29.16b, v29.16b, v18.16b
-    eor w20, w20, w8
-    rev32 v29.8h, v29.8h
-    ror w20, w20, #16
-    add w14, w14, w20
-    add v26.4s, v26.4s, v29.4s
-    eor w13, w13, w14
-    eor v22.16b, v22.16b, v26.16b
-    ror w13, w13, #12
-    shl v30.4s, v22.4s, #20
-    add w9, w9, w10
-    sri v30.4s, v22.4s, #12
-    eor w21, w21, w9
-    ror w21, w21, #16
-    add v18.4s, v18.4s, v30.4s
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v18.16b
-    eor w10, w10, w15
-    tbl v29.16b, {v29.16b}, v31.16b
+    shl v5.4s, v4.4s, #25
+    add w14, w14, w19
+    sri v5.4s, v4.4s, #7
+    eor w10, w10, w14
+    shl v4.4s, v30.4s, #25
     ror w10, w10, #12
-    add v26.4s, v26.4s, v29.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    str q29, [sp, #464]
+    sri v4.4s, v30.4s, #7
+    add w7, w7, w11
+    eor w20, w20, w7
+    ldr q29, [sp, #432]
+    ror w20, w20, #16
+    add v16.4s, v16.4s, v20.4s
+    add w15, w15, w20
+    eor v29.16b, v29.16b, v16.16b
+    eor w11, w11, w15
+    rev32 v29.8h, v29.8h
+    ror w11, w11, #12
+    add w8, w8, w12
+    add v24.4s, v24.4s, v29.4s
+    eor w21, w21, w8
+    eor v20.16b, v20.16b, v24.16b
+    ror w21, w21, #16
+    shl v30.4s, v20.4s, #20
+    add w16, w16, w21
+    sri v30.4s, v20.4s, #12
+    eor w12, w12, w16
+    ror w12, w12, #12
+    add v16.4s, v16.4s, v30.4s
+    add w9, w9, w13
+    eor v29.16b, v29.16b, v16.16b
+    eor w22, w22, w9
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w22, w22, #16
+    add v24.4s, v24.4s, v29.4s
+    add w17, w17, w22
+    eor w13, w13, w17
+    str q29, [sp, #432]
+    ror w13, w13, #12
+    eor v30.16b, v30.16b, v24.16b
+    add w6, w6, w10
+    shl v20.4s, v30.4s, #25
+    eor w19, w19, w6
+    sri v20.4s, v30.4s, #7
+    ror w19, w19, #8
+    add w14, w14, w19
+    ldr q29, [sp, #448]
+    eor w10, w10, w14
+    add v17.4s, v17.4s, v21.4s
+    ror w10, w10, #7
+    eor v29.16b, v29.16b, v17.16b
+    add w7, w7, w11
+    rev32 v29.8h, v29.8h
+    eor w20, w20, w7
+    ror w20, w20, #8
+    add v25.4s, v25.4s, v29.4s
+    add w15, w15, w20
+    eor v21.16b, v21.16b, v25.16b
+    eor w11, w11, w15
+    shl v30.4s, v21.4s, #20
+    ror w11, w11, #7
+    sri v30.4s, v21.4s, #12
+    add w8, w8, w12
+    eor w21, w21, w8
+    add v17.4s, v17.4s, v30.4s
+    ror w21, w21, #8
+    eor v29.16b, v29.16b, v17.16b
+    add w16, w16, w21
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w12, w12, w16
+    add v25.4s, v25.4s, v29.4s
+    ror w12, w12, #7
+    add w9, w9, w13
+    str q29, [sp, #448]
+    eor w22, w22, w9
+    eor v30.16b, v30.16b, v25.16b
     ror w22, w22, #8
-    eor v30.16b, v30.16b, v26.16b
+    shl v21.4s, v30.4s, #25
+    add w17, w17, w22
+    sri v21.4s, v30.4s, #7
+    eor w13, w13, w17
+    ror w13, w13, #7
+    ldr q29, [sp, #464]
+    add w6, w6, w11
+    add v18.4s, v18.4s, v22.4s
+    eor w22, w22, w6
+    eor v29.16b, v29.16b, v18.16b
+    ror w22, w22, #16
+    rev32 v29.8h, v29.8h
     add w16, w16, w22
+    eor w11, w11, w16
+    add v26.4s, v26.4s, v29.4s
+    ror w11, w11, #12
+    eor v22.16b, v22.16b, v26.16b
+    add w7, w7, w12
+    shl v30.4s, v22.4s, #20
+    eor w19, w19, w7
+    sri v30.4s, v22.4s, #12
+    ror w19, w19, #16
+    add w17, w17, w19
+    add v18.4s, v18.4s, v30.4s
+    eor w12, w12, w17
+    eor v29.16b, v29.16b, v18.16b
+    ror w12, w12, #12
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w8, w8, w13
+    add v26.4s, v26.4s, v29.4s
+    eor w20, w20, w8
+    ror w20, w20, #16
+    str q29, [sp, #464]
+    add w14, w14, w20
+    eor v30.16b, v30.16b, v26.16b
+    eor w13, w13, w14
     shl v22.4s, v30.4s, #25
+    ror w13, w13, #12
+    sri v22.4s, v30.4s, #7
+    add w9, w9, w10
+    eor w21, w21, w9
+    ldr q29, [sp, #480]
+    ror w21, w21, #16
+    add v19.4s, v19.4s, v23.4s
+    add w15, w15, w21
+    eor v29.16b, v29.16b, v19.16b
+    eor w10, w10, w15
+    rev32 v29.8h, v29.8h
+    ror w10, w10, #12
+    add w6, w6, w11
+    add v27.4s, v27.4s, v29.4s
+    eor w22, w22, w6
+    eor v23.16b, v23.16b, v27.16b
+    ror w22, w22, #8
+    shl v30.4s, v23.4s, #20
+    add w16, w16, w22
+    sri v30.4s, v23.4s, #12
     eor w11, w11, w16
     ror w11, w11, #7
-    sri v22.4s, v30.4s, #7
+    add v19.4s, v19.4s, v30.4s
     add w7, w7, w12
-    ldr q29, [sp, #480]
-    eor w19, w19, w7
-    add v19.4s, v19.4s, v23.4s
-    ror w19, w19, #8
     eor v29.16b, v29.16b, v19.16b
+    eor w19, w19, w7
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w19, w19, #8
+    add v27.4s, v27.4s, v29.4s
     add w17, w17, w19
     eor w12, w12, w17
-    rev32 v29.8h, v29.8h
+    str q29, [sp, #480]
     ror w12, w12, #7
-    add v27.4s, v27.4s, v29.4s
+    eor v30.16b, v30.16b, v27.16b
     add w8, w8, w13
-    eor v23.16b, v23.16b, v27.16b
+    shl v23.4s, v30.4s, #25
     eor w20, w20, w8
-    shl v30.4s, v23.4s, #20
+    sri v23.4s, v30.4s, #7
     ror w20, w20, #8
     add w14, w14, w20
-    sri v30.4s, v23.4s, #12
+    add v0.4s, v0.4s, v5.4s
     eor w13, w13, w14
-    add v19.4s, v19.4s, v30.4s
+    add v1.4s, v1.4s, v6.4s
     ror w13, w13, #7
-    eor v29.16b, v29.16b, v19.16b
+    add v2.4s, v2.4s, v7.4s
     add w9, w9, w10
-    tbl v29.16b, {v29.16b}, v31.16b
+    add v3.4s, v3.4s, v4.4s
     eor w21, w21, w9
     ror w21, w21, #8
-    add v27.4s, v27.4s, v29.4s
+    eor v15.16b, v15.16b, v0.16b
     add w15, w15, w21
-    str q29, [sp, #480]
+    eor v12.16b, v12.16b, v1.16b
     eor w10, w10, w15
-    eor v30.16b, v30.16b, v27.16b
+    eor v13.16b, v13.16b, v2.16b
     ror w10, w10, #7
+    eor v14.16b, v14.16b, v3.16b
     eor w6, w6, w14
-    shl v23.4s, v30.4s, #25
     eor w7, w7, w15
-    sri v23.4s, v30.4s, #7
-    eor w8, w8, w16
-    add v0.4s, v0.4s, v5.4s
-    eor w9, w9, w17
-    add v1.4s, v1.4s, v6.4s
-    eor w10, w10, w19
-    eor w11, w11, w20
-    add v2.4s, v2.4s, v7.4s
-    eor w12, w12, w21
-    add v3.4s, v3.4s, v4.4s
-    eor w13, w13, w22
-    eor v15.16b, v15.16b, v0.16b
-    stp w6, w7, [sp, #0]
-    eor v12.16b, v12.16b, v1.16b
-    stp w8, w9, [sp, #8]
-    stp w10, w11, [sp, #16]
-    eor v13.16b, v13.16b, v2.16b
-    stp w12, w13, [sp, #24]
-    eor v14.16b, v14.16b, v3.16b
-    ldp w6, w7, [x26, #0]
     rev32 v15.8h, v15.8h
-    eor w14, w14, w6
-    eor w15, w15, w7
+    eor w8, w8, w16
     rev32 v12.8h, v12.8h
-    stp w14, w15, [sp, #32]
+    eor w9, w9, w17
     rev32 v13.8h, v13.8h
-    ldp w6, w7, [x26, #8]
+    eor w10, w10, w19
     rev32 v14.8h, v14.8h
-    eor w16, w16, w6
+    eor w11, w11, w20
+    eor w12, w12, w21
     add v10.4s, v10.4s, v15.4s
-    eor w17, w17, w7
-    stp w16, w17, [sp, #40]
+    eor w13, w13, w22
     add v11.4s, v11.4s, v12.4s
-    ldp w6, w7, [x26, #16]
+    stp w6, w7, [sp, #0]
     add v8.4s, v8.4s, v13.4s
-    eor w19, w19, w6
+    stp w8, w9, [sp, #8]
     add v9.4s, v9.4s, v14.4s
-    eor w20, w20, w7
+    stp w10, w11, [sp, #16]
+    stp w12, w13, [sp, #24]
     eor v5.16b, v5.16b, v10.16b
-    stp w19, w20, [sp, #48]
-    ldp w6, w7, [x26, #24]
+    stp w14, w15, [sp, #32]
     eor v6.16b, v6.16b, v11.16b
-    eor w21, w21, w6
+    stp w16, w17, [sp, #40]
     eor v7.16b, v7.16b, v8.16b
-    eor w22, w22, w7
+    stp w19, w20, [sp, #48]
     eor v4.16b, v4.16b, v9.16b
     stp w21, w22, [sp, #56]
     shl v30.4s, v5.4s, #20
@@ -40053,8 +35918,8 @@ L_blake3_servil_neon_p11_xof0_loop:
     ldp w12, w13, [sp, #216]
     sri v5.4s, v6.4s, #12
     ldp w14, w15, [sp, #224]
-    ldp w16, w17, [sp, #232]
     shl v6.4s, v7.4s, #20
+    ldp w16, w17, [sp, #232]
     ldp w19, w20, [sp, #240]
     sri v6.4s, v7.4s, #12
     ldp w21, w22, [sp, #248]
@@ -40062,8 +35927,8 @@ L_blake3_servil_neon_p11_xof0_loop:
     add w19, w29, #1
     sri v7.4s, v4.4s, #12
     add w6, w6, w10
-    eor w19, w19, w6
     add v0.4s, v0.4s, v30.4s
+    eor w19, w19, w6
     ror w19, w19, #16
     add v1.4s, v1.4s, v5.4s
     add w14, w14, w19
@@ -40071,1180 +35936,1168 @@ L_blake3_servil_neon_p11_xof0_loop:
     eor w10, w10, w14
     add v3.4s, v3.4s, v7.4s
     ror w10, w10, #12
-    add w6, w6, w10
     eor v15.16b, v15.16b, v0.16b
+    add w6, w6, w10
     eor w19, w19, w6
     eor v12.16b, v12.16b, v1.16b
     ror w19, w19, #8
     eor v13.16b, v13.16b, v2.16b
     add w14, w14, w19
-    eor w10, w10, w14
     eor v14.16b, v14.16b, v3.16b
-    ror w10, w10, #7
+    eor w10, w10, w14
     tbl v15.16b, {v15.16b}, v31.16b
+    ror w10, w10, #7
     add w6, w6, w11
     tbl v12.16b, {v12.16b}, v31.16b
     eor w22, w22, w6
     tbl v13.16b, {v13.16b}, v31.16b
     ror w22, w22, #16
-    add w16, w16, w22
     tbl v14.16b, {v14.16b}, v31.16b
-    eor w11, w11, w16
+    add w16, w16, w22
     add v10.4s, v10.4s, v15.4s
+    eor w11, w11, w16
     ror w11, w11, #12
     add v11.4s, v11.4s, v12.4s
     add w7, w7, w12
     add v8.4s, v8.4s, v13.4s
     eor w19, w19, w7
-    ror w19, w19, #16
     add v9.4s, v9.4s, v14.4s
-    add w17, w17, w19
+    ror w19, w19, #16
     eor v30.16b, v30.16b, v10.16b
+    add w17, w17, w19
     eor w12, w12, w17
     eor v5.16b, v5.16b, v11.16b
     ror w12, w12, #12
-    add w8, w8, w13
     eor v6.16b, v6.16b, v8.16b
-    eor w20, w20, w8
+    add w8, w8, w13
     eor v7.16b, v7.16b, v9.16b
-    ror w20, w20, #16
+    eor w20, w20, w8
     shl v4.4s, v7.4s, #25
+    ror w20, w20, #16
     add w14, w14, w20
     sri v4.4s, v7.4s, #7
     eor w13, w13, w14
-    ror w13, w13, #12
     shl v7.4s, v6.4s, #25
-    add w9, w9, w10
+    ror w13, w13, #12
     sri v7.4s, v6.4s, #7
-    eor w21, w21, w9
+    add w9, w9, w10
     shl v6.4s, v5.4s, #25
+    eor w21, w21, w9
     ror w21, w21, #16
     sri v6.4s, v5.4s, #7
     add w15, w15, w21
-    eor w10, w10, w15
     shl v5.4s, v30.4s, #25
-    ror w10, w10, #12
+    eor w10, w10, w15
     sri v5.4s, v30.4s, #7
-    add w6, w6, w11
+    ror w10, w10, #12
     ldr q29, [sp, #480]
+    add w6, w6, w11
     eor w22, w22, w6
     add v16.4s, v16.4s, v21.4s
     ror w22, w22, #8
-    add w16, w16, w22
     eor v29.16b, v29.16b, v16.16b
-    eor w11, w11, w16
+    add w16, w16, w22
     rev32 v29.8h, v29.8h
-    ror w11, w11, #7
+    eor w11, w11, w16
     add v26.4s, v26.4s, v29.4s
+    ror w11, w11, #7
     add w7, w7, w12
-    eor w19, w19, w7
     eor v21.16b, v21.16b, v26.16b
-    ror w19, w19, #8
+    eor w19, w19, w7
     shl v30.4s, v21.4s, #20
-    add w17, w17, w19
+    ror w19, w19, #8
     sri v30.4s, v21.4s, #12
-    eor w12, w12, w17
+    add w17, w17, w19
     add v16.4s, v16.4s, v30.4s
+    eor w12, w12, w17
     ror w12, w12, #7
-    add w8, w8, w13
     eor v29.16b, v29.16b, v16.16b
-    eor w20, w20, w8
+    add w8, w8, w13
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #8
+    eor w20, w20, w8
     add v26.4s, v26.4s, v29.4s
-    add w14, w14, w20
+    ror w20, w20, #8
     str q29, [sp, #480]
+    add w14, w14, w20
     eor w13, w13, w14
-    ror w13, w13, #7
     eor v30.16b, v30.16b, v26.16b
-    add w9, w9, w10
+    ror w13, w13, #7
     shl v21.4s, v30.4s, #25
-    eor w21, w21, w9
+    add w9, w9, w10
     sri v21.4s, v30.4s, #7
+    eor w21, w21, w9
+    ldr q29, [sp, #432]
     ror w21, w21, #8
     add w15, w15, w21
-    ldr q29, [sp, #432]
-    eor w10, w10, w15
     add v17.4s, v17.4s, v22.4s
-    ror w10, w10, #7
+    eor w10, w10, w15
     eor v29.16b, v29.16b, v17.16b
-    add w6, w6, w10
+    ror w10, w10, #7
     rev32 v29.8h, v29.8h
+    add w6, w6, w10
+    add v27.4s, v27.4s, v29.4s
     eor w19, w19, w6
     ror w19, w19, #16
-    add v27.4s, v27.4s, v29.4s
-    add w14, w14, w19
     eor v22.16b, v22.16b, v27.16b
-    eor w10, w10, w14
+    add w14, w14, w19
     shl v30.4s, v22.4s, #20
-    ror w10, w10, #12
+    eor w10, w10, w14
     sri v30.4s, v22.4s, #12
+    ror w10, w10, #12
+    add v17.4s, v17.4s, v30.4s
     add w7, w7, w11
     eor w20, w20, w7
-    add v17.4s, v17.4s, v30.4s
-    ror w20, w20, #16
     eor v29.16b, v29.16b, v17.16b
-    add w15, w15, w20
+    ror w20, w20, #16
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w15
+    add w15, w15, w20
     add v27.4s, v27.4s, v29.4s
+    eor w11, w11, w15
+    str q29, [sp, #432]
     ror w11, w11, #12
     add w8, w8, w12
-    str q29, [sp, #432]
-    eor w21, w21, w8
     eor v30.16b, v30.16b, v27.16b
-    ror w21, w21, #16
+    eor w21, w21, w8
     shl v22.4s, v30.4s, #25
-    add w16, w16, w21
-    eor w12, w12, w16
+    ror w21, w21, #16
     sri v22.4s, v30.4s, #7
-    ror w12, w12, #12
+    add w16, w16, w21
     ldr q29, [sp, #448]
-    add w9, w9, w13
+    eor w12, w12, w16
+    ror w12, w12, #12
     add v18.4s, v18.4s, v23.4s
-    eor w22, w22, w9
+    add w9, w9, w13
     eor v29.16b, v29.16b, v18.16b
-    ror w22, w22, #16
-    add w17, w17, w22
+    eor w22, w22, w9
     rev32 v29.8h, v29.8h
-    eor w13, w13, w17
+    ror w22, w22, #16
     add v24.4s, v24.4s, v29.4s
-    ror w13, w13, #12
+    add w17, w17, w22
+    eor w13, w13, w17
     eor v23.16b, v23.16b, v24.16b
-    add w6, w6, w10
+    ror w13, w13, #12
     shl v30.4s, v23.4s, #20
-    eor w19, w19, w6
-    ror w19, w19, #8
+    add w6, w6, w10
     sri v30.4s, v23.4s, #12
-    add w14, w14, w19
+    eor w19, w19, w6
     add v18.4s, v18.4s, v30.4s
-    eor w10, w10, w14
+    ror w19, w19, #8
+    add w14, w14, w19
     eor v29.16b, v29.16b, v18.16b
-    ror w10, w10, #7
-    add w7, w7, w11
+    eor w10, w10, w14
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w7
+    ror w10, w10, #7
     add v24.4s, v24.4s, v29.4s
-    ror w20, w20, #8
+    add w7, w7, w11
     str q29, [sp, #448]
-    add w15, w15, w20
+    eor w20, w20, w7
+    ror w20, w20, #8
     eor v30.16b, v30.16b, v24.16b
-    eor w11, w11, w15
-    ror w11, w11, #7
+    add w15, w15, w20
     shl v23.4s, v30.4s, #25
-    add w8, w8, w12
+    eor w11, w11, w15
     sri v23.4s, v30.4s, #7
-    eor w21, w21, w8
+    ror w11, w11, #7
     ldr q29, [sp, #464]
-    ror w21, w21, #8
+    add w8, w8, w12
+    eor w21, w21, w8
     add v19.4s, v19.4s, v20.4s
-    add w16, w16, w21
-    eor w12, w12, w16
+    ror w21, w21, #8
     eor v29.16b, v29.16b, v19.16b
-    ror w12, w12, #7
+    add w16, w16, w21
     rev32 v29.8h, v29.8h
-    add w9, w9, w13
+    eor w12, w12, w16
     add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w9
-    ror w22, w22, #8
+    ror w12, w12, #7
     eor v20.16b, v20.16b, v25.16b
-    add w17, w17, w22
+    add w9, w9, w13
+    eor w22, w22, w9
     shl v30.4s, v20.4s, #20
-    eor w13, w13, w17
+    ror w22, w22, #8
     sri v30.4s, v20.4s, #12
-    ror w13, w13, #7
+    add w17, w17, w22
     add v19.4s, v19.4s, v30.4s
-    add w6, w6, w11
-    eor w22, w22, w6
+    eor w13, w13, w17
     eor v29.16b, v29.16b, v19.16b
-    ror w22, w22, #16
+    ror w13, w13, #7
+    add w6, w6, w11
     tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w22
+    eor w22, w22, w6
     add v25.4s, v25.4s, v29.4s
-    eor w11, w11, w16
+    ror w22, w22, #16
     str q29, [sp, #464]
-    ror w11, w11, #12
-    add w7, w7, w12
+    add w16, w16, w22
     eor v30.16b, v30.16b, v25.16b
-    eor w19, w19, w7
+    eor w11, w11, w16
+    ror w11, w11, #12
     shl v20.4s, v30.4s, #25
-    ror w19, w19, #16
+    add w7, w7, w12
     sri v20.4s, v30.4s, #7
-    add w17, w17, w19
+    eor w19, w19, w7
     add v0.4s, v0.4s, v4.4s
-    eor w12, w12, w17
-    ror w12, w12, #12
+    ror w19, w19, #16
     add v1.4s, v1.4s, v5.4s
-    add w8, w8, w13
+    add w17, w17, w19
+    eor w12, w12, w17
     add v2.4s, v2.4s, v6.4s
-    eor w20, w20, w8
+    ror w12, w12, #12
     add v3.4s, v3.4s, v7.4s
+    add w8, w8, w13
+    eor v12.16b, v12.16b, v0.16b
+    eor w20, w20, w8
+    eor v13.16b, v13.16b, v1.16b
     ror w20, w20, #16
     add w14, w14, w20
-    eor v12.16b, v12.16b, v0.16b
-    eor w13, w13, w14
-    eor v13.16b, v13.16b, v1.16b
-    ror w13, w13, #12
     eor v14.16b, v14.16b, v2.16b
-    add w9, w9, w10
+    eor w13, w13, w14
     eor v15.16b, v15.16b, v3.16b
+    ror w13, w13, #12
+    rev32 v12.8h, v12.8h
+    add w9, w9, w10
+    rev32 v13.8h, v13.8h
     eor w21, w21, w9
     ror w21, w21, #16
-    rev32 v12.8h, v12.8h
-    add w15, w15, w21
-    rev32 v13.8h, v13.8h
-    eor w10, w10, w15
     rev32 v14.8h, v14.8h
-    ror w10, w10, #12
+    add w15, w15, w21
     rev32 v15.8h, v15.8h
+    eor w10, w10, w15
+    add v8.4s, v8.4s, v12.4s
+    ror w10, w10, #12
+    add v9.4s, v9.4s, v13.4s
     add w6, w6, w11
     eor w22, w22, w6
-    add v8.4s, v8.4s, v12.4s
-    ror w22, w22, #8
-    add v9.4s, v9.4s, v13.4s
-    add w16, w16, w22
     add v10.4s, v10.4s, v14.4s
-    eor w11, w11, w16
-    ror w11, w11, #7
+    ror w22, w22, #8
     add v11.4s, v11.4s, v15.4s
-    add w7, w7, w12
+    add w16, w16, w22
     eor v4.16b, v4.16b, v8.16b
-    eor w19, w19, w7
+    eor w11, w11, w16
     eor v5.16b, v5.16b, v9.16b
-    ror w19, w19, #8
+    ror w11, w11, #7
+    add w7, w7, w12
     eor v6.16b, v6.16b, v10.16b
-    add w17, w17, w19
-    eor w12, w12, w17
+    eor w19, w19, w7
     eor v7.16b, v7.16b, v11.16b
-    ror w12, w12, #7
+    ror w19, w19, #8
     shl v30.4s, v4.4s, #20
-    add w8, w8, w13
+    add w17, w17, w19
     sri v30.4s, v4.4s, #12
-    eor w20, w20, w8
+    eor w12, w12, w17
+    ror w12, w12, #7
     shl v4.4s, v5.4s, #20
-    ror w20, w20, #8
-    add w14, w14, w20
+    add w8, w8, w13
     sri v4.4s, v5.4s, #12
-    eor w13, w13, w14
+    eor w20, w20, w8
     shl v5.4s, v6.4s, #20
-    ror w13, w13, #7
+    ror w20, w20, #8
     sri v5.4s, v6.4s, #12
-    add w9, w9, w10
+    add w14, w14, w20
+    eor w13, w13, w14
     shl v6.4s, v7.4s, #20
-    eor w21, w21, w9
-    ror w21, w21, #8
+    ror w13, w13, #7
     sri v6.4s, v7.4s, #12
-    add w15, w15, w21
+    add w9, w9, w10
     add v0.4s, v0.4s, v30.4s
-    eor w10, w10, w15
+    eor w21, w21, w9
     add v1.4s, v1.4s, v4.4s
-    ror w10, w10, #7
-    add w6, w6, w10
+    ror w21, w21, #8
+    add w15, w15, w21
     add v2.4s, v2.4s, v5.4s
-    eor w19, w19, w6
+    eor w10, w10, w15
     add v3.4s, v3.4s, v6.4s
-    ror w19, w19, #16
+    ror w10, w10, #7
     eor v12.16b, v12.16b, v0.16b
-    add w14, w14, w19
+    add w6, w6, w10
     eor v13.16b, v13.16b, v1.16b
-    eor w10, w10, w14
-    ror w10, w10, #12
+    eor w19, w19, w6
+    ror w19, w19, #16
     eor v14.16b, v14.16b, v2.16b
-    add w7, w7, w11
+    add w14, w14, w19
     eor v15.16b, v15.16b, v3.16b
-    eor w20, w20, w7
+    eor w10, w10, w14
     tbl v12.16b, {v12.16b}, v31.16b
-    ror w20, w20, #16
+    ror w10, w10, #12
     tbl v13.16b, {v13.16b}, v31.16b
-    add w15, w15, w20
-    eor w11, w11, w15
+    add w7, w7, w11
+    eor w20, w20, w7
     tbl v14.16b, {v14.16b}, v31.16b
-    ror w11, w11, #12
+    ror w20, w20, #16
     tbl v15.16b, {v15.16b}, v31.16b
-    add w8, w8, w12
+    add w15, w15, w20
     add v8.4s, v8.4s, v12.4s
-    eor w21, w21, w8
-    ror w21, w21, #16
+    eor w11, w11, w15
     add v9.4s, v9.4s, v13.4s
-    add w16, w16, w21
+    ror w11, w11, #12
+    add w8, w8, w12
     add v10.4s, v10.4s, v14.4s
-    eor w12, w12, w16
+    eor w21, w21, w8
     add v11.4s, v11.4s, v15.4s
-    ror w12, w12, #12
+    ror w21, w21, #16
     eor v30.16b, v30.16b, v8.16b
-    add w9, w9, w13
-    eor w22, w22, w9
+    add w16, w16, w21
     eor v4.16b, v4.16b, v9.16b
-    ror w22, w22, #16
+    eor w12, w12, w16
+    ror w12, w12, #12
     eor v5.16b, v5.16b, v10.16b
-    add w17, w17, w22
+    add w9, w9, w13
     eor v6.16b, v6.16b, v11.16b
-    eor w13, w13, w17
+    eor w22, w22, w9
     shl v7.4s, v6.4s, #25
-    ror w13, w13, #12
-    add w6, w6, w10
+    ror w22, w22, #16
     sri v7.4s, v6.4s, #7
-    eor w19, w19, w6
+    add w17, w17, w22
+    eor w13, w13, w17
     shl v6.4s, v5.4s, #25
-    ror w19, w19, #8
+    ror w13, w13, #12
     sri v6.4s, v5.4s, #7
-    add w14, w14, w19
-    eor w10, w10, w14
+    add w6, w6, w10
     shl v5.4s, v4.4s, #25
-    ror w10, w10, #7
+    eor w19, w19, w6
     sri v5.4s, v4.4s, #7
-    add w7, w7, w11
+    ror w19, w19, #8
+    add w14, w14, w19
     shl v4.4s, v30.4s, #25
-    eor w20, w20, w7
+    eor w10, w10, w14
     sri v4.4s, v30.4s, #7
-    ror w20, w20, #8
-    add w15, w15, w20
+    ror w10, w10, #7
     ldr q29, [sp, #432]
-    eor w11, w11, w15
+    add w7, w7, w11
     add v16.4s, v16.4s, v20.4s
-    ror w11, w11, #7
+    eor w20, w20, w7
+    ror w20, w20, #8
     eor v29.16b, v29.16b, v16.16b
-    add w8, w8, w12
+    add w15, w15, w20
     rev32 v29.8h, v29.8h
-    eor w21, w21, w8
-    ror w21, w21, #8
+    eor w11, w11, w15
     add v24.4s, v24.4s, v29.4s
-    add w16, w16, w21
+    ror w11, w11, #7
     eor v20.16b, v20.16b, v24.16b
-    eor w12, w12, w16
+    add w8, w8, w12
+    eor w21, w21, w8
     shl v30.4s, v20.4s, #20
-    ror w12, w12, #7
+    ror w21, w21, #8
     sri v30.4s, v20.4s, #12
-    add w9, w9, w13
-    eor w22, w22, w9
+    add w16, w16, w21
     add v16.4s, v16.4s, v30.4s
-    ror w22, w22, #8
+    eor w12, w12, w16
     eor v29.16b, v29.16b, v16.16b
-    add w17, w17, w22
+    ror w12, w12, #7
+    add w9, w9, w13
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w13, w13, w17
-    ror w13, w13, #7
+    eor w22, w22, w9
     add v24.4s, v24.4s, v29.4s
-    add w6, w6, w11
+    ror w22, w22, #8
     str q29, [sp, #432]
-    eor w22, w22, w6
+    add w17, w17, w22
     eor v30.16b, v30.16b, v24.16b
-    ror w22, w22, #16
+    eor w13, w13, w17
+    ror w13, w13, #7
     shl v20.4s, v30.4s, #25
-    add w16, w16, w22
-    eor w11, w11, w16
+    add w6, w6, w11
     sri v20.4s, v30.4s, #7
-    ror w11, w11, #12
+    eor w22, w22, w6
     ldr q29, [sp, #448]
-    add w7, w7, w12
+    ror w22, w22, #16
     add v17.4s, v17.4s, v21.4s
-    eor w19, w19, w7
+    add w16, w16, w22
+    eor w11, w11, w16
     eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #16
-    add w17, w17, w19
+    ror w11, w11, #12
     rev32 v29.8h, v29.8h
-    eor w12, w12, w17
+    add w7, w7, w12
     add v25.4s, v25.4s, v29.4s
-    ror w12, w12, #12
+    eor w19, w19, w7
     eor v21.16b, v21.16b, v25.16b
-    add w8, w8, w13
-    eor w20, w20, w8
+    ror w19, w19, #16
     shl v30.4s, v21.4s, #20
-    ror w20, w20, #16
+    add w17, w17, w19
+    eor w12, w12, w17
     sri v30.4s, v21.4s, #12
-    add w14, w14, w20
+    ror w12, w12, #12
     add v17.4s, v17.4s, v30.4s
-    eor w13, w13, w14
+    add w8, w8, w13
     eor v29.16b, v29.16b, v17.16b
-    ror w13, w13, #12
-    add w9, w9, w10
+    eor w20, w20, w8
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w21, w21, w9
+    ror w20, w20, #16
+    add w14, w14, w20
     add v25.4s, v25.4s, v29.4s
-    ror w21, w21, #16
+    eor w13, w13, w14
     str q29, [sp, #448]
-    add w15, w15, w21
+    ror w13, w13, #12
     eor v30.16b, v30.16b, v25.16b
-    eor w10, w10, w15
-    ror w10, w10, #12
+    add w9, w9, w10
     shl v21.4s, v30.4s, #25
-    add w6, w6, w11
+    eor w21, w21, w9
+    ror w21, w21, #16
     sri v21.4s, v30.4s, #7
-    eor w22, w22, w6
+    add w15, w15, w21
     ldr q29, [sp, #464]
-    ror w22, w22, #8
+    eor w10, w10, w15
     add v18.4s, v18.4s, v22.4s
-    add w16, w16, w22
-    eor w11, w11, w16
+    ror w10, w10, #12
     eor v29.16b, v29.16b, v18.16b
-    ror w11, w11, #7
+    add w6, w6, w11
+    eor w22, w22, w6
     rev32 v29.8h, v29.8h
-    add w7, w7, w12
+    ror w22, w22, #8
     add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w7
-    ror w19, w19, #8
+    add w16, w16, w22
     eor v22.16b, v22.16b, v26.16b
-    add w17, w17, w19
+    eor w11, w11, w16
     shl v30.4s, v22.4s, #20
-    eor w12, w12, w17
+    ror w11, w11, #7
+    add w7, w7, w12
     sri v30.4s, v22.4s, #12
-    ror w12, w12, #7
+    eor w19, w19, w7
     add v18.4s, v18.4s, v30.4s
-    add w8, w8, w13
-    eor w20, w20, w8
+    ror w19, w19, #8
     eor v29.16b, v29.16b, v18.16b
-    ror w20, w20, #8
+    add w17, w17, w19
     tbl v29.16b, {v29.16b}, v31.16b
-    add w14, w14, w20
+    eor w12, w12, w17
+    ror w12, w12, #7
     add v26.4s, v26.4s, v29.4s
-    eor w13, w13, w14
+    add w8, w8, w13
     str q29, [sp, #464]
-    ror w13, w13, #7
-    add w9, w9, w10
+    eor w20, w20, w8
     eor v30.16b, v30.16b, v26.16b
-    eor w21, w21, w9
+    ror w20, w20, #8
     shl v22.4s, v30.4s, #25
-    ror w21, w21, #8
+    add w14, w14, w20
+    eor w13, w13, w14
     sri v22.4s, v30.4s, #7
-    add w15, w15, w21
-    eor w10, w10, w15
+    ror w13, w13, #7
     ldr q29, [sp, #480]
-    ror w10, w10, #7
+    add w9, w9, w10
     add v19.4s, v19.4s, v23.4s
-    add w6, w6, w10
+    eor w21, w21, w9
     eor v29.16b, v29.16b, v19.16b
-    eor w19, w19, w6
+    ror w21, w21, #8
+    add w15, w15, w21
     rev32 v29.8h, v29.8h
-    ror w19, w19, #16
-    add w14, w14, w19
+    eor w10, w10, w15
     add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w14
+    ror w10, w10, #7
     eor v23.16b, v23.16b, v27.16b
-    ror w10, w10, #12
+    add w6, w6, w10
     shl v30.4s, v23.4s, #20
-    add w7, w7, w11
+    eor w19, w19, w6
+    ror w19, w19, #16
     sri v30.4s, v23.4s, #12
-    eor w20, w20, w7
-    ror w20, w20, #16
+    add w14, w14, w19
     add v19.4s, v19.4s, v30.4s
-    add w15, w15, w20
+    eor w10, w10, w14
     eor v29.16b, v29.16b, v19.16b
-    eor w11, w11, w15
+    ror w10, w10, #12
     tbl v29.16b, {v29.16b}, v31.16b
+    add w7, w7, w11
+    eor w20, w20, w7
+    add v27.4s, v27.4s, v29.4s
+    ror w20, w20, #16
+    str q29, [sp, #480]
+    add w15, w15, w20
+    eor v30.16b, v30.16b, v27.16b
+    eor w11, w11, w15
+    shl v23.4s, v30.4s, #25
     ror w11, w11, #12
     add w8, w8, w12
-    add v27.4s, v27.4s, v29.4s
+    sri v23.4s, v30.4s, #7
     eor w21, w21, w8
-    str q29, [sp, #480]
+    add v0.4s, v0.4s, v5.4s
     ror w21, w21, #16
-    eor v30.16b, v30.16b, v27.16b
+    add v1.4s, v1.4s, v6.4s
     add w16, w16, w21
-    shl v23.4s, v30.4s, #25
+    add v2.4s, v2.4s, v7.4s
     eor w12, w12, w16
     ror w12, w12, #12
-    sri v23.4s, v30.4s, #7
+    add v3.4s, v3.4s, v4.4s
     add w9, w9, w13
-    add v0.4s, v0.4s, v5.4s
+    eor v15.16b, v15.16b, v0.16b
     eor w22, w22, w9
-    add v1.4s, v1.4s, v6.4s
+    eor v12.16b, v12.16b, v1.16b
     ror w22, w22, #16
-    add v2.4s, v2.4s, v7.4s
+    eor v13.16b, v13.16b, v2.16b
     add w17, w17, w22
     eor w13, w13, w17
-    add v3.4s, v3.4s, v4.4s
+    eor v14.16b, v14.16b, v3.16b
     ror w13, w13, #12
-    eor v15.16b, v15.16b, v0.16b
+    rev32 v15.8h, v15.8h
     add w6, w6, w10
-    eor v12.16b, v12.16b, v1.16b
+    rev32 v12.8h, v12.8h
     eor w19, w19, w6
-    eor v13.16b, v13.16b, v2.16b
+    rev32 v13.8h, v13.8h
     ror w19, w19, #8
     add w14, w14, w19
-    eor v14.16b, v14.16b, v3.16b
-    eor w10, w10, w14
-    rev32 v15.8h, v15.8h
-    ror w10, w10, #7
-    rev32 v12.8h, v12.8h
-    add w7, w7, w11
-    eor w20, w20, w7
-    rev32 v13.8h, v13.8h
-    ror w20, w20, #8
     rev32 v14.8h, v14.8h
+    eor w10, w10, w14
+    add v10.4s, v10.4s, v15.4s
+    ror w10, w10, #7
+    add v11.4s, v11.4s, v12.4s
+    add w7, w7, w11
+    add v8.4s, v8.4s, v13.4s
+    eor w20, w20, w7
+    ror w20, w20, #8
+    add v9.4s, v9.4s, v14.4s
     add w15, w15, w20
-    add v10.4s, v10.4s, v15.4s
-    eor w11, w11, w15
-    add v11.4s, v11.4s, v12.4s
-    ror w11, w11, #7
-    add w8, w8, w12
-    add v8.4s, v8.4s, v13.4s
-    eor w21, w21, w8
-    add v9.4s, v9.4s, v14.4s
-    ror w21, w21, #8
     eor v5.16b, v5.16b, v10.16b
-    add w16, w16, w21
+    eor w11, w11, w15
     eor v6.16b, v6.16b, v11.16b
-    eor w12, w12, w16
-    ror w12, w12, #7
-    eor v7.16b, v7.16b, v8.16b
-    add w9, w9, w13
-    eor v4.16b, v4.16b, v9.16b
-    eor w22, w22, w9
-    shl v30.4s, v5.4s, #20
-    ror w22, w22, #8
-    add w17, w17, w22
-    sri v30.4s, v5.4s, #12
-    eor w13, w13, w17
-    shl v5.4s, v6.4s, #20
-    ror w13, w13, #7
-    sri v5.4s, v6.4s, #12
-    add w6, w6, w11
-    shl v6.4s, v7.4s, #20
-    eor w22, w22, w6
-    ror w22, w22, #16
-    sri v6.4s, v7.4s, #12
-    add w16, w16, w22
-    shl v7.4s, v4.4s, #20
-    eor w11, w11, w16
-    sri v7.4s, v4.4s, #12
-    ror w11, w11, #12
-    add v0.4s, v0.4s, v30.4s
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v1.4s, v1.4s, v5.4s
-    ror w19, w19, #16
-    add v2.4s, v2.4s, v6.4s
-    add w17, w17, w19
-    add v3.4s, v3.4s, v7.4s
-    eor w12, w12, w17
-    eor v15.16b, v15.16b, v0.16b
-    ror w12, w12, #12
-    add w8, w8, w13
-    eor v12.16b, v12.16b, v1.16b
-    eor w20, w20, w8
-    eor v13.16b, v13.16b, v2.16b
-    ror w20, w20, #16
-    eor v14.16b, v14.16b, v3.16b
-    add w14, w14, w20
-    eor w13, w13, w14
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w13, w13, #12
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w9, w9, w10
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w21, w21, w9
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w21, w21, #16
-    add w15, w15, w21
-    add v10.4s, v10.4s, v15.4s
-    eor w10, w10, w15
-    add v11.4s, v11.4s, v12.4s
-    ror w10, w10, #12
-    add v8.4s, v8.4s, v13.4s
-    add w6, w6, w11
-    add v9.4s, v9.4s, v14.4s
-    eor w22, w22, w6
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v10.16b
-    add w16, w16, w22
-    eor v5.16b, v5.16b, v11.16b
-    eor w11, w11, w16
-    eor v6.16b, v6.16b, v8.16b
     ror w11, w11, #7
+    eor v7.16b, v7.16b, v8.16b
+    add w8, w8, w12
+    eor w21, w21, w8
+    eor v4.16b, v4.16b, v9.16b
+    ror w21, w21, #8
+    shl v30.4s, v5.4s, #20
+    add w16, w16, w21
+    sri v30.4s, v5.4s, #12
+    eor w12, w12, w16
+    shl v5.4s, v6.4s, #20
+    ror w12, w12, #7
+    add w9, w9, w13
+    sri v5.4s, v6.4s, #12
+    eor w22, w22, w9
+    shl v6.4s, v7.4s, #20
+    ror w22, w22, #8
+    sri v6.4s, v7.4s, #12
+    add w17, w17, w22
+    shl v7.4s, v4.4s, #20
+    eor w13, w13, w17
+    ror w13, w13, #7
+    sri v7.4s, v4.4s, #12
+    add w6, w6, w11
+    add v0.4s, v0.4s, v30.4s
+    eor w22, w22, w6
+    add v1.4s, v1.4s, v5.4s
+    ror w22, w22, #16
+    add v2.4s, v2.4s, v6.4s
+    add w16, w16, w22
+    eor w11, w11, w16
+    add v3.4s, v3.4s, v7.4s
+    ror w11, w11, #12
+    eor v15.16b, v15.16b, v0.16b
     add w7, w7, w12
-    eor v7.16b, v7.16b, v9.16b
+    eor v12.16b, v12.16b, v1.16b
     eor w19, w19, w7
+    eor v13.16b, v13.16b, v2.16b
+    ror w19, w19, #16
+    add w17, w17, w19
+    eor v14.16b, v14.16b, v3.16b
+    eor w12, w12, w17
+    tbl v15.16b, {v15.16b}, v31.16b
+    ror w12, w12, #12
+    tbl v12.16b, {v12.16b}, v31.16b
+    add w8, w8, w13
+    tbl v13.16b, {v13.16b}, v31.16b
+    eor w20, w20, w8
+    ror w20, w20, #16
+    tbl v14.16b, {v14.16b}, v31.16b
+    add w14, w14, w20
+    add v10.4s, v10.4s, v15.4s
+    eor w13, w13, w14
+    add v11.4s, v11.4s, v12.4s
+    ror w13, w13, #12
+    add v8.4s, v8.4s, v13.4s
+    add w9, w9, w10
+    eor w21, w21, w9
+    add v9.4s, v9.4s, v14.4s
+    ror w21, w21, #16
+    eor v30.16b, v30.16b, v10.16b
+    add w15, w15, w21
+    eor v5.16b, v5.16b, v11.16b
+    eor w10, w10, w15
+    eor v6.16b, v6.16b, v8.16b
+    ror w10, w10, #12
+    eor v7.16b, v7.16b, v9.16b
+    add w6, w6, w11
+    eor w22, w22, w6
     shl v4.4s, v7.4s, #25
-    ror w19, w19, #8
+    ror w22, w22, #8
     sri v4.4s, v7.4s, #7
-    add w17, w17, w19
+    add w16, w16, w22
     shl v7.4s, v6.4s, #25
-    eor w12, w12, w17
-    ror w12, w12, #7
+    eor w11, w11, w16
     sri v7.4s, v6.4s, #7
-    add w8, w8, w13
+    ror w11, w11, #7
+    add w7, w7, w12
     shl v6.4s, v5.4s, #25
-    eor w20, w20, w8
+    eor w19, w19, w7
     sri v6.4s, v5.4s, #7
-    ror w20, w20, #8
+    ror w19, w19, #8
     shl v5.4s, v30.4s, #25
-    add w14, w14, w20
-    eor w13, w13, w14
+    add w17, w17, w19
     sri v5.4s, v30.4s, #7
-    ror w13, w13, #7
+    eor w12, w12, w17
+    ror w12, w12, #7
     ldr q29, [sp, #480]
-    add w9, w9, w10
+    add w8, w8, w13
     add v16.4s, v16.4s, v21.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
+    eor w20, w20, w8
     eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w21
+    ror w20, w20, #8
     rev32 v29.8h, v29.8h
-    eor w10, w10, w15
+    add w14, w14, w20
+    eor w13, w13, w14
     add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #7
+    ror w13, w13, #7
     eor v21.16b, v21.16b, v26.16b
-    add w6, w6, w10
-    eor w19, w19, w6
+    add w9, w9, w10
     shl v30.4s, v21.4s, #20
-    ror w19, w19, #16
+    eor w21, w21, w9
     sri v30.4s, v21.4s, #12
-    add w14, w14, w19
+    ror w21, w21, #8
+    add w15, w15, w21
     add v16.4s, v16.4s, v30.4s
-    eor w10, w10, w14
+    eor w10, w10, w15
     eor v29.16b, v29.16b, v16.16b
-    ror w10, w10, #12
-    add w7, w7, w11
+    ror w10, w10, #7
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w7
+    add w6, w6, w10
     add v26.4s, v26.4s, v29.4s
-    ror w20, w20, #16
+    eor w19, w19, w6
+    ror w19, w19, #16
     str q29, [sp, #480]
-    add w15, w15, w20
+    add w14, w14, w19
     eor v30.16b, v30.16b, v26.16b
-    eor w11, w11, w15
-    ror w11, w11, #12
+    eor w10, w10, w14
     shl v21.4s, v30.4s, #25
-    add w8, w8, w12
+    ror w10, w10, #12
     sri v21.4s, v30.4s, #7
-    eor w21, w21, w8
+    add w7, w7, w11
+    eor w20, w20, w7
     ldr q29, [sp, #432]
-    ror w21, w21, #16
-    add w16, w16, w21
+    ror w20, w20, #16
     add v17.4s, v17.4s, v22.4s
-    eor w12, w12, w16
+    add w15, w15, w20
     eor v29.16b, v29.16b, v17.16b
-    ror w12, w12, #12
+    eor w11, w11, w15
     rev32 v29.8h, v29.8h
-    add w9, w9, w13
+    ror w11, w11, #12
+    add w8, w8, w12
     add v27.4s, v27.4s, v29.4s
-    eor w22, w22, w9
-    ror w22, w22, #16
+    eor w21, w21, w8
     eor v22.16b, v22.16b, v27.16b
-    add w17, w17, w22
+    ror w21, w21, #16
     shl v30.4s, v22.4s, #20
-    eor w13, w13, w17
+    add w16, w16, w21
     sri v30.4s, v22.4s, #12
-    ror w13, w13, #12
+    eor w12, w12, w16
+    ror w12, w12, #12
     add v17.4s, v17.4s, v30.4s
-    add w6, w6, w10
-    eor w19, w19, w6
+    add w9, w9, w13
     eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #8
+    eor w22, w22, w9
     tbl v29.16b, {v29.16b}, v31.16b
-    add w14, w14, w19
+    ror w22, w22, #16
     add v27.4s, v27.4s, v29.4s
-    eor w10, w10, w14
-    ror w10, w10, #7
+    add w17, w17, w22
+    eor w13, w13, w17
     str q29, [sp, #432]
-    add w7, w7, w11
+    ror w13, w13, #12
     eor v30.16b, v30.16b, v27.16b
-    eor w20, w20, w7
+    add w6, w6, w10
     shl v22.4s, v30.4s, #25
-    ror w20, w20, #8
+    eor w19, w19, w6
     sri v22.4s, v30.4s, #7
-    add w15, w15, w20
-    eor w11, w11, w15
+    ror w19, w19, #8
+    add w14, w14, w19
     ldr q29, [sp, #448]
-    ror w11, w11, #7
+    eor w10, w10, w14
     add v18.4s, v18.4s, v23.4s
-    add w8, w8, w12
+    ror w10, w10, #7
     eor v29.16b, v29.16b, v18.16b
-    eor w21, w21, w8
+    add w7, w7, w11
     rev32 v29.8h, v29.8h
-    ror w21, w21, #8
-    add w16, w16, w21
+    eor w20, w20, w7
+    ror w20, w20, #8
     add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w16
+    add w15, w15, w20
     eor v23.16b, v23.16b, v24.16b
-    ror w12, w12, #7
+    eor w11, w11, w15
     shl v30.4s, v23.4s, #20
-    add w9, w9, w13
+    ror w11, w11, #7
     sri v30.4s, v23.4s, #12
-    eor w22, w22, w9
-    ror w22, w22, #8
+    add w8, w8, w12
+    eor w21, w21, w8
     add v18.4s, v18.4s, v30.4s
-    add w17, w17, w22
+    ror w21, w21, #8
     eor v29.16b, v29.16b, v18.16b
-    eor w13, w13, w17
+    add w16, w16, w21
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w13, w13, #7
-    add w6, w6, w11
+    eor w12, w12, w16
     add v24.4s, v24.4s, v29.4s
-    eor w22, w22, w6
+    ror w12, w12, #7
+    add w9, w9, w13
     str q29, [sp, #448]
-    ror w22, w22, #16
+    eor w22, w22, w9
     eor v30.16b, v30.16b, v24.16b
-    add w16, w16, w22
+    ror w22, w22, #8
     shl v23.4s, v30.4s, #25
-    eor w11, w11, w16
-    ror w11, w11, #12
+    add w17, w17, w22
     sri v23.4s, v30.4s, #7
-    add w7, w7, w12
+    eor w13, w13, w17
+    ror w13, w13, #7
     ldr q29, [sp, #464]
-    eor w19, w19, w7
+    add w6, w6, w11
     add v19.4s, v19.4s, v20.4s
-    ror w19, w19, #16
+    eor w22, w22, w6
     eor v29.16b, v29.16b, v19.16b
-    add w17, w17, w19
-    eor w12, w12, w17
+    ror w22, w22, #16
     rev32 v29.8h, v29.8h
-    ror w12, w12, #12
+    add w16, w16, w22
+    eor w11, w11, w16
     add v25.4s, v25.4s, v29.4s
-    add w8, w8, w13
+    ror w11, w11, #12
     eor v20.16b, v20.16b, v25.16b
+    add w7, w7, w12
+    shl v30.4s, v20.4s, #20
+    eor w19, w19, w7
+    sri v30.4s, v20.4s, #12
+    ror w19, w19, #16
+    add w17, w17, w19
+    add v19.4s, v19.4s, v30.4s
+    eor w12, w12, w17
+    eor v29.16b, v29.16b, v19.16b
+    ror w12, w12, #12
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w8, w8, w13
+    add v25.4s, v25.4s, v29.4s
     eor w20, w20, w8
     ror w20, w20, #16
-    shl v30.4s, v20.4s, #20
+    str q29, [sp, #464]
     add w14, w14, w20
-    sri v30.4s, v20.4s, #12
+    eor v30.16b, v30.16b, v25.16b
     eor w13, w13, w14
-    add v19.4s, v19.4s, v30.4s
+    shl v20.4s, v30.4s, #25
     ror w13, w13, #12
-    eor v29.16b, v29.16b, v19.16b
+    sri v20.4s, v30.4s, #7
     add w9, w9, w10
     eor w21, w21, w9
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w21, w21, #16
-    add v25.4s, v25.4s, v29.4s
-    add w15, w15, w21
-    str q29, [sp, #464]
-    eor w10, w10, w15
-    eor v30.16b, v30.16b, v25.16b
-    ror w10, w10, #12
-    add w6, w6, w11
-    shl v20.4s, v30.4s, #25
-    eor w22, w22, w6
-    sri v20.4s, v30.4s, #7
-    ror w22, w22, #8
     add v0.4s, v0.4s, v4.4s
-    add w16, w16, w22
-    eor w11, w11, w16
+    ror w21, w21, #16
     add v1.4s, v1.4s, v5.4s
-    ror w11, w11, #7
-    add v2.4s, v2.4s, v6.4s
-    add w7, w7, w12
-    add v3.4s, v3.4s, v7.4s
-    eor w19, w19, w7
-    eor v12.16b, v12.16b, v0.16b
-    ror w19, w19, #8
-    add w17, w17, w19
-    eor v13.16b, v13.16b, v1.16b
-    eor w12, w12, w17
-    eor v14.16b, v14.16b, v2.16b
-    ror w12, w12, #7
-    eor v15.16b, v15.16b, v3.16b
-    add w8, w8, w13
-    rev32 v12.8h, v12.8h
-    eor w20, w20, w8
-    ror w20, w20, #8
-    rev32 v13.8h, v13.8h
-    add w14, w14, w20
-    rev32 v14.8h, v14.8h
-    eor w13, w13, w14
-    rev32 v15.8h, v15.8h
-    ror w13, w13, #7
-    add v8.4s, v8.4s, v12.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v9.4s, v9.4s, v13.4s
-    ror w21, w21, #8
-    add v10.4s, v10.4s, v14.4s
     add w15, w15, w21
-    add v11.4s, v11.4s, v15.4s
+    add v2.4s, v2.4s, v6.4s
     eor w10, w10, w15
-    ror w10, w10, #7
+    add v3.4s, v3.4s, v7.4s
+    ror w10, w10, #12
+    add w6, w6, w11
+    eor v12.16b, v12.16b, v0.16b
+    eor w22, w22, w6
+    eor v13.16b, v13.16b, v1.16b
+    ror w22, w22, #8
+    eor v14.16b, v14.16b, v2.16b
+    add w16, w16, w22
+    eor v15.16b, v15.16b, v3.16b
+    eor w11, w11, w16
+    ror w11, w11, #7
+    rev32 v12.8h, v12.8h
+    add w7, w7, w12
+    rev32 v13.8h, v13.8h
+    eor w19, w19, w7
+    rev32 v14.8h, v14.8h
+    ror w19, w19, #8
+    rev32 v15.8h, v15.8h
+    add w17, w17, w19
+    eor w12, w12, w17
+    add v8.4s, v8.4s, v12.4s
+    ror w12, w12, #7
+    add v9.4s, v9.4s, v13.4s
+    add w8, w8, w13
+    add v10.4s, v10.4s, v14.4s
+    eor w20, w20, w8
+    add v11.4s, v11.4s, v15.4s
+    ror w20, w20, #8
     eor v4.16b, v4.16b, v8.16b
-    add w6, w6, w10
+    add w14, w14, w20
+    eor w13, w13, w14
     eor v5.16b, v5.16b, v9.16b
-    eor w19, w19, w6
+    ror w13, w13, #7
     eor v6.16b, v6.16b, v10.16b
-    ror w19, w19, #16
+    add w9, w9, w10
     eor v7.16b, v7.16b, v11.16b
-    add w14, w14, w19
-    eor w10, w10, w14
+    eor w21, w21, w9
     shl v30.4s, v4.4s, #20
-    ror w10, w10, #12
+    ror w21, w21, #8
+    add w15, w15, w21
     sri v30.4s, v4.4s, #12
-    add w7, w7, w11
+    eor w10, w10, w15
     shl v4.4s, v5.4s, #20
-    eor w20, w20, w7
+    ror w10, w10, #7
     sri v4.4s, v5.4s, #12
-    ror w20, w20, #16
-    add w15, w15, w20
+    add w6, w6, w10
     shl v5.4s, v6.4s, #20
-    eor w11, w11, w15
+    eor w19, w19, w6
+    ror w19, w19, #16
     sri v5.4s, v6.4s, #12
-    ror w11, w11, #12
+    add w14, w14, w19
     shl v6.4s, v7.4s, #20
-    add w8, w8, w12
-    eor w21, w21, w8
+    eor w10, w10, w14
     sri v6.4s, v7.4s, #12
-    ror w21, w21, #16
+    ror w10, w10, #12
     add v0.4s, v0.4s, v30.4s
-    add w16, w16, w21
+    add w7, w7, w11
+    eor w20, w20, w7
     add v1.4s, v1.4s, v4.4s
-    eor w12, w12, w16
+    ror w20, w20, #16
     add v2.4s, v2.4s, v5.4s
-    ror w12, w12, #12
-    add w9, w9, w13
+    add w15, w15, w20
     add v3.4s, v3.4s, v6.4s
-    eor w22, w22, w9
+    eor w11, w11, w15
     eor v12.16b, v12.16b, v0.16b
-    ror w22, w22, #16
+    ror w11, w11, #12
+    add w8, w8, w12
     eor v13.16b, v13.16b, v1.16b
-    add w17, w17, w22
+    eor w21, w21, w8
     eor v14.16b, v14.16b, v2.16b
-    eor w13, w13, w17
-    ror w13, w13, #12
+    ror w21, w21, #16
     eor v15.16b, v15.16b, v3.16b
-    add w6, w6, w10
+    add w16, w16, w21
     tbl v12.16b, {v12.16b}, v31.16b
-    eor w19, w19, w6
+    eor w12, w12, w16
+    ror w12, w12, #12
     tbl v13.16b, {v13.16b}, v31.16b
-    ror w19, w19, #8
+    add w9, w9, w13
     tbl v14.16b, {v14.16b}, v31.16b
-    add w14, w14, w19
-    eor w10, w10, w14
+    eor w22, w22, w9
     tbl v15.16b, {v15.16b}, v31.16b
-    ror w10, w10, #7
+    ror w22, w22, #16
     add v8.4s, v8.4s, v12.4s
-    add w7, w7, w11
+    add w17, w17, w22
+    eor w13, w13, w17
     add v9.4s, v9.4s, v13.4s
-    eor w20, w20, w7
-    ror w20, w20, #8
+    ror w13, w13, #12
     add v10.4s, v10.4s, v14.4s
-    add w15, w15, w20
+    add w6, w6, w10
     add v11.4s, v11.4s, v15.4s
-    eor w11, w11, w15
+    eor w19, w19, w6
     eor v30.16b, v30.16b, v8.16b
-    ror w11, w11, #7
+    ror w19, w19, #8
+    add w14, w14, w19
     eor v4.16b, v4.16b, v9.16b
-    add w8, w8, w12
-    eor w21, w21, w8
+    eor w10, w10, w14
     eor v5.16b, v5.16b, v10.16b
-    ror w21, w21, #8
+    ror w10, w10, #7
     eor v6.16b, v6.16b, v11.16b
-    add w16, w16, w21
+    add w7, w7, w11
     shl v7.4s, v6.4s, #25
-    eor w12, w12, w16
+    eor w20, w20, w7
+    ror w20, w20, #8
     sri v7.4s, v6.4s, #7
-    ror w12, w12, #7
-    add w9, w9, w13
+    add w15, w15, w20
     shl v6.4s, v5.4s, #25
-    eor w22, w22, w9
+    eor w11, w11, w15
     sri v6.4s, v5.4s, #7
-    ror w22, w22, #8
+    ror w11, w11, #7
     shl v5.4s, v4.4s, #25
-    add w17, w17, w22
-    eor w13, w13, w17
+    add w8, w8, w12
+    eor w21, w21, w8
     sri v5.4s, v4.4s, #7
-    ror w13, w13, #7
+    ror w21, w21, #8
     shl v4.4s, v30.4s, #25
-    add w6, w6, w11
+    add w16, w16, w21
     sri v4.4s, v30.4s, #7
-    eor w22, w22, w6
+    eor w12, w12, w16
     ldr q29, [sp, #432]
-    ror w22, w22, #16
-    add w16, w16, w22
+    ror w12, w12, #7
+    add w9, w9, w13
     add v16.4s, v16.4s, v20.4s
-    eor w11, w11, w16
+    eor w22, w22, w9
     eor v29.16b, v29.16b, v16.16b
-    ror w11, w11, #12
+    ror w22, w22, #8
     rev32 v29.8h, v29.8h
-    add w7, w7, w12
+    add w17, w17, w22
     add v24.4s, v24.4s, v29.4s
-    eor w19, w19, w7
-    ror w19, w19, #16
+    eor w13, w13, w17
+    ror w13, w13, #7
     eor v20.16b, v20.16b, v24.16b
-    add w17, w17, w19
+    add w6, w6, w11
     shl v30.4s, v20.4s, #20
-    eor w12, w12, w17
+    eor w22, w22, w6
     sri v30.4s, v20.4s, #12
-    ror w12, w12, #12
-    add w8, w8, w13
+    ror w22, w22, #16
     add v16.4s, v16.4s, v30.4s
-    eor w20, w20, w8
+    add w16, w16, w22
+    eor w11, w11, w16
     eor v29.16b, v29.16b, v16.16b
-    ror w20, w20, #16
+    ror w11, w11, #12
     tbl v29.16b, {v29.16b}, v31.16b
-    add w14, w14, w20
+    add w7, w7, w12
     add v24.4s, v24.4s, v29.4s
-    eor w13, w13, w14
-    ror w13, w13, #12
+    eor w19, w19, w7
     str q29, [sp, #432]
-    add w9, w9, w10
+    ror w19, w19, #16
+    add w17, w17, w19
     eor v30.16b, v30.16b, v24.16b
-    eor w21, w21, w9
+    eor w12, w12, w17
     shl v20.4s, v30.4s, #25
-    ror w21, w21, #16
+    ror w12, w12, #12
     sri v20.4s, v30.4s, #7
-    add w15, w15, w21
-    eor w10, w10, w15
+    add w8, w8, w13
     ldr q29, [sp, #448]
-    ror w10, w10, #12
+    eor w20, w20, w8
+    ror w20, w20, #16
     add v17.4s, v17.4s, v21.4s
-    add w6, w6, w11
+    add w14, w14, w20
     eor v29.16b, v29.16b, v17.16b
-    eor w22, w22, w6
+    eor w13, w13, w14
     rev32 v29.8h, v29.8h
-    ror w22, w22, #8
-    add w16, w16, w22
+    ror w13, w13, #12
     add v25.4s, v25.4s, v29.4s
-    eor w11, w11, w16
+    add w9, w9, w10
+    eor w21, w21, w9
     eor v21.16b, v21.16b, v25.16b
-    ror w11, w11, #7
+    ror w21, w21, #16
     shl v30.4s, v21.4s, #20
-    add w7, w7, w12
-    eor w19, w19, w7
+    add w15, w15, w21
     sri v30.4s, v21.4s, #12
-    ror w19, w19, #8
+    eor w10, w10, w15
     add v17.4s, v17.4s, v30.4s
-    add w17, w17, w19
+    ror w10, w10, #12
+    add w6, w6, w11
     eor v29.16b, v29.16b, v17.16b
-    eor w12, w12, w17
+    eor w22, w22, w6
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #7
-    add w8, w8, w13
+    ror w22, w22, #8
     add v25.4s, v25.4s, v29.4s
-    eor w20, w20, w8
+    add w16, w16, w22
     str q29, [sp, #448]
-    ror w20, w20, #8
+    eor w11, w11, w16
+    ror w11, w11, #7
     eor v30.16b, v30.16b, v25.16b
-    add w14, w14, w20
+    add w7, w7, w12
     shl v21.4s, v30.4s, #25
-    eor w13, w13, w14
-    ror w13, w13, #7
+    eor w19, w19, w7
     sri v21.4s, v30.4s, #7
-    add w9, w9, w10
+    ror w19, w19, #8
     ldr q29, [sp, #464]
-    eor w21, w21, w9
+    add w17, w17, w19
+    eor w12, w12, w17
     add v18.4s, v18.4s, v22.4s
-    ror w21, w21, #8
-    add w15, w15, w21
+    ror w12, w12, #7
     eor v29.16b, v29.16b, v18.16b
-    eor w10, w10, w15
+    add w8, w8, w13
     rev32 v29.8h, v29.8h
-    ror w10, w10, #7
+    eor w20, w20, w8
     add v26.4s, v26.4s, v29.4s
-    add w6, w6, w10
+    ror w20, w20, #8
+    add w14, w14, w20
     eor v22.16b, v22.16b, v26.16b
-    eor w19, w19, w6
-    ror w19, w19, #16
+    eor w13, w13, w14
     shl v30.4s, v22.4s, #20
-    add w14, w14, w19
+    ror w13, w13, #7
     sri v30.4s, v22.4s, #12
-    eor w10, w10, w14
+    add w9, w9, w10
     add v18.4s, v18.4s, v30.4s
-    ror w10, w10, #12
+    eor w21, w21, w9
+    ror w21, w21, #8
     eor v29.16b, v29.16b, v18.16b
-    add w7, w7, w11
-    eor w20, w20, w7
+    add w15, w15, w21
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #16
+    eor w10, w10, w15
     add v26.4s, v26.4s, v29.4s
-    add w15, w15, w20
+    ror w10, w10, #7
     str q29, [sp, #464]
-    eor w11, w11, w15
-    eor v30.16b, v30.16b, v26.16b
-    ror w11, w11, #12
-    add w8, w8, w12
-    shl v22.4s, v30.4s, #25
-    eor w21, w21, w8
-    sri v22.4s, v30.4s, #7
-    ror w21, w21, #16
-    ldr q29, [sp, #480]
-    add w16, w16, w21
-    eor w12, w12, w16
-    add v19.4s, v19.4s, v23.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v19.16b
-    add w9, w9, w13
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w9
-    add v27.4s, v27.4s, v29.4s
-    ror w22, w22, #16
-    add w17, w17, w22
-    eor v23.16b, v23.16b, v27.16b
-    eor w13, w13, w17
-    shl v30.4s, v23.4s, #20
-    ror w13, w13, #12
-    sri v30.4s, v23.4s, #12
     add w6, w6, w10
-    add v19.4s, v19.4s, v30.4s
     eor w19, w19, w6
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v19.16b
-    add w14, w14, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w14
-    add v27.4s, v27.4s, v29.4s
-    ror w10, w10, #7
-    add w7, w7, w11
-    str q29, [sp, #480]
-    eor w20, w20, w7
-    eor v30.16b, v30.16b, v27.16b
-    ror w20, w20, #8
-    shl v23.4s, v30.4s, #25
-    add w15, w15, w20
-    sri v23.4s, v30.4s, #7
-    eor w11, w11, w15
-    ror w11, w11, #7
-    add v0.4s, v0.4s, v5.4s
-    add w8, w8, w12
-    add v1.4s, v1.4s, v6.4s
-    eor w21, w21, w8
-    add v2.4s, v2.4s, v7.4s
-    ror w21, w21, #8
-    add v3.4s, v3.4s, v4.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v15.16b, v15.16b, v0.16b
-    ror w12, w12, #7
-    eor v12.16b, v12.16b, v1.16b
-    add w9, w9, w13
-    eor v13.16b, v13.16b, v2.16b
-    eor w22, w22, w9
-    ror w22, w22, #8
-    eor v14.16b, v14.16b, v3.16b
-    add w17, w17, w22
-    rev32 v15.8h, v15.8h
-    eor w13, w13, w17
-    rev32 v12.8h, v12.8h
-    ror w13, w13, #7
-    rev32 v13.8h, v13.8h
-    add w6, w6, w11
-    eor w22, w22, w6
-    rev32 v14.8h, v14.8h
-    ror w22, w22, #16
-    add v10.4s, v10.4s, v15.4s
-    add w16, w16, w22
-    add v11.4s, v11.4s, v12.4s
-    eor w11, w11, w16
-    add v8.4s, v8.4s, v13.4s
-    ror w11, w11, #12
-    add w7, w7, w12
-    add v9.4s, v9.4s, v14.4s
-    eor w19, w19, w7
-    eor v5.16b, v5.16b, v10.16b
+    eor v30.16b, v30.16b, v26.16b
     ror w19, w19, #16
-    eor v6.16b, v6.16b, v11.16b
-    add w17, w17, w19
-    eor v7.16b, v7.16b, v8.16b
-    eor w12, w12, w17
-    ror w12, w12, #12
-    eor v4.16b, v4.16b, v9.16b
-    add w8, w8, w13
-    shl v30.4s, v5.4s, #20
-    eor w20, w20, w8
-    sri v30.4s, v5.4s, #12
-    ror w20, w20, #16
-    add w14, w14, w20
-    shl v5.4s, v6.4s, #20
-    eor w13, w13, w14
-    sri v5.4s, v6.4s, #12
-    ror w13, w13, #12
-    shl v6.4s, v7.4s, #20
-    add w9, w9, w10
-    sri v6.4s, v7.4s, #12
-    eor w21, w21, w9
-    ror w21, w21, #16
-    shl v7.4s, v4.4s, #20
-    add w15, w15, w21
-    sri v7.4s, v4.4s, #12
-    eor w10, w10, w15
-    add v0.4s, v0.4s, v30.4s
+    shl v22.4s, v30.4s, #25
+    add w14, w14, w19
+    sri v22.4s, v30.4s, #7
+    eor w10, w10, w14
+    ldr q29, [sp, #480]
     ror w10, w10, #12
-    add v1.4s, v1.4s, v5.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v2.4s, v2.4s, v6.4s
-    ror w22, w22, #8
-    add v3.4s, v3.4s, v7.4s
-    add w16, w16, w22
+    add v19.4s, v19.4s, v23.4s
+    add w7, w7, w11
+    eor w20, w20, w7
+    eor v29.16b, v29.16b, v19.16b
+    ror w20, w20, #16
+    rev32 v29.8h, v29.8h
+    add w15, w15, w20
+    add v27.4s, v27.4s, v29.4s
+    eor w11, w11, w15
+    eor v23.16b, v23.16b, v27.16b
+    ror w11, w11, #12
+    add w8, w8, w12
+    shl v30.4s, v23.4s, #20
+    eor w21, w21, w8
+    sri v30.4s, v23.4s, #12
+    ror w21, w21, #16
+    add v19.4s, v19.4s, v30.4s
+    add w16, w16, w21
+    eor v29.16b, v29.16b, v19.16b
+    eor w12, w12, w16
+    ror w12, w12, #12
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w9, w9, w13
+    add v27.4s, v27.4s, v29.4s
+    eor w22, w22, w9
+    str q29, [sp, #480]
+    ror w22, w22, #16
+    eor v30.16b, v30.16b, v27.16b
+    add w17, w17, w22
+    eor w13, w13, w17
+    shl v23.4s, v30.4s, #25
+    ror w13, w13, #12
+    sri v23.4s, v30.4s, #7
+    add w6, w6, w10
+    add v0.4s, v0.4s, v5.4s
+    eor w19, w19, w6
+    add v1.4s, v1.4s, v6.4s
+    ror w19, w19, #8
+    add w14, w14, w19
+    add v2.4s, v2.4s, v7.4s
+    eor w10, w10, w14
+    add v3.4s, v3.4s, v4.4s
+    ror w10, w10, #7
     eor v15.16b, v15.16b, v0.16b
+    add w7, w7, w11
+    eor v12.16b, v12.16b, v1.16b
+    eor w20, w20, w7
+    ror w20, w20, #8
+    eor v13.16b, v13.16b, v2.16b
+    add w15, w15, w20
+    eor v14.16b, v14.16b, v3.16b
+    eor w11, w11, w15
+    rev32 v15.8h, v15.8h
+    ror w11, w11, #7
+    rev32 v12.8h, v12.8h
+    add w8, w8, w12
+    eor w21, w21, w8
+    rev32 v13.8h, v13.8h
+    ror w21, w21, #8
+    rev32 v14.8h, v14.8h
+    add w16, w16, w21
+    add v10.4s, v10.4s, v15.4s
+    eor w12, w12, w16
+    add v11.4s, v11.4s, v12.4s
+    ror w12, w12, #7
+    add w9, w9, w13
+    add v8.4s, v8.4s, v13.4s
+    eor w22, w22, w9
+    add v9.4s, v9.4s, v14.4s
+    ror w22, w22, #8
+    eor v5.16b, v5.16b, v10.16b
+    add w17, w17, w22
+    eor v6.16b, v6.16b, v11.16b
+    eor w13, w13, w17
+    ror w13, w13, #7
+    eor v7.16b, v7.16b, v8.16b
+    add w6, w6, w11
+    eor v4.16b, v4.16b, v9.16b
+    eor w22, w22, w6
+    shl v30.4s, v5.4s, #20
+    ror w22, w22, #16
+    sri v30.4s, v5.4s, #12
+    add w16, w16, w22
+    eor w11, w11, w16
+    shl v5.4s, v6.4s, #20
+    ror w11, w11, #12
+    sri v5.4s, v6.4s, #12
+    add w7, w7, w12
+    shl v6.4s, v7.4s, #20
+    eor w19, w19, w7
+    sri v6.4s, v7.4s, #12
+    ror w19, w19, #16
+    add w17, w17, w19
+    shl v7.4s, v4.4s, #20
+    eor w12, w12, w17
+    sri v7.4s, v4.4s, #12
+    ror w12, w12, #12
+    add v0.4s, v0.4s, v30.4s
+    add w8, w8, w13
+    add v1.4s, v1.4s, v5.4s
+    eor w20, w20, w8
+    ror w20, w20, #16
+    add v2.4s, v2.4s, v6.4s
+    add w14, w14, w20
+    add v3.4s, v3.4s, v7.4s
+    eor w13, w13, w14
+    eor v15.16b, v15.16b, v0.16b
+    ror w13, w13, #12
+    eor v12.16b, v12.16b, v1.16b
+    add w9, w9, w10
+    eor w21, w21, w9
+    eor v13.16b, v13.16b, v2.16b
+    ror w21, w21, #16
+    eor v14.16b, v14.16b, v3.16b
+    add w15, w15, w21
+    tbl v15.16b, {v15.16b}, v31.16b
+    eor w10, w10, w15
+    tbl v12.16b, {v12.16b}, v31.16b
+    ror w10, w10, #12
+    add w6, w6, w11
+    tbl v13.16b, {v13.16b}, v31.16b
+    eor w22, w22, w6
+    tbl v14.16b, {v14.16b}, v31.16b
+    ror w22, w22, #8
+    add v10.4s, v10.4s, v15.4s
+    add w16, w16, w22
+    add v11.4s, v11.4s, v12.4s
     eor w11, w11, w16
     ror w11, w11, #7
-    eor v12.16b, v12.16b, v1.16b
+    add v8.4s, v8.4s, v13.4s
     add w7, w7, w12
-    eor v13.16b, v13.16b, v2.16b
+    add v9.4s, v9.4s, v14.4s
     eor w19, w19, w7
-    eor v14.16b, v14.16b, v3.16b
+    eor v30.16b, v30.16b, v10.16b
     ror w19, w19, #8
-    tbl v15.16b, {v15.16b}, v31.16b
+    eor v5.16b, v5.16b, v11.16b
     add w17, w17, w19
     eor w12, w12, w17
-    tbl v12.16b, {v12.16b}, v31.16b
+    eor v6.16b, v6.16b, v8.16b
     ror w12, w12, #7
-    tbl v13.16b, {v13.16b}, v31.16b
+    eor v7.16b, v7.16b, v9.16b
     add w8, w8, w13
-    tbl v14.16b, {v14.16b}, v31.16b
+    shl v4.4s, v7.4s, #25
     eor w20, w20, w8
-    add v10.4s, v10.4s, v15.4s
+    sri v4.4s, v7.4s, #7
     ror w20, w20, #8
     add w14, w14, w20
-    add v11.4s, v11.4s, v12.4s
+    shl v7.4s, v6.4s, #25
     eor w13, w13, w14
-    add v8.4s, v8.4s, v13.4s
+    sri v7.4s, v6.4s, #7
     ror w13, w13, #7
-    add v9.4s, v9.4s, v14.4s
+    shl v6.4s, v5.4s, #25
     add w9, w9, w10
-    eor v30.16b, v30.16b, v10.16b
+    sri v6.4s, v5.4s, #7
     eor w21, w21, w9
     ror w21, w21, #8
-    eor v5.16b, v5.16b, v11.16b
+    shl v5.4s, v30.4s, #25
     add w15, w15, w21
-    eor v6.16b, v6.16b, v8.16b
+    sri v5.4s, v30.4s, #7
     eor w10, w10, w15
-    eor v7.16b, v7.16b, v9.16b
+    ldr q29, [sp, #480]
     ror w10, w10, #7
+    add v16.4s, v16.4s, v21.4s
     eor w6, w6, w14
-    shl v4.4s, v7.4s, #25
     eor w7, w7, w15
-    sri v4.4s, v7.4s, #7
-    eor w8, w8, w16
-    shl v7.4s, v6.4s, #25
-    eor w9, w9, w17
-    sri v7.4s, v6.4s, #7
-    eor w10, w10, w19
-    eor w11, w11, w20
-    shl v6.4s, v5.4s, #25
-    eor w12, w12, w21
-    sri v6.4s, v5.4s, #7
-    eor w13, w13, w22
-    shl v5.4s, v30.4s, #25
-    stp w6, w7, [sp, #64]
-    sri v5.4s, v30.4s, #7
-    stp w8, w9, [sp, #72]
-    stp w10, w11, [sp, #80]
-    ldr q29, [sp, #480]
-    stp w12, w13, [sp, #88]
-    add v16.4s, v16.4s, v21.4s
-    ldp w6, w7, [x26, #0]
     eor v29.16b, v29.16b, v16.16b
-    eor w14, w14, w6
-    eor w15, w15, w7
+    eor w8, w8, w16
     rev32 v29.8h, v29.8h
+    eor w9, w9, w17
+    add v26.4s, v26.4s, v29.4s
+    eor w10, w10, w19
+    eor v21.16b, v21.16b, v26.16b
+    eor w11, w11, w20
+    eor w12, w12, w21
+    shl v30.4s, v21.4s, #20
+    eor w13, w13, w22
+    sri v30.4s, v21.4s, #12
+    stp w6, w7, [sp, #64]
+    add v16.4s, v16.4s, v30.4s
+    stp w8, w9, [sp, #72]
+    eor v29.16b, v29.16b, v16.16b
+    stp w10, w11, [sp, #80]
+    stp w12, w13, [sp, #88]
+    tbl v29.16b, {v29.16b}, v31.16b
     stp w14, w15, [sp, #96]
     add v26.4s, v26.4s, v29.4s
-    ldp w6, w7, [x26, #8]
-    eor v21.16b, v21.16b, v26.16b
-    eor w16, w16, w6
-    shl v30.4s, v21.4s, #20
-    eor w17, w17, w7
     stp w16, w17, [sp, #104]
-    sri v30.4s, v21.4s, #12
-    ldp w6, w7, [x26, #16]
-    add v16.4s, v16.4s, v30.4s
-    eor w19, w19, w6
-    eor v29.16b, v29.16b, v16.16b
-    eor w20, w20, w7
-    tbl v29.16b, {v29.16b}, v31.16b
-    stp w19, w20, [sp, #112]
-    ldp w6, w7, [x26, #24]
-    add v26.4s, v26.4s, v29.4s
-    eor w21, w21, w6
     str q29, [sp, #480]
-    eor w22, w22, w7
+    stp w19, w20, [sp, #112]
     eor v30.16b, v30.16b, v26.16b
     stp w21, w22, [sp, #120]
     shl v21.4s, v30.4s, #25
@@ -41256,8 +37109,8 @@ L_blake3_servil_neon_p11_xof0_loop:
     ldp w12, w13, [sp, #216]
     add v17.4s, v17.4s, v22.4s
     ldp w14, w15, [sp, #224]
-    ldp w16, w17, [sp, #232]
     eor v29.16b, v29.16b, v17.16b
+    ldp w16, w17, [sp, #232]
     ldp w19, w20, [sp, #240]
     rev32 v29.8h, v29.8h
     ldp w21, w22, [sp, #248]
@@ -41265,8 +37118,8 @@ L_blake3_servil_neon_p11_xof0_loop:
     add w19, w29, #2
     eor v22.16b, v22.16b, v27.16b
     add w6, w6, w10
-    eor w19, w19, w6
     shl v30.4s, v22.4s, #20
+    eor w19, w19, w6
     ror w19, w19, #16
     sri v30.4s, v22.4s, #12
     add w14, w14, w19
@@ -41274,1194 +37127,1308 @@ L_blake3_servil_neon_p11_xof0_loop:
     eor w10, w10, w14
     eor v29.16b, v29.16b, v17.16b
     ror w10, w10, #12
-    add w6, w6, w10
     tbl v29.16b, {v29.16b}, v31.16b
+    add w6, w6, w10
     eor w19, w19, w6
     add v27.4s, v27.4s, v29.4s
     ror w19, w19, #8
     str q29, [sp, #432]
     add w14, w14, w19
-    eor w10, w10, w14
     eor v30.16b, v30.16b, v27.16b
-    ror w10, w10, #7
+    eor w10, w10, w14
     shl v22.4s, v30.4s, #25
+    ror w10, w10, #7
     add w6, w6, w11
     sri v22.4s, v30.4s, #7
     eor w22, w22, w6
     ldr q29, [sp, #448]
     ror w22, w22, #16
-    add w16, w16, w22
     add v18.4s, v18.4s, v23.4s
-    eor w11, w11, w16
+    add w16, w16, w22
     eor v29.16b, v29.16b, v18.16b
+    eor w11, w11, w16
     ror w11, w11, #12
     rev32 v29.8h, v29.8h
     add w7, w7, w12
     add v24.4s, v24.4s, v29.4s
     eor w19, w19, w7
-    ror w19, w19, #16
     eor v23.16b, v23.16b, v24.16b
-    add w17, w17, w19
+    ror w19, w19, #16
     shl v30.4s, v23.4s, #20
+    add w17, w17, w19
     eor w12, w12, w17
     sri v30.4s, v23.4s, #12
     ror w12, w12, #12
-    add w8, w8, w13
     add v18.4s, v18.4s, v30.4s
-    eor w20, w20, w8
+    add w8, w8, w13
     eor v29.16b, v29.16b, v18.16b
-    ror w20, w20, #16
+    eor w20, w20, w8
     tbl v29.16b, {v29.16b}, v31.16b
+    ror w20, w20, #16
     add w14, w14, w20
     add v24.4s, v24.4s, v29.4s
     eor w13, w13, w14
-    ror w13, w13, #12
     str q29, [sp, #448]
-    add w9, w9, w10
+    ror w13, w13, #12
     eor v30.16b, v30.16b, v24.16b
-    eor w21, w21, w9
+    add w9, w9, w10
     shl v23.4s, v30.4s, #25
+    eor w21, w21, w9
     ror w21, w21, #16
     sri v23.4s, v30.4s, #7
     add w15, w15, w21
-    eor w10, w10, w15
     ldr q29, [sp, #464]
-    ror w10, w10, #12
+    eor w10, w10, w15
     add v19.4s, v19.4s, v20.4s
-    add w6, w6, w11
+    ror w10, w10, #12
     eor v29.16b, v29.16b, v19.16b
+    add w6, w6, w11
     eor w22, w22, w6
     rev32 v29.8h, v29.8h
     ror w22, w22, #8
-    add w16, w16, w22
     add v25.4s, v25.4s, v29.4s
-    eor w11, w11, w16
+    add w16, w16, w22
     eor v20.16b, v20.16b, v25.16b
-    ror w11, w11, #7
+    eor w11, w11, w16
     shl v30.4s, v20.4s, #20
+    ror w11, w11, #7
     add w7, w7, w12
-    eor w19, w19, w7
     sri v30.4s, v20.4s, #12
-    ror w19, w19, #8
+    eor w19, w19, w7
     add v19.4s, v19.4s, v30.4s
-    add w17, w17, w19
+    ror w19, w19, #8
     eor v29.16b, v29.16b, v19.16b
-    eor w12, w12, w17
+    add w17, w17, w19
     tbl v29.16b, {v29.16b}, v31.16b
+    eor w12, w12, w17
     ror w12, w12, #7
-    add w8, w8, w13
     add v25.4s, v25.4s, v29.4s
-    eor w20, w20, w8
+    add w8, w8, w13
     str q29, [sp, #464]
-    ror w20, w20, #8
+    eor w20, w20, w8
     eor v30.16b, v30.16b, v25.16b
-    add w14, w14, w20
+    ror w20, w20, #8
     shl v20.4s, v30.4s, #25
+    add w14, w14, w20
     eor w13, w13, w14
-    ror w13, w13, #7
     sri v20.4s, v30.4s, #7
-    add w9, w9, w10
+    ror w13, w13, #7
     add v0.4s, v0.4s, v4.4s
-    eor w21, w21, w9
+    add w9, w9, w10
     add v1.4s, v1.4s, v5.4s
+    eor w21, w21, w9
+    add v2.4s, v2.4s, v6.4s
     ror w21, w21, #8
     add w15, w15, w21
-    add v2.4s, v2.4s, v6.4s
-    eor w10, w10, w15
     add v3.4s, v3.4s, v7.4s
-    ror w10, w10, #7
+    eor w10, w10, w15
     eor v12.16b, v12.16b, v0.16b
-    add w6, w6, w10
+    ror w10, w10, #7
     eor v13.16b, v13.16b, v1.16b
+    add w6, w6, w10
+    eor v14.16b, v14.16b, v2.16b
     eor w19, w19, w6
     ror w19, w19, #16
-    eor v14.16b, v14.16b, v2.16b
-    add w14, w14, w19
     eor v15.16b, v15.16b, v3.16b
-    eor w10, w10, w14
+    add w14, w14, w19
     rev32 v12.8h, v12.8h
-    ror w10, w10, #12
+    eor w10, w10, w14
     rev32 v13.8h, v13.8h
+    ror w10, w10, #12
+    rev32 v14.8h, v14.8h
     add w7, w7, w11
     eor w20, w20, w7
-    rev32 v14.8h, v14.8h
-    ror w20, w20, #16
     rev32 v15.8h, v15.8h
-    add w15, w15, w20
+    ror w20, w20, #16
     add v8.4s, v8.4s, v12.4s
-    eor w11, w11, w15
+    add w15, w15, w20
     add v9.4s, v9.4s, v13.4s
+    eor w11, w11, w15
+    add v10.4s, v10.4s, v14.4s
     ror w11, w11, #12
     add w8, w8, w12
-    add v10.4s, v10.4s, v14.4s
-    eor w21, w21, w8
     add v11.4s, v11.4s, v15.4s
-    ror w21, w21, #16
+    eor w21, w21, w8
     eor v4.16b, v4.16b, v8.16b
-    add w16, w16, w21
-    eor w12, w12, w16
+    ror w21, w21, #16
     eor v5.16b, v5.16b, v9.16b
-    ror w12, w12, #12
+    add w16, w16, w21
     eor v6.16b, v6.16b, v10.16b
-    add w9, w9, w13
+    eor w12, w12, w16
+    ror w12, w12, #12
     eor v7.16b, v7.16b, v11.16b
-    eor w22, w22, w9
+    add w9, w9, w13
     shl v30.4s, v4.4s, #20
-    ror w22, w22, #16
-    add w17, w17, w22
+    eor w22, w22, w9
     sri v30.4s, v4.4s, #12
-    eor w13, w13, w17
+    ror w22, w22, #16
     shl v4.4s, v5.4s, #20
-    ror w13, w13, #12
+    add w17, w17, w22
+    eor w13, w13, w17
     sri v4.4s, v5.4s, #12
-    add w6, w6, w10
+    ror w13, w13, #12
     shl v5.4s, v6.4s, #20
-    eor w19, w19, w6
-    ror w19, w19, #8
+    add w6, w6, w10
     sri v5.4s, v6.4s, #12
-    add w14, w14, w19
+    eor w19, w19, w6
     shl v6.4s, v7.4s, #20
-    eor w10, w10, w14
+    ror w19, w19, #8
+    add w14, w14, w19
     sri v6.4s, v7.4s, #12
-    ror w10, w10, #7
-    add w7, w7, w11
+    eor w10, w10, w14
     add v0.4s, v0.4s, v30.4s
-    eor w20, w20, w7
+    ror w10, w10, #7
     add v1.4s, v1.4s, v4.4s
-    ror w20, w20, #8
+    add w7, w7, w11
     add v2.4s, v2.4s, v5.4s
-    add w15, w15, w20
+    eor w20, w20, w7
+    ror w20, w20, #8
     add v3.4s, v3.4s, v6.4s
-    eor w11, w11, w15
-    ror w11, w11, #7
+    add w15, w15, w20
     eor v12.16b, v12.16b, v0.16b
-    add w8, w8, w12
+    eor w11, w11, w15
     eor v13.16b, v13.16b, v1.16b
-    eor w21, w21, w8
+    ror w11, w11, #7
     eor v14.16b, v14.16b, v2.16b
-    ror w21, w21, #8
+    add w8, w8, w12
+    eor w21, w21, w8
     eor v15.16b, v15.16b, v3.16b
-    add w16, w16, w21
-    eor w12, w12, w16
+    ror w21, w21, #8
     tbl v12.16b, {v12.16b}, v31.16b
-    ror w12, w12, #7
+    add w16, w16, w21
     tbl v13.16b, {v13.16b}, v31.16b
-    add w9, w9, w13
+    eor w12, w12, w16
     tbl v14.16b, {v14.16b}, v31.16b
-    eor w22, w22, w9
-    ror w22, w22, #8
+    ror w12, w12, #7
     tbl v15.16b, {v15.16b}, v31.16b
-    add w17, w17, w22
+    add w9, w9, w13
+    eor w22, w22, w9
     add v8.4s, v8.4s, v12.4s
-    eor w13, w13, w17
+    ror w22, w22, #8
     add v9.4s, v9.4s, v13.4s
-    ror w13, w13, #7
+    add w17, w17, w22
     add v10.4s, v10.4s, v14.4s
-    add w6, w6, w11
-    eor w22, w22, w6
+    eor w13, w13, w17
     add v11.4s, v11.4s, v15.4s
-    ror w22, w22, #16
+    ror w13, w13, #7
+    add w6, w6, w11
     eor v30.16b, v30.16b, v8.16b
-    add w16, w16, w22
+    eor w22, w22, w6
     eor v4.16b, v4.16b, v9.16b
-    eor w11, w11, w16
+    ror w22, w22, #16
     eor v5.16b, v5.16b, v10.16b
-    ror w11, w11, #12
-    add w7, w7, w12
+    add w16, w16, w22
     eor v6.16b, v6.16b, v11.16b
-    eor w19, w19, w7
+    eor w11, w11, w16
+    ror w11, w11, #12
     shl v7.4s, v6.4s, #25
-    ror w19, w19, #16
+    add w7, w7, w12
     sri v7.4s, v6.4s, #7
-    add w17, w17, w19
+    eor w19, w19, w7
     shl v6.4s, v5.4s, #25
-    eor w12, w12, w17
-    ror w12, w12, #12
+    ror w19, w19, #16
     sri v6.4s, v5.4s, #7
-    add w8, w8, w13
+    add w17, w17, w19
+    eor w12, w12, w17
     shl v5.4s, v4.4s, #25
-    eor w20, w20, w8
+    ror w12, w12, #12
     sri v5.4s, v4.4s, #7
-    ror w20, w20, #16
-    add w14, w14, w20
+    add w8, w8, w13
     shl v4.4s, v30.4s, #25
-    eor w13, w13, w14
+    eor w20, w20, w8
     sri v4.4s, v30.4s, #7
-    ror w13, w13, #12
+    ror w20, w20, #16
+    add w14, w14, w20
     ldr q29, [sp, #432]
-    add w9, w9, w10
+    eor w13, w13, w14
     add v16.4s, v16.4s, v20.4s
+    ror w13, w13, #12
+    eor v29.16b, v29.16b, v16.16b
+    add w9, w9, w10
+    rev32 v29.8h, v29.8h
     eor w21, w21, w9
     ror w21, w21, #16
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w21
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w15
     add v24.4s, v24.4s, v29.4s
-    ror w10, w10, #12
+    add w15, w15, w21
     eor v20.16b, v20.16b, v24.16b
-    add w6, w6, w11
-    eor w22, w22, w6
+    eor w10, w10, w15
     shl v30.4s, v20.4s, #20
-    ror w22, w22, #8
+    ror w10, w10, #12
     sri v30.4s, v20.4s, #12
-    add w16, w16, w22
+    add w6, w6, w11
+    eor w22, w22, w6
     add v16.4s, v16.4s, v30.4s
-    eor w11, w11, w16
-    ror w11, w11, #7
+    ror w22, w22, #8
     eor v29.16b, v29.16b, v16.16b
-    add w7, w7, w12
+    add w16, w16, w22
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w19, w19, w7
+    eor w11, w11, w16
     add v24.4s, v24.4s, v29.4s
-    ror w19, w19, #8
+    ror w11, w11, #7
+    add w7, w7, w12
     str q29, [sp, #432]
-    add w17, w17, w19
-    eor w12, w12, w17
+    eor w19, w19, w7
     eor v30.16b, v30.16b, v24.16b
-    ror w12, w12, #7
+    ror w19, w19, #8
     shl v20.4s, v30.4s, #25
-    add w8, w8, w13
+    add w17, w17, w19
     sri v20.4s, v30.4s, #7
-    eor w20, w20, w8
+    eor w12, w12, w17
+    ror w12, w12, #7
     ldr q29, [sp, #448]
-    ror w20, w20, #8
-    add w14, w14, w20
+    add w8, w8, w13
     add v17.4s, v17.4s, v21.4s
-    eor w13, w13, w14
+    eor w20, w20, w8
     eor v29.16b, v29.16b, v17.16b
-    ror w13, w13, #7
+    ror w20, w20, #8
     rev32 v29.8h, v29.8h
-    add w9, w9, w10
+    add w14, w14, w20
+    eor w13, w13, w14
     add v25.4s, v25.4s, v29.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
+    ror w13, w13, #7
     eor v21.16b, v21.16b, v25.16b
-    add w15, w15, w21
+    add w9, w9, w10
     shl v30.4s, v21.4s, #20
-    eor w10, w10, w15
+    eor w21, w21, w9
     sri v30.4s, v21.4s, #12
-    ror w10, w10, #7
-    add w6, w6, w10
+    ror w21, w21, #8
+    add w15, w15, w21
     add v17.4s, v17.4s, v30.4s
-    eor w19, w19, w6
+    eor w10, w10, w15
     eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #16
+    ror w10, w10, #7
     tbl v29.16b, {v29.16b}, v31.16b
-    add w14, w14, w19
+    add w6, w6, w10
     add v25.4s, v25.4s, v29.4s
-    eor w10, w10, w14
-    ror w10, w10, #12
+    eor w19, w19, w6
+    ror w19, w19, #16
     str q29, [sp, #448]
-    add w7, w7, w11
+    add w14, w14, w19
     eor v30.16b, v30.16b, v25.16b
-    eor w20, w20, w7
+    eor w10, w10, w14
     shl v21.4s, v30.4s, #25
-    ror w20, w20, #16
+    ror w10, w10, #12
     sri v21.4s, v30.4s, #7
-    add w15, w15, w20
-    eor w11, w11, w15
+    add w7, w7, w11
+    eor w20, w20, w7
     ldr q29, [sp, #464]
-    ror w11, w11, #12
+    ror w20, w20, #16
     add v18.4s, v18.4s, v22.4s
-    add w8, w8, w12
+    add w15, w15, w20
     eor v29.16b, v29.16b, v18.16b
-    eor w21, w21, w8
-    ror w21, w21, #16
+    eor w11, w11, w15
     rev32 v29.8h, v29.8h
-    add w16, w16, w21
+    ror w11, w11, #12
+    add w8, w8, w12
     add v26.4s, v26.4s, v29.4s
-    eor w12, w12, w16
+    eor w21, w21, w8
     eor v22.16b, v22.16b, v26.16b
-    ror w12, w12, #12
+    ror w21, w21, #16
     shl v30.4s, v22.4s, #20
-    add w9, w9, w13
-    eor w22, w22, w9
+    add w16, w16, w21
     sri v30.4s, v22.4s, #12
-    ror w22, w22, #16
+    eor w12, w12, w16
+    ror w12, w12, #12
     add v18.4s, v18.4s, v30.4s
-    add w17, w17, w22
+    add w9, w9, w13
     eor v29.16b, v29.16b, v18.16b
-    eor w13, w13, w17
+    eor w22, w22, w9
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w13, w13, #12
-    add w6, w6, w10
+    ror w22, w22, #16
     add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w6
+    add w17, w17, w22
+    eor w13, w13, w17
     str q29, [sp, #464]
-    ror w19, w19, #8
+    ror w13, w13, #12
     eor v30.16b, v30.16b, v26.16b
-    add w14, w14, w19
-    eor w10, w10, w14
+    add w6, w6, w10
     shl v22.4s, v30.4s, #25
-    ror w10, w10, #7
+    eor w19, w19, w6
     sri v22.4s, v30.4s, #7
-    add w7, w7, w11
+    ror w19, w19, #8
+    add w14, w14, w19
     ldr q29, [sp, #480]
-    eor w20, w20, w7
+    eor w10, w10, w14
     add v19.4s, v19.4s, v23.4s
-    ror w20, w20, #8
-    add w15, w15, w20
+    ror w10, w10, #7
     eor v29.16b, v29.16b, v19.16b
-    eor w11, w11, w15
+    add w7, w7, w11
     rev32 v29.8h, v29.8h
-    ror w11, w11, #7
+    eor w20, w20, w7
+    ror w20, w20, #8
     add v27.4s, v27.4s, v29.4s
-    add w8, w8, w12
+    add w15, w15, w20
     eor v23.16b, v23.16b, v27.16b
-    eor w21, w21, w8
-    ror w21, w21, #8
+    eor w11, w11, w15
     shl v30.4s, v23.4s, #20
-    add w16, w16, w21
+    ror w11, w11, #7
     sri v30.4s, v23.4s, #12
-    eor w12, w12, w16
+    add w8, w8, w12
+    eor w21, w21, w8
     add v19.4s, v19.4s, v30.4s
-    ror w12, w12, #7
+    ror w21, w21, #8
     eor v29.16b, v29.16b, v19.16b
-    add w9, w9, w13
-    eor w22, w22, w9
+    add w16, w16, w21
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w22, w22, #8
+    eor w12, w12, w16
     add v27.4s, v27.4s, v29.4s
-    add w17, w17, w22
+    ror w12, w12, #7
+    add w9, w9, w13
     str q29, [sp, #480]
+    eor w22, w22, w9
+    eor v30.16b, v30.16b, v27.16b
+    ror w22, w22, #8
+    shl v23.4s, v30.4s, #25
+    add w17, w17, w22
+    sri v23.4s, v30.4s, #7
     eor w13, w13, w17
     ror w13, w13, #7
-    eor v30.16b, v30.16b, v27.16b
-    add w6, w6, w11
-    shl v23.4s, v30.4s, #25
-    eor w22, w22, w6
-    sri v23.4s, v30.4s, #7
-    ror w22, w22, #16
     add v0.4s, v0.4s, v5.4s
-    add w16, w16, w22
-    eor w11, w11, w16
+    add w6, w6, w11
     add v1.4s, v1.4s, v6.4s
-    ror w11, w11, #12
+    eor w22, w22, w6
     add v2.4s, v2.4s, v7.4s
-    add w7, w7, w12
+    ror w22, w22, #16
     add v3.4s, v3.4s, v4.4s
-    eor w19, w19, w7
+    add w16, w16, w22
+    eor w11, w11, w16
     eor v15.16b, v15.16b, v0.16b
-    ror w19, w19, #16
-    add w17, w17, w19
+    ror w11, w11, #12
     eor v12.16b, v12.16b, v1.16b
-    eor w12, w12, w17
+    add w7, w7, w12
     eor v13.16b, v13.16b, v2.16b
-    ror w12, w12, #12
+    eor w19, w19, w7
     eor v14.16b, v14.16b, v3.16b
-    add w8, w8, w13
-    eor w20, w20, w8
+    ror w19, w19, #16
     rev32 v15.8h, v15.8h
-    ror w20, w20, #16
+    add w17, w17, w19
+    eor w12, w12, w17
     rev32 v12.8h, v12.8h
-    add w14, w14, w20
+    ror w12, w12, #12
     rev32 v13.8h, v13.8h
-    eor w13, w13, w14
+    add w8, w8, w13
     rev32 v14.8h, v14.8h
-    ror w13, w13, #12
-    add w9, w9, w10
+    eor w20, w20, w8
     add v10.4s, v10.4s, v15.4s
-    eor w21, w21, w9
+    ror w20, w20, #16
+    add w14, w14, w20
     add v11.4s, v11.4s, v12.4s
-    ror w21, w21, #16
+    eor w13, w13, w14
     add v8.4s, v8.4s, v13.4s
-    add w15, w15, w21
+    ror w13, w13, #12
     add v9.4s, v9.4s, v14.4s
-    eor w10, w10, w15
-    ror w10, w10, #12
+    add w9, w9, w10
     eor v5.16b, v5.16b, v10.16b
-    add w6, w6, w11
+    eor w21, w21, w9
+    ror w21, w21, #16
     eor v6.16b, v6.16b, v11.16b
-    eor w22, w22, w6
+    add w15, w15, w21
     eor v7.16b, v7.16b, v8.16b
-    ror w22, w22, #8
+    eor w10, w10, w15
     eor v4.16b, v4.16b, v9.16b
-    add w16, w16, w22
-    eor w11, w11, w16
+    ror w10, w10, #12
     shl v30.4s, v5.4s, #20
-    ror w11, w11, #7
+    add w6, w6, w11
+    eor w22, w22, w6
     sri v30.4s, v5.4s, #12
-    add w7, w7, w12
+    ror w22, w22, #8
     shl v5.4s, v6.4s, #20
-    eor w19, w19, w7
-    ror w19, w19, #8
+    add w16, w16, w22
     sri v5.4s, v6.4s, #12
-    add w17, w17, w19
+    eor w11, w11, w16
     shl v6.4s, v7.4s, #20
-    eor w12, w12, w17
+    ror w11, w11, #7
+    add w7, w7, w12
     sri v6.4s, v7.4s, #12
-    ror w12, w12, #7
+    eor w19, w19, w7
     shl v7.4s, v4.4s, #20
-    add w8, w8, w13
-    eor w20, w20, w8
+    ror w19, w19, #8
     sri v7.4s, v4.4s, #12
-    ror w20, w20, #8
+    add w17, w17, w19
     add v0.4s, v0.4s, v30.4s
-    add w14, w14, w20
+    eor w12, w12, w17
+    ror w12, w12, #7
     add v1.4s, v1.4s, v5.4s
-    eor w13, w13, w14
+    add w8, w8, w13
     add v2.4s, v2.4s, v6.4s
-    ror w13, w13, #7
-    add w9, w9, w10
+    eor w20, w20, w8
     add v3.4s, v3.4s, v7.4s
-    eor w21, w21, w9
+    ror w20, w20, #8
     eor v15.16b, v15.16b, v0.16b
-    ror w21, w21, #8
+    add w14, w14, w20
+    eor w13, w13, w14
     eor v12.16b, v12.16b, v1.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v13.16b, v13.16b, v2.16b
-    ror w10, w10, #7
-    eor v14.16b, v14.16b, v3.16b
-    add w6, w6, w10
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w19, w19, w6
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w19, w19, #16
-    add w14, w14, w19
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w10, w10, w14
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w10, w10, #12
-    add v10.4s, v10.4s, v15.4s
-    add w7, w7, w11
-    add v11.4s, v11.4s, v12.4s
-    eor w20, w20, w7
-    ror w20, w20, #16
-    add v8.4s, v8.4s, v13.4s
-    add w15, w15, w20
-    add v9.4s, v9.4s, v14.4s
-    eor w11, w11, w15
-    eor v30.16b, v30.16b, v10.16b
-    ror w11, w11, #12
-    add w8, w8, w12
-    eor v5.16b, v5.16b, v11.16b
-    eor w21, w21, w8
-    eor v6.16b, v6.16b, v8.16b
-    ror w21, w21, #16
-    eor v7.16b, v7.16b, v9.16b
-    add w16, w16, w21
-    shl v4.4s, v7.4s, #25
-    eor w12, w12, w16
-    ror w12, w12, #12
-    sri v4.4s, v7.4s, #7
-    add w9, w9, w13
-    shl v7.4s, v6.4s, #25
-    eor w22, w22, w9
-    sri v7.4s, v6.4s, #7
-    ror w22, w22, #16
-    shl v6.4s, v5.4s, #25
-    add w17, w17, w22
-    eor w13, w13, w17
-    sri v6.4s, v5.4s, #7
-    ror w13, w13, #12
-    shl v5.4s, v30.4s, #25
-    add w6, w6, w10
-    sri v5.4s, v30.4s, #7
-    eor w19, w19, w6
-    ldr q29, [sp, #480]
-    ror w19, w19, #8
-    add w14, w14, w19
-    add v16.4s, v16.4s, v21.4s
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v16.16b
-    ror w10, w10, #7
-    rev32 v29.8h, v29.8h
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v26.4s, v26.4s, v29.4s
-    ror w20, w20, #8
-    eor v21.16b, v21.16b, v26.16b
-    add w15, w15, w20
-    shl v30.4s, v21.4s, #20
-    eor w11, w11, w15
-    sri v30.4s, v21.4s, #12
-    ror w11, w11, #7
-    add w8, w8, w12
-    add v16.4s, v16.4s, v30.4s
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v16.16b
-    ror w21, w21, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w21
-    add v26.4s, v26.4s, v29.4s
-    eor w12, w12, w16
-    ror w12, w12, #7
-    str q29, [sp, #480]
-    add w9, w9, w13
-    eor v30.16b, v30.16b, v26.16b
-    eor w22, w22, w9
-    shl v21.4s, v30.4s, #25
-    ror w22, w22, #8
-    add w17, w17, w22
-    sri v21.4s, v30.4s, #7
-    eor w13, w13, w17
-    ldr q29, [sp, #432]
     ror w13, w13, #7
-    add v17.4s, v17.4s, v22.4s
-    add w6, w6, w11
-    eor v29.16b, v29.16b, v17.16b
-    eor w22, w22, w6
-    ror w22, w22, #16
-    rev32 v29.8h, v29.8h
-    add w16, w16, w22
-    add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w16
-    eor v22.16b, v22.16b, v27.16b
-    ror w11, w11, #12
-    shl v30.4s, v22.4s, #20
-    add w7, w7, w12
-    eor w19, w19, w7
-    sri v30.4s, v22.4s, #12
-    ror w19, w19, #16
-    add v17.4s, v17.4s, v30.4s
-    add w17, w17, w19
-    eor v29.16b, v29.16b, v17.16b
-    eor w12, w12, w17
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #12
-    add w8, w8, w13
-    add v27.4s, v27.4s, v29.4s
-    eor w20, w20, w8
-    str q29, [sp, #432]
-    ror w20, w20, #16
-    eor v30.16b, v30.16b, v27.16b
-    add w14, w14, w20
-    eor w13, w13, w14
-    shl v22.4s, v30.4s, #25
-    ror w13, w13, #12
-    sri v22.4s, v30.4s, #7
+    eor v13.16b, v13.16b, v2.16b
     add w9, w9, w10
-    ldr q29, [sp, #448]
+    eor v14.16b, v14.16b, v3.16b
     eor w21, w21, w9
-    add v18.4s, v18.4s, v23.4s
-    ror w21, w21, #16
+    tbl v15.16b, {v15.16b}, v31.16b
+    ror w21, w21, #8
     add w15, w15, w21
-    eor v29.16b, v29.16b, v18.16b
+    tbl v12.16b, {v12.16b}, v31.16b
     eor w10, w10, w15
-    rev32 v29.8h, v29.8h
+    tbl v13.16b, {v13.16b}, v31.16b
+    ror w10, w10, #7
+    tbl v14.16b, {v14.16b}, v31.16b
+    add w6, w6, w10
+    add v10.4s, v10.4s, v15.4s
+    eor w19, w19, w6
+    ror w19, w19, #16
+    add v11.4s, v11.4s, v12.4s
+    add w14, w14, w19
+    add v8.4s, v8.4s, v13.4s
+    eor w10, w10, w14
+    add v9.4s, v9.4s, v14.4s
     ror w10, w10, #12
-    add v24.4s, v24.4s, v29.4s
-    add w6, w6, w11
-    eor v23.16b, v23.16b, v24.16b
-    eor w22, w22, w6
+    eor v30.16b, v30.16b, v10.16b
+    add w7, w7, w11
+    eor w20, w20, w7
+    eor v5.16b, v5.16b, v11.16b
+    ror w20, w20, #16
+    eor v6.16b, v6.16b, v8.16b
+    add w15, w15, w20
+    eor v7.16b, v7.16b, v9.16b
+    eor w11, w11, w15
+    shl v4.4s, v7.4s, #25
+    ror w11, w11, #12
+    add w8, w8, w12
+    sri v4.4s, v7.4s, #7
+    eor w21, w21, w8
+    shl v7.4s, v6.4s, #25
+    ror w21, w21, #16
+    sri v7.4s, v6.4s, #7
+    add w16, w16, w21
+    shl v6.4s, v5.4s, #25
+    eor w12, w12, w16
+    ror w12, w12, #12
+    sri v6.4s, v5.4s, #7
+    add w9, w9, w13
+    shl v5.4s, v30.4s, #25
+    eor w22, w22, w9
+    sri v5.4s, v30.4s, #7
+    ror w22, w22, #16
+    ldr q29, [sp, #480]
+    add w17, w17, w22
+    eor w13, w13, w17
+    add v16.4s, v16.4s, v21.4s
+    ror w13, w13, #12
+    eor v29.16b, v29.16b, v16.16b
+    add w6, w6, w10
+    rev32 v29.8h, v29.8h
+    eor w19, w19, w6
+    add v26.4s, v26.4s, v29.4s
+    ror w19, w19, #8
+    add w14, w14, w19
+    eor v21.16b, v21.16b, v26.16b
+    eor w10, w10, w14
+    shl v30.4s, v21.4s, #20
+    ror w10, w10, #7
+    sri v30.4s, v21.4s, #12
+    add w7, w7, w11
+    add v16.4s, v16.4s, v30.4s
+    eor w20, w20, w7
+    ror w20, w20, #8
+    eor v29.16b, v29.16b, v16.16b
+    add w15, w15, w20
+    tbl v29.16b, {v29.16b}, v31.16b
+    eor w11, w11, w15
+    add v26.4s, v26.4s, v29.4s
+    ror w11, w11, #7
+    str q29, [sp, #480]
+    add w8, w8, w12
+    eor w21, w21, w8
+    eor v30.16b, v30.16b, v26.16b
+    ror w21, w21, #8
+    shl v21.4s, v30.4s, #25
+    add w16, w16, w21
+    sri v21.4s, v30.4s, #7
+    eor w12, w12, w16
+    ldr q29, [sp, #432]
+    ror w12, w12, #7
+    add w9, w9, w13
+    add v17.4s, v17.4s, v22.4s
+    eor w22, w22, w9
+    eor v29.16b, v29.16b, v17.16b
     ror w22, w22, #8
-    shl v30.4s, v23.4s, #20
+    rev32 v29.8h, v29.8h
+    add w17, w17, w22
+    add v27.4s, v27.4s, v29.4s
+    eor w13, w13, w17
+    ror w13, w13, #7
+    eor v22.16b, v22.16b, v27.16b
+    add w6, w6, w11
+    shl v30.4s, v22.4s, #20
+    eor w22, w22, w6
+    sri v30.4s, v22.4s, #12
+    ror w22, w22, #16
+    add v17.4s, v17.4s, v30.4s
     add w16, w16, w22
-    sri v30.4s, v23.4s, #12
     eor w11, w11, w16
+    eor v29.16b, v29.16b, v17.16b
+    ror w11, w11, #12
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w7, w7, w12
+    add v27.4s, v27.4s, v29.4s
+    eor w19, w19, w7
+    str q29, [sp, #432]
+    ror w19, w19, #16
+    add w17, w17, w19
+    eor v30.16b, v30.16b, v27.16b
+    eor w12, w12, w17
+    shl v22.4s, v30.4s, #25
+    ror w12, w12, #12
+    sri v22.4s, v30.4s, #7
+    add w8, w8, w13
+    ldr q29, [sp, #448]
+    eor w20, w20, w8
+    ror w20, w20, #16
+    add v18.4s, v18.4s, v23.4s
+    add w14, w14, w20
+    eor v29.16b, v29.16b, v18.16b
+    eor w13, w13, w14
+    rev32 v29.8h, v29.8h
+    ror w13, w13, #12
+    add v24.4s, v24.4s, v29.4s
+    add w9, w9, w10
+    eor w21, w21, w9
+    eor v23.16b, v23.16b, v24.16b
+    ror w21, w21, #16
+    shl v30.4s, v23.4s, #20
+    add w15, w15, w21
+    sri v30.4s, v23.4s, #12
+    eor w10, w10, w15
     add v18.4s, v18.4s, v30.4s
+    ror w10, w10, #12
+    eor v29.16b, v29.16b, v18.16b
+    add w6, w6, w11
+    eor w22, w22, w6
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w22, w22, #8
+    add v24.4s, v24.4s, v29.4s
+    add w16, w16, w22
+    str q29, [sp, #448]
+    eor w11, w11, w16
+    eor v30.16b, v30.16b, v24.16b
     ror w11, w11, #7
     add w7, w7, w12
-    eor v29.16b, v29.16b, v18.16b
-    eor w19, w19, w7
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w19, w19, #8
-    add v24.4s, v24.4s, v29.4s
-    add w17, w17, w19
-    str q29, [sp, #448]
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v30.16b, v30.16b, v24.16b
-    add w8, w8, w13
     shl v23.4s, v30.4s, #25
-    eor w20, w20, w8
+    eor w19, w19, w7
     sri v23.4s, v30.4s, #7
-    ror w20, w20, #8
+    ror w19, w19, #8
     ldr q29, [sp, #464]
-    add w14, w14, w20
-    eor w13, w13, w14
+    add w17, w17, w19
     add v19.4s, v19.4s, v20.4s
-    ror w13, w13, #7
+    eor w12, w12, w17
+    ror w12, w12, #7
     eor v29.16b, v29.16b, v19.16b
-    add w9, w9, w10
+    add w8, w8, w13
     rev32 v29.8h, v29.8h
-    eor w21, w21, w9
-    ror w21, w21, #8
+    eor w20, w20, w8
     add v25.4s, v25.4s, v29.4s
-    add w15, w15, w21
+    ror w20, w20, #8
     eor v20.16b, v20.16b, v25.16b
-    eor w10, w10, w15
+    add w14, w14, w20
+    eor w13, w13, w14
     shl v30.4s, v20.4s, #20
-    ror w10, w10, #7
+    ror w13, w13, #7
     sri v30.4s, v20.4s, #12
-    add w6, w6, w10
-    eor w19, w19, w6
+    add w9, w9, w10
     add v19.4s, v19.4s, v30.4s
-    ror w19, w19, #16
+    eor w21, w21, w9
     eor v29.16b, v29.16b, v19.16b
-    add w14, w14, w19
+    ror w21, w21, #8
+    add w15, w15, w21
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w14
+    eor w10, w10, w15
     add v25.4s, v25.4s, v29.4s
-    ror w10, w10, #12
-    add w7, w7, w11
+    ror w10, w10, #7
     str q29, [sp, #464]
-    eor w20, w20, w7
+    add w6, w6, w10
     eor v30.16b, v30.16b, v25.16b
-    ror w20, w20, #16
+    eor w19, w19, w6
+    ror w19, w19, #16
     shl v20.4s, v30.4s, #25
-    add w15, w15, w20
+    add w14, w14, w19
     sri v20.4s, v30.4s, #7
-    eor w11, w11, w15
-    ror w11, w11, #12
+    eor w10, w10, w14
     add v0.4s, v0.4s, v4.4s
-    add w8, w8, w12
+    ror w10, w10, #12
     add v1.4s, v1.4s, v5.4s
-    eor w21, w21, w8
+    add w7, w7, w11
+    eor w20, w20, w7
     add v2.4s, v2.4s, v6.4s
-    ror w21, w21, #16
-    add w16, w16, w21
+    ror w20, w20, #16
     add v3.4s, v3.4s, v7.4s
-    eor w12, w12, w16
+    add w15, w15, w20
     eor v12.16b, v12.16b, v0.16b
-    ror w12, w12, #12
+    eor w11, w11, w15
     eor v13.16b, v13.16b, v1.16b
-    add w9, w9, w13
+    ror w11, w11, #12
+    add w8, w8, w12
     eor v14.16b, v14.16b, v2.16b
-    eor w22, w22, w9
-    ror w22, w22, #16
+    eor w21, w21, w8
     eor v15.16b, v15.16b, v3.16b
-    add w17, w17, w22
+    ror w21, w21, #16
     rev32 v12.8h, v12.8h
-    eor w13, w13, w17
+    add w16, w16, w21
     rev32 v13.8h, v13.8h
-    ror w13, w13, #12
+    eor w12, w12, w16
+    ror w12, w12, #12
     rev32 v14.8h, v14.8h
-    add w6, w6, w10
-    eor w19, w19, w6
+    add w9, w9, w13
     rev32 v15.8h, v15.8h
-    ror w19, w19, #8
+    eor w22, w22, w9
     add v8.4s, v8.4s, v12.4s
-    add w14, w14, w19
+    ror w22, w22, #16
     add v9.4s, v9.4s, v13.4s
-    eor w10, w10, w14
-    ror w10, w10, #7
+    add w17, w17, w22
+    eor w13, w13, w17
     add v10.4s, v10.4s, v14.4s
-    add w7, w7, w11
+    ror w13, w13, #12
     add v11.4s, v11.4s, v15.4s
-    eor w20, w20, w7
+    add w6, w6, w10
     eor v4.16b, v4.16b, v8.16b
-    ror w20, w20, #8
+    eor w19, w19, w6
     eor v5.16b, v5.16b, v9.16b
-    add w15, w15, w20
-    eor w11, w11, w15
+    ror w19, w19, #8
+    add w14, w14, w19
     eor v6.16b, v6.16b, v10.16b
-    ror w11, w11, #7
+    eor w10, w10, w14
     eor v7.16b, v7.16b, v11.16b
-    add w8, w8, w12
+    ror w10, w10, #7
     shl v30.4s, v4.4s, #20
-    eor w21, w21, w8
+    add w7, w7, w11
     sri v30.4s, v4.4s, #12
-    ror w21, w21, #8
-    add w16, w16, w21
+    eor w20, w20, w7
+    ror w20, w20, #8
     shl v4.4s, v5.4s, #20
-    eor w12, w12, w16
+    add w15, w15, w20
     sri v4.4s, v5.4s, #12
-    ror w12, w12, #7
+    eor w11, w11, w15
     shl v5.4s, v6.4s, #20
-    add w9, w9, w13
+    ror w11, w11, #7
     sri v5.4s, v6.4s, #12
-    eor w22, w22, w9
-    ror w22, w22, #8
+    add w8, w8, w12
+    eor w21, w21, w8
     shl v6.4s, v7.4s, #20
-    add w17, w17, w22
+    ror w21, w21, #8
     sri v6.4s, v7.4s, #12
-    eor w13, w13, w17
+    add w16, w16, w21
     add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
-    add w6, w6, w11
+    eor w12, w12, w16
     add v1.4s, v1.4s, v4.4s
-    eor w22, w22, w6
+    ror w12, w12, #7
+    add w9, w9, w13
     add v2.4s, v2.4s, v5.4s
-    ror w22, w22, #16
+    eor w22, w22, w9
     add v3.4s, v3.4s, v6.4s
-    add w16, w16, w22
+    ror w22, w22, #8
     eor v12.16b, v12.16b, v0.16b
-    eor w11, w11, w16
-    ror w11, w11, #12
+    add w17, w17, w22
     eor v13.16b, v13.16b, v1.16b
-    add w7, w7, w12
+    eor w13, w13, w17
+    ror w13, w13, #7
     eor v14.16b, v14.16b, v2.16b
-    eor w19, w19, w7
-    eor v15.16b, v15.16b, v3.16b
-    ror w19, w19, #16
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w17, w17, w19
-    eor w12, w12, w17
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w12, w12, #12
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w8, w8, w13
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w20, w20, w8
-    ror w20, w20, #16
-    add v8.4s, v8.4s, v12.4s
-    add w14, w14, w20
-    add v9.4s, v9.4s, v13.4s
-    eor w13, w13, w14
-    add v10.4s, v10.4s, v14.4s
-    ror w13, w13, #12
-    add v11.4s, v11.4s, v15.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    eor v30.16b, v30.16b, v8.16b
-    ror w21, w21, #16
-    eor v4.16b, v4.16b, v9.16b
-    add w15, w15, w21
-    eor v5.16b, v5.16b, v10.16b
-    eor w10, w10, w15
-    eor v6.16b, v6.16b, v11.16b
-    ror w10, w10, #12
     add w6, w6, w11
-    shl v7.4s, v6.4s, #25
+    eor v15.16b, v15.16b, v3.16b
     eor w22, w22, w6
-    sri v7.4s, v6.4s, #7
-    ror w22, w22, #8
-    shl v6.4s, v5.4s, #25
+    tbl v12.16b, {v12.16b}, v31.16b
+    ror w22, w22, #16
+    tbl v13.16b, {v13.16b}, v31.16b
     add w16, w16, w22
     eor w11, w11, w16
-    sri v6.4s, v5.4s, #7
-    ror w11, w11, #7
-    shl v5.4s, v4.4s, #25
+    tbl v14.16b, {v14.16b}, v31.16b
+    ror w11, w11, #12
+    tbl v15.16b, {v15.16b}, v31.16b
     add w7, w7, w12
-    sri v5.4s, v4.4s, #7
+    add v8.4s, v8.4s, v12.4s
     eor w19, w19, w7
-    shl v4.4s, v30.4s, #25
-    ror w19, w19, #8
+    add v9.4s, v9.4s, v13.4s
+    ror w19, w19, #16
     add w17, w17, w19
-    sri v4.4s, v30.4s, #7
+    add v10.4s, v10.4s, v14.4s
     eor w12, w12, w17
-    ldr q29, [sp, #432]
-    ror w12, w12, #7
-    add v16.4s, v16.4s, v20.4s
+    add v11.4s, v11.4s, v15.4s
+    ror w12, w12, #12
+    eor v30.16b, v30.16b, v8.16b
     add w8, w8, w13
-    eor v29.16b, v29.16b, v16.16b
+    eor v4.16b, v4.16b, v9.16b
     eor w20, w20, w8
-    ror w20, w20, #8
-    rev32 v29.8h, v29.8h
+    ror w20, w20, #16
+    eor v5.16b, v5.16b, v10.16b
     add w14, w14, w20
-    add v24.4s, v24.4s, v29.4s
+    eor v6.16b, v6.16b, v11.16b
     eor w13, w13, w14
-    eor v20.16b, v20.16b, v24.16b
-    ror w13, w13, #7
-    shl v30.4s, v20.4s, #20
+    shl v7.4s, v6.4s, #25
+    ror w13, w13, #12
+    sri v7.4s, v6.4s, #7
     add w9, w9, w10
     eor w21, w21, w9
-    sri v30.4s, v20.4s, #12
-    ror w21, w21, #8
-    add v16.4s, v16.4s, v30.4s
+    shl v6.4s, v5.4s, #25
+    ror w21, w21, #16
+    sri v6.4s, v5.4s, #7
     add w15, w15, w21
-    eor v29.16b, v29.16b, v16.16b
+    shl v5.4s, v4.4s, #25
     eor w10, w10, w15
-    ror w10, w10, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w10
-    add v24.4s, v24.4s, v29.4s
-    eor w19, w19, w6
-    str q29, [sp, #432]
-    ror w19, w19, #16
-    eor v30.16b, v30.16b, v24.16b
-    add w14, w14, w19
-    eor w10, w10, w14
-    shl v20.4s, v30.4s, #25
+    sri v5.4s, v4.4s, #7
     ror w10, w10, #12
+    add w6, w6, w11
+    shl v4.4s, v30.4s, #25
+    eor w22, w22, w6
+    sri v4.4s, v30.4s, #7
+    ror w22, w22, #8
+    ldr q29, [sp, #432]
+    add w16, w16, w22
+    add v16.4s, v16.4s, v20.4s
+    eor w11, w11, w16
+    ror w11, w11, #7
+    eor v29.16b, v29.16b, v16.16b
+    add w7, w7, w12
+    rev32 v29.8h, v29.8h
+    eor w19, w19, w7
+    add v24.4s, v24.4s, v29.4s
+    ror w19, w19, #8
+    eor v20.16b, v20.16b, v24.16b
+    add w17, w17, w19
+    eor w12, w12, w17
+    shl v30.4s, v20.4s, #20
+    ror w12, w12, #7
+    sri v30.4s, v20.4s, #12
+    add w8, w8, w13
+    add v16.4s, v16.4s, v30.4s
+    eor w20, w20, w8
+    eor v29.16b, v29.16b, v16.16b
+    ror w20, w20, #8
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w14, w14, w20
+    eor w13, w13, w14
+    add v24.4s, v24.4s, v29.4s
+    ror w13, w13, #7
+    str q29, [sp, #432]
+    add w9, w9, w10
+    eor v30.16b, v30.16b, v24.16b
+    eor w21, w21, w9
+    shl v20.4s, v30.4s, #25
+    ror w21, w21, #8
+    add w15, w15, w21
     sri v20.4s, v30.4s, #7
-    add w7, w7, w11
+    eor w10, w10, w15
     ldr q29, [sp, #448]
-    eor w20, w20, w7
+    ror w10, w10, #7
     add v17.4s, v17.4s, v21.4s
+    add w6, w6, w10
+    eor v29.16b, v29.16b, v17.16b
+    eor w19, w19, w6
+    ror w19, w19, #16
+    rev32 v29.8h, v29.8h
+    add w14, w14, w19
+    add v25.4s, v25.4s, v29.4s
+    eor w10, w10, w14
+    eor v21.16b, v21.16b, v25.16b
+    ror w10, w10, #12
+    shl v30.4s, v21.4s, #20
+    add w7, w7, w11
+    eor w20, w20, w7
+    sri v30.4s, v21.4s, #12
     ror w20, w20, #16
+    add v17.4s, v17.4s, v30.4s
     add w15, w15, w20
     eor v29.16b, v29.16b, v17.16b
     eor w11, w11, w15
-    rev32 v29.8h, v29.8h
-    ror w11, w11, #12
-    add v25.4s, v25.4s, v29.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    eor v21.16b, v21.16b, v25.16b
-    ror w21, w21, #16
-    shl v30.4s, v21.4s, #20
-    add w16, w16, w21
-    sri v30.4s, v21.4s, #12
-    eor w12, w12, w16
-    add v17.4s, v17.4s, v30.4s
-    ror w12, w12, #12
-    add w9, w9, w13
-    eor v29.16b, v29.16b, v17.16b
-    eor w22, w22, w9
     tbl v29.16b, {v29.16b}, v31.16b
-    ror w22, w22, #16
+    ror w11, w11, #12
+    add w8, w8, w12
     add v25.4s, v25.4s, v29.4s
-    add w17, w17, w22
+    eor w21, w21, w8
     str q29, [sp, #448]
-    eor w13, w13, w17
-    ror w13, w13, #12
+    ror w21, w21, #16
     eor v30.16b, v30.16b, v25.16b
-    add w6, w6, w10
+    add w16, w16, w21
     shl v21.4s, v30.4s, #25
-    eor w19, w19, w6
+    eor w12, w12, w16
+    ror w12, w12, #12
     sri v21.4s, v30.4s, #7
-    ror w19, w19, #8
+    add w9, w9, w13
     ldr q29, [sp, #464]
-    add w14, w14, w19
-    eor w10, w10, w14
+    eor w22, w22, w9
     add v18.4s, v18.4s, v22.4s
+    ror w22, w22, #16
+    eor v29.16b, v29.16b, v18.16b
+    add w17, w17, w22
+    eor w13, w13, w17
+    rev32 v29.8h, v29.8h
+    ror w13, w13, #12
+    add v26.4s, v26.4s, v29.4s
+    add w6, w6, w10
+    eor v22.16b, v22.16b, v26.16b
+    eor w19, w19, w6
+    shl v30.4s, v22.4s, #20
+    ror w19, w19, #8
+    add w14, w14, w19
+    sri v30.4s, v22.4s, #12
+    eor w10, w10, w14
+    add v18.4s, v18.4s, v30.4s
     ror w10, w10, #7
     eor v29.16b, v29.16b, v18.16b
     add w7, w7, w11
-    rev32 v29.8h, v29.8h
+    tbl v29.16b, {v29.16b}, v31.16b
     eor w20, w20, w7
     ror w20, w20, #8
     add v26.4s, v26.4s, v29.4s
     add w15, w15, w20
-    eor v22.16b, v22.16b, v26.16b
+    str q29, [sp, #464]
     eor w11, w11, w15
-    shl v30.4s, v22.4s, #20
+    eor v30.16b, v30.16b, v26.16b
     ror w11, w11, #7
-    sri v30.4s, v22.4s, #12
+    shl v22.4s, v30.4s, #25
     add w8, w8, w12
     eor w21, w21, w8
-    add v18.4s, v18.4s, v30.4s
+    sri v22.4s, v30.4s, #7
     ror w21, w21, #8
-    eor v29.16b, v29.16b, v18.16b
+    ldr q29, [sp, #480]
     add w16, w16, w21
-    tbl v29.16b, {v29.16b}, v31.16b
+    add v19.4s, v19.4s, v23.4s
     eor w12, w12, w16
-    add v26.4s, v26.4s, v29.4s
+    eor v29.16b, v29.16b, v19.16b
     ror w12, w12, #7
     add w9, w9, w13
-    str q29, [sp, #464]
+    rev32 v29.8h, v29.8h
     eor w22, w22, w9
-    eor v30.16b, v30.16b, v26.16b
+    add v27.4s, v27.4s, v29.4s
     ror w22, w22, #8
-    shl v22.4s, v30.4s, #25
+    eor v23.16b, v23.16b, v27.16b
     add w17, w17, w22
+    shl v30.4s, v23.4s, #20
     eor w13, w13, w17
-    sri v22.4s, v30.4s, #7
     ror w13, w13, #7
-    ldr q29, [sp, #480]
+    sri v30.4s, v23.4s, #12
     add w6, w6, w11
-    add v19.4s, v19.4s, v23.4s
+    add v19.4s, v19.4s, v30.4s
     eor w22, w22, w6
     eor v29.16b, v29.16b, v19.16b
     ror w22, w22, #16
+    tbl v29.16b, {v29.16b}, v31.16b
     add w16, w16, w22
-    rev32 v29.8h, v29.8h
     eor w11, w11, w16
     add v27.4s, v27.4s, v29.4s
     ror w11, w11, #12
-    eor v23.16b, v23.16b, v27.16b
+    str q29, [sp, #480]
     add w7, w7, w12
-    shl v30.4s, v23.4s, #20
+    eor v30.16b, v30.16b, v27.16b
     eor w19, w19, w7
+    shl v23.4s, v30.4s, #25
     ror w19, w19, #16
+    add w17, w17, w19
+    sri v23.4s, v30.4s, #7
+    eor w12, w12, w17
+    add v0.4s, v0.4s, v5.4s
+    ror w12, w12, #12
+    add v1.4s, v1.4s, v6.4s
+    add w8, w8, w13
+    add v2.4s, v2.4s, v7.4s
+    eor w20, w20, w8
+    ror w20, w20, #16
+    add v3.4s, v3.4s, v4.4s
+    add w14, w14, w20
+    eor v15.16b, v15.16b, v0.16b
+    eor w13, w13, w14
+    eor v12.16b, v12.16b, v1.16b
+    ror w13, w13, #12
+    eor v13.16b, v13.16b, v2.16b
+    add w9, w9, w10
+    eor w21, w21, w9
+    eor v14.16b, v14.16b, v3.16b
+    ror w21, w21, #16
+    rev32 v15.8h, v15.8h
+    add w15, w15, w21
+    rev32 v12.8h, v12.8h
+    eor w10, w10, w15
+    rev32 v13.8h, v13.8h
+    ror w10, w10, #12
+    add w6, w6, w11
+    rev32 v14.8h, v14.8h
+    eor w22, w22, w6
+    add v10.4s, v10.4s, v15.4s
+    ror w22, w22, #8
+    add v11.4s, v11.4s, v12.4s
+    add w16, w16, w22
+    add v8.4s, v8.4s, v13.4s
+    eor w11, w11, w16
+    ror w11, w11, #7
+    add v9.4s, v9.4s, v14.4s
+    add w7, w7, w12
+    eor v5.16b, v5.16b, v10.16b
+    eor w19, w19, w7
+    eor v6.16b, v6.16b, v11.16b
+    ror w19, w19, #8
+    eor v7.16b, v7.16b, v8.16b
+    add w17, w17, w19
+    eor w12, w12, w17
+    eor v4.16b, v4.16b, v9.16b
+    ror w12, w12, #7
+    shl v30.4s, v5.4s, #20
+    add w8, w8, w13
+    sri v30.4s, v5.4s, #12
+    eor w20, w20, w8
+    shl v5.4s, v6.4s, #20
+    ror w20, w20, #8
+    add w14, w14, w20
+    sri v5.4s, v6.4s, #12
+    eor w13, w13, w14
+    shl v6.4s, v7.4s, #20
+    ror w13, w13, #7
+    sri v6.4s, v7.4s, #12
+    add w9, w9, w10
+    shl v7.4s, v4.4s, #20
+    eor w21, w21, w9
+    ror w21, w21, #8
+    sri v7.4s, v4.4s, #12
+    add w15, w15, w21
+    add v0.4s, v0.4s, v30.4s
+    eor w10, w10, w15
+    add v1.4s, v1.4s, v5.4s
+    ror w10, w10, #7
+    add v2.4s, v2.4s, v6.4s
+    add w6, w6, w10
+    eor w19, w19, w6
+    add v3.4s, v3.4s, v7.4s
+    ror w19, w19, #16
+    eor v15.16b, v15.16b, v0.16b
+    add w14, w14, w19
+    eor v12.16b, v12.16b, v1.16b
+    eor w10, w10, w14
+    eor v13.16b, v13.16b, v2.16b
+    ror w10, w10, #12
+    eor v14.16b, v14.16b, v3.16b
+    add w7, w7, w11
+    eor w20, w20, w7
+    tbl v15.16b, {v15.16b}, v31.16b
+    ror w20, w20, #16
+    tbl v12.16b, {v12.16b}, v31.16b
+    add w15, w15, w20
+    tbl v13.16b, {v13.16b}, v31.16b
+    eor w11, w11, w15
+    tbl v14.16b, {v14.16b}, v31.16b
+    ror w11, w11, #12
+    add w8, w8, w12
+    add v10.4s, v10.4s, v15.4s
+    eor w21, w21, w8
+    add v11.4s, v11.4s, v12.4s
+    ror w21, w21, #16
+    add v8.4s, v8.4s, v13.4s
+    add w16, w16, w21
+    add v9.4s, v9.4s, v14.4s
+    eor w12, w12, w16
+    ror w12, w12, #12
+    eor v30.16b, v30.16b, v10.16b
+    add w9, w9, w13
+    eor v5.16b, v5.16b, v11.16b
+    eor w22, w22, w9
+    eor v6.16b, v6.16b, v8.16b
+    ror w22, w22, #16
+    eor v7.16b, v7.16b, v9.16b
+    add w17, w17, w22
+    eor w13, w13, w17
+    shl v4.4s, v7.4s, #25
+    ror w13, w13, #12
+    sri v4.4s, v7.4s, #7
+    add w6, w6, w10
+    shl v7.4s, v6.4s, #25
+    eor w19, w19, w6
+    sri v7.4s, v6.4s, #7
+    ror w19, w19, #8
+    add w14, w14, w19
+    shl v6.4s, v5.4s, #25
+    eor w10, w10, w14
+    sri v6.4s, v5.4s, #7
+    ror w10, w10, #7
+    shl v5.4s, v30.4s, #25
+    add w7, w7, w11
+    sri v5.4s, v30.4s, #7
+    eor w20, w20, w7
+    ror w20, w20, #8
+    ldr q29, [sp, #480]
+    add w15, w15, w20
+    add v16.4s, v16.4s, v21.4s
+    eor w11, w11, w15
+    eor v29.16b, v29.16b, v16.16b
+    ror w11, w11, #7
+    rev32 v29.8h, v29.8h
+    add w8, w8, w12
+    eor w21, w21, w8
+    add v26.4s, v26.4s, v29.4s
+    ror w21, w21, #8
+    eor v21.16b, v21.16b, v26.16b
+    add w16, w16, w21
+    shl v30.4s, v21.4s, #20
+    eor w12, w12, w16
+    sri v30.4s, v21.4s, #12
+    ror w12, w12, #7
+    add w9, w9, w13
+    add v16.4s, v16.4s, v30.4s
+    eor w22, w22, w9
+    eor v29.16b, v29.16b, v16.16b
+    ror w22, w22, #8
+    tbl v29.16b, {v29.16b}, v31.16b
+    add w17, w17, w22
+    add v26.4s, v26.4s, v29.4s
+    eor w13, w13, w17
+    ror w13, w13, #7
+    str q29, [sp, #480]
+    add w6, w6, w11
+    eor v30.16b, v30.16b, v26.16b
+    eor w22, w22, w6
+    shl v21.4s, v30.4s, #25
+    ror w22, w22, #16
+    sri v21.4s, v30.4s, #7
+    add w16, w16, w22
+    eor w11, w11, w16
+    ldr q29, [sp, #432]
+    ror w11, w11, #12
+    add v17.4s, v17.4s, v22.4s
+    add w7, w7, w12
+    eor v29.16b, v29.16b, v17.16b
+    eor w19, w19, w7
+    rev32 v29.8h, v29.8h
+    ror w19, w19, #16
+    add w17, w17, w19
+    add v27.4s, v27.4s, v29.4s
+    eor w12, w12, w17
+    eor v22.16b, v22.16b, v27.16b
+    ror w12, w12, #12
+    shl v30.4s, v22.4s, #20
+    add w8, w8, w13
+    sri v30.4s, v22.4s, #12
+    eor w20, w20, w8
+    ror w20, w20, #16
+    add v17.4s, v17.4s, v30.4s
+    add w14, w14, w20
+    eor v29.16b, v29.16b, v17.16b
+    eor w13, w13, w14
+    tbl v29.16b, {v29.16b}, v31.16b
+    ror w13, w13, #12
+    add v27.4s, v27.4s, v29.4s
+    add w9, w9, w10
+    eor w21, w21, w9
+    str q29, [sp, #432]
+    ror w21, w21, #16
+    eor v30.16b, v30.16b, v27.16b
+    add w15, w15, w21
+    shl v22.4s, v30.4s, #25
+    eor w10, w10, w15
+    sri v22.4s, v30.4s, #7
+    ror w10, w10, #12
+    add w6, w6, w11
+    ldr q29, [sp, #448]
+    eor w22, w22, w6
+    add v18.4s, v18.4s, v23.4s
+    ror w22, w22, #8
+    eor v29.16b, v29.16b, v18.16b
+    add w16, w16, w22
+    rev32 v29.8h, v29.8h
+    eor w11, w11, w16
+    ror w11, w11, #7
+    add v24.4s, v24.4s, v29.4s
+    add w7, w7, w12
+    eor v23.16b, v23.16b, v24.16b
+    eor w19, w19, w7
+    shl v30.4s, v23.4s, #20
+    ror w19, w19, #8
     sri v30.4s, v23.4s, #12
     add w17, w17, w19
-    add v19.4s, v19.4s, v30.4s
     eor w12, w12, w17
-    eor v29.16b, v29.16b, v19.16b
-    ror w12, w12, #12
+    add v18.4s, v18.4s, v30.4s
+    ror w12, w12, #7
+    eor v29.16b, v29.16b, v18.16b
     add w8, w8, w13
     tbl v29.16b, {v29.16b}, v31.16b
     eor w20, w20, w8
-    add v27.4s, v27.4s, v29.4s
-    ror w20, w20, #16
-    str q29, [sp, #480]
+    add v24.4s, v24.4s, v29.4s
+    ror w20, w20, #8
     add w14, w14, w20
-    eor v30.16b, v30.16b, v27.16b
+    str q29, [sp, #448]
     eor w13, w13, w14
-    ror w13, w13, #12
+    eor v30.16b, v30.16b, v24.16b
+    ror w13, w13, #7
     shl v23.4s, v30.4s, #25
     add w9, w9, w10
     sri v23.4s, v30.4s, #7
     eor w21, w21, w9
-    add v0.4s, v0.4s, v5.4s
-    ror w21, w21, #16
-    add v1.4s, v1.4s, v6.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    add v2.4s, v2.4s, v7.4s
-    ror w10, w10, #12
-    add v3.4s, v3.4s, v4.4s
-    add w6, w6, w11
-    eor v15.16b, v15.16b, v0.16b
-    eor w22, w22, w6
-    eor v12.16b, v12.16b, v1.16b
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v13.16b, v13.16b, v2.16b
-    eor w11, w11, w16
-    eor v14.16b, v14.16b, v3.16b
-    ror w11, w11, #7
-    rev32 v15.8h, v15.8h
-    add w7, w7, w12
-    eor w19, w19, w7
-    rev32 v12.8h, v12.8h
-    ror w19, w19, #8
-    rev32 v13.8h, v13.8h
-    add w17, w17, w19
-    rev32 v14.8h, v14.8h
-    eor w12, w12, w17
-    add v10.4s, v10.4s, v15.4s
-    ror w12, w12, #7
-    add w8, w8, w13
-    add v11.4s, v11.4s, v12.4s
-    eor w20, w20, w8
-    add v8.4s, v8.4s, v13.4s
-    ror w20, w20, #8
-    add v9.4s, v9.4s, v14.4s
-    add w14, w14, w20
-    eor v5.16b, v5.16b, v10.16b
-    eor w13, w13, w14
-    ror w13, w13, #7
-    eor v6.16b, v6.16b, v11.16b
-    add w9, w9, w10
-    eor v7.16b, v7.16b, v8.16b
-    eor w21, w21, w9
-    eor v4.16b, v4.16b, v9.16b
     ror w21, w21, #8
+    ldr q29, [sp, #464]
     add w15, w15, w21
-    shl v30.4s, v5.4s, #20
+    add v19.4s, v19.4s, v20.4s
     eor w10, w10, w15
-    sri v30.4s, v5.4s, #12
+    eor v29.16b, v29.16b, v19.16b
     ror w10, w10, #7
-    shl v5.4s, v6.4s, #20
-    add w6, w6, w10
-    sri v5.4s, v6.4s, #12
-    eor w19, w19, w6
-    ror w19, w19, #16
-    shl v6.4s, v7.4s, #20
-    add w14, w14, w19
-    sri v6.4s, v7.4s, #12
-    eor w10, w10, w14
-    shl v7.4s, v4.4s, #20
-    ror w10, w10, #12
-    sri v7.4s, v4.4s, #12
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v0.4s, v0.4s, v30.4s
-    ror w20, w20, #16
-    add v1.4s, v1.4s, v5.4s
-    add w15, w15, w20
-    add v2.4s, v2.4s, v6.4s
-    eor w11, w11, w15
-    add v3.4s, v3.4s, v7.4s
-    ror w11, w11, #12
-    add w8, w8, w12
-    eor v15.16b, v15.16b, v0.16b
-    eor w21, w21, w8
-    eor v12.16b, v12.16b, v1.16b
-    ror w21, w21, #16
-    eor v13.16b, v13.16b, v2.16b
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v14.16b, v14.16b, v3.16b
-    ror w12, w12, #12
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w9, w9, w13
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w22, w22, w9
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w22, w22, #16
-    add w17, w17, w22
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w13, w13, w17
-    add v10.4s, v10.4s, v15.4s
-    ror w13, w13, #12
-    add v11.4s, v11.4s, v12.4s
-    add w6, w6, w10
-    add v8.4s, v8.4s, v13.4s
-    eor w19, w19, w6
-    ror w19, w19, #8
-    add v9.4s, v9.4s, v14.4s
-    add w14, w14, w19
-    eor v30.16b, v30.16b, v10.16b
-    eor w10, w10, w14
-    eor v5.16b, v5.16b, v11.16b
-    ror w10, w10, #7
-    add w7, w7, w11
-    eor v6.16b, v6.16b, v8.16b
-    eor w20, w20, w7
-    eor v7.16b, v7.16b, v9.16b
-    ror w20, w20, #8
-    shl v4.4s, v7.4s, #25
-    add w15, w15, w20
-    sri v4.4s, v7.4s, #7
-    eor w11, w11, w15
-    ror w11, w11, #7
-    shl v7.4s, v6.4s, #25
-    add w8, w8, w12
-    sri v7.4s, v6.4s, #7
-    eor w21, w21, w8
-    shl v6.4s, v5.4s, #25
-    ror w21, w21, #8
-    sri v6.4s, v5.4s, #7
-    add w16, w16, w21
-    eor w12, w12, w16
-    shl v5.4s, v30.4s, #25
-    ror w12, w12, #7
-    sri v5.4s, v30.4s, #7
-    add w9, w9, w13
-    ldr q29, [sp, #480]
-    eor w22, w22, w9
-    ror w22, w22, #8
-    add v16.4s, v16.4s, v21.4s
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v16.16b
-    eor w13, w13, w17
     rev32 v29.8h, v29.8h
-    ror w13, w13, #7
-    add v26.4s, v26.4s, v29.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v21.16b, v21.16b, v26.16b
-    ror w22, w22, #16
-    shl v30.4s, v21.4s, #20
-    add w16, w16, w22
-    sri v30.4s, v21.4s, #12
-    eor w11, w11, w16
-    add v16.4s, v16.4s, v30.4s
-    ror w11, w11, #12
-    add w7, w7, w12
-    eor v29.16b, v29.16b, v16.16b
-    eor w19, w19, w7
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w19, w19, #16
-    add v26.4s, v26.4s, v29.4s
-    add w17, w17, w19
-    str q29, [sp, #480]
-    eor w12, w12, w17
-    ror w12, w12, #12
-    eor v30.16b, v30.16b, v26.16b
-    add w8, w8, w13
-    shl v21.4s, v30.4s, #25
-    eor w20, w20, w8
-    sri v21.4s, v30.4s, #7
-    ror w20, w20, #16
-    add w14, w14, w20
-    ldr q29, [sp, #432]
-    eor w13, w13, w14
-    add v17.4s, v17.4s, v22.4s
-    ror w13, w13, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w9, w9, w10
-    rev32 v29.8h, v29.8h
-    eor w21, w21, w9
-    ror w21, w21, #16
-    add v27.4s, v27.4s, v29.4s
-    add w15, w15, w21
-    eor v22.16b, v22.16b, v27.16b
-    eor w10, w10, w15
-    shl v30.4s, v22.4s, #20
-    ror w10, w10, #12
-    sri v30.4s, v22.4s, #12
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v17.4s, v17.4s, v30.4s
-    ror w22, w22, #8
-    eor v29.16b, v29.16b, v17.16b
-    add w16, w16, w22
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w16
-    ror w11, w11, #7
-    add v27.4s, v27.4s, v29.4s
-    add w7, w7, w12
-    str q29, [sp, #432]
-    eor w19, w19, w7
-    eor v30.16b, v30.16b, v27.16b
-    ror w19, w19, #8
-    shl v22.4s, v30.4s, #25
-    add w17, w17, w19
-    eor w12, w12, w17
-    sri v22.4s, v30.4s, #7
-    ror w12, w12, #7
-    ldr q29, [sp, #448]
-    add w8, w8, w13
-    add v18.4s, v18.4s, v23.4s
-    eor w20, w20, w8
-    eor v29.16b, v29.16b, v18.16b
-    ror w20, w20, #8
-    add w14, w14, w20
-    rev32 v29.8h, v29.8h
-    eor w13, w13, w14
-    add v24.4s, v24.4s, v29.4s
-    ror w13, w13, #7
-    eor v23.16b, v23.16b, v24.16b
-    add w9, w9, w10
-    shl v30.4s, v23.4s, #20
-    eor w21, w21, w9
-    ror w21, w21, #8
-    sri v30.4s, v23.4s, #12
-    add w15, w15, w21
-    add v18.4s, v18.4s, v30.4s
-    eor w10, w10, w15
-    eor v29.16b, v29.16b, v18.16b
-    ror w10, w10, #7
     eor w6, w6, w14
-    tbl v29.16b, {v29.16b}, v31.16b
     eor w7, w7, w15
-    add v24.4s, v24.4s, v29.4s
+    add v25.4s, v25.4s, v29.4s
     eor w8, w8, w16
-    str q29, [sp, #448]
-    eor w9, w9, w17
-    eor v30.16b, v30.16b, v24.16b
-    eor w10, w10, w19
-    eor w11, w11, w20
-    shl v23.4s, v30.4s, #25
-    eor w12, w12, w21
-    sri v23.4s, v30.4s, #7
-    eor w13, w13, w22
-    ldr q29, [sp, #464]
-    stp w6, w7, [sp, #128]
-    add v19.4s, v19.4s, v20.4s
-    stp w8, w9, [sp, #136]
-    stp w10, w11, [sp, #144]
-    eor v29.16b, v29.16b, v19.16b
-    stp w12, w13, [sp, #152]
-    rev32 v29.8h, v29.8h
-    ldp w6, w7, [x26, #0]
-    add v25.4s, v25.4s, v29.4s
-    eor w14, w14, w6
-    eor w15, w15, w7
     eor v20.16b, v20.16b, v25.16b
-    stp w14, w15, [sp, #160]
+    eor w9, w9, w17
     shl v30.4s, v20.4s, #20
-    ldp w6, w7, [x26, #8]
+    eor w10, w10, w19
     sri v30.4s, v20.4s, #12
-    eor w16, w16, w6
+    eor w11, w11, w20
+    eor w12, w12, w21
     add v19.4s, v19.4s, v30.4s
-    eor w17, w17, w7
-    stp w16, w17, [sp, #168]
+    eor w13, w13, w22
     eor v29.16b, v29.16b, v19.16b
-    ldp w6, w7, [x26, #16]
+    stp w6, w7, [sp, #128]
     tbl v29.16b, {v29.16b}, v31.16b
-    eor w19, w19, w6
+    stp w8, w9, [sp, #136]
     add v25.4s, v25.4s, v29.4s
-    eor w20, w20, w7
+    stp w10, w11, [sp, #144]
+    stp w12, w13, [sp, #152]
     str q29, [sp, #464]
-    stp w19, w20, [sp, #176]
-    ldp w6, w7, [x26, #24]
+    stp w14, w15, [sp, #160]
     eor v30.16b, v30.16b, v25.16b
-    eor w21, w21, w6
+    stp w16, w17, [sp, #168]
     shl v20.4s, v30.4s, #25
-    eor w22, w22, w7
+    stp w19, w20, [sp, #176]
     sri v20.4s, v30.4s, #7
     stp w21, w22, [sp, #184]
+    tbnz w28, #9, L_blake3_servil_neon_p11_xof0_xof64
+    eor v0.16b, v0.16b, v8.16b
+    eor v16.16b, v16.16b, v24.16b
+    eor v1.16b, v1.16b, v9.16b
+    eor v17.16b, v17.16b, v25.16b
+    eor v2.16b, v2.16b, v10.16b
+    eor v18.16b, v18.16b, v26.16b
+    eor v3.16b, v3.16b, v11.16b
+    eor v19.16b, v19.16b, v27.16b
+    tbnz w28, #8, L_blake3_servil_neon_p11_xof0_t16
     ldp q28, q29, [sp, #0]
     stp q28, q29, [x25, #0]
-    ldp q28, q29, [sp, #32]
+    ldp q28, q29, [sp, #64]
     stp q28, q29, [x25, #32]
+    ldp q28, q29, [sp, #128]
+    stp q28, q29, [x25, #64]
+    eor v4.16b, v4.16b, v12.16b
+    eor v5.16b, v5.16b, v13.16b
+    eor v6.16b, v6.16b, v14.16b
+    eor v7.16b, v7.16b, v15.16b
+    trn1 v8.4s, v0.4s, v1.4s
+    trn2 v9.4s, v0.4s, v1.4s
+    trn1 v10.4s, v2.4s, v3.4s
+    trn2 v11.4s, v2.4s, v3.4s
+    trn1 v12.2d, v8.2d, v10.2d
+    trn1 v13.2d, v9.2d, v11.2d
+    trn2 v14.2d, v8.2d, v10.2d
+    trn2 v15.2d, v9.2d, v11.2d
+    str q12, [x25, #96]
+    str q13, [x25, #128]
+    str q14, [x25, #160]
+    str q15, [x25, #192]
+    trn1 v8.4s, v4.4s, v5.4s
+    trn2 v9.4s, v4.4s, v5.4s
+    trn1 v10.4s, v6.4s, v7.4s
+    trn2 v11.4s, v6.4s, v7.4s
+    trn1 v12.2d, v8.2d, v10.2d
+    trn1 v13.2d, v9.2d, v11.2d
+    trn2 v14.2d, v8.2d, v10.2d
+    trn2 v15.2d, v9.2d, v11.2d
+    str q12, [x25, #112]
+    str q13, [x25, #144]
+    str q14, [x25, #176]
+    str q15, [x25, #208]
+    ldr q28, [sp, #432]
+    eor v20.16b, v20.16b, v28.16b
+    ldr q28, [sp, #448]
+    eor v21.16b, v21.16b, v28.16b
+    ldr q28, [sp, #464]
+    eor v22.16b, v22.16b, v28.16b
+    ldr q28, [sp, #480]
+    eor v23.16b, v23.16b, v28.16b
+    trn1 v0.4s, v16.4s, v17.4s
+    trn2 v1.4s, v16.4s, v17.4s
+    trn1 v2.4s, v18.4s, v19.4s
+    trn2 v3.4s, v18.4s, v19.4s
+    trn1 v4.2d, v0.2d, v2.2d
+    trn1 v5.2d, v1.2d, v3.2d
+    trn2 v6.2d, v0.2d, v2.2d
+    trn2 v7.2d, v1.2d, v3.2d
+    str q4, [x25, #224]
+    str q5, [x25, #256]
+    str q6, [x25, #288]
+    str q7, [x25, #320]
+    trn1 v0.4s, v20.4s, v21.4s
+    trn2 v1.4s, v20.4s, v21.4s
+    trn1 v2.4s, v22.4s, v23.4s
+    trn2 v3.4s, v22.4s, v23.4s
+    trn1 v4.2d, v0.2d, v2.2d
+    trn1 v5.2d, v1.2d, v3.2d
+    trn2 v6.2d, v0.2d, v2.2d
+    trn2 v7.2d, v1.2d, v3.2d
+    str q4, [x25, #240]
+    str q5, [x25, #272]
+    str q6, [x25, #304]
+    str q7, [x25, #336]
+    add x25, x25, #352
+    b L_blake3_servil_neon_p11_xof0_next
+L_blake3_servil_neon_p11_xof0_t16:
+    ldr q28, [sp, #0]
+    str q28, [x25, #0]
+    ldr q28, [sp, #64]
+    str q28, [x25, #16]
+    ldr q28, [sp, #128]
+    str q28, [x25, #32]
+    trn1 v8.4s, v0.4s, v1.4s
+    trn2 v9.4s, v0.4s, v1.4s
+    trn1 v10.4s, v2.4s, v3.4s
+    trn2 v11.4s, v2.4s, v3.4s
+    trn1 v12.2d, v8.2d, v10.2d
+    trn1 v13.2d, v9.2d, v11.2d
+    trn2 v14.2d, v8.2d, v10.2d
+    trn2 v15.2d, v9.2d, v11.2d
+    str q12, [x25, #48]
+    str q13, [x25, #64]
+    str q14, [x25, #80]
+    str q15, [x25, #96]
+    trn1 v0.4s, v16.4s, v17.4s
+    trn2 v1.4s, v16.4s, v17.4s
+    trn1 v2.4s, v18.4s, v19.4s
+    trn2 v3.4s, v18.4s, v19.4s
+    trn1 v4.2d, v0.2d, v2.2d
+    trn1 v5.2d, v1.2d, v3.2d
+    trn2 v6.2d, v0.2d, v2.2d
+    trn2 v7.2d, v1.2d, v3.2d
+    str q4, [x25, #112]
+    str q5, [x25, #128]
+    str q6, [x25, #144]
+    str q7, [x25, #160]
+    add x25, x25, #176
+    b L_blake3_servil_neon_p11_xof0_next
+L_blake3_servil_neon_p11_xof0_xof64:
+    ldr q30, [x26]
+    ldp q28, q29, [sp, #0]
+    stp q28, q29, [x25, #0]
+    ldr q28, [sp, #32]
+    eor v28.16b, v28.16b, v30.16b
+    str q28, [x25, #32]
     ldp q28, q29, [sp, #64]
     stp q28, q29, [x25, #64]
-    ldp q28, q29, [sp, #96]
-    stp q28, q29, [x25, #96]
+    ldr q28, [sp, #96]
+    eor v28.16b, v28.16b, v30.16b
+    str q28, [x25, #96]
     ldp q28, q29, [sp, #128]
     stp q28, q29, [x25, #128]
-    ldp q28, q29, [sp, #160]
-    stp q28, q29, [x25, #160]
+    ldr q28, [sp, #160]
+    eor v28.16b, v28.16b, v30.16b
+    str q28, [x25, #160]
+    ldr q30, [x26, #16]
+    ldr q29, [sp, #48]
+    eor v29.16b, v29.16b, v30.16b
+    str q29, [x25, #48]
+    ldr q29, [sp, #112]
+    eor v29.16b, v29.16b, v30.16b
+    str q29, [x25, #112]
+    ldr q29, [sp, #176]
+    eor v29.16b, v29.16b, v30.16b
+    str q29, [x25, #176]
     stp q8, q9, [sp, #800]
     stp q10, q11, [sp, #832]
     stp q12, q13, [sp, #864]
@@ -42633,6 +38600,7 @@ L_blake3_servil_neon_p11_xof0_loop:
     str q6, [x25, #624]
     str q7, [x25, #688]
     add x25, x25, #704
+L_blake3_servil_neon_p11_xof0_next:
     add w29, w29, #11
     mov w6, #11
     dup v30.4s, w6
@@ -42661,3896 +38629,6 @@ L_blake3_servil_neon_p11_xof0_done:
 .globl blake3_servil_neon_p11_xof0_end
 _blake3_servil_neon_p11_xof0_end:
 blake3_servil_neon_p11_xof0_end:
-
-.globl _blake3_servil_neon_p11_tweak_range0
-.globl blake3_servil_neon_p11_tweak_range0
-.p2align 4
-_blake3_servil_neon_p11_tweak_range0:
-blake3_servil_neon_p11_tweak_range0:
-    cbz x1, L_blake3_servil_neon_p11_tweak_range0_done
-    sub sp, sp, #944
-    stp x19, x20, [sp, #272]
-    stp x21, x22, [sp, #288]
-    stp x23, x24, [sp, #304]
-    stp x25, x26, [sp, #320]
-    stp x27, x28, [sp, #336]
-    stp x29, x30, [sp, #352]
-    stp d8, d9, [sp, #368]
-    stp d10, d11, [sp, #384]
-    stp d12, d13, [sp, #400]
-    stp d14, d15, [sp, #416]
-    mov w29, w0
-    lsr x24, x0, #32
-    str x1, [sp, #784]
-    mov x26, x2
-    mov w28, w3
-    and w27, w3, #0xff
-    mov x25, x4
-    mov x6, #513
-    movk x6, #3, lsl #16
-    movk x6, #1541, lsl #32
-    movk x6, #1031, lsl #48
-    mov x7, #2569
-    movk x7, #2059, lsl #16
-    movk x7, #3597, lsl #32
-    movk x7, #3087, lsl #48
-    stp x6, x7, [sp, #256]
-    ldr q31, [sp, #256]
-    ldr w6, [x26, #0]
-    str w6, [sp, #192]
-    ldr w6, [x26, #16]
-    str w6, [sp, #208]
-    mov w6, #58983
-    movk w6, #27145, lsl #16
-    str w6, [sp, #224]
-    str wzr, [sp, #240]
-    ldr w6, [x26, #4]
-    ldr w7, [x26, #20]
-    add w6, w6, w7
-    mov w8, w24
-    eor w8, w8, w6
-    ror w8, w8, #16
-    mov w9, #44677
-    movk w9, #47975, lsl #16
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #12
-    add w6, w6, w7
-    eor w8, w8, w6
-    ror w8, w8, #8
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #7
-    str w6, [sp, #196]
-    str w7, [sp, #212]
-    str w9, [sp, #228]
-    str w8, [sp, #244]
-    ldr w6, [x26, #8]
-    ldr w7, [x26, #24]
-    add w6, w6, w7
-    mov w8, #0
-    eor w8, w8, w6
-    ror w8, w8, #16
-    mov w9, #62322
-    movk w9, #15470, lsl #16
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #12
-    add w6, w6, w7
-    eor w8, w8, w6
-    ror w8, w8, #8
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #7
-    str w6, [sp, #200]
-    str w7, [sp, #216]
-    str w9, [sp, #232]
-    str w8, [sp, #248]
-    ldr w6, [x26, #12]
-    ldr w7, [x26, #28]
-    add w6, w6, w7
-    mov w8, w27
-    eor w8, w8, w6
-    ror w8, w8, #16
-    mov w9, #62778
-    movk w9, #42319, lsl #16
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #12
-    add w6, w6, w7
-    eor w8, w8, w6
-    ror w8, w8, #8
-    add w9, w9, w8
-    eor w7, w7, w9
-    ror w7, w7, #7
-    str w6, [sp, #204]
-    str w7, [sp, #220]
-    str w9, [sp, #236]
-    str w8, [sp, #252]
-    ldr w6, [sp, #192]
-    dup v0.4s, w6
-    str q0, [sp, #496]
-    ldr w6, [sp, #196]
-    dup v0.4s, w6
-    str q0, [sp, #512]
-    ldr w6, [sp, #200]
-    dup v0.4s, w6
-    str q0, [sp, #528]
-    ldr w6, [sp, #204]
-    dup v0.4s, w6
-    str q0, [sp, #544]
-    ldr w6, [sp, #208]
-    dup v0.4s, w6
-    str q0, [sp, #560]
-    ldr w6, [sp, #212]
-    dup v0.4s, w6
-    str q0, [sp, #576]
-    ldr w6, [sp, #216]
-    dup v0.4s, w6
-    str q0, [sp, #592]
-    ldr w6, [sp, #220]
-    dup v0.4s, w6
-    str q0, [sp, #608]
-    ldr w6, [sp, #224]
-    dup v0.4s, w6
-    str q0, [sp, #624]
-    ldr w6, [sp, #228]
-    dup v0.4s, w6
-    str q0, [sp, #640]
-    ldr w6, [sp, #232]
-    dup v0.4s, w6
-    str q0, [sp, #656]
-    ldr w6, [sp, #236]
-    dup v0.4s, w6
-    str q0, [sp, #672]
-    ldr w6, [sp, #240]
-    dup v0.4s, w6
-    str q0, [sp, #688]
-    ldr w6, [sp, #244]
-    dup v0.4s, w6
-    str q0, [sp, #704]
-    ldr w6, [sp, #248]
-    dup v0.4s, w6
-    str q0, [sp, #720]
-    ldr w6, [sp, #252]
-    dup v0.4s, w6
-    str q0, [sp, #736]
-    add w6, w29, #3
-    str w6, [sp, #752]
-    add w6, w29, #4
-    str w6, [sp, #756]
-    add w6, w29, #5
-    str w6, [sp, #760]
-    add w6, w29, #6
-    str w6, [sp, #764]
-    add w6, w29, #7
-    str w6, [sp, #768]
-    add w6, w29, #8
-    str w6, [sp, #772]
-    add w6, w29, #9
-    str w6, [sp, #776]
-    add w6, w29, #10
-    str w6, [sp, #780]
-L_blake3_servil_neon_p11_tweak_range0_loop:
-    ldp q0, q1, [sp, #496]
-    mov v16.16b, v0.16b
-    mov v17.16b, v1.16b
-    ldp q2, q3, [sp, #528]
-    mov v18.16b, v2.16b
-    mov v19.16b, v3.16b
-    ldp q4, q5, [sp, #560]
-    mov v20.16b, v4.16b
-    mov v21.16b, v5.16b
-    ldp q6, q7, [sp, #592]
-    mov v22.16b, v6.16b
-    mov v23.16b, v7.16b
-    ldp q8, q9, [sp, #624]
-    mov v24.16b, v8.16b
-    mov v25.16b, v9.16b
-    ldp q10, q11, [sp, #656]
-    mov v26.16b, v10.16b
-    mov v27.16b, v11.16b
-    ldr q12, [sp, #752]
-    ldr q13, [sp, #704]
-    ldp q14, q15, [sp, #720]
-    ldr q28, [sp, #768]
-    stp q28, q13, [sp, #432]
-    stp q14, q15, [sp, #464]
-    add v0.4s, v0.4s, v4.4s
-    ldp w6, w7, [sp, #192]
-    ldp w8, w9, [sp, #200]
-    eor v12.16b, v12.16b, v0.16b
-    ldp w10, w11, [sp, #208]
-    rev32 v12.8h, v12.8h
-    ldp w12, w13, [sp, #216]
-    add v8.4s, v8.4s, v12.4s
-    ldp w14, w15, [sp, #224]
-    eor v4.16b, v4.16b, v8.16b
-    ldp w16, w17, [sp, #232]
-    ldp w19, w20, [sp, #240]
-    shl v30.4s, v4.4s, #20
-    ldp w21, w22, [sp, #248]
-    sri v30.4s, v4.4s, #12
-    mov w19, w29
-    add v0.4s, v0.4s, v30.4s
-    add w6, w6, w10
-    eor v12.16b, v12.16b, v0.16b
-    eor w19, w19, w6
-    ror w19, w19, #16
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w14, w14, w19
-    add v8.4s, v8.4s, v12.4s
-    eor w10, w10, w14
-    eor v30.16b, v30.16b, v8.16b
-    ror w10, w10, #12
-    shl v4.4s, v30.4s, #25
-    add w6, w6, w10
-    eor w19, w19, w6
-    sri v4.4s, v30.4s, #7
-    ror w19, w19, #8
-    ldr q29, [sp, #432]
-    add w14, w14, w19
-    add v16.4s, v16.4s, v20.4s
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v16.16b
-    ror w10, w10, #7
-    add w6, w6, w11
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w6
-    add v24.4s, v24.4s, v29.4s
-    ror w22, w22, #16
-    eor v20.16b, v20.16b, v24.16b
-    add w16, w16, w22
-    shl v30.4s, v20.4s, #20
-    eor w11, w11, w16
-    ror w11, w11, #12
-    sri v30.4s, v20.4s, #12
-    add w7, w7, w12
-    add v16.4s, v16.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v16.16b
-    ror w19, w19, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w19
-    add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w17
-    ror w12, w12, #12
-    str q29, [sp, #432]
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v24.16b
-    eor w20, w20, w8
-    shl v20.4s, v30.4s, #25
-    ror w20, w20, #16
-    sri v20.4s, v30.4s, #7
-    add w14, w14, w20
-    eor w13, w13, w14
-    add v0.4s, v0.4s, v5.4s
-    ror w13, w13, #12
-    add v1.4s, v1.4s, v6.4s
-    add w9, w9, w10
-    add v2.4s, v2.4s, v7.4s
-    eor w21, w21, w9
-    add v3.4s, v3.4s, v4.4s
-    ror w21, w21, #16
-    add w15, w15, w21
-    eor v15.16b, v15.16b, v0.16b
-    eor w10, w10, w15
-    eor v12.16b, v12.16b, v1.16b
-    ror w10, w10, #12
-    eor v13.16b, v13.16b, v2.16b
-    add w6, w6, w11
-    eor v14.16b, v14.16b, v3.16b
-    eor w22, w22, w6
-    ror w22, w22, #8
-    rev32 v15.8h, v15.8h
-    add w16, w16, w22
-    rev32 v12.8h, v12.8h
-    eor w11, w11, w16
-    rev32 v13.8h, v13.8h
-    ror w11, w11, #7
-    rev32 v14.8h, v14.8h
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v10.4s, v10.4s, v15.4s
-    ror w19, w19, #8
-    add v11.4s, v11.4s, v12.4s
-    add w17, w17, w19
-    add v8.4s, v8.4s, v13.4s
-    eor w12, w12, w17
-    add v9.4s, v9.4s, v14.4s
-    ror w12, w12, #7
-    add w8, w8, w13
-    eor v5.16b, v5.16b, v10.16b
-    eor w20, w20, w8
-    eor v6.16b, v6.16b, v11.16b
-    ror w20, w20, #8
-    eor v7.16b, v7.16b, v8.16b
-    add w14, w14, w20
-    eor v4.16b, v4.16b, v9.16b
-    eor w13, w13, w14
-    shl v30.4s, v5.4s, #20
-    ror w13, w13, #7
-    add w9, w9, w10
-    sri v30.4s, v5.4s, #12
-    eor w21, w21, w9
-    shl v5.4s, v6.4s, #20
-    ror w21, w21, #8
-    sri v5.4s, v6.4s, #12
-    add w15, w15, w21
-    shl v6.4s, v7.4s, #20
-    eor w10, w10, w15
-    ror w10, w10, #7
-    sri v6.4s, v7.4s, #12
-    add w6, w6, w10
-    shl v7.4s, v4.4s, #20
-    eor w19, w19, w6
-    sri v7.4s, v4.4s, #12
-    ror w19, w19, #16
-    add v0.4s, v0.4s, v30.4s
-    add w14, w14, w19
-    eor w10, w10, w14
-    add v1.4s, v1.4s, v5.4s
-    ror w10, w10, #12
-    add v2.4s, v2.4s, v6.4s
-    add w7, w7, w11
-    add v3.4s, v3.4s, v7.4s
-    eor w20, w20, w7
-    eor v15.16b, v15.16b, v0.16b
-    ror w20, w20, #16
-    add w15, w15, w20
-    eor v12.16b, v12.16b, v1.16b
-    eor w11, w11, w15
-    eor v13.16b, v13.16b, v2.16b
-    ror w11, w11, #12
-    eor v14.16b, v14.16b, v3.16b
-    add w8, w8, w12
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w21, w21, w8
-    ror w21, w21, #16
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w16, w16, w21
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w12, w12, w16
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w12, w12, #12
-    add v10.4s, v10.4s, v15.4s
-    add w9, w9, w13
-    eor w22, w22, w9
-    add v11.4s, v11.4s, v12.4s
-    ror w22, w22, #16
-    add v8.4s, v8.4s, v13.4s
-    add w17, w17, w22
-    add v9.4s, v9.4s, v14.4s
-    eor w13, w13, w17
-    eor v30.16b, v30.16b, v10.16b
-    ror w13, w13, #12
-    eor v5.16b, v5.16b, v11.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    eor v6.16b, v6.16b, v8.16b
-    ror w19, w19, #8
-    eor v7.16b, v7.16b, v9.16b
-    add w14, w14, w19
-    shl v4.4s, v7.4s, #25
-    eor w10, w10, w14
-    sri v4.4s, v7.4s, #7
-    ror w10, w10, #7
-    add w7, w7, w11
-    shl v7.4s, v6.4s, #25
-    eor w20, w20, w7
-    sri v7.4s, v6.4s, #7
-    ror w20, w20, #8
-    shl v6.4s, v5.4s, #25
-    add w15, w15, w20
-    sri v6.4s, v5.4s, #7
-    eor w11, w11, w15
-    ror w11, w11, #7
-    shl v5.4s, v30.4s, #25
-    add w8, w8, w12
-    sri v5.4s, v30.4s, #7
-    eor w21, w21, w8
-    ldr q29, [sp, #480]
-    ror w21, w21, #8
-    add v16.4s, v16.4s, v21.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v29.16b, v29.16b, v16.16b
-    ror w12, w12, #7
-    rev32 v29.8h, v29.8h
-    add w9, w9, w13
-    add v26.4s, v26.4s, v29.4s
-    eor w22, w22, w9
-    eor v21.16b, v21.16b, v26.16b
-    ror w22, w22, #8
-    add w17, w17, w22
-    shl v30.4s, v21.4s, #20
-    eor w13, w13, w17
-    sri v30.4s, v21.4s, #12
-    ror w13, w13, #7
-    add v16.4s, v16.4s, v30.4s
-    add w6, w6, w11
-    eor v29.16b, v29.16b, v16.16b
-    eor w22, w22, w6
-    ror w22, w22, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w22
-    add v26.4s, v26.4s, v29.4s
-    eor w11, w11, w16
-    str q29, [sp, #480]
-    ror w11, w11, #12
-    eor v30.16b, v30.16b, v26.16b
-    add w7, w7, w12
-    shl v21.4s, v30.4s, #25
-    eor w19, w19, w7
-    ror w19, w19, #16
-    sri v21.4s, v30.4s, #7
-    add w17, w17, w19
-    ldr q29, [sp, #432]
-    eor w12, w12, w17
-    add v17.4s, v17.4s, v22.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w8, w8, w13
-    eor w20, w20, w8
-    rev32 v29.8h, v29.8h
-    ror w20, w20, #16
-    add v27.4s, v27.4s, v29.4s
-    add w14, w14, w20
-    eor v22.16b, v22.16b, v27.16b
-    eor w13, w13, w14
-    shl v30.4s, v22.4s, #20
-    ror w13, w13, #12
-    add w9, w9, w10
-    sri v30.4s, v22.4s, #12
-    eor w21, w21, w9
-    add v17.4s, v17.4s, v30.4s
-    ror w21, w21, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w15, w15, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
-    ror w10, w10, #12
-    add v27.4s, v27.4s, v29.4s
-    add w6, w6, w11
-    str q29, [sp, #432]
-    eor w22, w22, w6
-    eor v30.16b, v30.16b, v27.16b
-    ror w22, w22, #8
-    shl v22.4s, v30.4s, #25
-    add w16, w16, w22
-    eor w11, w11, w16
-    sri v22.4s, v30.4s, #7
-    ror w11, w11, #7
-    ldr q29, [sp, #448]
-    add w7, w7, w12
-    add v18.4s, v18.4s, v23.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #8
-    rev32 v29.8h, v29.8h
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v24.4s, v24.4s, v29.4s
-    ror w12, w12, #7
-    eor v23.16b, v23.16b, v24.16b
-    add w8, w8, w13
-    shl v30.4s, v23.4s, #20
-    eor w20, w20, w8
-    sri v30.4s, v23.4s, #12
-    ror w20, w20, #8
-    add w14, w14, w20
-    add v18.4s, v18.4s, v30.4s
-    eor w13, w13, w14
-    eor v29.16b, v29.16b, v18.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w10
-    add v24.4s, v24.4s, v29.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
-    str q29, [sp, #448]
-    add w15, w15, w21
-    eor v30.16b, v30.16b, v24.16b
-    eor w10, w10, w15
-    shl v23.4s, v30.4s, #25
-    ror w10, w10, #7
-    sri v23.4s, v30.4s, #7
-    add w6, w6, w10
-    eor w19, w19, w6
-    ldr q29, [sp, #464]
-    ror w19, w19, #16
-    add v19.4s, v19.4s, v20.4s
-    add w14, w14, w19
-    eor v29.16b, v29.16b, v19.16b
-    eor w10, w10, w14
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #12
-    add w7, w7, w11
-    add v25.4s, v25.4s, v29.4s
-    eor w20, w20, w7
-    eor v20.16b, v20.16b, v25.16b
-    ror w20, w20, #16
-    shl v30.4s, v20.4s, #20
-    add w15, w15, w20
-    sri v30.4s, v20.4s, #12
-    eor w11, w11, w15
-    ror w11, w11, #12
-    add v19.4s, v19.4s, v30.4s
-    add w8, w8, w12
-    eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w21, w21, #16
-    add v25.4s, v25.4s, v29.4s
-    add w16, w16, w21
-    str q29, [sp, #464]
-    eor w12, w12, w16
-    ror w12, w12, #12
-    eor v30.16b, v30.16b, v25.16b
-    add w9, w9, w13
-    shl v20.4s, v30.4s, #25
-    eor w22, w22, w9
-    sri v20.4s, v30.4s, #7
-    ror w22, w22, #16
-    add v0.4s, v0.4s, v4.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    add v1.4s, v1.4s, v5.4s
-    ror w13, w13, #12
-    add v2.4s, v2.4s, v6.4s
-    add w6, w6, w10
-    add v3.4s, v3.4s, v7.4s
-    eor w19, w19, w6
-    eor v12.16b, v12.16b, v0.16b
-    ror w19, w19, #8
-    add w14, w14, w19
-    eor v13.16b, v13.16b, v1.16b
-    eor w10, w10, w14
-    eor v14.16b, v14.16b, v2.16b
-    ror w10, w10, #7
-    eor v15.16b, v15.16b, v3.16b
-    add w7, w7, w11
-    rev32 v12.8h, v12.8h
-    eor w20, w20, w7
-    ror w20, w20, #8
-    rev32 v13.8h, v13.8h
-    add w15, w15, w20
-    rev32 v14.8h, v14.8h
-    eor w11, w11, w15
-    rev32 v15.8h, v15.8h
-    ror w11, w11, #7
-    add v8.4s, v8.4s, v12.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    add v9.4s, v9.4s, v13.4s
-    ror w21, w21, #8
-    add v10.4s, v10.4s, v14.4s
-    add w16, w16, w21
-    add v11.4s, v11.4s, v15.4s
-    eor w12, w12, w16
-    eor v4.16b, v4.16b, v8.16b
-    ror w12, w12, #7
-    add w9, w9, w13
-    eor v5.16b, v5.16b, v9.16b
-    eor w22, w22, w9
-    eor v6.16b, v6.16b, v10.16b
-    ror w22, w22, #8
-    eor v7.16b, v7.16b, v11.16b
-    add w17, w17, w22
-    shl v30.4s, v4.4s, #20
-    eor w13, w13, w17
-    sri v30.4s, v4.4s, #12
-    ror w13, w13, #7
-    add w6, w6, w11
-    shl v4.4s, v5.4s, #20
-    eor w22, w22, w6
-    sri v4.4s, v5.4s, #12
-    ror w22, w22, #16
-    shl v5.4s, v6.4s, #20
-    add w16, w16, w22
-    sri v5.4s, v6.4s, #12
-    eor w11, w11, w16
-    ror w11, w11, #12
-    shl v6.4s, v7.4s, #20
-    add w7, w7, w12
-    sri v6.4s, v7.4s, #12
-    eor w19, w19, w7
-    add v0.4s, v0.4s, v30.4s
-    ror w19, w19, #16
-    add v1.4s, v1.4s, v4.4s
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v2.4s, v2.4s, v5.4s
-    ror w12, w12, #12
-    add v3.4s, v3.4s, v6.4s
-    add w8, w8, w13
-    eor v12.16b, v12.16b, v0.16b
-    eor w20, w20, w8
-    eor v13.16b, v13.16b, v1.16b
-    ror w20, w20, #16
-    add w14, w14, w20
-    eor v14.16b, v14.16b, v2.16b
-    eor w13, w13, w14
-    eor v15.16b, v15.16b, v3.16b
-    ror w13, w13, #12
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w9, w9, w10
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w21, w21, w9
-    ror w21, w21, #16
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w15, w15, w21
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w10, w10, w15
-    add v8.4s, v8.4s, v12.4s
-    ror w10, w10, #12
-    add v9.4s, v9.4s, v13.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v10.4s, v10.4s, v14.4s
-    ror w22, w22, #8
-    add v11.4s, v11.4s, v15.4s
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v8.16b
-    eor w11, w11, w16
-    eor v4.16b, v4.16b, v9.16b
-    ror w11, w11, #7
-    eor v5.16b, v5.16b, v10.16b
-    add w7, w7, w12
-    eor w19, w19, w7
-    eor v6.16b, v6.16b, v11.16b
-    ror w19, w19, #8
-    shl v7.4s, v6.4s, #25
-    add w17, w17, w19
-    sri v7.4s, v6.4s, #7
-    eor w12, w12, w17
-    shl v6.4s, v5.4s, #25
-    ror w12, w12, #7
-    add w8, w8, w13
-    sri v6.4s, v5.4s, #7
-    eor w20, w20, w8
-    shl v5.4s, v4.4s, #25
-    ror w20, w20, #8
-    sri v5.4s, v4.4s, #7
-    add w14, w14, w20
-    shl v4.4s, v30.4s, #25
-    eor w13, w13, w14
-    ror w13, w13, #7
-    sri v4.4s, v30.4s, #7
-    add w9, w9, w10
-    ldr q29, [sp, #432]
-    eor w21, w21, w9
-    add v16.4s, v16.4s, v20.4s
-    ror w21, w21, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #7
-    add v24.4s, v24.4s, v29.4s
-    add w6, w6, w10
-    eor v20.16b, v20.16b, v24.16b
-    eor w19, w19, w6
-    shl v30.4s, v20.4s, #20
-    ror w19, w19, #16
-    add w14, w14, w19
-    sri v30.4s, v20.4s, #12
-    eor w10, w10, w14
-    add v16.4s, v16.4s, v30.4s
-    ror w10, w10, #12
-    eor v29.16b, v29.16b, v16.16b
-    add w7, w7, w11
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w7
-    add v24.4s, v24.4s, v29.4s
-    ror w20, w20, #16
-    add w15, w15, w20
-    str q29, [sp, #432]
-    eor w11, w11, w15
-    eor v30.16b, v30.16b, v24.16b
-    ror w11, w11, #12
-    shl v20.4s, v30.4s, #25
-    add w8, w8, w12
-    sri v20.4s, v30.4s, #7
-    eor w21, w21, w8
-    ror w21, w21, #16
-    ldr q29, [sp, #448]
-    add w16, w16, w21
-    add v17.4s, v17.4s, v21.4s
-    eor w12, w12, w16
-    eor v29.16b, v29.16b, v17.16b
-    ror w12, w12, #12
-    rev32 v29.8h, v29.8h
-    add w9, w9, w13
-    eor w22, w22, w9
-    add v25.4s, v25.4s, v29.4s
-    ror w22, w22, #16
-    eor v21.16b, v21.16b, v25.16b
-    add w17, w17, w22
-    shl v30.4s, v21.4s, #20
-    eor w13, w13, w17
-    sri v30.4s, v21.4s, #12
-    ror w13, w13, #12
-    add w6, w6, w10
-    add v17.4s, v17.4s, v30.4s
-    eor w19, w19, w6
-    eor v29.16b, v29.16b, v17.16b
-    ror w19, w19, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w14, w14, w19
-    add v25.4s, v25.4s, v29.4s
-    eor w10, w10, w14
-    ror w10, w10, #7
-    str q29, [sp, #448]
-    add w7, w7, w11
-    eor v30.16b, v30.16b, v25.16b
-    eor w20, w20, w7
-    shl v21.4s, v30.4s, #25
-    ror w20, w20, #8
-    sri v21.4s, v30.4s, #7
-    add w15, w15, w20
-    eor w11, w11, w15
-    ldr q29, [sp, #464]
-    ror w11, w11, #7
-    add v18.4s, v18.4s, v22.4s
-    add w8, w8, w12
-    eor v29.16b, v29.16b, v18.16b
-    eor w21, w21, w8
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #8
-    add v26.4s, v26.4s, v29.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v22.16b, v22.16b, v26.16b
-    ror w12, w12, #7
-    shl v30.4s, v22.4s, #20
-    add w9, w9, w13
-    sri v30.4s, v22.4s, #12
-    eor w22, w22, w9
-    add v18.4s, v18.4s, v30.4s
-    ror w22, w22, #8
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v18.16b
-    eor w13, w13, w17
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w13, w13, #7
-    add v26.4s, v26.4s, v29.4s
-    add w6, w6, w11
-    str q29, [sp, #464]
-    eor w22, w22, w6
-    ror w22, w22, #16
-    eor v30.16b, v30.16b, v26.16b
-    add w16, w16, w22
-    shl v22.4s, v30.4s, #25
-    eor w11, w11, w16
-    sri v22.4s, v30.4s, #7
-    ror w11, w11, #12
-    ldr q29, [sp, #480]
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v19.4s, v19.4s, v23.4s
-    ror w19, w19, #16
-    eor v29.16b, v29.16b, v19.16b
-    add w17, w17, w19
-    rev32 v29.8h, v29.8h
-    eor w12, w12, w17
-    add v27.4s, v27.4s, v29.4s
-    ror w12, w12, #12
-    add w8, w8, w13
-    eor v23.16b, v23.16b, v27.16b
-    eor w20, w20, w8
-    shl v30.4s, v23.4s, #20
-    ror w20, w20, #16
-    sri v30.4s, v23.4s, #12
-    add w14, w14, w20
-    add v19.4s, v19.4s, v30.4s
-    eor w13, w13, w14
-    ror w13, w13, #12
-    eor v29.16b, v29.16b, v19.16b
-    add w9, w9, w10
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w21, w21, w9
-    add v27.4s, v27.4s, v29.4s
-    ror w21, w21, #16
-    str q29, [sp, #480]
-    add w15, w15, w21
-    eor v30.16b, v30.16b, v27.16b
-    eor w10, w10, w15
-    ror w10, w10, #12
-    shl v23.4s, v30.4s, #25
-    add w6, w6, w11
-    sri v23.4s, v30.4s, #7
-    eor w22, w22, w6
-    add v0.4s, v0.4s, v5.4s
-    ror w22, w22, #8
-    add v1.4s, v1.4s, v6.4s
-    add w16, w16, w22
-    eor w11, w11, w16
-    add v2.4s, v2.4s, v7.4s
-    ror w11, w11, #7
-    add v3.4s, v3.4s, v4.4s
-    add w7, w7, w12
-    eor v15.16b, v15.16b, v0.16b
-    eor w19, w19, w7
-    eor v12.16b, v12.16b, v1.16b
-    ror w19, w19, #8
-    add w17, w17, w19
-    eor v13.16b, v13.16b, v2.16b
-    eor w12, w12, w17
-    eor v14.16b, v14.16b, v3.16b
-    ror w12, w12, #7
-    rev32 v15.8h, v15.8h
-    add w8, w8, w13
-    rev32 v12.8h, v12.8h
-    eor w20, w20, w8
-    ror w20, w20, #8
-    rev32 v13.8h, v13.8h
-    add w14, w14, w20
-    rev32 v14.8h, v14.8h
-    eor w13, w13, w14
-    add v10.4s, v10.4s, v15.4s
-    ror w13, w13, #7
-    add v11.4s, v11.4s, v12.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v8.4s, v8.4s, v13.4s
-    ror w21, w21, #8
-    add v9.4s, v9.4s, v14.4s
-    add w15, w15, w21
-    eor v5.16b, v5.16b, v10.16b
-    eor w10, w10, w15
-    eor v6.16b, v6.16b, v11.16b
-    ror w10, w10, #7
-    add w6, w6, w10
-    eor v7.16b, v7.16b, v8.16b
-    eor w19, w19, w6
-    eor v4.16b, v4.16b, v9.16b
-    ror w19, w19, #16
-    shl v30.4s, v5.4s, #20
-    add w14, w14, w19
-    sri v30.4s, v5.4s, #12
-    eor w10, w10, w14
-    shl v5.4s, v6.4s, #20
-    ror w10, w10, #12
-    add w7, w7, w11
-    sri v5.4s, v6.4s, #12
-    eor w20, w20, w7
-    shl v6.4s, v7.4s, #20
-    ror w20, w20, #16
-    sri v6.4s, v7.4s, #12
-    add w15, w15, w20
-    shl v7.4s, v4.4s, #20
-    eor w11, w11, w15
-    ror w11, w11, #12
-    sri v7.4s, v4.4s, #12
-    add w8, w8, w12
-    add v0.4s, v0.4s, v30.4s
-    eor w21, w21, w8
-    add v1.4s, v1.4s, v5.4s
-    ror w21, w21, #16
-    add v2.4s, v2.4s, v6.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    add v3.4s, v3.4s, v7.4s
-    ror w12, w12, #12
-    eor v15.16b, v15.16b, v0.16b
-    add w9, w9, w13
-    eor v12.16b, v12.16b, v1.16b
-    eor w22, w22, w9
-    eor v13.16b, v13.16b, v2.16b
-    ror w22, w22, #16
-    add w17, w17, w22
-    eor v14.16b, v14.16b, v3.16b
-    eor w13, w13, w17
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w13, w13, #12
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w6, w6, w10
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w19, w19, w6
-    ror w19, w19, #8
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w14, w14, w19
-    add v10.4s, v10.4s, v15.4s
-    eor w10, w10, w14
-    add v11.4s, v11.4s, v12.4s
-    ror w10, w10, #7
-    add v8.4s, v8.4s, v13.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    add v9.4s, v9.4s, v14.4s
-    ror w20, w20, #8
-    eor v30.16b, v30.16b, v10.16b
-    add w15, w15, w20
-    eor v5.16b, v5.16b, v11.16b
-    eor w11, w11, w15
-    eor v6.16b, v6.16b, v8.16b
-    ror w11, w11, #7
-    eor v7.16b, v7.16b, v9.16b
-    add w8, w8, w12
-    eor w21, w21, w8
-    shl v4.4s, v7.4s, #25
-    ror w21, w21, #8
-    sri v4.4s, v7.4s, #7
-    add w16, w16, w21
-    shl v7.4s, v6.4s, #25
-    eor w12, w12, w16
-    sri v7.4s, v6.4s, #7
-    ror w12, w12, #7
-    add w9, w9, w13
-    shl v6.4s, v5.4s, #25
-    eor w22, w22, w9
-    sri v6.4s, v5.4s, #7
-    ror w22, w22, #8
-    shl v5.4s, v30.4s, #25
-    add w17, w17, w22
-    sri v5.4s, v30.4s, #7
-    eor w13, w13, w17
-    ror w13, w13, #7
-    ldr q29, [sp, #480]
-    add w6, w6, w11
-    add v16.4s, v16.4s, v21.4s
-    eor w22, w22, w6
-    eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #16
-    rev32 v29.8h, v29.8h
-    add w16, w16, w22
-    eor w11, w11, w16
-    add v26.4s, v26.4s, v29.4s
-    ror w11, w11, #12
-    eor v21.16b, v21.16b, v26.16b
-    add w7, w7, w12
-    shl v30.4s, v21.4s, #20
-    eor w19, w19, w7
-    sri v30.4s, v21.4s, #12
-    ror w19, w19, #16
-    add w17, w17, w19
-    add v16.4s, v16.4s, v30.4s
-    eor w12, w12, w17
-    eor v29.16b, v29.16b, v16.16b
-    ror w12, w12, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w8, w8, w13
-    add v26.4s, v26.4s, v29.4s
-    eor w20, w20, w8
-    str q29, [sp, #480]
-    ror w20, w20, #16
-    add w14, w14, w20
-    eor v30.16b, v30.16b, v26.16b
-    eor w13, w13, w14
-    shl v21.4s, v30.4s, #25
-    ror w13, w13, #12
-    sri v21.4s, v30.4s, #7
-    add w9, w9, w10
-    ldr q29, [sp, #432]
-    eor w21, w21, w9
-    ror w21, w21, #16
-    add v17.4s, v17.4s, v22.4s
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v17.16b
-    eor w10, w10, w15
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #12
-    add v27.4s, v27.4s, v29.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v22.16b, v22.16b, v27.16b
-    ror w22, w22, #8
-    shl v30.4s, v22.4s, #20
-    add w16, w16, w22
-    sri v30.4s, v22.4s, #12
-    eor w11, w11, w16
-    add v17.4s, v17.4s, v30.4s
-    ror w11, w11, #7
-    add w7, w7, w12
-    eor v29.16b, v29.16b, v17.16b
-    eor w19, w19, w7
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w19, w19, #8
-    add v27.4s, v27.4s, v29.4s
-    add w17, w17, w19
-    str q29, [sp, #432]
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v30.16b, v30.16b, v27.16b
-    add w8, w8, w13
-    shl v22.4s, v30.4s, #25
-    eor w20, w20, w8
-    sri v22.4s, v30.4s, #7
-    ror w20, w20, #8
-    ldr q29, [sp, #448]
-    add w14, w14, w20
-    eor w13, w13, w14
-    add v18.4s, v18.4s, v23.4s
-    ror w13, w13, #7
-    eor v29.16b, v29.16b, v18.16b
-    add w9, w9, w10
-    rev32 v29.8h, v29.8h
-    eor w21, w21, w9
-    add v24.4s, v24.4s, v29.4s
-    ror w21, w21, #8
-    eor v23.16b, v23.16b, v24.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    shl v30.4s, v23.4s, #20
-    ror w10, w10, #7
-    sri v30.4s, v23.4s, #12
-    add w6, w6, w10
-    add v18.4s, v18.4s, v30.4s
-    eor w19, w19, w6
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #16
-    add w14, w14, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w14
-    add v24.4s, v24.4s, v29.4s
-    ror w10, w10, #12
-    str q29, [sp, #448]
-    add w7, w7, w11
-    eor v30.16b, v30.16b, v24.16b
-    eor w20, w20, w7
-    ror w20, w20, #16
-    shl v23.4s, v30.4s, #25
-    add w15, w15, w20
-    sri v23.4s, v30.4s, #7
-    eor w11, w11, w15
-    ldr q29, [sp, #464]
-    ror w11, w11, #12
-    add v19.4s, v19.4s, v20.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v19.16b
-    ror w21, w21, #16
-    rev32 v29.8h, v29.8h
-    add w16, w16, w21
-    add v25.4s, v25.4s, v29.4s
-    eor w12, w12, w16
-    eor v20.16b, v20.16b, v25.16b
-    ror w12, w12, #12
-    add w9, w9, w13
-    shl v30.4s, v20.4s, #20
-    eor w22, w22, w9
-    sri v30.4s, v20.4s, #12
-    ror w22, w22, #16
-    add v19.4s, v19.4s, v30.4s
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v19.16b
-    eor w13, w13, w17
-    ror w13, w13, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w10
-    add v25.4s, v25.4s, v29.4s
-    eor w19, w19, w6
-    str q29, [sp, #464]
-    ror w19, w19, #8
-    eor v30.16b, v30.16b, v25.16b
-    add w14, w14, w19
-    shl v20.4s, v30.4s, #25
-    eor w10, w10, w14
-    ror w10, w10, #7
-    sri v20.4s, v30.4s, #7
-    add w7, w7, w11
-    add v0.4s, v0.4s, v4.4s
-    eor w20, w20, w7
-    add v1.4s, v1.4s, v5.4s
-    ror w20, w20, #8
-    add v2.4s, v2.4s, v6.4s
-    add w15, w15, w20
-    eor w11, w11, w15
-    add v3.4s, v3.4s, v7.4s
-    ror w11, w11, #7
-    eor v12.16b, v12.16b, v0.16b
-    add w8, w8, w12
-    eor v13.16b, v13.16b, v1.16b
-    eor w21, w21, w8
-    eor v14.16b, v14.16b, v2.16b
-    ror w21, w21, #8
-    add w16, w16, w21
-    eor v15.16b, v15.16b, v3.16b
-    eor w12, w12, w16
-    rev32 v12.8h, v12.8h
-    ror w12, w12, #7
-    rev32 v13.8h, v13.8h
-    add w9, w9, w13
-    rev32 v14.8h, v14.8h
-    eor w22, w22, w9
-    ror w22, w22, #8
-    rev32 v15.8h, v15.8h
-    add w17, w17, w22
-    add v8.4s, v8.4s, v12.4s
-    eor w13, w13, w17
-    add v9.4s, v9.4s, v13.4s
-    ror w13, w13, #7
-    add v10.4s, v10.4s, v14.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v11.4s, v11.4s, v15.4s
-    ror w22, w22, #16
-    eor v4.16b, v4.16b, v8.16b
-    add w16, w16, w22
-    eor v5.16b, v5.16b, v9.16b
-    eor w11, w11, w16
-    eor v6.16b, v6.16b, v10.16b
-    ror w11, w11, #12
-    add w7, w7, w12
-    eor v7.16b, v7.16b, v11.16b
-    eor w19, w19, w7
-    shl v30.4s, v4.4s, #20
-    ror w19, w19, #16
-    sri v30.4s, v4.4s, #12
-    add w17, w17, w19
-    shl v4.4s, v5.4s, #20
-    eor w12, w12, w17
-    sri v4.4s, v5.4s, #12
-    ror w12, w12, #12
-    add w8, w8, w13
-    shl v5.4s, v6.4s, #20
-    eor w20, w20, w8
-    sri v5.4s, v6.4s, #12
-    ror w20, w20, #16
-    shl v6.4s, v7.4s, #20
-    add w14, w14, w20
-    sri v6.4s, v7.4s, #12
-    eor w13, w13, w14
-    ror w13, w13, #12
-    add v0.4s, v0.4s, v30.4s
-    add w9, w9, w10
-    add v1.4s, v1.4s, v4.4s
-    eor w21, w21, w9
-    add v2.4s, v2.4s, v5.4s
-    ror w21, w21, #16
-    add v3.4s, v3.4s, v6.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v12.16b, v12.16b, v0.16b
-    ror w10, w10, #12
-    eor v13.16b, v13.16b, v1.16b
-    add w6, w6, w11
-    eor v14.16b, v14.16b, v2.16b
-    eor w22, w22, w6
-    eor v15.16b, v15.16b, v3.16b
-    ror w22, w22, #8
-    add w16, w16, w22
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w11, w11, w16
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w11, w11, #7
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w7, w7, w12
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w19, w19, w7
-    ror w19, w19, #8
-    add v8.4s, v8.4s, v12.4s
-    add w17, w17, w19
-    add v9.4s, v9.4s, v13.4s
-    eor w12, w12, w17
-    add v10.4s, v10.4s, v14.4s
-    ror w12, w12, #7
-    add v11.4s, v11.4s, v15.4s
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v8.16b
-    eor w20, w20, w8
-    ror w20, w20, #8
-    eor v4.16b, v4.16b, v9.16b
-    add w14, w14, w20
-    eor v5.16b, v5.16b, v10.16b
-    eor w13, w13, w14
-    eor v6.16b, v6.16b, v11.16b
-    ror w13, w13, #7
-    shl v7.4s, v6.4s, #25
-    add w9, w9, w10
-    eor w21, w21, w9
-    sri v7.4s, v6.4s, #7
-    ror w21, w21, #8
-    shl v6.4s, v5.4s, #25
-    add w15, w15, w21
-    sri v6.4s, v5.4s, #7
-    eor w10, w10, w15
-    shl v5.4s, v4.4s, #25
-    ror w10, w10, #7
-    add w6, w6, w10
-    sri v5.4s, v4.4s, #7
-    eor w19, w19, w6
-    shl v4.4s, v30.4s, #25
-    ror w19, w19, #16
-    sri v4.4s, v30.4s, #7
-    add w14, w14, w19
-    ldr q29, [sp, #432]
-    eor w10, w10, w14
-    ror w10, w10, #12
-    add v16.4s, v16.4s, v20.4s
-    add w7, w7, w11
-    eor v29.16b, v29.16b, v16.16b
-    eor w20, w20, w7
-    rev32 v29.8h, v29.8h
-    ror w20, w20, #16
-    add v24.4s, v24.4s, v29.4s
-    add w15, w15, w20
-    eor w11, w11, w15
-    eor v20.16b, v20.16b, v24.16b
-    ror w11, w11, #12
-    shl v30.4s, v20.4s, #20
-    add w8, w8, w12
-    sri v30.4s, v20.4s, #12
-    eor w21, w21, w8
-    add v16.4s, v16.4s, v30.4s
-    ror w21, w21, #16
-    add w16, w16, w21
-    eor v29.16b, v29.16b, v16.16b
-    eor w12, w12, w16
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #12
-    add v24.4s, v24.4s, v29.4s
-    add w9, w9, w13
-    str q29, [sp, #432]
-    eor w22, w22, w9
-    eor v30.16b, v30.16b, v24.16b
-    ror w22, w22, #16
-    add w17, w17, w22
-    shl v20.4s, v30.4s, #25
-    eor w13, w13, w17
-    sri v20.4s, v30.4s, #7
-    ror w13, w13, #12
-    ldr q29, [sp, #448]
-    add w6, w6, w10
-    add v17.4s, v17.4s, v21.4s
-    eor w19, w19, w6
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v17.16b
-    add w14, w14, w19
-    rev32 v29.8h, v29.8h
-    eor w10, w10, w14
-    add v25.4s, v25.4s, v29.4s
-    ror w10, w10, #7
-    eor v21.16b, v21.16b, v25.16b
-    add w7, w7, w11
-    eor w20, w20, w7
-    shl v30.4s, v21.4s, #20
-    ror w20, w20, #8
-    sri v30.4s, v21.4s, #12
-    add w15, w15, w20
-    add v17.4s, v17.4s, v30.4s
-    eor w11, w11, w15
-    eor v29.16b, v29.16b, v17.16b
-    ror w11, w11, #7
-    add w8, w8, w12
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w21, w21, w8
-    add v25.4s, v25.4s, v29.4s
-    ror w21, w21, #8
-    str q29, [sp, #448]
-    add w16, w16, w21
-    eor v30.16b, v30.16b, v25.16b
-    eor w12, w12, w16
-    ror w12, w12, #7
-    shl v21.4s, v30.4s, #25
-    add w9, w9, w13
-    sri v21.4s, v30.4s, #7
-    eor w22, w22, w9
-    ldr q29, [sp, #464]
-    ror w22, w22, #8
-    add v18.4s, v18.4s, v22.4s
-    add w17, w17, w22
-    eor w13, w13, w17
-    eor v29.16b, v29.16b, v18.16b
-    ror w13, w13, #7
-    rev32 v29.8h, v29.8h
-    add w6, w6, w11
-    add v26.4s, v26.4s, v29.4s
-    eor w22, w22, w6
-    eor v22.16b, v22.16b, v26.16b
-    ror w22, w22, #16
-    shl v30.4s, v22.4s, #20
-    add w16, w16, w22
-    eor w11, w11, w16
-    sri v30.4s, v22.4s, #12
-    ror w11, w11, #12
-    add v18.4s, v18.4s, v30.4s
-    add w7, w7, w12
-    eor v29.16b, v29.16b, v18.16b
-    eor w19, w19, w7
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w19, w19, #16
-    add w17, w17, w19
-    add v26.4s, v26.4s, v29.4s
-    eor w12, w12, w17
-    str q29, [sp, #464]
-    ror w12, w12, #12
-    eor v30.16b, v30.16b, v26.16b
-    add w8, w8, w13
-    shl v22.4s, v30.4s, #25
-    eor w20, w20, w8
-    ror w20, w20, #16
-    sri v22.4s, v30.4s, #7
-    add w14, w14, w20
-    ldr q29, [sp, #480]
-    eor w13, w13, w14
-    add v19.4s, v19.4s, v23.4s
-    ror w13, w13, #12
-    eor v29.16b, v29.16b, v19.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #16
-    add v27.4s, v27.4s, v29.4s
-    add w15, w15, w21
-    eor v23.16b, v23.16b, v27.16b
-    eor w10, w10, w15
-    shl v30.4s, v23.4s, #20
-    ror w10, w10, #12
-    add w6, w6, w11
-    sri v30.4s, v23.4s, #12
-    eor w22, w22, w6
-    add v19.4s, v19.4s, v30.4s
-    ror w22, w22, #8
-    eor v29.16b, v29.16b, v19.16b
-    add w16, w16, w22
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w16
-    ror w11, w11, #7
-    add v27.4s, v27.4s, v29.4s
-    add w7, w7, w12
-    str q29, [sp, #480]
-    eor w19, w19, w7
-    eor v30.16b, v30.16b, v27.16b
-    ror w19, w19, #8
-    shl v23.4s, v30.4s, #25
-    add w17, w17, w19
-    sri v23.4s, v30.4s, #7
-    eor w12, w12, w17
-    ror w12, w12, #7
-    add v0.4s, v0.4s, v5.4s
-    add w8, w8, w13
-    add v1.4s, v1.4s, v6.4s
-    eor w20, w20, w8
-    add v2.4s, v2.4s, v7.4s
-    ror w20, w20, #8
-    add v3.4s, v3.4s, v4.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    eor v15.16b, v15.16b, v0.16b
-    ror w13, w13, #7
-    eor v12.16b, v12.16b, v1.16b
-    add w9, w9, w10
-    eor v13.16b, v13.16b, v2.16b
-    eor w21, w21, w9
-    eor v14.16b, v14.16b, v3.16b
-    ror w21, w21, #8
-    add w15, w15, w21
-    rev32 v15.8h, v15.8h
-    eor w10, w10, w15
-    rev32 v12.8h, v12.8h
-    ror w10, w10, #7
-    rev32 v13.8h, v13.8h
-    eor w6, w6, w14
-    rev32 v14.8h, v14.8h
-    eor w7, w7, w15
-    eor w8, w8, w16
-    add v10.4s, v10.4s, v15.4s
-    eor w9, w9, w17
-    add v11.4s, v11.4s, v12.4s
-    eor w10, w10, w19
-    add v8.4s, v8.4s, v13.4s
-    eor w11, w11, w20
-    add v9.4s, v9.4s, v14.4s
-    eor w12, w12, w21
-    eor w13, w13, w22
-    eor v5.16b, v5.16b, v10.16b
-    stp w6, w7, [sp, #0]
-    eor v6.16b, v6.16b, v11.16b
-    stp w8, w9, [sp, #8]
-    eor v7.16b, v7.16b, v8.16b
-    stp w10, w11, [sp, #16]
-    eor v4.16b, v4.16b, v9.16b
-    stp w12, w13, [sp, #24]
-    shl v30.4s, v5.4s, #20
-    ldp w6, w7, [sp, #192]
-    ldp w8, w9, [sp, #200]
-    sri v30.4s, v5.4s, #12
-    ldp w10, w11, [sp, #208]
-    shl v5.4s, v6.4s, #20
-    ldp w12, w13, [sp, #216]
-    sri v5.4s, v6.4s, #12
-    ldp w14, w15, [sp, #224]
-    shl v6.4s, v7.4s, #20
-    ldp w16, w17, [sp, #232]
-    ldp w19, w20, [sp, #240]
-    sri v6.4s, v7.4s, #12
-    ldp w21, w22, [sp, #248]
-    shl v7.4s, v4.4s, #20
-    add w19, w29, #1
-    sri v7.4s, v4.4s, #12
-    add w6, w6, w10
-    add v0.4s, v0.4s, v30.4s
-    eor w19, w19, w6
-    ror w19, w19, #16
-    add v1.4s, v1.4s, v5.4s
-    add w14, w14, w19
-    add v2.4s, v2.4s, v6.4s
-    eor w10, w10, w14
-    add v3.4s, v3.4s, v7.4s
-    ror w10, w10, #12
-    eor v15.16b, v15.16b, v0.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    eor v12.16b, v12.16b, v1.16b
-    ror w19, w19, #8
-    eor v13.16b, v13.16b, v2.16b
-    add w14, w14, w19
-    eor v14.16b, v14.16b, v3.16b
-    eor w10, w10, w14
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w10, w10, #7
-    add w6, w6, w11
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w22, w22, w6
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w22, w22, #16
-    tbl v14.16b, {v14.16b}, v31.16b
-    add w16, w16, w22
-    add v10.4s, v10.4s, v15.4s
-    eor w11, w11, w16
-    ror w11, w11, #12
-    add v11.4s, v11.4s, v12.4s
-    add w7, w7, w12
-    add v8.4s, v8.4s, v13.4s
-    eor w19, w19, w7
-    add v9.4s, v9.4s, v14.4s
-    ror w19, w19, #16
-    eor v30.16b, v30.16b, v10.16b
-    add w17, w17, w19
-    eor v5.16b, v5.16b, v11.16b
-    eor w12, w12, w17
-    ror w12, w12, #12
-    eor v6.16b, v6.16b, v8.16b
-    add w8, w8, w13
-    eor v7.16b, v7.16b, v9.16b
-    eor w20, w20, w8
-    shl v4.4s, v7.4s, #25
-    ror w20, w20, #16
-    sri v4.4s, v7.4s, #7
-    add w14, w14, w20
-    eor w13, w13, w14
-    shl v7.4s, v6.4s, #25
-    ror w13, w13, #12
-    sri v7.4s, v6.4s, #7
-    add w9, w9, w10
-    shl v6.4s, v5.4s, #25
-    eor w21, w21, w9
-    sri v6.4s, v5.4s, #7
-    ror w21, w21, #16
-    add w15, w15, w21
-    shl v5.4s, v30.4s, #25
-    eor w10, w10, w15
-    sri v5.4s, v30.4s, #7
-    ror w10, w10, #12
-    ldr q29, [sp, #480]
-    add w6, w6, w11
-    add v16.4s, v16.4s, v21.4s
-    eor w22, w22, w6
-    ror w22, w22, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w16, w16, w22
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w16
-    add v26.4s, v26.4s, v29.4s
-    ror w11, w11, #7
-    eor v21.16b, v21.16b, v26.16b
-    add w7, w7, w12
-    eor w19, w19, w7
-    shl v30.4s, v21.4s, #20
-    ror w19, w19, #8
-    sri v30.4s, v21.4s, #12
-    add w17, w17, w19
-    add v16.4s, v16.4s, v30.4s
-    eor w12, w12, w17
-    eor v29.16b, v29.16b, v16.16b
-    ror w12, w12, #7
-    add w8, w8, w13
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w8
-    add v26.4s, v26.4s, v29.4s
-    ror w20, w20, #8
-    str q29, [sp, #480]
-    add w14, w14, w20
-    eor v30.16b, v30.16b, v26.16b
-    eor w13, w13, w14
-    shl v21.4s, v30.4s, #25
-    ror w13, w13, #7
-    add w9, w9, w10
-    sri v21.4s, v30.4s, #7
-    eor w21, w21, w9
-    ldr q29, [sp, #432]
-    ror w21, w21, #8
-    add v17.4s, v17.4s, v22.4s
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v17.16b
-    eor w10, w10, w15
-    ror w10, w10, #7
-    rev32 v29.8h, v29.8h
-    add w6, w6, w10
-    add v27.4s, v27.4s, v29.4s
-    eor w19, w19, w6
-    eor v22.16b, v22.16b, v27.16b
-    ror w19, w19, #16
-    shl v30.4s, v22.4s, #20
-    add w14, w14, w19
-    eor w10, w10, w14
-    sri v30.4s, v22.4s, #12
-    ror w10, w10, #12
-    add v17.4s, v17.4s, v30.4s
-    add w7, w7, w11
-    eor v29.16b, v29.16b, v17.16b
-    eor w20, w20, w7
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #16
-    add w15, w15, w20
-    add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w15
-    str q29, [sp, #432]
-    ror w11, w11, #12
-    eor v30.16b, v30.16b, v27.16b
-    add w8, w8, w12
-    shl v22.4s, v30.4s, #25
-    eor w21, w21, w8
-    ror w21, w21, #16
-    sri v22.4s, v30.4s, #7
-    add w16, w16, w21
-    ldr q29, [sp, #448]
-    eor w12, w12, w16
-    add v18.4s, v18.4s, v23.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v18.16b
-    add w9, w9, w13
-    eor w22, w22, w9
-    rev32 v29.8h, v29.8h
-    ror w22, w22, #16
-    add v24.4s, v24.4s, v29.4s
-    add w17, w17, w22
-    eor v23.16b, v23.16b, v24.16b
-    eor w13, w13, w17
-    shl v30.4s, v23.4s, #20
-    ror w13, w13, #12
-    sri v30.4s, v23.4s, #12
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v18.4s, v18.4s, v30.4s
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v18.16b
-    add w14, w14, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w14
-    add v24.4s, v24.4s, v29.4s
-    ror w10, w10, #7
-    add w7, w7, w11
-    str q29, [sp, #448]
-    eor w20, w20, w7
-    eor v30.16b, v30.16b, v24.16b
-    ror w20, w20, #8
-    shl v23.4s, v30.4s, #25
-    add w15, w15, w20
-    sri v23.4s, v30.4s, #7
-    eor w11, w11, w15
-    ror w11, w11, #7
-    ldr q29, [sp, #464]
-    add w8, w8, w12
-    add v19.4s, v19.4s, v20.4s
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v19.16b
-    ror w21, w21, #8
-    rev32 v29.8h, v29.8h
-    add w16, w16, w21
-    eor w12, w12, w16
-    add v25.4s, v25.4s, v29.4s
-    ror w12, w12, #7
-    eor v20.16b, v20.16b, v25.16b
-    add w9, w9, w13
-    shl v30.4s, v20.4s, #20
-    eor w22, w22, w9
-    sri v30.4s, v20.4s, #12
-    ror w22, w22, #8
-    add w17, w17, w22
-    add v19.4s, v19.4s, v30.4s
-    eor w13, w13, w17
-    eor v29.16b, v29.16b, v19.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v25.4s, v25.4s, v29.4s
-    eor w22, w22, w6
-    ror w22, w22, #16
-    str q29, [sp, #464]
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v25.16b
-    eor w11, w11, w16
-    shl v20.4s, v30.4s, #25
-    ror w11, w11, #12
-    sri v20.4s, v30.4s, #7
-    add w7, w7, w12
-    add v0.4s, v0.4s, v4.4s
-    eor w19, w19, w7
-    ror w19, w19, #16
-    add v1.4s, v1.4s, v5.4s
-    add w17, w17, w19
-    add v2.4s, v2.4s, v6.4s
-    eor w12, w12, w17
-    add v3.4s, v3.4s, v7.4s
-    ror w12, w12, #12
-    eor v12.16b, v12.16b, v0.16b
-    add w8, w8, w13
-    eor w20, w20, w8
-    eor v13.16b, v13.16b, v1.16b
-    ror w20, w20, #16
-    eor v14.16b, v14.16b, v2.16b
-    add w14, w14, w20
-    eor v15.16b, v15.16b, v3.16b
-    eor w13, w13, w14
-    rev32 v12.8h, v12.8h
-    ror w13, w13, #12
-    add w9, w9, w10
-    rev32 v13.8h, v13.8h
-    eor w21, w21, w9
-    rev32 v14.8h, v14.8h
-    ror w21, w21, #16
-    rev32 v15.8h, v15.8h
-    add w15, w15, w21
-    add v8.4s, v8.4s, v12.4s
-    eor w10, w10, w15
-    ror w10, w10, #12
-    add v9.4s, v9.4s, v13.4s
-    add w6, w6, w11
-    add v10.4s, v10.4s, v14.4s
-    eor w22, w22, w6
-    add v11.4s, v11.4s, v15.4s
-    ror w22, w22, #8
-    eor v4.16b, v4.16b, v8.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    eor v5.16b, v5.16b, v9.16b
-    ror w11, w11, #7
-    eor v6.16b, v6.16b, v10.16b
-    add w7, w7, w12
-    eor v7.16b, v7.16b, v11.16b
-    eor w19, w19, w7
-    shl v30.4s, v4.4s, #20
-    ror w19, w19, #8
-    sri v30.4s, v4.4s, #12
-    add w17, w17, w19
-    eor w12, w12, w17
-    shl v4.4s, v5.4s, #20
-    ror w12, w12, #7
-    sri v4.4s, v5.4s, #12
-    add w8, w8, w13
-    shl v5.4s, v6.4s, #20
-    eor w20, w20, w8
-    sri v5.4s, v6.4s, #12
-    ror w20, w20, #8
-    add w14, w14, w20
-    shl v6.4s, v7.4s, #20
-    eor w13, w13, w14
-    sri v6.4s, v7.4s, #12
-    ror w13, w13, #7
-    add v0.4s, v0.4s, v30.4s
-    add w9, w9, w10
-    add v1.4s, v1.4s, v4.4s
-    eor w21, w21, w9
-    ror w21, w21, #8
-    add v2.4s, v2.4s, v5.4s
-    add w15, w15, w21
-    add v3.4s, v3.4s, v6.4s
-    eor w10, w10, w15
-    eor v12.16b, v12.16b, v0.16b
-    ror w10, w10, #7
-    eor v13.16b, v13.16b, v1.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    eor v14.16b, v14.16b, v2.16b
-    ror w19, w19, #16
-    eor v15.16b, v15.16b, v3.16b
-    add w14, w14, w19
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w10, w10, w14
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w10, w10, #12
-    add w7, w7, w11
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w20, w20, w7
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w20, w20, #16
-    add v8.4s, v8.4s, v12.4s
-    add w15, w15, w20
-    add v9.4s, v9.4s, v13.4s
-    eor w11, w11, w15
-    ror w11, w11, #12
-    add v10.4s, v10.4s, v14.4s
-    add w8, w8, w12
-    add v11.4s, v11.4s, v15.4s
-    eor w21, w21, w8
-    eor v30.16b, v30.16b, v8.16b
-    ror w21, w21, #16
-    eor v4.16b, v4.16b, v9.16b
-    add w16, w16, w21
-    eor v5.16b, v5.16b, v10.16b
-    eor w12, w12, w16
-    ror w12, w12, #12
-    eor v6.16b, v6.16b, v11.16b
-    add w9, w9, w13
-    shl v7.4s, v6.4s, #25
-    eor w22, w22, w9
-    sri v7.4s, v6.4s, #7
-    ror w22, w22, #16
-    shl v6.4s, v5.4s, #25
-    add w17, w17, w22
-    eor w13, w13, w17
-    sri v6.4s, v5.4s, #7
-    ror w13, w13, #12
-    shl v5.4s, v4.4s, #25
-    add w6, w6, w10
-    sri v5.4s, v4.4s, #7
-    eor w19, w19, w6
-    shl v4.4s, v30.4s, #25
-    ror w19, w19, #8
-    add w14, w14, w19
-    sri v4.4s, v30.4s, #7
-    eor w10, w10, w14
-    ldr q29, [sp, #432]
-    ror w10, w10, #7
-    add v16.4s, v16.4s, v20.4s
-    add w7, w7, w11
-    eor v29.16b, v29.16b, v16.16b
-    eor w20, w20, w7
-    ror w20, w20, #8
-    rev32 v29.8h, v29.8h
-    add w15, w15, w20
-    add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w15
-    eor v20.16b, v20.16b, v24.16b
-    ror w11, w11, #7
-    shl v30.4s, v20.4s, #20
-    add w8, w8, w12
-    eor w21, w21, w8
-    sri v30.4s, v20.4s, #12
-    ror w21, w21, #8
-    add v16.4s, v16.4s, v30.4s
-    add w16, w16, w21
-    eor v29.16b, v29.16b, v16.16b
-    eor w12, w12, w16
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w12, w12, #7
-    add w9, w9, w13
-    add v24.4s, v24.4s, v29.4s
-    eor w22, w22, w9
-    str q29, [sp, #432]
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v24.16b
-    add w17, w17, w22
-    shl v20.4s, v30.4s, #25
-    eor w13, w13, w17
-    sri v20.4s, v30.4s, #7
-    ror w13, w13, #7
-    add w6, w6, w11
-    ldr q29, [sp, #448]
-    eor w22, w22, w6
-    add v17.4s, v17.4s, v21.4s
-    ror w22, w22, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w16, w16, w22
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w16
-    ror w11, w11, #12
-    add v25.4s, v25.4s, v29.4s
-    add w7, w7, w12
-    eor v21.16b, v21.16b, v25.16b
-    eor w19, w19, w7
-    shl v30.4s, v21.4s, #20
-    ror w19, w19, #16
-    sri v30.4s, v21.4s, #12
-    add w17, w17, w19
-    eor w12, w12, w17
-    add v17.4s, v17.4s, v30.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w8, w8, w13
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w8
-    add v25.4s, v25.4s, v29.4s
-    ror w20, w20, #16
-    add w14, w14, w20
-    str q29, [sp, #448]
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v25.16b
-    ror w13, w13, #12
-    shl v21.4s, v30.4s, #25
-    add w9, w9, w10
-    sri v21.4s, v30.4s, #7
-    eor w21, w21, w9
-    ror w21, w21, #16
-    ldr q29, [sp, #464]
-    add w15, w15, w21
-    add v18.4s, v18.4s, v22.4s
-    eor w10, w10, w15
-    eor v29.16b, v29.16b, v18.16b
-    ror w10, w10, #12
-    rev32 v29.8h, v29.8h
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v26.4s, v26.4s, v29.4s
-    ror w22, w22, #8
-    eor v22.16b, v22.16b, v26.16b
-    add w16, w16, w22
-    shl v30.4s, v22.4s, #20
-    eor w11, w11, w16
-    sri v30.4s, v22.4s, #12
-    ror w11, w11, #7
-    add v18.4s, v18.4s, v30.4s
-    add w7, w7, w12
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w19
-    add v26.4s, v26.4s, v29.4s
-    eor w12, w12, w17
-    str q29, [sp, #464]
-    ror w12, w12, #7
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v26.16b
-    eor w20, w20, w8
-    shl v22.4s, v30.4s, #25
-    ror w20, w20, #8
-    sri v22.4s, v30.4s, #7
-    add w14, w14, w20
-    ldr q29, [sp, #480]
-    eor w13, w13, w14
-    ror w13, w13, #7
-    add v19.4s, v19.4s, v23.4s
-    add w9, w9, w10
-    eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w9
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #8
-    add v27.4s, v27.4s, v29.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v23.16b, v23.16b, v27.16b
-    ror w10, w10, #7
-    shl v30.4s, v23.4s, #20
-    add w6, w6, w10
-    sri v30.4s, v23.4s, #12
-    eor w19, w19, w6
-    add v19.4s, v19.4s, v30.4s
-    ror w19, w19, #16
-    add w14, w14, w19
-    eor v29.16b, v29.16b, v19.16b
-    eor w10, w10, w14
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w10, w10, #12
-    add v27.4s, v27.4s, v29.4s
-    add w7, w7, w11
-    str q29, [sp, #480]
-    eor w20, w20, w7
-    eor v30.16b, v30.16b, v27.16b
-    ror w20, w20, #16
-    add w15, w15, w20
-    shl v23.4s, v30.4s, #25
-    eor w11, w11, w15
-    sri v23.4s, v30.4s, #7
-    ror w11, w11, #12
-    add v0.4s, v0.4s, v5.4s
-    add w8, w8, w12
-    add v1.4s, v1.4s, v6.4s
-    eor w21, w21, w8
-    ror w21, w21, #16
-    add v2.4s, v2.4s, v7.4s
-    add w16, w16, w21
-    add v3.4s, v3.4s, v4.4s
-    eor w12, w12, w16
-    eor v15.16b, v15.16b, v0.16b
-    ror w12, w12, #12
-    eor v12.16b, v12.16b, v1.16b
-    add w9, w9, w13
-    eor w22, w22, w9
-    eor v13.16b, v13.16b, v2.16b
-    ror w22, w22, #16
-    eor v14.16b, v14.16b, v3.16b
-    add w17, w17, w22
-    rev32 v15.8h, v15.8h
-    eor w13, w13, w17
-    rev32 v12.8h, v12.8h
-    ror w13, w13, #12
-    add w6, w6, w10
-    rev32 v13.8h, v13.8h
-    eor w19, w19, w6
-    rev32 v14.8h, v14.8h
-    ror w19, w19, #8
-    add v10.4s, v10.4s, v15.4s
-    add w14, w14, w19
-    add v11.4s, v11.4s, v12.4s
-    eor w10, w10, w14
-    ror w10, w10, #7
-    add v8.4s, v8.4s, v13.4s
-    add w7, w7, w11
-    add v9.4s, v9.4s, v14.4s
-    eor w20, w20, w7
-    eor v5.16b, v5.16b, v10.16b
-    ror w20, w20, #8
-    eor v6.16b, v6.16b, v11.16b
-    add w15, w15, w20
-    eor w11, w11, w15
-    eor v7.16b, v7.16b, v8.16b
-    ror w11, w11, #7
-    eor v4.16b, v4.16b, v9.16b
-    add w8, w8, w12
-    shl v30.4s, v5.4s, #20
-    eor w21, w21, w8
-    sri v30.4s, v5.4s, #12
-    ror w21, w21, #8
-    shl v5.4s, v6.4s, #20
-    add w16, w16, w21
-    eor w12, w12, w16
-    sri v5.4s, v6.4s, #12
-    ror w12, w12, #7
-    shl v6.4s, v7.4s, #20
-    add w9, w9, w13
-    sri v6.4s, v7.4s, #12
-    eor w22, w22, w9
-    shl v7.4s, v4.4s, #20
-    ror w22, w22, #8
-    add w17, w17, w22
-    sri v7.4s, v4.4s, #12
-    eor w13, w13, w17
-    add v0.4s, v0.4s, v30.4s
-    ror w13, w13, #7
-    add v1.4s, v1.4s, v5.4s
-    add w6, w6, w11
-    add v2.4s, v2.4s, v6.4s
-    eor w22, w22, w6
-    ror w22, w22, #16
-    add v3.4s, v3.4s, v7.4s
-    add w16, w16, w22
-    eor v15.16b, v15.16b, v0.16b
-    eor w11, w11, w16
-    eor v12.16b, v12.16b, v1.16b
-    ror w11, w11, #12
-    eor v13.16b, v13.16b, v2.16b
-    add w7, w7, w12
-    eor w19, w19, w7
-    eor v14.16b, v14.16b, v3.16b
-    ror w19, w19, #16
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w17, w17, w19
-    tbl v12.16b, {v12.16b}, v31.16b
-    eor w12, w12, w17
-    tbl v13.16b, {v13.16b}, v31.16b
-    ror w12, w12, #12
-    add w8, w8, w13
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w20, w20, w8
-    add v10.4s, v10.4s, v15.4s
-    ror w20, w20, #16
-    add v11.4s, v11.4s, v12.4s
-    add w14, w14, w20
-    add v8.4s, v8.4s, v13.4s
-    eor w13, w13, w14
-    ror w13, w13, #12
-    add v9.4s, v9.4s, v14.4s
-    add w9, w9, w10
-    eor v30.16b, v30.16b, v10.16b
-    eor w21, w21, w9
-    eor v5.16b, v5.16b, v11.16b
-    ror w21, w21, #16
-    eor v6.16b, v6.16b, v8.16b
-    add w15, w15, w21
-    eor v7.16b, v7.16b, v9.16b
-    eor w10, w10, w15
-    ror w10, w10, #12
-    shl v4.4s, v7.4s, #25
-    add w6, w6, w11
-    sri v4.4s, v7.4s, #7
-    eor w22, w22, w6
-    shl v7.4s, v6.4s, #25
-    ror w22, w22, #8
-    sri v7.4s, v6.4s, #7
-    add w16, w16, w22
-    eor w11, w11, w16
-    shl v6.4s, v5.4s, #25
-    ror w11, w11, #7
-    sri v6.4s, v5.4s, #7
-    add w7, w7, w12
-    shl v5.4s, v30.4s, #25
-    eor w19, w19, w7
-    sri v5.4s, v30.4s, #7
-    ror w19, w19, #8
-    add w17, w17, w19
-    ldr q29, [sp, #480]
-    eor w12, w12, w17
-    add v16.4s, v16.4s, v21.4s
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w8, w8, w13
-    rev32 v29.8h, v29.8h
-    eor w20, w20, w8
-    ror w20, w20, #8
-    add v26.4s, v26.4s, v29.4s
-    add w14, w14, w20
-    eor v21.16b, v21.16b, v26.16b
-    eor w13, w13, w14
-    shl v30.4s, v21.4s, #20
-    ror w13, w13, #7
-    sri v30.4s, v21.4s, #12
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v16.4s, v16.4s, v30.4s
-    ror w21, w21, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w15, w15, w21
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w15
-    add v26.4s, v26.4s, v29.4s
-    ror w10, w10, #7
-    add w6, w6, w10
-    str q29, [sp, #480]
-    eor w19, w19, w6
-    eor v30.16b, v30.16b, v26.16b
-    ror w19, w19, #16
-    shl v21.4s, v30.4s, #25
-    add w14, w14, w19
-    sri v21.4s, v30.4s, #7
-    eor w10, w10, w14
-    ldr q29, [sp, #432]
-    ror w10, w10, #12
-    add w7, w7, w11
-    add v17.4s, v17.4s, v22.4s
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v17.16b
-    ror w20, w20, #16
-    rev32 v29.8h, v29.8h
-    add w15, w15, w20
-    add v27.4s, v27.4s, v29.4s
-    eor w11, w11, w15
-    ror w11, w11, #12
-    eor v22.16b, v22.16b, v27.16b
-    add w8, w8, w12
-    shl v30.4s, v22.4s, #20
-    eor w21, w21, w8
-    sri v30.4s, v22.4s, #12
-    ror w21, w21, #16
-    add v17.4s, v17.4s, v30.4s
-    add w16, w16, w21
-    eor w12, w12, w16
-    eor v29.16b, v29.16b, v17.16b
-    ror w12, w12, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w13
-    add v27.4s, v27.4s, v29.4s
-    eor w22, w22, w9
-    str q29, [sp, #432]
-    ror w22, w22, #16
-    add w17, w17, w22
-    eor v30.16b, v30.16b, v27.16b
-    eor w13, w13, w17
-    shl v22.4s, v30.4s, #25
-    ror w13, w13, #12
-    sri v22.4s, v30.4s, #7
-    add w6, w6, w10
-    ldr q29, [sp, #448]
-    eor w19, w19, w6
-    ror w19, w19, #8
-    add v18.4s, v18.4s, v23.4s
-    add w14, w14, w19
-    eor v29.16b, v29.16b, v18.16b
-    eor w10, w10, w14
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #7
-    add v24.4s, v24.4s, v29.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    eor v23.16b, v23.16b, v24.16b
-    ror w20, w20, #8
-    shl v30.4s, v23.4s, #20
-    add w15, w15, w20
-    sri v30.4s, v23.4s, #12
-    eor w11, w11, w15
-    add v18.4s, v18.4s, v30.4s
-    ror w11, w11, #7
-    eor v29.16b, v29.16b, v18.16b
-    add w8, w8, w12
-    eor w21, w21, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w21, w21, #8
-    add v24.4s, v24.4s, v29.4s
-    add w16, w16, w21
-    str q29, [sp, #448]
-    eor w12, w12, w16
-    eor v30.16b, v30.16b, v24.16b
-    ror w12, w12, #7
-    add w9, w9, w13
-    shl v23.4s, v30.4s, #25
-    eor w22, w22, w9
-    sri v23.4s, v30.4s, #7
-    ror w22, w22, #8
-    ldr q29, [sp, #464]
-    add w17, w17, w22
-    add v19.4s, v19.4s, v20.4s
-    eor w13, w13, w17
-    ror w13, w13, #7
-    eor v29.16b, v29.16b, v19.16b
-    add w6, w6, w11
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w6
-    add v25.4s, v25.4s, v29.4s
-    ror w22, w22, #16
-    eor v20.16b, v20.16b, v25.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    shl v30.4s, v20.4s, #20
-    ror w11, w11, #12
-    sri v30.4s, v20.4s, #12
-    add w7, w7, w12
-    add v19.4s, v19.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v19.16b
-    ror w19, w19, #16
-    add w17, w17, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w12, w12, w17
-    add v25.4s, v25.4s, v29.4s
-    ror w12, w12, #12
-    str q29, [sp, #464]
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v25.16b
-    eor w20, w20, w8
-    shl v20.4s, v30.4s, #25
-    ror w20, w20, #16
-    add w14, w14, w20
-    sri v20.4s, v30.4s, #7
-    eor w13, w13, w14
-    add v0.4s, v0.4s, v4.4s
-    ror w13, w13, #12
-    add v1.4s, v1.4s, v5.4s
-    add w9, w9, w10
-    add v2.4s, v2.4s, v6.4s
-    eor w21, w21, w9
-    ror w21, w21, #16
-    add v3.4s, v3.4s, v7.4s
-    add w15, w15, w21
-    eor v12.16b, v12.16b, v0.16b
-    eor w10, w10, w15
-    eor v13.16b, v13.16b, v1.16b
-    ror w10, w10, #12
-    eor v14.16b, v14.16b, v2.16b
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v15.16b, v15.16b, v3.16b
-    ror w22, w22, #8
-    rev32 v12.8h, v12.8h
-    add w16, w16, w22
-    rev32 v13.8h, v13.8h
-    eor w11, w11, w16
-    rev32 v14.8h, v14.8h
-    ror w11, w11, #7
-    add w7, w7, w12
-    rev32 v15.8h, v15.8h
-    eor w19, w19, w7
-    add v8.4s, v8.4s, v12.4s
-    ror w19, w19, #8
-    add v9.4s, v9.4s, v13.4s
-    add w17, w17, w19
-    add v10.4s, v10.4s, v14.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    add v11.4s, v11.4s, v15.4s
-    add w8, w8, w13
-    eor v4.16b, v4.16b, v8.16b
-    eor w20, w20, w8
-    eor v5.16b, v5.16b, v9.16b
-    ror w20, w20, #8
-    eor v6.16b, v6.16b, v10.16b
-    add w14, w14, w20
-    eor w13, w13, w14
-    eor v7.16b, v7.16b, v11.16b
-    ror w13, w13, #7
-    shl v30.4s, v4.4s, #20
-    add w9, w9, w10
-    sri v30.4s, v4.4s, #12
-    eor w21, w21, w9
-    shl v4.4s, v5.4s, #20
-    ror w21, w21, #8
-    sri v4.4s, v5.4s, #12
-    add w15, w15, w21
-    eor w10, w10, w15
-    shl v5.4s, v6.4s, #20
-    ror w10, w10, #7
-    sri v5.4s, v6.4s, #12
-    add w6, w6, w10
-    shl v6.4s, v7.4s, #20
-    eor w19, w19, w6
-    sri v6.4s, v7.4s, #12
-    ror w19, w19, #16
-    add w14, w14, w19
-    add v0.4s, v0.4s, v30.4s
-    eor w10, w10, w14
-    add v1.4s, v1.4s, v4.4s
-    ror w10, w10, #12
-    add v2.4s, v2.4s, v5.4s
-    add w7, w7, w11
-    add v3.4s, v3.4s, v6.4s
-    eor w20, w20, w7
-    ror w20, w20, #16
-    eor v12.16b, v12.16b, v0.16b
-    add w15, w15, w20
-    eor v13.16b, v13.16b, v1.16b
-    eor w11, w11, w15
-    eor v14.16b, v14.16b, v2.16b
-    ror w11, w11, #12
-    eor v15.16b, v15.16b, v3.16b
-    add w8, w8, w12
-    eor w21, w21, w8
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w21, w21, #16
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w16, w16, w21
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w12, w12, w16
-    tbl v15.16b, {v15.16b}, v31.16b
-    ror w12, w12, #12
-    add w9, w9, w13
-    add v8.4s, v8.4s, v12.4s
-    eor w22, w22, w9
-    add v9.4s, v9.4s, v13.4s
-    ror w22, w22, #16
-    add v10.4s, v10.4s, v14.4s
-    add w17, w17, w22
-    add v11.4s, v11.4s, v15.4s
-    eor w13, w13, w17
-    ror w13, w13, #12
-    eor v30.16b, v30.16b, v8.16b
-    add w6, w6, w10
-    eor v4.16b, v4.16b, v9.16b
-    eor w19, w19, w6
-    eor v5.16b, v5.16b, v10.16b
-    ror w19, w19, #8
-    eor v6.16b, v6.16b, v11.16b
-    add w14, w14, w19
-    shl v7.4s, v6.4s, #25
-    eor w10, w10, w14
-    ror w10, w10, #7
-    sri v7.4s, v6.4s, #7
-    add w7, w7, w11
-    shl v6.4s, v5.4s, #25
-    eor w20, w20, w7
-    sri v6.4s, v5.4s, #7
-    ror w20, w20, #8
-    shl v5.4s, v4.4s, #25
-    add w15, w15, w20
-    eor w11, w11, w15
-    sri v5.4s, v4.4s, #7
-    ror w11, w11, #7
-    shl v4.4s, v30.4s, #25
-    add w8, w8, w12
-    sri v4.4s, v30.4s, #7
-    eor w21, w21, w8
-    ldr q29, [sp, #432]
-    ror w21, w21, #8
-    add w16, w16, w21
-    add v16.4s, v16.4s, v20.4s
-    eor w12, w12, w16
-    eor v29.16b, v29.16b, v16.16b
-    ror w12, w12, #7
-    rev32 v29.8h, v29.8h
-    add w9, w9, w13
-    add v24.4s, v24.4s, v29.4s
-    eor w22, w22, w9
-    ror w22, w22, #8
-    eor v20.16b, v20.16b, v24.16b
-    add w17, w17, w22
-    shl v30.4s, v20.4s, #20
-    eor w13, w13, w17
-    sri v30.4s, v20.4s, #12
-    ror w13, w13, #7
-    add v16.4s, v16.4s, v30.4s
-    add w6, w6, w11
-    eor w22, w22, w6
-    eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w22
-    add v24.4s, v24.4s, v29.4s
-    eor w11, w11, w16
-    str q29, [sp, #432]
-    ror w11, w11, #12
-    add w7, w7, w12
-    eor v30.16b, v30.16b, v24.16b
-    eor w19, w19, w7
-    shl v20.4s, v30.4s, #25
-    ror w19, w19, #16
-    sri v20.4s, v30.4s, #7
-    add w17, w17, w19
-    ldr q29, [sp, #448]
-    eor w12, w12, w17
-    add v17.4s, v17.4s, v21.4s
-    ror w12, w12, #12
-    add w8, w8, w13
-    eor v29.16b, v29.16b, v17.16b
-    eor w20, w20, w8
-    rev32 v29.8h, v29.8h
-    ror w20, w20, #16
-    add v25.4s, v25.4s, v29.4s
-    add w14, w14, w20
-    eor v21.16b, v21.16b, v25.16b
-    eor w13, w13, w14
-    ror w13, w13, #12
-    shl v30.4s, v21.4s, #20
-    add w9, w9, w10
-    sri v30.4s, v21.4s, #12
-    eor w21, w21, w9
-    add v17.4s, v17.4s, v30.4s
-    ror w21, w21, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w10, w10, #12
-    add v25.4s, v25.4s, v29.4s
-    add w6, w6, w11
-    str q29, [sp, #448]
-    eor w22, w22, w6
-    eor v30.16b, v30.16b, v25.16b
-    ror w22, w22, #8
-    add w16, w16, w22
-    shl v21.4s, v30.4s, #25
-    eor w11, w11, w16
-    sri v21.4s, v30.4s, #7
-    ror w11, w11, #7
-    ldr q29, [sp, #464]
-    add w7, w7, w12
-    add v18.4s, v18.4s, v22.4s
-    eor w19, w19, w7
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v18.16b
-    add w17, w17, w19
-    rev32 v29.8h, v29.8h
-    eor w12, w12, w17
-    add v26.4s, v26.4s, v29.4s
-    ror w12, w12, #7
-    eor v22.16b, v22.16b, v26.16b
-    add w8, w8, w13
-    shl v30.4s, v22.4s, #20
-    eor w20, w20, w8
-    ror w20, w20, #8
-    sri v30.4s, v22.4s, #12
-    add w14, w14, w20
-    add v18.4s, v18.4s, v30.4s
-    eor w13, w13, w14
-    eor v29.16b, v29.16b, v18.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v26.4s, v26.4s, v29.4s
-    ror w21, w21, #8
-    str q29, [sp, #464]
-    add w15, w15, w21
-    eor v30.16b, v30.16b, v26.16b
-    eor w10, w10, w15
-    shl v22.4s, v30.4s, #25
-    ror w10, w10, #7
-    add w6, w6, w10
-    sri v22.4s, v30.4s, #7
-    eor w19, w19, w6
-    ldr q29, [sp, #480]
-    ror w19, w19, #16
-    add v19.4s, v19.4s, v23.4s
-    add w14, w14, w19
-    eor v29.16b, v29.16b, v19.16b
-    eor w10, w10, w14
-    ror w10, w10, #12
-    rev32 v29.8h, v29.8h
-    add w7, w7, w11
-    add v27.4s, v27.4s, v29.4s
-    eor w20, w20, w7
-    eor v23.16b, v23.16b, v27.16b
-    ror w20, w20, #16
-    shl v30.4s, v23.4s, #20
-    add w15, w15, w20
-    eor w11, w11, w15
-    sri v30.4s, v23.4s, #12
-    ror w11, w11, #12
-    add v19.4s, v19.4s, v30.4s
-    add w8, w8, w12
-    eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w21, w21, #16
-    add w16, w16, w21
-    add v27.4s, v27.4s, v29.4s
-    eor w12, w12, w16
-    str q29, [sp, #480]
-    ror w12, w12, #12
-    eor v30.16b, v30.16b, v27.16b
-    add w9, w9, w13
-    shl v23.4s, v30.4s, #25
-    eor w22, w22, w9
-    sri v23.4s, v30.4s, #7
-    ror w22, w22, #16
-    add w17, w17, w22
-    add v0.4s, v0.4s, v5.4s
-    eor w13, w13, w17
-    add v1.4s, v1.4s, v6.4s
-    ror w13, w13, #12
-    add v2.4s, v2.4s, v7.4s
-    add w6, w6, w10
-    add v3.4s, v3.4s, v4.4s
-    eor w19, w19, w6
-    ror w19, w19, #8
-    eor v15.16b, v15.16b, v0.16b
-    add w14, w14, w19
-    eor v12.16b, v12.16b, v1.16b
-    eor w10, w10, w14
-    eor v13.16b, v13.16b, v2.16b
-    ror w10, w10, #7
-    eor v14.16b, v14.16b, v3.16b
-    add w7, w7, w11
-    eor w20, w20, w7
-    rev32 v15.8h, v15.8h
-    ror w20, w20, #8
-    rev32 v12.8h, v12.8h
-    add w15, w15, w20
-    rev32 v13.8h, v13.8h
-    eor w11, w11, w15
-    rev32 v14.8h, v14.8h
-    ror w11, w11, #7
-    add w8, w8, w12
-    add v10.4s, v10.4s, v15.4s
-    eor w21, w21, w8
-    add v11.4s, v11.4s, v12.4s
-    ror w21, w21, #8
-    add v8.4s, v8.4s, v13.4s
-    add w16, w16, w21
-    add v9.4s, v9.4s, v14.4s
-    eor w12, w12, w16
-    ror w12, w12, #7
-    eor v5.16b, v5.16b, v10.16b
-    add w9, w9, w13
-    eor v6.16b, v6.16b, v11.16b
-    eor w22, w22, w9
-    eor v7.16b, v7.16b, v8.16b
-    ror w22, w22, #8
-    eor v4.16b, v4.16b, v9.16b
-    add w17, w17, w22
-    eor w13, w13, w17
-    shl v30.4s, v5.4s, #20
-    ror w13, w13, #7
-    sri v30.4s, v5.4s, #12
-    add w6, w6, w11
-    shl v5.4s, v6.4s, #20
-    eor w22, w22, w6
-    sri v5.4s, v6.4s, #12
-    ror w22, w22, #16
-    shl v6.4s, v7.4s, #20
-    add w16, w16, w22
-    eor w11, w11, w16
-    sri v6.4s, v7.4s, #12
-    ror w11, w11, #12
-    shl v7.4s, v4.4s, #20
-    add w7, w7, w12
-    sri v7.4s, v4.4s, #12
-    eor w19, w19, w7
-    add v0.4s, v0.4s, v30.4s
-    ror w19, w19, #16
-    add w17, w17, w19
-    add v1.4s, v1.4s, v5.4s
-    eor w12, w12, w17
-    add v2.4s, v2.4s, v6.4s
-    ror w12, w12, #12
-    add v3.4s, v3.4s, v7.4s
-    add w8, w8, w13
-    eor v15.16b, v15.16b, v0.16b
-    eor w20, w20, w8
-    ror w20, w20, #16
-    eor v12.16b, v12.16b, v1.16b
-    add w14, w14, w20
-    eor v13.16b, v13.16b, v2.16b
-    eor w13, w13, w14
-    eor v14.16b, v14.16b, v3.16b
-    ror w13, w13, #12
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w21, w21, #16
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w15, w15, w21
-    tbl v14.16b, {v14.16b}, v31.16b
-    eor w10, w10, w15
-    add v10.4s, v10.4s, v15.4s
-    ror w10, w10, #12
-    add w6, w6, w11
-    add v11.4s, v11.4s, v12.4s
-    eor w22, w22, w6
-    add v8.4s, v8.4s, v13.4s
-    ror w22, w22, #8
-    add v9.4s, v9.4s, v14.4s
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v10.16b
-    eor w11, w11, w16
-    ror w11, w11, #7
-    eor v5.16b, v5.16b, v11.16b
-    add w7, w7, w12
-    eor v6.16b, v6.16b, v8.16b
-    eor w19, w19, w7
-    eor v7.16b, v7.16b, v9.16b
-    ror w19, w19, #8
-    shl v4.4s, v7.4s, #25
-    add w17, w17, w19
-    sri v4.4s, v7.4s, #7
-    eor w12, w12, w17
-    ror w12, w12, #7
-    shl v7.4s, v6.4s, #25
-    add w8, w8, w13
-    sri v7.4s, v6.4s, #7
-    eor w20, w20, w8
-    shl v6.4s, v5.4s, #25
-    ror w20, w20, #8
-    sri v6.4s, v5.4s, #7
-    add w14, w14, w20
-    eor w13, w13, w14
-    shl v5.4s, v30.4s, #25
-    ror w13, w13, #7
-    sri v5.4s, v30.4s, #7
-    add w9, w9, w10
-    ldr q29, [sp, #480]
-    eor w21, w21, w9
-    add v16.4s, v16.4s, v21.4s
-    ror w21, w21, #8
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v16.16b
-    eor w10, w10, w15
-    rev32 v29.8h, v29.8h
-    ror w10, w10, #7
-    add v26.4s, v26.4s, v29.4s
-    eor w6, w6, w14
-    eor v21.16b, v21.16b, v26.16b
-    eor w7, w7, w15
-    eor w8, w8, w16
-    shl v30.4s, v21.4s, #20
-    eor w9, w9, w17
-    sri v30.4s, v21.4s, #12
-    eor w10, w10, w19
-    add v16.4s, v16.4s, v30.4s
-    eor w11, w11, w20
-    eor v29.16b, v29.16b, v16.16b
-    eor w12, w12, w21
-    eor w13, w13, w22
-    tbl v29.16b, {v29.16b}, v31.16b
-    stp w6, w7, [sp, #32]
-    add v26.4s, v26.4s, v29.4s
-    stp w8, w9, [sp, #40]
-    str q29, [sp, #480]
-    stp w10, w11, [sp, #48]
-    eor v30.16b, v30.16b, v26.16b
-    stp w12, w13, [sp, #56]
-    shl v21.4s, v30.4s, #25
-    ldp w6, w7, [sp, #192]
-    ldp w8, w9, [sp, #200]
-    sri v21.4s, v30.4s, #7
-    ldp w10, w11, [sp, #208]
-    ldr q29, [sp, #432]
-    ldp w12, w13, [sp, #216]
-    add v17.4s, v17.4s, v22.4s
-    ldp w14, w15, [sp, #224]
-    eor v29.16b, v29.16b, v17.16b
-    ldp w16, w17, [sp, #232]
-    ldp w19, w20, [sp, #240]
-    rev32 v29.8h, v29.8h
-    ldp w21, w22, [sp, #248]
-    add v27.4s, v27.4s, v29.4s
-    add w19, w29, #2
-    eor v22.16b, v22.16b, v27.16b
-    add w6, w6, w10
-    shl v30.4s, v22.4s, #20
-    eor w19, w19, w6
-    ror w19, w19, #16
-    sri v30.4s, v22.4s, #12
-    add w14, w14, w19
-    add v17.4s, v17.4s, v30.4s
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v17.16b
-    ror w10, w10, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w10
-    eor w19, w19, w6
-    add v27.4s, v27.4s, v29.4s
-    ror w19, w19, #8
-    str q29, [sp, #432]
-    add w14, w14, w19
-    eor v30.16b, v30.16b, v27.16b
-    eor w10, w10, w14
-    shl v22.4s, v30.4s, #25
-    ror w10, w10, #7
-    add w6, w6, w11
-    sri v22.4s, v30.4s, #7
-    eor w22, w22, w6
-    ldr q29, [sp, #448]
-    ror w22, w22, #16
-    add v18.4s, v18.4s, v23.4s
-    add w16, w16, w22
-    eor v29.16b, v29.16b, v18.16b
-    eor w11, w11, w16
-    ror w11, w11, #12
-    rev32 v29.8h, v29.8h
-    add w7, w7, w12
-    add v24.4s, v24.4s, v29.4s
-    eor w19, w19, w7
-    eor v23.16b, v23.16b, v24.16b
-    ror w19, w19, #16
-    shl v30.4s, v23.4s, #20
-    add w17, w17, w19
-    sri v30.4s, v23.4s, #12
-    eor w12, w12, w17
-    ror w12, w12, #12
-    add v18.4s, v18.4s, v30.4s
-    add w8, w8, w13
-    eor v29.16b, v29.16b, v18.16b
-    eor w20, w20, w8
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #16
-    add v24.4s, v24.4s, v29.4s
-    add w14, w14, w20
-    eor w13, w13, w14
-    str q29, [sp, #448]
-    ror w13, w13, #12
-    eor v30.16b, v30.16b, v24.16b
-    add w9, w9, w10
-    shl v23.4s, v30.4s, #25
-    eor w21, w21, w9
-    sri v23.4s, v30.4s, #7
-    ror w21, w21, #16
-    add w15, w15, w21
-    ldr q29, [sp, #464]
-    eor w10, w10, w15
-    add v19.4s, v19.4s, v20.4s
-    ror w10, w10, #12
-    eor v29.16b, v29.16b, v19.16b
-    add w6, w6, w11
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w6
-    ror w22, w22, #8
-    add v25.4s, v25.4s, v29.4s
-    add w16, w16, w22
-    eor v20.16b, v20.16b, v25.16b
-    eor w11, w11, w16
-    shl v30.4s, v20.4s, #20
-    ror w11, w11, #7
-    sri v30.4s, v20.4s, #12
-    add w7, w7, w12
-    eor w19, w19, w7
-    add v19.4s, v19.4s, v30.4s
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v19.16b
-    add w17, w17, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w12, w12, w17
-    add v25.4s, v25.4s, v29.4s
-    ror w12, w12, #7
-    add w8, w8, w13
-    str q29, [sp, #464]
-    eor w20, w20, w8
-    eor v30.16b, v30.16b, v25.16b
-    ror w20, w20, #8
-    shl v20.4s, v30.4s, #25
-    add w14, w14, w20
-    sri v20.4s, v30.4s, #7
-    eor w13, w13, w14
-    add v0.4s, v0.4s, v4.4s
-    ror w13, w13, #7
-    add w9, w9, w10
-    add v1.4s, v1.4s, v5.4s
-    eor w21, w21, w9
-    add v2.4s, v2.4s, v6.4s
-    ror w21, w21, #8
-    add v3.4s, v3.4s, v7.4s
-    add w15, w15, w21
-    eor v12.16b, v12.16b, v0.16b
-    eor w10, w10, w15
-    ror w10, w10, #7
-    eor v13.16b, v13.16b, v1.16b
-    add w6, w6, w10
-    eor v14.16b, v14.16b, v2.16b
-    eor w19, w19, w6
-    eor v15.16b, v15.16b, v3.16b
-    ror w19, w19, #16
-    rev32 v12.8h, v12.8h
-    add w14, w14, w19
-    eor w10, w10, w14
-    rev32 v13.8h, v13.8h
-    ror w10, w10, #12
-    rev32 v14.8h, v14.8h
-    add w7, w7, w11
-    rev32 v15.8h, v15.8h
-    eor w20, w20, w7
-    add v8.4s, v8.4s, v12.4s
-    ror w20, w20, #16
-    add w15, w15, w20
-    add v9.4s, v9.4s, v13.4s
-    eor w11, w11, w15
-    add v10.4s, v10.4s, v14.4s
-    ror w11, w11, #12
-    add v11.4s, v11.4s, v15.4s
-    add w8, w8, w12
-    eor v4.16b, v4.16b, v8.16b
-    eor w21, w21, w8
-    ror w21, w21, #16
-    eor v5.16b, v5.16b, v9.16b
-    add w16, w16, w21
-    eor v6.16b, v6.16b, v10.16b
-    eor w12, w12, w16
-    eor v7.16b, v7.16b, v11.16b
-    ror w12, w12, #12
-    shl v30.4s, v4.4s, #20
-    add w9, w9, w13
-    eor w22, w22, w9
-    sri v30.4s, v4.4s, #12
-    ror w22, w22, #16
-    shl v4.4s, v5.4s, #20
-    add w17, w17, w22
-    sri v4.4s, v5.4s, #12
-    eor w13, w13, w17
-    shl v5.4s, v6.4s, #20
-    ror w13, w13, #12
-    sri v5.4s, v6.4s, #12
-    add w6, w6, w10
-    eor w19, w19, w6
-    shl v6.4s, v7.4s, #20
-    ror w19, w19, #8
-    sri v6.4s, v7.4s, #12
-    add w14, w14, w19
-    add v0.4s, v0.4s, v30.4s
-    eor w10, w10, w14
-    add v1.4s, v1.4s, v4.4s
-    ror w10, w10, #7
-    add w7, w7, w11
-    add v2.4s, v2.4s, v5.4s
-    eor w20, w20, w7
-    add v3.4s, v3.4s, v6.4s
-    ror w20, w20, #8
-    eor v12.16b, v12.16b, v0.16b
-    add w15, w15, w20
-    eor v13.16b, v13.16b, v1.16b
-    eor w11, w11, w15
-    ror w11, w11, #7
-    eor v14.16b, v14.16b, v2.16b
-    add w8, w8, w12
-    eor v15.16b, v15.16b, v3.16b
-    eor w21, w21, w8
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w21, w21, #8
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w16, w16, w21
-    eor w12, w12, w16
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w12, w12, #7
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w9, w9, w13
-    add v8.4s, v8.4s, v12.4s
-    eor w22, w22, w9
-    add v9.4s, v9.4s, v13.4s
-    ror w22, w22, #8
-    add w17, w17, w22
-    add v10.4s, v10.4s, v14.4s
-    eor w13, w13, w17
-    add v11.4s, v11.4s, v15.4s
-    ror w13, w13, #7
-    eor v30.16b, v30.16b, v8.16b
-    add w6, w6, w11
-    eor v4.16b, v4.16b, v9.16b
-    eor w22, w22, w6
-    ror w22, w22, #16
-    eor v5.16b, v5.16b, v10.16b
-    add w16, w16, w22
-    eor v6.16b, v6.16b, v11.16b
-    eor w11, w11, w16
-    shl v7.4s, v6.4s, #25
-    ror w11, w11, #12
-    sri v7.4s, v6.4s, #7
-    add w7, w7, w12
-    shl v6.4s, v5.4s, #25
-    eor w19, w19, w7
-    ror w19, w19, #16
-    sri v6.4s, v5.4s, #7
-    add w17, w17, w19
-    shl v5.4s, v4.4s, #25
-    eor w12, w12, w17
-    sri v5.4s, v4.4s, #7
-    ror w12, w12, #12
-    shl v4.4s, v30.4s, #25
-    add w8, w8, w13
-    eor w20, w20, w8
-    sri v4.4s, v30.4s, #7
-    ror w20, w20, #16
-    ldr q29, [sp, #432]
-    add w14, w14, w20
-    add v16.4s, v16.4s, v20.4s
-    eor w13, w13, w14
-    eor v29.16b, v29.16b, v16.16b
-    ror w13, w13, #12
-    add w9, w9, w10
-    rev32 v29.8h, v29.8h
-    eor w21, w21, w9
-    add v24.4s, v24.4s, v29.4s
-    ror w21, w21, #16
-    eor v20.16b, v20.16b, v24.16b
-    add w15, w15, w21
-    shl v30.4s, v20.4s, #20
-    eor w10, w10, w15
-    ror w10, w10, #12
-    sri v30.4s, v20.4s, #12
-    add w6, w6, w11
-    add v16.4s, v16.4s, v30.4s
-    eor w22, w22, w6
-    eor v29.16b, v29.16b, v16.16b
-    ror w22, w22, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #7
-    str q29, [sp, #432]
-    add w7, w7, w12
-    eor v30.16b, v30.16b, v24.16b
-    eor w19, w19, w7
-    shl v20.4s, v30.4s, #25
-    ror w19, w19, #8
-    sri v20.4s, v30.4s, #7
-    add w17, w17, w19
-    eor w12, w12, w17
-    ldr q29, [sp, #448]
-    ror w12, w12, #7
-    add v17.4s, v17.4s, v21.4s
-    add w8, w8, w13
-    eor v29.16b, v29.16b, v17.16b
-    eor w20, w20, w8
-    rev32 v29.8h, v29.8h
-    ror w20, w20, #8
-    add w14, w14, w20
-    add v25.4s, v25.4s, v29.4s
-    eor w13, w13, w14
-    eor v21.16b, v21.16b, v25.16b
-    ror w13, w13, #7
-    shl v30.4s, v21.4s, #20
-    add w9, w9, w10
-    sri v30.4s, v21.4s, #12
-    eor w21, w21, w9
-    ror w21, w21, #8
-    add v17.4s, v17.4s, v30.4s
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v17.16b
-    eor w10, w10, w15
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w10, w10, #7
-    add v25.4s, v25.4s, v29.4s
-    add w6, w6, w10
-    eor w19, w19, w6
-    str q29, [sp, #448]
-    ror w19, w19, #16
-    eor v30.16b, v30.16b, v25.16b
-    add w14, w14, w19
-    shl v21.4s, v30.4s, #25
-    eor w10, w10, w14
-    sri v21.4s, v30.4s, #7
-    ror w10, w10, #12
-    add w7, w7, w11
-    ldr q29, [sp, #464]
-    eor w20, w20, w7
-    add v18.4s, v18.4s, v22.4s
-    ror w20, w20, #16
-    eor v29.16b, v29.16b, v18.16b
-    add w15, w15, w20
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w15
-    ror w11, w11, #12
-    add v26.4s, v26.4s, v29.4s
-    add w8, w8, w12
-    eor v22.16b, v22.16b, v26.16b
-    eor w21, w21, w8
-    shl v30.4s, v22.4s, #20
-    ror w21, w21, #16
-    sri v30.4s, v22.4s, #12
-    add w16, w16, w21
-    add v18.4s, v18.4s, v30.4s
-    eor w12, w12, w16
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v18.16b
-    add w9, w9, w13
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w22, w22, w9
-    add v26.4s, v26.4s, v29.4s
-    ror w22, w22, #16
-    str q29, [sp, #464]
-    add w17, w17, w22
-    eor w13, w13, w17
-    eor v30.16b, v30.16b, v26.16b
-    ror w13, w13, #12
-    shl v22.4s, v30.4s, #25
-    add w6, w6, w10
-    sri v22.4s, v30.4s, #7
-    eor w19, w19, w6
-    ldr q29, [sp, #480]
-    ror w19, w19, #8
-    add w14, w14, w19
-    add v19.4s, v19.4s, v23.4s
-    eor w10, w10, w14
-    eor v29.16b, v29.16b, v19.16b
-    ror w10, w10, #7
-    rev32 v29.8h, v29.8h
-    add w7, w7, w11
-    add v27.4s, v27.4s, v29.4s
-    eor w20, w20, w7
-    ror w20, w20, #8
-    eor v23.16b, v23.16b, v27.16b
-    add w15, w15, w20
-    shl v30.4s, v23.4s, #20
-    eor w11, w11, w15
-    sri v30.4s, v23.4s, #12
-    ror w11, w11, #7
-    add v19.4s, v19.4s, v30.4s
-    add w8, w8, w12
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v19.16b
-    ror w21, w21, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w16, w16, w21
-    add v27.4s, v27.4s, v29.4s
-    eor w12, w12, w16
-    str q29, [sp, #480]
-    ror w12, w12, #7
-    add w9, w9, w13
-    eor v30.16b, v30.16b, v27.16b
-    eor w22, w22, w9
-    shl v23.4s, v30.4s, #25
-    ror w22, w22, #8
-    sri v23.4s, v30.4s, #7
-    add w17, w17, w22
-    add v0.4s, v0.4s, v5.4s
-    eor w13, w13, w17
-    add v1.4s, v1.4s, v6.4s
-    ror w13, w13, #7
-    add w6, w6, w11
-    add v2.4s, v2.4s, v7.4s
-    eor w22, w22, w6
-    add v3.4s, v3.4s, v4.4s
-    ror w22, w22, #16
-    eor v15.16b, v15.16b, v0.16b
-    add w16, w16, w22
-    eor v12.16b, v12.16b, v1.16b
-    eor w11, w11, w16
-    ror w11, w11, #12
-    eor v13.16b, v13.16b, v2.16b
-    add w7, w7, w12
-    eor v14.16b, v14.16b, v3.16b
-    eor w19, w19, w7
-    rev32 v15.8h, v15.8h
-    ror w19, w19, #16
-    rev32 v12.8h, v12.8h
-    add w17, w17, w19
-    eor w12, w12, w17
-    rev32 v13.8h, v13.8h
-    ror w12, w12, #12
-    rev32 v14.8h, v14.8h
-    add w8, w8, w13
-    add v10.4s, v10.4s, v15.4s
-    eor w20, w20, w8
-    add v11.4s, v11.4s, v12.4s
-    ror w20, w20, #16
-    add w14, w14, w20
-    add v8.4s, v8.4s, v13.4s
-    eor w13, w13, w14
-    add v9.4s, v9.4s, v14.4s
-    ror w13, w13, #12
-    eor v5.16b, v5.16b, v10.16b
-    add w9, w9, w10
-    eor v6.16b, v6.16b, v11.16b
-    eor w21, w21, w9
-    ror w21, w21, #16
-    eor v7.16b, v7.16b, v8.16b
-    add w15, w15, w21
-    eor v4.16b, v4.16b, v9.16b
-    eor w10, w10, w15
-    shl v30.4s, v5.4s, #20
-    ror w10, w10, #12
-    sri v30.4s, v5.4s, #12
-    add w6, w6, w11
-    eor w22, w22, w6
-    shl v5.4s, v6.4s, #20
-    ror w22, w22, #8
-    sri v5.4s, v6.4s, #12
-    add w16, w16, w22
-    shl v6.4s, v7.4s, #20
-    eor w11, w11, w16
-    sri v6.4s, v7.4s, #12
-    ror w11, w11, #7
-    shl v7.4s, v4.4s, #20
-    add w7, w7, w12
-    eor w19, w19, w7
-    sri v7.4s, v4.4s, #12
-    ror w19, w19, #8
-    add v0.4s, v0.4s, v30.4s
-    add w17, w17, w19
-    add v1.4s, v1.4s, v5.4s
-    eor w12, w12, w17
-    add v2.4s, v2.4s, v6.4s
-    ror w12, w12, #7
-    add w8, w8, w13
-    add v3.4s, v3.4s, v7.4s
-    eor w20, w20, w8
-    eor v15.16b, v15.16b, v0.16b
-    ror w20, w20, #8
-    eor v12.16b, v12.16b, v1.16b
-    add w14, w14, w20
-    eor v13.16b, v13.16b, v2.16b
-    eor w13, w13, w14
-    ror w13, w13, #7
-    eor v14.16b, v14.16b, v3.16b
-    add w9, w9, w10
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w21, w21, w9
-    tbl v12.16b, {v12.16b}, v31.16b
-    ror w21, w21, #8
-    tbl v13.16b, {v13.16b}, v31.16b
-    add w15, w15, w21
-    eor w10, w10, w15
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w10, w10, #7
-    add v10.4s, v10.4s, v15.4s
-    add w6, w6, w10
-    add v11.4s, v11.4s, v12.4s
-    eor w19, w19, w6
-    add v8.4s, v8.4s, v13.4s
-    ror w19, w19, #16
-    add w14, w14, w19
-    add v9.4s, v9.4s, v14.4s
-    eor w10, w10, w14
-    eor v30.16b, v30.16b, v10.16b
-    ror w10, w10, #12
-    eor v5.16b, v5.16b, v11.16b
-    add w7, w7, w11
-    eor v6.16b, v6.16b, v8.16b
-    eor w20, w20, w7
-    eor v7.16b, v7.16b, v9.16b
-    ror w20, w20, #16
-    add w15, w15, w20
-    shl v4.4s, v7.4s, #25
-    eor w11, w11, w15
-    sri v4.4s, v7.4s, #7
-    ror w11, w11, #12
-    shl v7.4s, v6.4s, #25
-    add w8, w8, w12
-    sri v7.4s, v6.4s, #7
-    eor w21, w21, w8
-    ror w21, w21, #16
-    shl v6.4s, v5.4s, #25
-    add w16, w16, w21
-    sri v6.4s, v5.4s, #7
-    eor w12, w12, w16
-    shl v5.4s, v30.4s, #25
-    ror w12, w12, #12
-    sri v5.4s, v30.4s, #7
-    add w9, w9, w13
-    eor w22, w22, w9
-    ldr q29, [sp, #480]
-    ror w22, w22, #16
-    add v16.4s, v16.4s, v21.4s
-    add w17, w17, w22
-    eor v29.16b, v29.16b, v16.16b
-    eor w13, w13, w17
-    rev32 v29.8h, v29.8h
-    ror w13, w13, #12
-    add w6, w6, w10
-    add v26.4s, v26.4s, v29.4s
-    eor w19, w19, w6
-    eor v21.16b, v21.16b, v26.16b
-    ror w19, w19, #8
-    shl v30.4s, v21.4s, #20
-    add w14, w14, w19
-    sri v30.4s, v21.4s, #12
-    eor w10, w10, w14
-    ror w10, w10, #7
-    add v16.4s, v16.4s, v30.4s
-    add w7, w7, w11
-    eor v29.16b, v29.16b, v16.16b
-    eor w20, w20, w7
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w20, w20, #8
-    add v26.4s, v26.4s, v29.4s
-    add w15, w15, w20
-    eor w11, w11, w15
-    str q29, [sp, #480]
-    ror w11, w11, #7
-    eor v30.16b, v30.16b, v26.16b
-    add w8, w8, w12
-    shl v21.4s, v30.4s, #25
-    eor w21, w21, w8
-    sri v21.4s, v30.4s, #7
-    ror w21, w21, #8
-    ldr q29, [sp, #432]
-    add w16, w16, w21
-    eor w12, w12, w16
-    add v17.4s, v17.4s, v22.4s
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v17.16b
-    add w9, w9, w13
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w9
-    add v27.4s, v27.4s, v29.4s
-    ror w22, w22, #8
-    add w17, w17, w22
-    eor v22.16b, v22.16b, v27.16b
-    eor w13, w13, w17
-    shl v30.4s, v22.4s, #20
-    ror w13, w13, #7
-    sri v30.4s, v22.4s, #12
-    add w6, w6, w11
-    add v17.4s, v17.4s, v30.4s
-    eor w22, w22, w6
-    ror w22, w22, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w16, w16, w22
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w16
-    add v27.4s, v27.4s, v29.4s
-    ror w11, w11, #12
-    str q29, [sp, #432]
-    add w7, w7, w12
-    eor w19, w19, w7
-    eor v30.16b, v30.16b, v27.16b
-    ror w19, w19, #16
-    shl v22.4s, v30.4s, #25
-    add w17, w17, w19
-    sri v22.4s, v30.4s, #7
-    eor w12, w12, w17
-    ldr q29, [sp, #448]
-    ror w12, w12, #12
-    add w8, w8, w13
-    add v18.4s, v18.4s, v23.4s
-    eor w20, w20, w8
-    eor v29.16b, v29.16b, v18.16b
-    ror w20, w20, #16
-    rev32 v29.8h, v29.8h
-    add w14, w14, w20
-    add v24.4s, v24.4s, v29.4s
-    eor w13, w13, w14
-    ror w13, w13, #12
-    eor v23.16b, v23.16b, v24.16b
-    add w9, w9, w10
-    shl v30.4s, v23.4s, #20
-    eor w21, w21, w9
-    sri v30.4s, v23.4s, #12
-    ror w21, w21, #16
-    add v18.4s, v18.4s, v30.4s
-    add w15, w15, w21
-    eor v29.16b, v29.16b, v18.16b
-    eor w10, w10, w15
-    ror w10, w10, #12
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    add v24.4s, v24.4s, v29.4s
-    eor w22, w22, w6
-    str q29, [sp, #448]
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v24.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    shl v23.4s, v30.4s, #25
-    ror w11, w11, #7
-    sri v23.4s, v30.4s, #7
-    add w7, w7, w12
-    ldr q29, [sp, #464]
-    eor w19, w19, w7
-    add v19.4s, v19.4s, v20.4s
-    ror w19, w19, #8
-    add w17, w17, w19
-    eor v29.16b, v29.16b, v19.16b
-    eor w12, w12, w17
-    rev32 v29.8h, v29.8h
-    ror w12, w12, #7
-    add v25.4s, v25.4s, v29.4s
-    add w8, w8, w13
-    eor v20.16b, v20.16b, v25.16b
-    eor w20, w20, w8
-    ror w20, w20, #8
-    shl v30.4s, v20.4s, #20
-    add w14, w14, w20
-    sri v30.4s, v20.4s, #12
-    eor w13, w13, w14
-    add v19.4s, v19.4s, v30.4s
-    ror w13, w13, #7
-    eor v29.16b, v29.16b, v19.16b
-    add w9, w9, w10
-    eor w21, w21, w9
-    tbl v29.16b, {v29.16b}, v31.16b
-    ror w21, w21, #8
-    add v25.4s, v25.4s, v29.4s
-    add w15, w15, w21
-    str q29, [sp, #464]
-    eor w10, w10, w15
-    eor v30.16b, v30.16b, v25.16b
-    ror w10, w10, #7
-    add w6, w6, w10
-    shl v20.4s, v30.4s, #25
-    eor w19, w19, w6
-    sri v20.4s, v30.4s, #7
-    ror w19, w19, #16
-    add v0.4s, v0.4s, v4.4s
-    add w14, w14, w19
-    add v1.4s, v1.4s, v5.4s
-    eor w10, w10, w14
-    add v2.4s, v2.4s, v6.4s
-    ror w10, w10, #12
-    add w7, w7, w11
-    add v3.4s, v3.4s, v7.4s
-    eor w20, w20, w7
-    eor v12.16b, v12.16b, v0.16b
-    ror w20, w20, #16
-    eor v13.16b, v13.16b, v1.16b
-    add w15, w15, w20
-    eor v14.16b, v14.16b, v2.16b
-    eor w11, w11, w15
-    ror w11, w11, #12
-    eor v15.16b, v15.16b, v3.16b
-    add w8, w8, w12
-    rev32 v12.8h, v12.8h
-    eor w21, w21, w8
-    rev32 v13.8h, v13.8h
-    ror w21, w21, #16
-    rev32 v14.8h, v14.8h
-    add w16, w16, w21
-    eor w12, w12, w16
-    rev32 v15.8h, v15.8h
-    ror w12, w12, #12
-    add v8.4s, v8.4s, v12.4s
-    add w9, w9, w13
-    add v9.4s, v9.4s, v13.4s
-    eor w22, w22, w9
-    add v10.4s, v10.4s, v14.4s
-    ror w22, w22, #16
-    add w17, w17, w22
-    add v11.4s, v11.4s, v15.4s
-    eor w13, w13, w17
-    eor v4.16b, v4.16b, v8.16b
-    ror w13, w13, #12
-    eor v5.16b, v5.16b, v9.16b
-    add w6, w6, w10
-    eor v6.16b, v6.16b, v10.16b
-    eor w19, w19, w6
-    ror w19, w19, #8
-    eor v7.16b, v7.16b, v11.16b
-    add w14, w14, w19
-    shl v30.4s, v4.4s, #20
-    eor w10, w10, w14
-    sri v30.4s, v4.4s, #12
-    ror w10, w10, #7
-    shl v4.4s, v5.4s, #20
-    add w7, w7, w11
-    eor w20, w20, w7
-    sri v4.4s, v5.4s, #12
-    ror w20, w20, #8
-    shl v5.4s, v6.4s, #20
-    add w15, w15, w20
-    sri v5.4s, v6.4s, #12
-    eor w11, w11, w15
-    shl v6.4s, v7.4s, #20
-    ror w11, w11, #7
-    sri v6.4s, v7.4s, #12
-    add w8, w8, w12
-    eor w21, w21, w8
-    add v0.4s, v0.4s, v30.4s
-    ror w21, w21, #8
-    add v1.4s, v1.4s, v4.4s
-    add w16, w16, w21
-    add v2.4s, v2.4s, v5.4s
-    eor w12, w12, w16
-    add v3.4s, v3.4s, v6.4s
-    ror w12, w12, #7
-    add w9, w9, w13
-    eor v12.16b, v12.16b, v0.16b
-    eor w22, w22, w9
-    eor v13.16b, v13.16b, v1.16b
-    ror w22, w22, #8
-    eor v14.16b, v14.16b, v2.16b
-    add w17, w17, w22
-    eor v15.16b, v15.16b, v3.16b
-    eor w13, w13, w17
-    ror w13, w13, #7
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w6, w6, w11
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w22, w22, w6
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w22, w22, #16
-    tbl v15.16b, {v15.16b}, v31.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    add v8.4s, v8.4s, v12.4s
-    ror w11, w11, #12
-    add v9.4s, v9.4s, v13.4s
-    add w7, w7, w12
-    add v10.4s, v10.4s, v14.4s
-    eor w19, w19, w7
-    add v11.4s, v11.4s, v15.4s
-    ror w19, w19, #16
-    add w17, w17, w19
-    eor v30.16b, v30.16b, v8.16b
-    eor w12, w12, w17
-    eor v4.16b, v4.16b, v9.16b
-    ror w12, w12, #12
-    eor v5.16b, v5.16b, v10.16b
-    add w8, w8, w13
-    eor v6.16b, v6.16b, v11.16b
-    eor w20, w20, w8
-    shl v7.4s, v6.4s, #25
-    ror w20, w20, #16
-    add w14, w14, w20
-    sri v7.4s, v6.4s, #7
-    eor w13, w13, w14
-    shl v6.4s, v5.4s, #25
-    ror w13, w13, #12
-    sri v6.4s, v5.4s, #7
-    add w9, w9, w10
-    shl v5.4s, v4.4s, #25
-    eor w21, w21, w9
-    ror w21, w21, #16
-    sri v5.4s, v4.4s, #7
-    add w15, w15, w21
-    shl v4.4s, v30.4s, #25
-    eor w10, w10, w15
-    sri v4.4s, v30.4s, #7
-    ror w10, w10, #12
-    ldr q29, [sp, #432]
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v16.4s, v16.4s, v20.4s
-    ror w22, w22, #8
-    eor v29.16b, v29.16b, v16.16b
-    add w16, w16, w22
-    rev32 v29.8h, v29.8h
-    eor w11, w11, w16
-    add v24.4s, v24.4s, v29.4s
-    ror w11, w11, #7
-    add w7, w7, w12
-    eor v20.16b, v20.16b, v24.16b
-    eor w19, w19, w7
-    shl v30.4s, v20.4s, #20
-    ror w19, w19, #8
-    sri v30.4s, v20.4s, #12
-    add w17, w17, w19
-    add v16.4s, v16.4s, v30.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    eor v29.16b, v29.16b, v16.16b
-    add w8, w8, w13
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w8
-    add v24.4s, v24.4s, v29.4s
-    ror w20, w20, #8
-    str q29, [sp, #432]
-    add w14, w14, w20
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v24.16b
-    ror w13, w13, #7
-    shl v20.4s, v30.4s, #25
-    add w9, w9, w10
-    sri v20.4s, v30.4s, #7
-    eor w21, w21, w9
-    ldr q29, [sp, #448]
-    ror w21, w21, #8
-    add v17.4s, v17.4s, v21.4s
-    add w15, w15, w21
-    eor w10, w10, w15
-    eor v29.16b, v29.16b, v17.16b
-    ror w10, w10, #7
-    rev32 v29.8h, v29.8h
-    add w6, w6, w10
-    add v25.4s, v25.4s, v29.4s
-    eor w19, w19, w6
-    eor v21.16b, v21.16b, v25.16b
-    ror w19, w19, #16
-    add w14, w14, w19
-    shl v30.4s, v21.4s, #20
-    eor w10, w10, w14
-    sri v30.4s, v21.4s, #12
-    ror w10, w10, #12
-    add v17.4s, v17.4s, v30.4s
-    add w7, w7, w11
-    eor v29.16b, v29.16b, v17.16b
-    eor w20, w20, w7
-    ror w20, w20, #16
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w15, w15, w20
-    add v25.4s, v25.4s, v29.4s
-    eor w11, w11, w15
-    str q29, [sp, #448]
-    ror w11, w11, #12
-    eor v30.16b, v30.16b, v25.16b
-    add w8, w8, w12
-    eor w21, w21, w8
-    shl v21.4s, v30.4s, #25
-    ror w21, w21, #16
-    sri v21.4s, v30.4s, #7
-    add w16, w16, w21
-    ldr q29, [sp, #464]
-    eor w12, w12, w16
-    add v18.4s, v18.4s, v22.4s
-    ror w12, w12, #12
-    add w9, w9, w13
-    eor v29.16b, v29.16b, v18.16b
-    eor w22, w22, w9
-    rev32 v29.8h, v29.8h
-    ror w22, w22, #16
-    add v26.4s, v26.4s, v29.4s
-    add w17, w17, w22
-    eor v22.16b, v22.16b, v26.16b
-    eor w13, w13, w17
-    ror w13, w13, #12
-    shl v30.4s, v22.4s, #20
-    add w6, w6, w10
-    sri v30.4s, v22.4s, #12
-    eor w19, w19, w6
-    add v18.4s, v18.4s, v30.4s
-    ror w19, w19, #8
-    eor v29.16b, v29.16b, v18.16b
-    add w14, w14, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w10, w10, w14
-    ror w10, w10, #7
-    add v26.4s, v26.4s, v29.4s
-    add w7, w7, w11
-    str q29, [sp, #464]
-    eor w20, w20, w7
-    eor v30.16b, v30.16b, v26.16b
-    ror w20, w20, #8
-    shl v22.4s, v30.4s, #25
-    add w15, w15, w20
-    eor w11, w11, w15
-    sri v22.4s, v30.4s, #7
-    ror w11, w11, #7
-    ldr q29, [sp, #480]
-    add w8, w8, w12
-    add v19.4s, v19.4s, v23.4s
-    eor w21, w21, w8
-    eor v29.16b, v29.16b, v19.16b
-    ror w21, w21, #8
-    add w16, w16, w21
-    rev32 v29.8h, v29.8h
-    eor w12, w12, w16
-    add v27.4s, v27.4s, v29.4s
-    ror w12, w12, #7
-    eor v23.16b, v23.16b, v27.16b
-    add w9, w9, w13
-    shl v30.4s, v23.4s, #20
-    eor w22, w22, w9
-    ror w22, w22, #8
-    sri v30.4s, v23.4s, #12
-    add w17, w17, w22
-    add v19.4s, v19.4s, v30.4s
-    eor w13, w13, w17
-    eor v29.16b, v29.16b, v19.16b
-    ror w13, w13, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w6, w6, w11
-    eor w22, w22, w6
-    add v27.4s, v27.4s, v29.4s
-    ror w22, w22, #16
-    str q29, [sp, #480]
-    add w16, w16, w22
-    eor v30.16b, v30.16b, v27.16b
-    eor w11, w11, w16
-    shl v23.4s, v30.4s, #25
-    ror w11, w11, #12
-    add w7, w7, w12
-    sri v23.4s, v30.4s, #7
-    eor w19, w19, w7
-    add v0.4s, v0.4s, v5.4s
-    ror w19, w19, #16
-    add v1.4s, v1.4s, v6.4s
-    add w17, w17, w19
-    add v2.4s, v2.4s, v7.4s
-    eor w12, w12, w17
-    add v3.4s, v3.4s, v4.4s
-    ror w12, w12, #12
-    add w8, w8, w13
-    eor v15.16b, v15.16b, v0.16b
-    eor w20, w20, w8
-    eor v12.16b, v12.16b, v1.16b
-    ror w20, w20, #16
-    eor v13.16b, v13.16b, v2.16b
-    add w14, w14, w20
-    eor v14.16b, v14.16b, v3.16b
-    eor w13, w13, w14
-    ror w13, w13, #12
-    rev32 v15.8h, v15.8h
-    add w9, w9, w10
-    rev32 v12.8h, v12.8h
-    eor w21, w21, w9
-    rev32 v13.8h, v13.8h
-    ror w21, w21, #16
-    rev32 v14.8h, v14.8h
-    add w15, w15, w21
-    eor w10, w10, w15
-    add v10.4s, v10.4s, v15.4s
-    ror w10, w10, #12
-    add v11.4s, v11.4s, v12.4s
-    add w6, w6, w11
-    add v8.4s, v8.4s, v13.4s
-    eor w22, w22, w6
-    add v9.4s, v9.4s, v14.4s
-    ror w22, w22, #8
-    add w16, w16, w22
-    eor v5.16b, v5.16b, v10.16b
-    eor w11, w11, w16
-    eor v6.16b, v6.16b, v11.16b
-    ror w11, w11, #7
-    eor v7.16b, v7.16b, v8.16b
-    add w7, w7, w12
-    eor v4.16b, v4.16b, v9.16b
-    eor w19, w19, w7
-    ror w19, w19, #8
-    shl v30.4s, v5.4s, #20
-    add w17, w17, w19
-    sri v30.4s, v5.4s, #12
-    eor w12, w12, w17
-    shl v5.4s, v6.4s, #20
-    ror w12, w12, #7
-    sri v5.4s, v6.4s, #12
-    add w8, w8, w13
-    shl v6.4s, v7.4s, #20
-    eor w20, w20, w8
-    ror w20, w20, #8
-    sri v6.4s, v7.4s, #12
-    add w14, w14, w20
-    shl v7.4s, v4.4s, #20
-    eor w13, w13, w14
-    sri v7.4s, v4.4s, #12
-    ror w13, w13, #7
-    add v0.4s, v0.4s, v30.4s
-    add w9, w9, w10
-    eor w21, w21, w9
-    add v1.4s, v1.4s, v5.4s
-    ror w21, w21, #8
-    add v2.4s, v2.4s, v6.4s
-    add w15, w15, w21
-    add v3.4s, v3.4s, v7.4s
-    eor w10, w10, w15
-    eor v15.16b, v15.16b, v0.16b
-    ror w10, w10, #7
-    add w6, w6, w10
-    eor v12.16b, v12.16b, v1.16b
-    eor w19, w19, w6
-    eor v13.16b, v13.16b, v2.16b
-    ror w19, w19, #16
-    eor v14.16b, v14.16b, v3.16b
-    add w14, w14, w19
-    tbl v15.16b, {v15.16b}, v31.16b
-    eor w10, w10, w14
-    ror w10, w10, #12
-    tbl v12.16b, {v12.16b}, v31.16b
-    add w7, w7, w11
-    tbl v13.16b, {v13.16b}, v31.16b
-    eor w20, w20, w7
-    tbl v14.16b, {v14.16b}, v31.16b
-    ror w20, w20, #16
-    add v10.4s, v10.4s, v15.4s
-    add w15, w15, w20
-    eor w11, w11, w15
-    add v11.4s, v11.4s, v12.4s
-    ror w11, w11, #12
-    add v8.4s, v8.4s, v13.4s
-    add w8, w8, w12
-    add v9.4s, v9.4s, v14.4s
-    eor w21, w21, w8
-    eor v30.16b, v30.16b, v10.16b
-    ror w21, w21, #16
-    add w16, w16, w21
-    eor v5.16b, v5.16b, v11.16b
-    eor w12, w12, w16
-    eor v6.16b, v6.16b, v8.16b
-    ror w12, w12, #12
-    eor v7.16b, v7.16b, v9.16b
-    add w9, w9, w13
-    shl v4.4s, v7.4s, #25
-    eor w22, w22, w9
-    sri v4.4s, v7.4s, #7
-    ror w22, w22, #16
-    add w17, w17, w22
-    shl v7.4s, v6.4s, #25
-    eor w13, w13, w17
-    sri v7.4s, v6.4s, #7
-    ror w13, w13, #12
-    shl v6.4s, v5.4s, #25
-    add w6, w6, w10
-    sri v6.4s, v5.4s, #7
-    eor w19, w19, w6
-    ror w19, w19, #8
-    shl v5.4s, v30.4s, #25
-    add w14, w14, w19
-    sri v5.4s, v30.4s, #7
-    eor w10, w10, w14
-    ldr q29, [sp, #480]
-    ror w10, w10, #7
-    add v16.4s, v16.4s, v21.4s
-    add w7, w7, w11
-    eor w20, w20, w7
-    eor v29.16b, v29.16b, v16.16b
-    ror w20, w20, #8
-    rev32 v29.8h, v29.8h
-    add w15, w15, w20
-    add v26.4s, v26.4s, v29.4s
-    eor w11, w11, w15
-    eor v21.16b, v21.16b, v26.16b
-    ror w11, w11, #7
-    add w8, w8, w12
-    shl v30.4s, v21.4s, #20
-    eor w21, w21, w8
-    sri v30.4s, v21.4s, #12
-    ror w21, w21, #8
-    add v16.4s, v16.4s, v30.4s
-    add w16, w16, w21
-    eor v29.16b, v29.16b, v16.16b
-    eor w12, w12, w16
-    ror w12, w12, #7
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w9, w9, w13
-    add v26.4s, v26.4s, v29.4s
-    eor w22, w22, w9
-    str q29, [sp, #480]
-    ror w22, w22, #8
-    eor v30.16b, v30.16b, v26.16b
-    add w17, w17, w22
-    eor w13, w13, w17
-    shl v21.4s, v30.4s, #25
-    ror w13, w13, #7
-    sri v21.4s, v30.4s, #7
-    add w6, w6, w11
-    ldr q29, [sp, #432]
-    eor w22, w22, w6
-    add v17.4s, v17.4s, v22.4s
-    ror w22, w22, #16
-    eor v29.16b, v29.16b, v17.16b
-    add w16, w16, w22
-    eor w11, w11, w16
-    rev32 v29.8h, v29.8h
-    ror w11, w11, #12
-    add v27.4s, v27.4s, v29.4s
-    add w7, w7, w12
-    eor v22.16b, v22.16b, v27.16b
-    eor w19, w19, w7
-    shl v30.4s, v22.4s, #20
-    ror w19, w19, #16
-    add w17, w17, w19
-    sri v30.4s, v22.4s, #12
-    eor w12, w12, w17
-    add v17.4s, v17.4s, v30.4s
-    ror w12, w12, #12
-    eor v29.16b, v29.16b, v17.16b
-    add w8, w8, w13
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w20, w20, w8
-    ror w20, w20, #16
-    add v27.4s, v27.4s, v29.4s
-    add w14, w14, w20
-    str q29, [sp, #432]
-    eor w13, w13, w14
-    eor v30.16b, v30.16b, v27.16b
-    ror w13, w13, #12
-    shl v22.4s, v30.4s, #25
-    add w9, w9, w10
-    eor w21, w21, w9
-    sri v22.4s, v30.4s, #7
-    ror w21, w21, #16
-    ldr q29, [sp, #448]
-    add w15, w15, w21
-    add v18.4s, v18.4s, v23.4s
-    eor w10, w10, w15
-    eor v29.16b, v29.16b, v18.16b
-    ror w10, w10, #12
-    add w6, w6, w11
-    rev32 v29.8h, v29.8h
-    eor w22, w22, w6
-    add v24.4s, v24.4s, v29.4s
-    ror w22, w22, #8
-    eor v23.16b, v23.16b, v24.16b
-    add w16, w16, w22
-    shl v30.4s, v23.4s, #20
-    eor w11, w11, w16
-    ror w11, w11, #7
-    sri v30.4s, v23.4s, #12
-    add w7, w7, w12
-    add v18.4s, v18.4s, v30.4s
-    eor w19, w19, w7
-    eor v29.16b, v29.16b, v18.16b
-    ror w19, w19, #8
-    tbl v29.16b, {v29.16b}, v31.16b
-    add w17, w17, w19
-    add v24.4s, v24.4s, v29.4s
-    eor w12, w12, w17
-    ror w12, w12, #7
-    str q29, [sp, #448]
-    add w8, w8, w13
-    eor v30.16b, v30.16b, v24.16b
-    eor w20, w20, w8
-    shl v23.4s, v30.4s, #25
-    ror w20, w20, #8
-    sri v23.4s, v30.4s, #7
-    add w14, w14, w20
-    eor w13, w13, w14
-    ldr q29, [sp, #464]
-    ror w13, w13, #7
-    add v19.4s, v19.4s, v20.4s
-    add w9, w9, w10
-    eor v29.16b, v29.16b, v19.16b
-    eor w21, w21, w9
-    rev32 v29.8h, v29.8h
-    ror w21, w21, #8
-    add w15, w15, w21
-    add v25.4s, v25.4s, v29.4s
-    eor w10, w10, w15
-    eor v20.16b, v20.16b, v25.16b
-    ror w10, w10, #7
-    shl v30.4s, v20.4s, #20
-    eor w6, w6, w14
-    sri v30.4s, v20.4s, #12
-    eor w7, w7, w15
-    eor w8, w8, w16
-    add v19.4s, v19.4s, v30.4s
-    eor w9, w9, w17
-    eor v29.16b, v29.16b, v19.16b
-    eor w10, w10, w19
-    tbl v29.16b, {v29.16b}, v31.16b
-    eor w11, w11, w20
-    add v25.4s, v25.4s, v29.4s
-    eor w12, w12, w21
-    eor w13, w13, w22
-    str q29, [sp, #464]
-    stp w6, w7, [sp, #64]
-    eor v30.16b, v30.16b, v25.16b
-    stp w8, w9, [sp, #72]
-    shl v20.4s, v30.4s, #25
-    stp w10, w11, [sp, #80]
-    sri v20.4s, v30.4s, #7
-    stp w12, w13, [sp, #88]
-    eor v0.16b, v0.16b, v8.16b
-    eor v16.16b, v16.16b, v24.16b
-    eor v1.16b, v1.16b, v9.16b
-    eor v17.16b, v17.16b, v25.16b
-    eor v2.16b, v2.16b, v10.16b
-    eor v18.16b, v18.16b, v26.16b
-    eor v3.16b, v3.16b, v11.16b
-    eor v19.16b, v19.16b, v27.16b
-    tbnz w28, #8, L_blake3_servil_neon_p11_tweak_range0_t16
-    ldp q28, q29, [sp, #0]
-    stp q28, q29, [x25, #0]
-    ldp q28, q29, [sp, #32]
-    stp q28, q29, [x25, #32]
-    ldp q28, q29, [sp, #64]
-    stp q28, q29, [x25, #64]
-    eor v4.16b, v4.16b, v12.16b
-    eor v5.16b, v5.16b, v13.16b
-    eor v6.16b, v6.16b, v14.16b
-    eor v7.16b, v7.16b, v15.16b
-    trn1 v8.4s, v0.4s, v1.4s
-    trn2 v9.4s, v0.4s, v1.4s
-    trn1 v10.4s, v2.4s, v3.4s
-    trn2 v11.4s, v2.4s, v3.4s
-    trn1 v12.2d, v8.2d, v10.2d
-    trn1 v13.2d, v9.2d, v11.2d
-    trn2 v14.2d, v8.2d, v10.2d
-    trn2 v15.2d, v9.2d, v11.2d
-    str q12, [x25, #96]
-    str q13, [x25, #128]
-    str q14, [x25, #160]
-    str q15, [x25, #192]
-    trn1 v8.4s, v4.4s, v5.4s
-    trn2 v9.4s, v4.4s, v5.4s
-    trn1 v10.4s, v6.4s, v7.4s
-    trn2 v11.4s, v6.4s, v7.4s
-    trn1 v12.2d, v8.2d, v10.2d
-    trn1 v13.2d, v9.2d, v11.2d
-    trn2 v14.2d, v8.2d, v10.2d
-    trn2 v15.2d, v9.2d, v11.2d
-    str q12, [x25, #112]
-    str q13, [x25, #144]
-    str q14, [x25, #176]
-    str q15, [x25, #208]
-    ldr q28, [sp, #432]
-    eor v20.16b, v20.16b, v28.16b
-    ldr q28, [sp, #448]
-    eor v21.16b, v21.16b, v28.16b
-    ldr q28, [sp, #464]
-    eor v22.16b, v22.16b, v28.16b
-    ldr q28, [sp, #480]
-    eor v23.16b, v23.16b, v28.16b
-    trn1 v0.4s, v16.4s, v17.4s
-    trn2 v1.4s, v16.4s, v17.4s
-    trn1 v2.4s, v18.4s, v19.4s
-    trn2 v3.4s, v18.4s, v19.4s
-    trn1 v4.2d, v0.2d, v2.2d
-    trn1 v5.2d, v1.2d, v3.2d
-    trn2 v6.2d, v0.2d, v2.2d
-    trn2 v7.2d, v1.2d, v3.2d
-    str q4, [x25, #224]
-    str q5, [x25, #256]
-    str q6, [x25, #288]
-    str q7, [x25, #320]
-    trn1 v0.4s, v20.4s, v21.4s
-    trn2 v1.4s, v20.4s, v21.4s
-    trn1 v2.4s, v22.4s, v23.4s
-    trn2 v3.4s, v22.4s, v23.4s
-    trn1 v4.2d, v0.2d, v2.2d
-    trn1 v5.2d, v1.2d, v3.2d
-    trn2 v6.2d, v0.2d, v2.2d
-    trn2 v7.2d, v1.2d, v3.2d
-    str q4, [x25, #240]
-    str q5, [x25, #272]
-    str q6, [x25, #304]
-    str q7, [x25, #336]
-    add x25, x25, #352
-    b L_blake3_servil_neon_p11_tweak_range0_next
-L_blake3_servil_neon_p11_tweak_range0_t16:
-    ldr q28, [sp, #0]
-    str q28, [x25, #0]
-    ldr q28, [sp, #32]
-    str q28, [x25, #16]
-    ldr q28, [sp, #64]
-    str q28, [x25, #32]
-    trn1 v8.4s, v0.4s, v1.4s
-    trn2 v9.4s, v0.4s, v1.4s
-    trn1 v10.4s, v2.4s, v3.4s
-    trn2 v11.4s, v2.4s, v3.4s
-    trn1 v12.2d, v8.2d, v10.2d
-    trn1 v13.2d, v9.2d, v11.2d
-    trn2 v14.2d, v8.2d, v10.2d
-    trn2 v15.2d, v9.2d, v11.2d
-    str q12, [x25, #48]
-    str q13, [x25, #64]
-    str q14, [x25, #80]
-    str q15, [x25, #96]
-    trn1 v0.4s, v16.4s, v17.4s
-    trn2 v1.4s, v16.4s, v17.4s
-    trn1 v2.4s, v18.4s, v19.4s
-    trn2 v3.4s, v18.4s, v19.4s
-    trn1 v4.2d, v0.2d, v2.2d
-    trn1 v5.2d, v1.2d, v3.2d
-    trn2 v6.2d, v0.2d, v2.2d
-    trn2 v7.2d, v1.2d, v3.2d
-    str q4, [x25, #112]
-    str q5, [x25, #128]
-    str q6, [x25, #144]
-    str q7, [x25, #160]
-    add x25, x25, #176
-L_blake3_servil_neon_p11_tweak_range0_next:
-    add w29, w29, #11
-    mov w6, #11
-    dup v30.4s, w6
-    ldp q28, q29, [sp, #752]
-    add v28.4s, v28.4s, v30.4s
-    add v29.4s, v29.4s, v30.4s
-    stp q28, q29, [sp, #752]
-    ldr x6, [sp, #784]
-    subs x6, x6, #1
-    str x6, [sp, #784]
-    b.ne L_blake3_servil_neon_p11_tweak_range0_loop
-    ldp d8, d9, [sp, #368]
-    ldp d10, d11, [sp, #384]
-    ldp d12, d13, [sp, #400]
-    ldp d14, d15, [sp, #416]
-    ldp x19, x20, [sp, #272]
-    ldp x21, x22, [sp, #288]
-    ldp x23, x24, [sp, #304]
-    ldp x25, x26, [sp, #320]
-    ldp x27, x28, [sp, #336]
-    ldp x29, x30, [sp, #352]
-    add sp, sp, #944
-L_blake3_servil_neon_p11_tweak_range0_done:
-    ret
 .globl _blake3_servil_neon_p11_tweak_range0_end
 .globl blake3_servil_neon_p11_tweak_range0_end
 _blake3_servil_neon_p11_tweak_range0_end:
