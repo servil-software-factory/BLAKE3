@@ -338,3 +338,96 @@ fn coincident_publishers_and_payers_keep_fresh_fanout() {
         3,
     );
 }
+
+/// Models the Linux SMT-sibling single-worker deferral protocol (BLAKE3 #237):
+/// worker 0 claims an exclusive `sibling_parked` slot, ensures another worker is
+/// awake (via `has_other_awake` + `wake_one_filtered`), parks ignoring the
+/// deferred source (with `has_other_awake` safety wake in `visible`), and
+/// releases the slot on wake. Publishers wake via `wake_one_filtered` skipping
+/// worker 0 (with unconditional fallback when all workers are parked). Every
+/// published task must complete with zero deadlock across all schedules.
+#[test]
+fn smt_sibling_skip_and_filtered_wake_never_deadlocks() {
+    for workers in [2usize, 3] {
+        shuttle::check_pct(
+            move || {
+                let total = 4usize;
+                let park = Arc::new(Park::new(workers, FANOUT));
+                let published = Arc::new(AtomicUsize::new(0));
+                let taken = Arc::new(AtomicUsize::new(0));
+                let sibling_parked = Arc::new(AtomicUsize::new(usize::MAX));
+                let mut threads = Vec::new();
+                for me in 0..workers {
+                    let (park, published, taken, sibling_parked) = (park.clone(), published.clone(), taken.clone(), sibling_parked.clone());
+                    threads.push(thread::spawn(move || {
+                        park.register(me);
+                        loop {
+                            let t = taken.load(Ordering::SeqCst);
+                            if t == total {
+                                return;
+                            }
+                            let p = published.load(Ordering::SeqCst);
+                            // Worker 0 simulates running on the producer's SMT sibling.
+                            if me == 0 && t < p && sibling_parked.compare_exchange(usize::MAX, me, Ordering::SeqCst, Ordering::Relaxed).is_ok() {
+                                let mut deferred = true;
+                                if !park.has_other_awake(me) {
+                                    let woke = park.wake_one_filtered(false, true, |w| w != me);
+                                    if !woke && !park.has_other_awake(me) {
+                                        let _ = sibling_parked.compare_exchange(me, usize::MAX, Ordering::SeqCst, Ordering::Relaxed);
+                                        deferred = false;
+                                    }
+                                }
+                                if deferred {
+                                    let woke = park.park_unless(me, || {
+                                        if taken.load(Ordering::SeqCst) == total {
+                                            return true;
+                                        }
+                                        if taken.load(Ordering::SeqCst) < published.load(Ordering::SeqCst) && !park.has_other_awake(me) {
+                                            let _ = park.wake_one_filtered(false, true, |w| w != me);
+                                        }
+                                        false
+                                    });
+                                    let _ = sibling_parked.compare_exchange(me, usize::MAX, Ordering::SeqCst, Ordering::Relaxed);
+                                    if woke {
+                                        park.pay_owed();
+                                    }
+                                    continue;
+                                }
+                            }
+                            if t < p {
+                                if taken.compare_exchange(t, t + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() && t + 1 == total {
+                                    park.wake_all();
+                                    return;
+                                }
+                                continue;
+                            }
+                            let visible = || taken.load(Ordering::SeqCst) < published.load(Ordering::SeqCst) || taken.load(Ordering::SeqCst) == total;
+                            if park.park_unless(me, visible) {
+                                park.pay_owed();
+                            }
+                        }
+                    }));
+                }
+                let pub_t = {
+                    let (park, published) = (park.clone(), published.clone());
+                    thread::spawn(move || {
+                        for _ in 0..total {
+                            published.fetch_add(1, Ordering::SeqCst);
+                            let all_asleep = park.parked_count() == workers;
+                            if !park.wake_one_filtered(false, all_asleep, |w| w != 0) && all_asleep {
+                                park.wake_one();
+                            }
+                        }
+                    })
+                };
+                pub_t.join().unwrap();
+                for t in threads {
+                    t.join().unwrap();
+                }
+                assert_eq!(taken.load(Ordering::SeqCst), total);
+            },
+            3000,
+            3,
+        );
+    }
+}

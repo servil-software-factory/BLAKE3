@@ -904,6 +904,10 @@ struct Pool {
     /// Which workers are parked, how one parks without missing work, and
     /// how a publisher wakes one (crate::park, which Shuttle checks).
     park: crate::park::Park,
+    /// Last physical core observed for each worker before parking on Linux SMT
+    /// hosts (`places::NO_CORE` when unset; BLAKE3 #237).
+    #[cfg(target_os = "linux")]
+    worker_cores: Box<[Aligned128<core::sync::atomic::AtomicU16>]>,
 }
 
 /// Create the pool and start its threads in the background, once per
@@ -924,7 +928,15 @@ pub(crate) fn initialize(requested: Option<core::num::NonZeroUsize>) -> usize {
     );
     // With one thread, none beside the caller: no SME2 thread either.
     let sme2 = threads > 1 && cfg!(target_arch = "aarch64") && crate::has_sme2();
-    let pool = Pool { callers: AtomicUsize::new(0), threads, sme2, park: crate::park::Park::new(Pool::workers_of(threads), crate::park::FANOUT) };
+    let workers = Pool::workers_of(threads);
+    let pool = Pool {
+        callers: AtomicUsize::new(0),
+        threads,
+        sme2,
+        park: crate::park::Park::new(workers, crate::park::FANOUT),
+        #[cfg(target_os = "linux")]
+        worker_cores: (0..workers).map(|_| Aligned128(core::sync::atomic::AtomicU16::new(places::NO_CORE))).collect(),
+    };
     #[cfg(unix)]
     if threads > 1 {
         // Before any thread starts: a child forked from here on has none
@@ -1413,6 +1425,38 @@ pub(crate) mod places {
     /// Set once `settle` has run, with places or without.
     static SETTLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+    /// Physical-core map for Linux SMT hosts (BLAKE3 #237): lets a worker on an
+    /// active `Pipeline` producer's SMT sibling yield to another core and park
+    /// quietly instead of contending with the producer's room copies.
+    #[cfg(target_os = "linux")]
+    struct Smt {
+        core_of_cpu: Box<[u16]>,
+    }
+
+    #[cfg(target_os = "linux")]
+    static SMT: OnceLock<Smt> = OnceLock::new();
+
+    /// Sentinel meaning "no active SMT core".
+    #[cfg(target_os = "linux")]
+    pub(crate) const NO_CORE: u16 = u16::MAX;
+
+    /// Physical core index of the calling thread on Linux SMT hosts, or `NO_CORE`
+    /// when SMT sibling avoidance is inactive (non-SMT hosts or single-core masks).
+    #[cfg(target_os = "linux")]
+    #[inline(always)]
+    pub(crate) fn current_smt_core() -> u16 {
+        if let Some(smt) = SMT.get() {
+            // Sound: sched_getcpu takes no arguments and accesses no caller memory.
+            let cpu = unsafe { sched_getcpu() };
+            if let Ok(c) = usize::try_from(cpu)
+                && let Some(&core) = smt.core_of_cpu.get(c)
+            {
+                return core;
+            }
+        }
+        NO_CORE
+    }
+
     /// The places for `cpus` (in any order) and `workers` workers, started
     /// by a thread on CPU `starter`: None with fewer than two caches, or
     /// more than 256. The places are numbered from the starter's, its
@@ -1743,7 +1787,57 @@ pub(crate) mod places {
     /// its place when it next finds nothing to do (`take`), and every
     /// parked worker is woken once so that it does; until the places are
     /// set, wakes and jobs are as on a machine without them.
+    #[cfg(target_os = "linux")]
+    fn read_smt() -> Option<Smt> {
+        #[cfg(test)]
+        if test::PRETENDED.get().is_some() {
+            return None;
+        }
+        let allowed = affinity().ok()?;
+        let cpus: Vec<usize> = (0..CPUS).filter(|&c| has(&allowed, c)).collect();
+        let mut core_of_cpu = std::vec![NO_CORE; CPUS].into_boxed_slice();
+        let mut cores = 0u16;
+        let mut any_smt = false;
+        for &cpu in &cpus {
+            if core_of_cpu[cpu] != NO_CORE {
+                continue;
+            }
+            let text = std::fs::read_to_string(std::format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")).ok()?;
+            let sibs = cpu_set(&text)?;
+            let mut in_allowed = [0u64; CPUS / 64];
+            let mut count = 0usize;
+            for (i, w) in in_allowed.iter_mut().enumerate() {
+                *w = sibs[i] & allowed[i];
+                count += w.count_ones() as usize;
+            }
+            if count == 0 {
+                return None;
+            }
+            if count >= 2 {
+                any_smt = true;
+            }
+            if cores == NO_CORE {
+                return None;
+            }
+            let core_id = cores;
+            cores += 1;
+            for c in 0..CPUS {
+                if has(&in_allowed, c) {
+                    core_of_cpu[c] = core_id;
+                }
+            }
+        }
+        if !any_smt || cores < 2 {
+            return None;
+        }
+        Some(Smt { core_of_cpu })
+    }
+
     pub(crate) fn settle(workers: usize) {
+        #[cfg(target_os = "linux")]
+        if let Some(smt) = read_smt() {
+            let _ = SMT.set(smt);
+        }
         #[cfg(target_os = "linux")]
         if let Some(cpus) = read()
             // Sound: no arguments, no memory.
@@ -3319,6 +3413,30 @@ impl Pool {
         let mut placed = false;
         let mut turn = sources::Turn::default();
         loop {
+            #[cfg(target_os = "linux")]
+            match sources::run_one_for(me, &mut turn) {
+                sources::Step::Ran => continue,
+                sources::Step::SkippedSibling(skipped_src, core) => {
+                    // Running on an active Pipeline producer's SMT sibling while
+                    // holding `skipped_src`'s exclusive deferral slot: park
+                    // quietly without spinning so the producer gets 100% of its
+                    // physical core, then release the slot upon waking.
+                    if self.worker_cores[me].load(Ordering::Relaxed) != core {
+                        self.worker_cores[me].store(core, Ordering::Relaxed);
+                    }
+                    if !placed {
+                        placed = places::take(me);
+                    }
+                    let woke = self.park.park_unless(me, || stays_avoiding(placed, me, skipped_src));
+                    skipped_src.release_sibling_slot(me);
+                    if woke {
+                        self.park.pay_owed();
+                    }
+                    continue;
+                }
+                sources::Step::Empty => {}
+            }
+            #[cfg(not(target_os = "linux"))]
             if sources::run_one(&mut turn) {
                 continue;
             }
@@ -3347,6 +3465,14 @@ impl Pool {
 /// are settled and it is not yet in its own.
 fn stays(placed: bool) -> bool {
     sources::visible(false) || (!placed && places::settled())
+}
+
+/// Like [`stays`], ignoring only `skipped_src` (for which `me` holds the
+/// exclusive single-worker deferral slot) so `me` parks cleanly while every
+/// other worker remains unconditionally eligible to serve `skipped_src`.
+#[cfg(target_os = "linux")]
+fn stays_avoiding(placed: bool, me: usize, skipped_src: &'static sources::Source) -> bool {
+    sources::visible_except(me, skipped_src) || (!placed && places::settled())
 }
 
 /// How long a worker that finds nothing keeps looking while a stream is
@@ -3427,6 +3553,16 @@ pub(crate) mod sources {
         /// Whether the current job stays with the workers of its caller's
         /// place (a job under FAR_LEN, where workers have places).
         near: core::sync::atomic::AtomicBool,
+        /// Physical core of the active pipeline publisher on Linux SMT hosts
+        /// (`places::NO_CORE` when inactive; BLAKE3 #237), isolated on its own
+        /// 128-byte line to prevent false sharing with `finish.published`.
+        #[cfg(target_os = "linux")]
+        producer_core: Aligned128<core::sync::atomic::AtomicU16>,
+        /// At most one worker ID currently deferring this source while parked
+        /// on `producer_core` (`usize::MAX` = none). Bounding deferrals to one
+        /// worker guarantees at least `workers - 1 >= 1` workers always serve.
+        #[cfg(target_os = "linux")]
+        sibling_parked: Aligned128<AtomicUsize>,
         /// What is published and what is finished, and the handshake
         /// between the waiting caller and the worker finishing its last
         /// piece (crate::finish, which Loom checks).
@@ -3458,6 +3594,10 @@ pub(crate) mod sources {
                 job: AtomicPtr::new(core::ptr::null_mut()),
                 base: AtomicUsize::new(0),
                 near: core::sync::atomic::AtomicBool::new(false),
+                #[cfg(target_os = "linux")]
+                producer_core: Aligned128(core::sync::atomic::AtomicU16::new(places::NO_CORE)),
+                #[cfg(target_os = "linux")]
+                sibling_parked: Aligned128(AtomicUsize::new(usize::MAX)),
                 finish: crate::finish::Finish::new(),
             }
         }
@@ -3488,6 +3628,25 @@ pub(crate) mod sources {
         pub(crate) fn unregister(slot: usize) {
             ACTIVE.fetch_and(!(1 << slot), Ordering::SeqCst);
             REGISTERED[slot].store(core::ptr::null_mut(), Ordering::SeqCst);
+        }
+
+        /// Record whether the publishing `Pipeline` thread is currently copying
+        /// full `ROOM_LEN` (`64 KiB`) caller buffers into rooms (`RoomPiece`
+        /// and full copied `Group`; `false` for `< 64 KiB` rooms, zero-copy
+        /// lent slices, and batches) so SMT-sibling avoidance only activates
+        /// when the producer actually contends on its physical core's copy
+        /// throughput (#237).
+        #[inline(always)]
+        pub(crate) fn set_producer_copying(&self, copying: bool) {
+            #[cfg(target_os = "linux")]
+            {
+                let pc = if copying { places::current_smt_core() } else { places::NO_CORE };
+                if self.producer_core.load(Ordering::Relaxed) != pc {
+                    self.producer_core.store(pc, Ordering::Relaxed);
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = copying;
         }
 
         /// Publish one or more pipeline actions in order with one Release
@@ -3628,6 +3787,18 @@ pub(crate) mod sources {
             let pool = pool();
             if self.waiting() > 0 {
                 noted(Noted::WakeTry);
+                #[cfg(target_os = "linux")]
+                {
+                    let pc = self.producer_core.load(Ordering::Relaxed);
+                    if pc != places::NO_CORE {
+                        let cores = &pool.worker_cores;
+                        let all_asleep = pool.park.parked_count() == pool.workers();
+                        if !pool.park.wake_one_filtered(false, all_asleep, |w| cores[w].load(Ordering::Relaxed) != pc) && all_asleep {
+                            pool.park.wake_one();
+                        }
+                        return;
+                    }
+                }
                 pool.park.wake_one();
             }
         }
@@ -3792,12 +3963,103 @@ pub(crate) mod sources {
     /// and goes round. One source alone is served as before, and several
     /// each get a share of every worker that their slot does not decide
     /// (the same message then took about 1 ms).
+    #[cfg(target_os = "linux")]
+    pub(crate) enum Step {
+        Ran,
+        SkippedSibling(&'static Source, u16),
+        Empty,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Source {
+        /// Release the exclusive single-worker SMT deferral slot held by `me`.
+        pub(crate) fn release_sibling_slot(&self, me: usize) {
+            let _ = self.sibling_parked.compare_exchange(me, usize::MAX, Ordering::SeqCst, Ordering::Relaxed);
+        }
+    }
+
+    /// Try to claim `source`'s exclusive single-worker SMT deferral slot for
+    /// worker `me` when `me` is running on `source`'s active producer core.
+    /// Returns `Some(my_core)` if deferred; `None` otherwise (including zero
+    /// `sched_getcpu()` overhead for non-action sources and when another worker
+    /// already holds the deferral slot).
+    #[cfg(target_os = "linux")]
+    fn try_skip_sibling(me: usize, source: &Source) -> Option<u16> {
+        if !source.carries_tasks() {
+            return None;
+        }
+        let pc = source.producer_core.load(Ordering::Relaxed);
+        if pc == places::NO_CORE {
+            return None;
+        }
+        // Fast path: if another worker already holds this source's deferral slot
+        // or nothing is waiting, skip `sched_getcpu()` entirely.
+        if source.sibling_parked.load(Ordering::Relaxed) != usize::MAX || source.waiting() == 0 {
+            return None;
+        }
+        let my_core = places::current_smt_core();
+        if my_core != pc {
+            return None;
+        }
+        let pool = pool();
+        if pool.workers() < 2 {
+            return None;
+        }
+        if source.sibling_parked.compare_exchange(usize::MAX, me, Ordering::SeqCst, Ordering::Relaxed).is_err() {
+            return None;
+        }
+        if !pool.park.has_other_awake(me) {
+            let woke = pool.park.wake_one_filtered(false, true, |w| w != me && pool.worker_cores[w].load(Ordering::Relaxed) != my_core)
+                || pool.park.wake_one_filtered(false, true, |w| w != me);
+            if !woke && !pool.park.has_other_awake(me) {
+                source.release_sibling_slot(me);
+                return None;
+            }
+        }
+        Some(my_core)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn run_one_for(me: usize, turn: &mut Turn) -> Step {
+        let in_turn = turn.taken >= TURN;
+        let start = if in_turn { turn.cursor as usize } else { 0 };
+        let mut skipped: Option<(&'static Source, u16)> = None;
+        let taken_from = find_from(start, |source| {
+            if skipped.is_none()
+                && let Some(core) = try_skip_sibling(me, source)
+            {
+                skipped = Some((source, core));
+                return false;
+            }
+            let Some(item) = source.take() else { return false };
+            if let Some((prev, _)) = skipped.take() {
+                prev.release_sibling_slot(me);
+            }
+            serve(source, item);
+            true
+        });
+        let Some(slot) = taken_from else {
+            return match skipped {
+                Some((src, core)) => Step::SkippedSibling(src, core),
+                None => Step::Empty,
+            };
+        };
+        if in_turn {
+            *turn = Turn { taken: 0, cursor: u32::try_from(slot + 1).expect("slot + 1 fits in u32") };
+        } else {
+            turn.taken += 1;
+        }
+        Step::Ran
+    }
+
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn run_one(turn: &mut Turn) -> bool {
         run_one_from(turn, serve)
     }
 
     /// [`run_one`]'s walk, with `serve` what is done with the item taken
     /// (the test's way in: a recording `serve`).
+    #[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
     fn run_one_from(turn: &mut Turn, mut serve: impl FnMut(&'static Source, Item)) -> bool {
         let in_turn = turn.taken >= TURN;
         let start = if in_turn { turn.cursor as usize } else { 0 };
@@ -3824,6 +4086,19 @@ pub(crate) mod sources {
     /// behind a remote worker (BLAKE3 #556).
     fn wake_on_publish(park: &crate::park::Park, source: &Source) {
         let waiting = source.waiting();
+        #[cfg(target_os = "linux")]
+        if waiting >= 2 {
+            wake_speculative_avoiding(park, source.front_action_near(), waiting >= 12, source.producer_core.load(Ordering::Relaxed));
+        } else if waiting == 1 {
+            let pc = source.producer_core.load(Ordering::Relaxed);
+            if pc != places::NO_CORE {
+                let cores = &pool().worker_cores;
+                park.wake_if_place_asleep_filtered(|w| cores[w].load(Ordering::Relaxed) != pc);
+            } else {
+                park.wake_if_place_asleep();
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
         if waiting >= 2 {
             wake_speculative(park, source.front_action_near());
         } else if waiting == 1 {
@@ -3835,8 +4110,24 @@ pub(crate) mod sources {
     /// place when `near` is set without spilling to remote caches; spills
     /// across places when `near` is false. Progress waits (`wake_for_waiting`)
     /// never call this and always call `Park::wake_one()`.
+    #[cfg(any(not(target_os = "linux"), test))]
     fn wake_speculative(park: &crate::park::Park, near: bool) {
         noted(Noted::WakeTry);
+        if near {
+            park.wake_one_near();
+        } else {
+            park.wake_one();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wake_speculative_avoiding(park: &crate::park::Park, near: bool, spill_past_skipped: bool, avoid_core: u16) {
+        noted(Noted::WakeTry);
+        if avoid_core != places::NO_CORE {
+            let cores = &pool().worker_cores;
+            park.wake_one_filtered(near, spill_past_skipped, |w| cores[w].load(Ordering::Relaxed) != avoid_core);
+            return;
+        }
         if near {
             park.wake_one_near();
         } else {
@@ -3847,12 +4138,24 @@ pub(crate) mod sources {
     /// Hash `item` of `source` on this thread, waking the next worker first
     /// when two or more wait and one is parked.
     fn serve(source: &'static Source, item: Item) {
-        if source.waiting() >= 2 {
-            let near = match item {
-                Item::Action { .. } => source.front_action_near(),
-                Item::Pieces(..) => source.near.load(Ordering::Relaxed),
-            };
-            wake_speculative(&pool().park, near);
+        let waiting = source.waiting();
+        if waiting >= 2 {
+            #[cfg(target_os = "linux")]
+            {
+                let (near, avoid_core) = match item {
+                    Item::Action { .. } => (source.front_action_near(), source.producer_core.load(Ordering::Relaxed)),
+                    Item::Pieces(..) => (source.near.load(Ordering::Relaxed), places::NO_CORE),
+                };
+                wake_speculative_avoiding(&pool().park, near, waiting >= 12, avoid_core);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let near = match item {
+                    Item::Action { .. } => source.front_action_near(),
+                    Item::Pieces(..) => source.near.load(Ordering::Relaxed),
+                };
+                wake_speculative(&pool().park, near);
+            }
         }
         match item {
             Item::Action { run, context, arg } => {
@@ -3883,6 +4186,26 @@ pub(crate) mod sources {
     /// Whether any source has work waiting (`streams`: any stream or pipeline).
     pub(crate) fn visible(streams: bool) -> bool {
         find(|source| (!streams || source.carries_tasks()) && source.waiting() > 0)
+    }
+
+    /// Like [`visible(false)`], ignoring only `skipped_src` while `me` holds
+    /// its exclusive single-worker deferral slot (and waking another worker if
+    /// all other workers raced to park).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn visible_except(me: usize, skipped_src: &'static Source) -> bool {
+        find(|source| {
+            if source.waiting() == 0 {
+                return false;
+            }
+            if core::ptr::eq(source, skipped_src) {
+                let pool = pool();
+                if !pool.park.has_other_awake(me) {
+                    let _ = pool.park.wake_one_filtered(false, true, |w| w != me);
+                }
+                return false;
+            }
+            true
+        })
     }
 
     #[cfg(test)]
