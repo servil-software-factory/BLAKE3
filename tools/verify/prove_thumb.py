@@ -81,14 +81,15 @@ def _check_abi(m, sp0, saved, label):
             raise Unproved(f"callee-saved {rname} changed in {label}")
 
 
-def prove_compress16(obj):
+def prove_compress16(obj, in_place=False):
     entry, code = _load_kernel(obj, "blake3_servil_compress16a_thumbv8m")
+    tag = "c16_inplace" if in_place else "c16"
 
-    cv_bytes = [BitVec(f"cv{i}", 8) for i in range(32)]
-    block_bytes = [BitVec(f"in{i}", 8) for i in range(64)]
-    counter = BitVec("counter", 64)
-    block_len = BitVec("block_len", 8)
-    flags = BitVec("flags", 8)
+    cv_bytes = [BitVec(f"{tag}_cv{i}", 8) for i in range(32)]
+    block_bytes = [BitVec(f"{tag}_in{i}", 8) for i in range(64)]
+    counter = BitVec(f"{tag}_counter", 64)
+    block_len = BitVec(f"{tag}_block_len", 8)
+    flags = BitVec(f"{tag}_flags", 8)
 
     # meta = [counter_lo, counter_hi, block_len, flags] as 16 little-endian bytes.
     meta_words = [
@@ -103,38 +104,43 @@ def prove_compress16(obj):
             meta_bytes.append(Extract(8 * b + 7, 8 * b, w))
 
     regions = {
-        "cv": Region("cv", 32, False, lambda o: cv_bytes[o], align=4),
+        "cv": Region("cv", 32, in_place, lambda o: cv_bytes[o], align=4),
         # align=4 proves every 4-byte word load on `block` is strictly 4-byte
         # aligned (Rust copies unaligned inputs before calling, preserving CCR.UNALIGN_TRP=1).
         "block": Region("block", 64, False, lambda o: block_bytes[o], align=4),
         "meta": Region("meta", 16, False, lambda o: meta_bytes[o], align=4),
-        "out": Region("out", 64, True, None, align=4),
         "stack": Region("stack", STACK, True, None, align=8),
         "return": Region("return", 0, False, None, align=4),
     }
+    if not in_place:
+        regions["out"] = Region("out", 64, True, None, align=4)
     m = Machine(code, regions, allow_mve=False)
-    sp0, saved = _seed_abi(m, "c16")
+    sp0, saved = _seed_abi(m, tag)
 
     m.r["r0"] = Ptr("cv", 0)
     m.r["r1"] = Ptr("block", 0)
     m.r["r2"] = Ptr("meta", 0)
-    m.r["r3"] = Ptr("out", 0)
+    m.r["r3"] = BitVecVal(0, 32) if in_place else Ptr("out", 0)
 
     thumb.run(m, entry)
-    _check_abi(m, sp0, saved, "compress16a")
+    _check_abi(m, sp0, saved, tag)
 
-    # All 16 output words must equal BLAKE3's Lean specification.
-    got = spec.words([regions["out"].read_byte(i) for i in range(64)])
-    want = spec.compress(
+    want_full = spec.compress(
         spec.words(cv_bytes),
         spec.words(block_bytes),
         counter,
         ZeroExt(24, block_len),
         ZeroExt(24, flags),
     )
+    if in_place:
+        got = spec.words([regions["cv"].read_byte(i) for i in range(32)])
+        want = want_full[:8]
+    else:
+        got = spec.words([regions["out"].read_byte(i) for i in range(64)])
+        want = want_full
     for i, (g, w) in enumerate(zip(got, want)):
         if not same(g, w):
-            raise Unproved(f"output word {i} differs from BLAKE3 Lean specification")
+            raise Unproved(f"{tag} output word {i} differs from BLAKE3 Lean specification")
     return len(code)
 
 
@@ -189,6 +195,8 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
     m.r["r0"] = Ptr("cv4", 0)
     m.r["r1"] = Ptr("msg4", 0)
     m.r["r2"] = Ptr("meta4", 0)
+    if name == "blake3_servil_compress4_mve":
+        m.r["r3"] = Ptr("cv4", 128) if out_words == 16 else BitVecVal(0, 32)
 
     thumb.run(m, entry)
 
@@ -297,34 +305,35 @@ def prove_mve_xof_control():
     `veor q0, q0, q1; vstrw q0`)."""
     import tempfile
     src_text = open(os.path.join(ROOT_DIR, "c", "blake3_mve_thumbv8m.S")).read()
-    marker = "blake3_servil_compress4_xof_mve:"
+    marker = "blake3_servil_compress4_mve:"
     assert marker in src_text
     head, tail = src_text.split(marker, 1)
-    old = "    veor q0, q0, q1\n    vstrw.32 q0, [r0, #128]"
-    new = "    veor q0, q0, q1\n    vstrw.32 q1, [r0, #128]"
-    assert old in tail, "compress4_xof_mve upper-half XOR pattern not found"
+    old = "    veor q0, q0, q1\n    vstrw.32 q0, [r12, #0]"
+    new = "    veor q0, q0, q1\n    vstrw.32 q1, [r12, #0]"
+    assert old in tail, "compress4_mve upper-half XOR pattern not found"
     mut_path = os.path.join(tempfile.mkdtemp(), "bad_mve_xof.S")
     open(mut_path, "w").write(head + marker + tail.replace(old, new, 1))
     bad_obj = thumb.assemble(mut_path, mcpu="cortex-m55")
     try:
-        prove_compress4_mve(bad_obj, "blake3_servil_compress4_xof_mve", active_words=16, out_words=16)
+        prove_compress4_mve(bad_obj, "blake3_servil_compress4_mve", active_words=16, out_words=16)
     except Unproved:
         return
-    raise AssertionError("planted fault in blake3_servil_compress4_xof_mve unexpectedly passed prove_compress4_mve!")
+    raise AssertionError("planted fault in blake3_servil_compress4_mve (out=16) unexpectedly passed prove_compress4_mve!")
 
 
 def main():
     t0 = time.time()
     obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
-    n_scalar = prove_compress16(obj_scalar)
+    n_scalar = prove_compress16(obj_scalar, in_place=False)
     t1 = time.time()
-    print(f"prove_thumb: compress16a proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
+    print(f"prove_thumb: compress16a (out!=NULL, 16w) proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
+    n_scalar_ip = prove_compress16(obj_scalar, in_place=True)
+    print(f"prove_thumb: compress16a (out==NULL, 8w in-place) proved ({n_scalar_ip} instructions, {time.time() - t1:.1f}s)")
 
     for name, nw in (
         ("blake3_servil_compress8_w16a_thumbv8m", 4),
         ("blake3_servil_compress8_w36a_thumbv8m", 9),
         ("blake3_servil_compress8_w48a_thumbv8m", 12),
-        ("blake3_servil_compress8_w64a_thumbv8m", 16),
     ):
         ts = time.time()
         n_w = prove_compress8(obj_scalar, name, active_words=nw)
@@ -338,7 +347,7 @@ def main():
     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
     for name, nw, ow in (
         ("blake3_servil_compress4_mve", 16, 8),
-        ("blake3_servil_compress4_xof_mve", 16, 16),
+        ("blake3_servil_compress4_mve", 16, 16),
         ("blake3_servil_compress4_w4_mve", 4, 8),
         ("blake3_servil_compress4_w8_mve", 8, 8),
         ("blake3_servil_compress4_w12_mve", 12, 8),
@@ -348,7 +357,7 @@ def main():
         print(f"prove_thumb: {name} proved ({n_m} instructions, 4 lanes, out={ow}, {time.time() - ts:.1f}s)")
     ts = time.time()
     prove_mve_xof_control()
-    print(f"prove_thumb: compress4_xof_mve planted-fault control rejected ({time.time() - ts:.1f}s)")
+    print(f"prove_thumb: compress4_mve (out=16) planted-fault control rejected ({time.time() - ts:.1f}s)")
 
 
 if __name__ == "__main__":

@@ -8,20 +8,23 @@ Architecture & ABI:
       void blake3_servil_compress4_mve(
           uint32_t *cv4,         // r0: 8 x 4 u32 words (128 B, 4B-aligned, in/out)
           const uint32_t *msg4,  // r1: 16 x 4 u32 words (256 B, 4B-aligned, in)
-          const uint32_t *meta4  // r2: 4 x 4 u32 words (64 B, 4B-aligned, in):
+          const uint32_t *meta4, // r2: 4 x 4 u32 words (64 B, 4B-aligned, in):
                                  //     [counter_lo[4], counter_hi[4],
                                  //      block_len[4],  flags[4]]
+          uint32_t *out_hi4      // r3: optional 8 x 4 u32 words (128 B, 4B-aligned, out)
+                                 //     for 64-byte XOF upper half, or NULL for 32-byte CV
       );
 
   Computes four independent BLAKE3 32-byte chaining values in parallel (one per
   32-bit lane of each 128-bit Q register) and stores `v[i] ^ v[i + 8]` back
-  into `cv4[i]` for `i = 0..7`.
+  into `cv4[i]` for `i = 0..7`. When `out_hi4 != NULL`, first stores
+  `v[i + 8] ^ input_cv4[i]` into `out_hi4[i]` for `i = 0..7` (full 64-byte XOF).
 
-  All inputs/outputs pass in `r0..r2` (zero VFP argument registers), no
+  All inputs/outputs pass in `r0..r3` (zero VFP argument registers), no
   literal pools or `.rodata` loads are emitted (execute-only flash safe), only
-  `q0..q5` and `r3` are modified (`vpush {d8-d11}` / `vpop {d8-d11}` preserves
-  callee-saved `q4..q5`, leaving `r4..r11` and `q6..q7` untouched), and the
-  256-byte state frame keeps `sp` 8-byte aligned throughout.
+  `q0..q5`, `r3`, and `r12` are modified (`vpush {d8-d11}` / `vpop {d8-d11}`
+  preserves callee-saved `q4..q5`, leaving `r4..r11` and `q6..q7` untouched),
+  and the 256-byte state frame keeps `sp` 8-byte aligned throughout.
 
   Byte-exact against `c/blake3_mve_thumbv8m.S` (checked by CI and
   `tools/verify/long-proofs.sh`) and formally proved against BLAKE3's Lean spec
@@ -79,20 +82,19 @@ def _g_pruned(out, a, b, c, d, mx, my, nwords, read_off=None):
     out.append(f"    vstrw.32 q1, [sp, #{_state_off(d)}]")
 
 
-def _emit_compress4_mve(out, name, nwords=16, out_words=8):
+def _emit_compress4_mve(out, name, nwords=16, allow_xof=False):
     """Emit a 4-lane vertical Helium MVE BLAKE3 compression kernel with
-    zero-word pruning (`nwords` in {4, 8, 12, 16}) and `out_words` in {8, 12, 16}.
+    zero-word pruning (`nwords` in {4, 8, 12, 16}) and optional 64 B XOF output.
 
-    ABI: fn(cv4: *mut u32, msg4: *const u32, meta4: *const u32)
-      - cv4: 8 (or 12 / 16 when out_words > 8) transposed 4-lane words; input
-        cv4[0..8] holds the 8 chaining-value words and is overwritten in place
-        with output words 0..out_words (when out_words > 8, cv4[8..out_words] is
-        written with state[8..out_words] ^ input_cv4[0..(out_words - 8)] for
-        48/64 B XOF output).
+    ABI:
+      - `allow_xof=False`: fn(cv4: *mut u32, msg4: *const u32, meta4: *const u32)
+      - `allow_xof=True`:  fn(cv4: *mut u32, msg4: *const u32, meta4: *const u32, out_hi4: *mut u32)
+        When `out_hi4 != NULL`, writes `state[8..16] ^ input_cv4[0..8]` to
+        `out_hi4[0..8]` before overwriting `cv4[0..8]` with `state[0..8] ^ state[8..16]`.
       - msg4: at least `nwords` transposed 4-lane words (`msg4[nwords..16] == 0`).
       - meta4: [counter_lo[4], counter_hi[4], block_len[4], flags[4]].
     """
-    assert out_words in (8, 12, 16) and 1 <= nwords <= 16
+    assert 1 <= nwords <= 16
     out.extend([
         f'.section .text.{name},"ax",%progbits',
         ".balign 4",
@@ -104,6 +106,8 @@ def _emit_compress4_mve(out, name, nwords=16, out_words=8):
         "    vpush {d8-d11}",
         "    sub.w sp, sp, #256",
     ])
+    if allow_xof:
+        out.append("    mov r12, r3")
     for i in range(8):
         out.append(f"    vldrw.u32 q0, [r0, #{16 * i}]")
         out.append(f"    vstrw.32 q0, [sp, #{_state_off(i)}]")
@@ -121,14 +125,17 @@ def _emit_compress4_mve(out, name, nwords=16, out_words=8):
             _g_pruned(out, a, b, c, d, sched[2 * g_idx], sched[2 * g_idx + 1], nwords)
         for g_idx, (a, b, c, d) in enumerate(DIAGS):
             _g_pruned(out, a, b, c, d, sched[8 + 2 * g_idx], sched[8 + 2 * g_idx + 1], nwords)
-    # When out_words > 8 (XOF output), compute cv4[8..out_words] =
-    # state[8..out_words] ^ input_cv4[0..(out_words - 8)] BEFORE overwriting cv4[0..8]!
-    if out_words > 8:
-        for i in range(out_words - 8):
+    # When out_hi4 != NULL (XOF output), compute out_hi4[0..8] =
+    # state[8..16] ^ input_cv4[0..8] BEFORE overwriting cv4[0..8].
+    if allow_xof:
+        out.append("    cmp.w r12, #0")
+        out.append(f"    beq.w .L_{name}_lo")
+        for i in range(8):
             out.append(f"    vldrw.u32 q0, [r0, #{16 * i}]")
             out.append(f"    vldrw.u32 q1, [sp, #{_state_off(8 + i)}]")
             out.append("    veor q0, q0, q1")
-            out.append(f"    vstrw.32 q0, [r0, #{16 * (8 + i)}]")
+            out.append(f"    vstrw.32 q0, [r12, #{16 * i}]")
+        out.append(f".L_{name}_lo:")
     for i in range(8):
         out.append(f"    vldrw.u32 q0, [sp, #{_state_off(i)}]")
         out.append(f"    vldrw.u32 q1, [sp, #{_state_off(i + 8)}]")
@@ -154,11 +161,10 @@ def generate():
         ".cpu cortex-m55",
         ".thumb",
     ]
-    _emit_compress4_mve(out, "blake3_servil_compress4_mve", nwords=16, out_words=8)
-    _emit_compress4_mve(out, "blake3_servil_compress4_xof_mve", nwords=16, out_words=16)
-    _emit_compress4_mve(out, "blake3_servil_compress4_w4_mve", nwords=4, out_words=8)
-    _emit_compress4_mve(out, "blake3_servil_compress4_w8_mve", nwords=8, out_words=8)
-    _emit_compress4_mve(out, "blake3_servil_compress4_w12_mve", nwords=12, out_words=8)
+    _emit_compress4_mve(out, "blake3_servil_compress4_mve", nwords=16, allow_xof=True)
+    _emit_compress4_mve(out, "blake3_servil_compress4_w4_mve", nwords=4)
+    _emit_compress4_mve(out, "blake3_servil_compress4_w8_mve", nwords=8)
+    _emit_compress4_mve(out, "blake3_servil_compress4_w12_mve", nwords=12)
     return "\n".join(out)
 
 

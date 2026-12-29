@@ -13,16 +13,13 @@ use crate::{BLOCK_LEN, CVWords, IncrementCounter, OUT_LEN};
 
 mod asm {
     unsafe extern "C" {
-        pub fn blake3_servil_compress16a_thumbv8m(cv: *const u32, block: *const u32, meta: *const u32, out: *mut u32);
+        pub fn blake3_servil_compress16a_thumbv8m(cv: *mut u32, block: *const u32, meta: *const u32, out: *mut u32);
         pub fn blake3_servil_compress8_w16a_thumbv8m(cv: *mut u32, msg4: *const u32, meta: *const u32);
         pub fn blake3_servil_compress8_w36a_thumbv8m(cv: *mut u32, msg9: *const u32, meta: *const u32);
         pub fn blake3_servil_compress8_w48a_thumbv8m(cv: *mut u32, msg12: *const u32, meta: *const u32);
-        pub fn blake3_servil_compress8_w64a_thumbv8m(cv: *mut u32, msg16: *const u32, meta: *const u32);
         pub fn blake3_servil_unpack16_thumbv8m(src: *const u8, dst: *mut u32);
         #[cfg(blake3_cortex_m_mve)]
-        pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
-        #[cfg(blake3_cortex_m_mve)]
-        pub fn blake3_servil_compress4_xof_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
+        pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32, out_hi4: *mut u32);
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_w4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
         #[cfg(blake3_cortex_m_mve)]
@@ -70,20 +67,20 @@ fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u
     let mut out = [0u32; 16];
     let mut scratch = MaybeUninit::<[u32; 16]>::uninit();
     let block_words = aligned_block_words(block, &mut scratch);
-    // Sound: `cv` is 8 readable u32 words, `block_words` is 16 readable
-    // 4-byte-aligned u32 words, `meta` is 4 readable u32 words, and `out` is
-    // 16 writable u32 words; kernel proved by `prove_thumb.py`, Rust wrapper
-    // tested by `cortex_m_test`.
+    // Sound: `cv` is 8 readable u32 words (never written when `out` is non-null,
+    // Z3-proved with read-only `cv` region by `prove_thumb.py`), `block_words`
+    // is 16 readable 4-byte-aligned u32 words, `meta` is 4 readable u32 words,
+    // and `out` is 16 writable u32 words; Rust wrapper tested by `cortex_m_test`.
     unsafe {
-        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr(), block_words.as_ptr(), meta.as_ptr(), out.as_mut_ptr());
+        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr().cast_mut(), block_words.as_ptr(), meta.as_ptr(), out.as_mut_ptr());
     }
     out
 }
 
 /// In-place 8-word compression on Cortex-M: dispatches to the narrowest
 /// Z3-proved zero-word-pruned 8-word Thumb-2 kernel whose trailing words are
-/// verified zero (`w16a`: 652 insns, `w36a`: 732 insns, `w48a`: 780 insns,
-/// `w64a`: 844 insns — eliminating output words 8..15 and the 64 B copy).
+/// verified zero (`w16a`: 652 insns, `w36a`: 732 insns, `w48a`: 780 insns),
+/// or falls back to unified `compress16a(..., NULL)` for full 64-byte blocks.
 fn compress_in_place_asm(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
     let cbytes = counter.to_le_bytes();
     let counter_lo = u32::from_le_bytes([cbytes[0], cbytes[1], cbytes[2], cbytes[3]]);
@@ -95,21 +92,21 @@ fn compress_in_place_asm(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u
     // tier choice depends solely on public `block_len`. Checking trailing words
     // keeps dispatch bit-exact with `compress16a` even if a non-conforming
     // caller supplies non-zero trailing words.
-    let kernel: unsafe extern "C" fn(*mut u32, *const u32, *const u32) = if block_len <= 16 && block_words[4..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
-        asm::blake3_servil_compress8_w16a_thumbv8m
-    } else if block_len <= 36 && block_words[9..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
-        asm::blake3_servil_compress8_w36a_thumbv8m
-    } else if block_len <= 48 && block_words[12..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
-        asm::blake3_servil_compress8_w48a_thumbv8m
-    } else {
-        asm::blake3_servil_compress8_w64a_thumbv8m
-    };
     // Sound: `cv` is 8 readable/writable u32 words, `block_words` holds 16
     // readable 4-byte-aligned u32 words with all pruned trailing words verified
-    // zero, and `meta` holds 4 readable u32 words; every kernel is Z3-proved
-    // against BLAKE3's Lean spec by `prove_thumb.py`.
+    // zero, and `meta` holds 4 readable u32 words; every kernel (including
+    // `compress16a` with `out == NULL`) is Z3-proved against BLAKE3's Lean spec
+    // by `prove_thumb.py`.
     unsafe {
-        kernel(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
+        if block_len <= 16 && block_words[4..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
+            asm::blake3_servil_compress8_w16a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
+        } else if block_len <= 36 && block_words[9..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
+            asm::blake3_servil_compress8_w36a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
+        } else if block_len <= 48 && block_words[12..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
+            asm::blake3_servil_compress8_w48a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
+        } else {
+            asm::blake3_servil_compress16a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr(), core::ptr::null_mut());
+        }
     }
 }
 
@@ -169,22 +166,22 @@ fn compress4_short_mve_at(msg4: &[[u32; 4]; 16], block_len: u32, counters: [u64;
         [block_len; 4],
         [u32::from(root_flags); 4],
     ];
-    let kernel: unsafe extern "C" fn(*mut u32, *const u32, *const u32) = if block_len <= 16 {
-        asm::blake3_servil_compress4_w4_mve
-    } else if block_len <= 32 {
-        asm::blake3_servil_compress4_w8_mve
-    } else if block_len <= 48 {
-        asm::blake3_servil_compress4_w12_mve
-    } else {
-        asm::blake3_servil_compress4_mve
-    };
     // Sound: `cv4` is 32 writable 4-byte-aligned u32 words (128 B), `msg4` is
     // 64 readable 4-byte-aligned u32 words (256 B) with words past `block_len`
     // zeroed by caller, and `meta4` is 16 readable 4-byte-aligned u32 words
-    // (64 B). Every variant is Z3-proved against BLAKE3's Lean spec by
-    // `prove_thumb.py` and preserves r4..r11, q4..q7, sp.
+    // (64 B). Every variant (including `compress4_mve` with `out_hi4 == NULL`)
+    // is Z3-proved against BLAKE3's Lean spec by `prove_thumb.py` and preserves
+    // r4..r11, q4..q7, sp.
     unsafe {
-        kernel(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+        if block_len <= 16 {
+            asm::blake3_servil_compress4_w4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+        } else if block_len <= 32 {
+            asm::blake3_servil_compress4_w8_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+        } else if block_len <= 48 {
+            asm::blake3_servil_compress4_w12_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+        } else {
+            asm::blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast(), core::ptr::null_mut());
+        }
     }
     cv4
 }
@@ -489,10 +486,11 @@ fn hash4_mve<const N: usize>(
         // Sound: `cv4` is 32 writable 4-byte-aligned u32 words (128 B),
         // `msg4` is 64 readable 4-byte-aligned u32 words (256 B), and
         // `meta4` is 16 readable 4-byte-aligned u32 words (64 B);
-        // `blake3_servil_compress4_mve` reads/writes only those bounds and
-        // preserves r4..r11, q4..q7 (d8..d15), and sp (proved by prove_thumb.py).
+        // `blake3_servil_compress4_mve` with `out_hi4 == NULL` reads/writes
+        // only those bounds and preserves r4..r11, q4..q7 (d8..d15), and sp
+        // (proved by prove_thumb.py).
         unsafe {
-            asm::blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+            asm::blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast(), core::ptr::null_mut());
         }
     }
 
@@ -507,11 +505,11 @@ fn hash4_mve<const N: usize>(
 }
 
 /// Extend output blocks 4 at a time on Cortex-M55/M85 Helium MVE
-/// (`blake3_servil_compress4_xof_mve`, Z3-proved across all 16 output words and
-/// 4 lanes by `prove_thumb.py`). Handles full 4-block groups and 2..=3 block
-/// tails, returning bytes written (leaving at most 1 trailing block for scalar
-/// `compress_xof`), while preserving `CCR.UNALIGN_TRP = 1` safety on
-/// arbitrarily aligned `block` and `out`.
+/// (`blake3_servil_compress4_mve` with non-null `out_hi4`, Z3-proved across
+/// all 16 output words and 4 lanes by `prove_thumb.py`). Handles full 4-block
+/// groups and 2..=3 block tails, returning bytes written (leaving at most 1
+/// trailing block for scalar `compress_xof`), while preserving
+/// `CCR.UNALIGN_TRP = 1` safety on arbitrarily aligned `block` and `out`.
 #[cfg(blake3_cortex_m_mve)]
 pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut counter: u64, flags: u8, out: &mut [u8]) -> usize {
     assert_eq!(0, out.len() % BLOCK_LEN, "whole blocks only");
@@ -541,13 +539,15 @@ pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut
             cv4[w] = [cv[w]; 4];
         }
         let meta4 = [[lo(c0), lo(c1), lo(c2), lo(c3)], [hi(c0), hi(c1), hi(c2), hi(c3)], blen4, flags4];
-        // Sound: `cv4` is 64 writable 4-byte-aligned u32 words (256 B), `msg4`
-        // is 64 readable 4-byte-aligned u32 words (256 B), and `meta4` is 16
-        // readable 4-byte-aligned u32 words (64 B). `blake3_servil_compress4_xof_mve`
-        // reads/writes only those bounds and preserves r4..r11, q4..q7, and sp
+        // Sound: `cv4` is 64 writable 4-byte-aligned u32 words (256 B; `cv4[0..8]`
+        // and `cv4[8..16]` are disjoint 128 B halves), `msg4` is 64 readable
+        // 4-byte-aligned u32 words (256 B), and `meta4` is 16 readable
+        // 4-byte-aligned u32 words (64 B). `blake3_servil_compress4_mve` reads
+        // and writes only those bounds and preserves r4..r11, q4..q7, and sp
         // (Z3-proved by `prove_thumb.py` and QEMU-checked by `cross_check_thumb.py`).
         unsafe {
-            asm::blake3_servil_compress4_xof_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+            let base: *mut u32 = cv4.as_mut_ptr().cast();
+            asm::blake3_servil_compress4_mve(base, msg4.as_ptr().cast(), meta4.as_ptr().cast(), base.add(32));
         }
         for lane in 0..take {
             let dest = &mut out[done + lane * BLOCK_LEN..done + (lane + 1) * BLOCK_LEN];

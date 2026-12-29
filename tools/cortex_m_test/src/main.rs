@@ -92,7 +92,7 @@ unsafe extern "C" {
     fn blake3_servil_compress8_w36a_thumbv8m(cv: *mut u32, msg9: *const u32, meta: *const u32);
     fn blake3_servil_unpack16_thumbv8m(src: *const u8, dst: *mut u32);
     #[cfg(expect_mve)]
-    fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
+    fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32, out_hi4: *mut u32);
 }
 
 // Naked reset vector: enable CP10+CP11 (FPU / Helium MVE) in SCB->CPACR BEFORE
@@ -285,7 +285,7 @@ fn run_tests() {
             let old_ccr = read_volatile(ccr);
             write_volatile(ccr, old_ccr | (1 << 3));
             asm!("dsb", "isb", options(nostack));
-            blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+            blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast(), core::ptr::null_mut());
             write_volatile(ccr, old_ccr);
             asm!("dsb", "isb", options(nostack));
         }

@@ -415,7 +415,8 @@ HARNESS_MVE_C = """\
 extern void MVE_KERNEL(
     uint32_t *cv4,
     const uint32_t *msg4,
-    const uint32_t *meta4);
+    const uint32_t *meta4,
+    uint32_t *out_hi4);
 
 struct MveCase {
     uint32_t cv4[32];
@@ -475,6 +476,7 @@ static uint32_t call_mve_checked(
         "ldmia r3, {r4-r11}\\n"          /* 4th arg: saved_r -> seed r4..r11 */
         "push.w {r3, r12}\\n"            /* +8 -> 108 bytes */
         "sub.w sp, sp, #4\\n"            /* +4 -> 112 bytes (8-byte AAPCS aligned!) */
+        "MVE_SET_R3\\n"
         "bl MVE_KERNEL_SYM\\n"
         "add.w sp, sp, #4\\n"
         "pop.w {r3, r12}\\n"
@@ -590,6 +592,7 @@ def run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q, out_words=8):
     m.r["r0"] = Ptr("cv4", 0)
     m.r["r1"] = Ptr("msg4", 0)
     m.r["r2"] = Ptr("meta4", 0)
+    m.r["r3"] = Ptr("cv4", 128) if out_words == 16 else BitVecVal(0, 32)
     thumb.run(m, entry)
     out_bytes = bytes(simplify(regions["cv4"].read_byte(o)).as_long() for o in range(out_b))
     out_words_res = list(struct.unpack(f"<{out_u32}I", out_bytes))
@@ -630,9 +633,11 @@ def check_mve(qemu, n, name="blake3_servil_compress4_mve", out_words=8):
     o_path = os.path.join(d, "mve_harness.o")
     ld_path = os.path.join(d, "m55.ld")
     elf_path = os.path.join(d, "mve_harness.elf")
+    set_r3 = "add.w r3, r0, #128" if out_words == 16 else "movs r3, #0"
     with open(c_path, "w") as f:
         c_src = (
             HARNESS_MVE_C
+            .replace("MVE_SET_R3", set_r3)
             .replace("MVE_KERNEL_SYM", name)
             .replace("MVE_KERNEL", name)
             .replace("MVE_OUT_WORDS", str(out_u32))
@@ -696,4 +701,4 @@ if __name__ == "__main__":
     if qemu:
         n_mve = int(sys.argv[1]) if len(sys.argv) > 1 else 40
         check_mve(qemu, n_mve, "blake3_servil_compress4_mve", out_words=8)
-        check_mve(qemu, n_mve, "blake3_servil_compress4_xof_mve", out_words=16)
+        check_mve(qemu, n_mve, "blake3_servil_compress4_mve", out_words=16)

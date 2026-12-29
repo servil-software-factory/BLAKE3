@@ -12,8 +12,9 @@ strict contract checking:
 
 Instruction subset (everything c/blake3_scalar_thumbv8m.S and
 c/blake3_mve_thumbv8m.S use):
-  Thumb-2 scalar: push, pop, sub, add, str, ldr, ldrb, orr (with optional
-                  lsl #imm), movw, movt, eor, ror, bx lr.
+  Thumb-2 scalar: push, pop, sub, add, adds, subs, str, ldr, ldrb, orr (with
+                  optional lsl #imm), mov, movw, movt, cmp (#0), beq, bne, eor,
+                  ror, bx lr.
   Helium MVE:     vpush, vpop, vdup.32, vldrw.u32, vstrw.32, vadd.i32, veor,
                   vrev32.16, vshr.u32, vsli.32.
 Anything else raises Unproved.
@@ -320,8 +321,8 @@ def step(m, pc, sz, mnem, ops):
     if not m.allow_mve and base_mnem.startswith("v"):
         raise Unproved(f"FP/MVE instruction {mnem!r} disallowed in scalar-only proof at {pc:#x}")
     # Only flag-preserving instructions keep `m.z` valid; any other opcode clears
-    # it unless explicitly set below (`adds`/`subs`), preventing stale-flag reads.
-    if base_mnem not in ("str", "ldr", "ldrb", "push", "pop", "bne", "bx", "movw", "movt", "vpush", "vpop", "vldrw", "vstrw", "vadd", "veor", "vshr", "vsli"):
+    # it unless explicitly set below (`adds`/`subs`/`cmp`), preventing stale-flag reads.
+    if base_mnem not in ("str", "ldr", "ldrb", "push", "pop", "beq", "bne", "bx", "mov", "movw", "movt", "vpush", "vpop", "vldrw", "vstrw", "vadd", "veor", "vshr", "vsli"):
         m.z = None
     nxt = pc + sz
 
@@ -389,6 +390,12 @@ def step(m, pc, sz, mnem, ops):
         m.r[dst] = m.load_byte(m.r[base] + off)
         return nxt
 
+    if base_mnem == "mov" and len(ops) == 2 and not ops[1].strip().startswith("#"):
+        dst = _check_gpr(ops[0], allow_lr=True)
+        src = _check_gpr(ops[1], allow_lr=True)
+        m.r[dst] = m.r[src]
+        return nxt
+
     if base_mnem == "movw" and len(ops) == 2:
         dst = _check_gpr(ops[0], allow_lr=False)
         m.set(dst, _imm(ops[1]) & 0xFFFF)
@@ -423,16 +430,33 @@ def step(m, pc, sz, mnem, ops):
         m.z = (res.as_long() == 0)
         return nxt
 
-    if base_mnem == "bne" and len(ops) == 1:
+    if base_mnem == "cmp" and len(ops) == 2 and ops[1].strip().startswith("#"):
+        lhs = _check_gpr(ops[0], allow_lr=True)
+        imm = _imm(ops[1])
+        if imm != 0:
+            raise Unproved(f"unmodelled cmp immediate #{imm} at {pc:#x}")
+        val = m.r[lhs]
+        if isinstance(val, Ptr):
+            # Every contracted region pointer is non-null by ABI contract.
+            m.z = False
+        else:
+            sval = simplify(m.reg(lhs))
+            if not is_bv_value(sval):
+                raise Unproved(f"symbolic cmp flag at {pc:#x}: {sval!r}")
+            m.z = (sval.as_long() == 0)
+        return nxt
+
+    if base_mnem in ("beq", "bne") and len(ops) == 1:
         if m.z is None:
-            raise Unproved(f"bne with unknown Z flag at {pc:#x}")
+            raise Unproved(f"{base_mnem} with unknown Z flag at {pc:#x}")
         tm = re.match(r"(?:0x)?([0-9a-fA-F]+)(?:\s|<|$)", ops[0].strip())
         if not tm:
-            raise Unproved(f"unparsed bne target {ops[0]!r}")
+            raise Unproved(f"unparsed {base_mnem} target {ops[0]!r}")
         tgt = int(tm.group(1), 16)
         if m.code and tgt not in m.code:
-            raise Unproved(f"bne target {tgt:#x} outside disassembled kernel at {pc:#x}")
-        return nxt if m.z else tgt
+            raise Unproved(f"{base_mnem} target {tgt:#x} outside disassembled kernel at {pc:#x}")
+        taken = m.z if base_mnem == "beq" else (not m.z)
+        return tgt if taken else nxt
 
     if base_mnem == "add" and len(ops) in (3, 4):
         dst = _check_gpr(ops[0], allow_lr=False)

@@ -360,7 +360,6 @@ class ThumbVerifierTests(unittest.TestCase):
                     "blake3_servil_compress8_w16a_thumbv8m",
                     "blake3_servil_compress8_w36a_thumbv8m",
                     "blake3_servil_compress8_w48a_thumbv8m",
-                    "blake3_servil_compress8_w64a_thumbv8m",
                     "blake3_servil_unpack16_thumbv8m",
                 ],
             ),
@@ -368,7 +367,6 @@ class ThumbVerifierTests(unittest.TestCase):
                 "c/blake3_mve_thumbv8m.S",
                 [
                     "blake3_servil_compress4_mve",
-                    "blake3_servil_compress4_xof_mve",
                     "blake3_servil_compress4_w4_mve",
                     "blake3_servil_compress4_w8_mve",
                     "blake3_servil_compress4_w12_mve",
@@ -378,6 +376,26 @@ class ThumbVerifierTests(unittest.TestCase):
             text = (repo_root / s_file).read_text()
             for sym in syms:
                 self.assertIn(f'.section .text.{sym},"ax",%progbits', text)
+
+    def test_mov_cmp_zero_and_beq_semantics_and_rejections(self):
+        m = _machine()
+        m.r["r3"] = Ptr("out", 0)
+        thumb.step(m, 0, 2, "mov", ["ip", "r3"])
+        self.assertEqual(m.r["r12"], Ptr("out", 0))
+        thumb.step(m, 2, 4, "cmp.w", ["ip", "#0"])
+        self.assertEqual(thumb.step(m, 6, 4, "beq.w", ["0x20"]), 10)
+        self.assertEqual(thumb.step(m, 6, 4, "bne.w", ["0x20"]), 0x20)
+
+        m.r["r12"] = BitVecVal(0, 32)
+        thumb.step(m, 10, 4, "cmp.w", ["r12", "#0"])
+        self.assertEqual(thumb.step(m, 14, 4, "beq.w", ["0x20"]), 0x20)
+        self.assertEqual(thumb.step(m, 14, 4, "bne.w", ["0x20"]), 18)
+
+        m.r["r1"] = BitVec("sym_ptr", 32)
+        with self.assertRaisesRegex(Unproved, "symbolic cmp flag"):
+            thumb.step(m, 18, 4, "cmp.w", ["r1", "#0"])
+        with self.assertRaisesRegex(Unproved, "unmodelled cmp immediate"):
+            thumb.step(m, 18, 4, "cmp.w", ["r1", "#1"])
 
 
 if __name__ == "__main__":
