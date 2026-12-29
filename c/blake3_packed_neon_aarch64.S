@@ -61112,6 +61112,403 @@ L_x2s_out:
 _blake3_servil_neon_x2_sha3_one_block_end:
 blake3_servil_neon_x2_sha3_one_block_end:
 
+
+.globl _blake3_servil_neon_x4_sha3_one_block
+.globl blake3_servil_neon_x4_sha3_one_block
+.p2align 6
+_blake3_servil_neon_x4_sha3_one_block:
+blake3_servil_neon_x4_sha3_one_block:
+    cbz x1, L_x4s_done
+    sub sp, sp, #624
+    stp d8, d9, [sp, #0]
+    stp d10, d11, [sp, #16]
+    stp d12, d13, [sp, #32]
+    stp d14, d15, [sp, #48]
+    mov w7, #58983
+    movk w7, #27145, lsl #16
+    mov w8, #44677
+    movk w8, #47975, lsl #16
+    stp w7, w8, [sp, #64]
+    mov w7, #62322
+    movk w7, #15470, lsl #16
+    mov w8, #62778
+    movk w8, #42319, lsl #16
+    stp w7, w8, [sp, #72]
+    ubfx w14, w3, #16, #8
+    and w15, w3, #0xff
+    add x16, sp, #112
+    add x9, sp, #368
+    adr x6, L_x4s_sched_end
+L_x4s_loop:
+    mov x12, x16
+    mov x13, x0
+L_x4s_load:
+    ldr q0, [x13, #0]
+    ldr q1, [x13, #64]
+    zip1 v2.4s, v0.4s, v1.4s
+    zip2 v3.4s, v0.4s, v1.4s
+    zip1 v16.4s, v2.4s, v2.4s
+    zip2 v17.4s, v2.4s, v2.4s
+    zip1 v18.4s, v3.4s, v3.4s
+    zip2 v19.4s, v3.4s, v3.4s
+    stp q16, q17, [x12, #0]
+    stp q18, q19, [x12, #32]
+    ldr q0, [x13, #16]
+    ldr q1, [x13, #80]
+    zip1 v2.4s, v0.4s, v1.4s
+    zip2 v3.4s, v0.4s, v1.4s
+    zip1 v16.4s, v2.4s, v2.4s
+    zip2 v17.4s, v2.4s, v2.4s
+    zip1 v18.4s, v3.4s, v3.4s
+    zip2 v19.4s, v3.4s, v3.4s
+    stp q16, q17, [x12, #64]
+    stp q18, q19, [x12, #96]
+    ldr q0, [x13, #32]
+    ldr q1, [x13, #96]
+    zip1 v2.4s, v0.4s, v1.4s
+    zip2 v3.4s, v0.4s, v1.4s
+    zip1 v16.4s, v2.4s, v2.4s
+    zip2 v17.4s, v2.4s, v2.4s
+    zip1 v18.4s, v3.4s, v3.4s
+    zip2 v19.4s, v3.4s, v3.4s
+    stp q16, q17, [x12, #128]
+    stp q18, q19, [x12, #160]
+    ldr q0, [x13, #48]
+    ldr q1, [x13, #112]
+    zip1 v2.4s, v0.4s, v1.4s
+    zip2 v3.4s, v0.4s, v1.4s
+    zip1 v16.4s, v2.4s, v2.4s
+    zip2 v17.4s, v2.4s, v2.4s
+    zip1 v18.4s, v3.4s, v3.4s
+    zip2 v19.4s, v3.4s, v3.4s
+    stp q16, q17, [x12, #192]
+    stp q18, q19, [x12, #224]
+    add x13, x13, #128
+    add x12, x12, #256
+    cmp x12, x9
+    b.eq L_x4s_load
+    ldp q0, q1, [x2]
+    dup v7.4s, v1.s[3]
+    dup v6.4s, v1.s[2]
+    dup v5.4s, v1.s[1]
+    dup v4.4s, v1.s[0]
+    dup v3.4s, v0.s[3]
+    dup v2.4s, v0.s[2]
+    dup v1.4s, v0.s[1]
+    dup v0.4s, v0.s[0]
+    ldr q8, [sp, #64]
+    dup v11.4s, v8.s[3]
+    dup v10.4s, v8.s[2]
+    dup v9.4s, v8.s[1]
+    dup v8.4s, v8.s[0]
+    movi v12.4s, #0
+    movi v13.4s, #0
+    dup v14.4s, w14
+    dup v15.4s, w15
+    mov v16.16b, v0.16b
+    mov v17.16b, v1.16b
+    mov v18.16b, v2.16b
+    mov v19.16b, v3.16b
+    mov v20.16b, v4.16b
+    mov v21.16b, v5.16b
+    mov v22.16b, v6.16b
+    mov v23.16b, v7.16b
+    mov v24.16b, v8.16b
+    mov v25.16b, v9.16b
+    mov v26.16b, v10.16b
+    mov v27.16b, v11.16b
+    mov v28.16b, v12.16b
+    mov v29.16b, v13.16b
+    mov v30.16b, v14.16b
+    str q15, [sp, #96]
+    adr x5, L_x4s_sched
+L_x4s_rnd:
+    ldrb w7, [x5, #0]
+    ldrb w8, [x5, #2]
+    ldrb w10, [x5, #4]
+    ldrb w11, [x5, #6]
+    ldr q31, [x16, x7]
+    add v0.4s, v0.4s, v31.4s
+    ldr q31, [x9, x7]
+    add v16.4s, v16.4s, v31.4s
+    ldr q31, [x16, x8]
+    add v1.4s, v1.4s, v31.4s
+    ldr q31, [x9, x8]
+    add v17.4s, v17.4s, v31.4s
+    ldr q31, [x16, x10]
+    add v2.4s, v2.4s, v31.4s
+    ldr q31, [x9, x10]
+    add v18.4s, v18.4s, v31.4s
+    ldr q31, [x16, x11]
+    add v3.4s, v3.4s, v31.4s
+    ldr q31, [x9, x11]
+    add v19.4s, v19.4s, v31.4s
+    add v0.4s, v0.4s, v4.4s
+    add v1.4s, v1.4s, v5.4s
+    add v2.4s, v2.4s, v6.4s
+    add v3.4s, v3.4s, v7.4s
+    add v16.4s, v16.4s, v20.4s
+    add v17.4s, v17.4s, v21.4s
+    add v18.4s, v18.4s, v22.4s
+    add v19.4s, v19.4s, v23.4s
+    xar v12.2d, v12.2d, v0.2d, #16
+    xar v13.2d, v13.2d, v1.2d, #16
+    xar v14.2d, v14.2d, v2.2d, #16
+    xar v15.2d, v15.2d, v3.2d, #16
+    xar v28.2d, v28.2d, v16.2d, #16
+    xar v29.2d, v29.2d, v17.2d, #16
+    xar v30.2d, v30.2d, v18.2d, #16
+    add v8.4s, v8.4s, v12.4s
+    add v9.4s, v9.4s, v13.4s
+    add v10.4s, v10.4s, v14.4s
+    add v11.4s, v11.4s, v15.4s
+    add v24.4s, v24.4s, v28.4s
+    add v25.4s, v25.4s, v29.4s
+    add v26.4s, v26.4s, v30.4s
+    xar v4.2d, v4.2d, v8.2d, #12
+    xar v5.2d, v5.2d, v9.2d, #12
+    xar v6.2d, v6.2d, v10.2d, #12
+    xar v7.2d, v7.2d, v11.2d, #12
+    xar v20.2d, v20.2d, v24.2d, #12
+    xar v21.2d, v21.2d, v25.2d, #12
+    xar v22.2d, v22.2d, v26.2d, #12
+    ldrb w7, [x5, #1]
+    ldrb w8, [x5, #3]
+    ldrb w10, [x5, #5]
+    ldrb w12, [x5, #7]
+    ldr q31, [x16, x7]
+    add v0.4s, v0.4s, v31.4s
+    ldr q31, [x9, x7]
+    add v16.4s, v16.4s, v31.4s
+    ldr q31, [x16, x8]
+    add v1.4s, v1.4s, v31.4s
+    ldr q31, [x9, x8]
+    add v17.4s, v17.4s, v31.4s
+    ldr q31, [x16, x10]
+    add v2.4s, v2.4s, v31.4s
+    ldr q31, [x9, x10]
+    add v18.4s, v18.4s, v31.4s
+    ldr q31, [x16, x12]
+    add v3.4s, v3.4s, v31.4s
+    add v0.4s, v0.4s, v4.4s
+    add v1.4s, v1.4s, v5.4s
+    add v2.4s, v2.4s, v6.4s
+    add v3.4s, v3.4s, v7.4s
+    add v16.4s, v16.4s, v20.4s
+    add v17.4s, v17.4s, v21.4s
+    add v18.4s, v18.4s, v22.4s
+    xar v12.2d, v12.2d, v0.2d, #8
+    xar v13.2d, v13.2d, v1.2d, #8
+    xar v14.2d, v14.2d, v2.2d, #8
+    xar v15.2d, v15.2d, v3.2d, #8
+    xar v28.2d, v28.2d, v16.2d, #8
+    xar v29.2d, v29.2d, v17.2d, #8
+    xar v30.2d, v30.2d, v18.2d, #8
+    add v8.4s, v8.4s, v12.4s
+    add v9.4s, v9.4s, v13.4s
+    add v10.4s, v10.4s, v14.4s
+    add v11.4s, v11.4s, v15.4s
+    add v24.4s, v24.4s, v28.4s
+    add v25.4s, v25.4s, v29.4s
+    add v26.4s, v26.4s, v30.4s
+    xar v4.2d, v4.2d, v8.2d, #7
+    xar v5.2d, v5.2d, v9.2d, #7
+    xar v6.2d, v6.2d, v10.2d, #7
+    xar v7.2d, v7.2d, v11.2d, #7
+    xar v20.2d, v20.2d, v24.2d, #7
+    xar v21.2d, v21.2d, v25.2d, #7
+    xar v22.2d, v22.2d, v26.2d, #7
+    str q30, [sp, #80]
+    ldr q30, [sp, #96]
+    xar v30.2d, v30.2d, v19.2d, #16
+    add v27.4s, v27.4s, v30.4s
+    xar v23.2d, v23.2d, v27.2d, #12
+    ldr q31, [x9, x12]
+    add v19.4s, v19.4s, v31.4s
+    add v19.4s, v19.4s, v23.4s
+    xar v30.2d, v30.2d, v19.2d, #8
+    add v27.4s, v27.4s, v30.4s
+    xar v23.2d, v23.2d, v27.2d, #7
+    ldrb w7, [x5, #8]
+    ldrb w8, [x5, #10]
+    ldrb w10, [x5, #12]
+    ldrb w11, [x5, #14]
+    ldr q31, [x16, x7]
+    add v0.4s, v0.4s, v31.4s
+    ldr q31, [x9, x7]
+    add v16.4s, v16.4s, v31.4s
+    ldr q31, [x16, x8]
+    add v1.4s, v1.4s, v31.4s
+    ldr q31, [x9, x8]
+    add v17.4s, v17.4s, v31.4s
+    ldr q31, [x16, x10]
+    add v2.4s, v2.4s, v31.4s
+    ldr q31, [x9, x10]
+    add v18.4s, v18.4s, v31.4s
+    ldr q31, [x16, x11]
+    add v3.4s, v3.4s, v31.4s
+    ldr q31, [x9, x11]
+    add v19.4s, v19.4s, v31.4s
+    add v0.4s, v0.4s, v5.4s
+    add v1.4s, v1.4s, v6.4s
+    add v2.4s, v2.4s, v7.4s
+    add v3.4s, v3.4s, v4.4s
+    add v16.4s, v16.4s, v21.4s
+    add v17.4s, v17.4s, v22.4s
+    add v18.4s, v18.4s, v23.4s
+    add v19.4s, v19.4s, v20.4s
+    xar v15.2d, v15.2d, v0.2d, #16
+    xar v12.2d, v12.2d, v1.2d, #16
+    xar v13.2d, v13.2d, v2.2d, #16
+    xar v14.2d, v14.2d, v3.2d, #16
+    xar v30.2d, v30.2d, v16.2d, #16
+    xar v28.2d, v28.2d, v17.2d, #16
+    xar v29.2d, v29.2d, v18.2d, #16
+    add v10.4s, v10.4s, v15.4s
+    add v11.4s, v11.4s, v12.4s
+    add v8.4s, v8.4s, v13.4s
+    add v9.4s, v9.4s, v14.4s
+    add v26.4s, v26.4s, v30.4s
+    add v27.4s, v27.4s, v28.4s
+    add v24.4s, v24.4s, v29.4s
+    xar v5.2d, v5.2d, v10.2d, #12
+    xar v6.2d, v6.2d, v11.2d, #12
+    xar v7.2d, v7.2d, v8.2d, #12
+    xar v4.2d, v4.2d, v9.2d, #12
+    xar v21.2d, v21.2d, v26.2d, #12
+    xar v22.2d, v22.2d, v27.2d, #12
+    xar v23.2d, v23.2d, v24.2d, #12
+    ldrb w7, [x5, #9]
+    ldrb w8, [x5, #11]
+    ldrb w10, [x5, #13]
+    ldrb w12, [x5, #15]
+    ldr q31, [x16, x7]
+    add v0.4s, v0.4s, v31.4s
+    ldr q31, [x9, x7]
+    add v16.4s, v16.4s, v31.4s
+    ldr q31, [x16, x8]
+    add v1.4s, v1.4s, v31.4s
+    ldr q31, [x9, x8]
+    add v17.4s, v17.4s, v31.4s
+    ldr q31, [x16, x10]
+    add v2.4s, v2.4s, v31.4s
+    ldr q31, [x9, x10]
+    add v18.4s, v18.4s, v31.4s
+    ldr q31, [x16, x12]
+    add v3.4s, v3.4s, v31.4s
+    add v0.4s, v0.4s, v5.4s
+    add v1.4s, v1.4s, v6.4s
+    add v2.4s, v2.4s, v7.4s
+    add v3.4s, v3.4s, v4.4s
+    add v16.4s, v16.4s, v21.4s
+    add v17.4s, v17.4s, v22.4s
+    add v18.4s, v18.4s, v23.4s
+    xar v15.2d, v15.2d, v0.2d, #8
+    xar v12.2d, v12.2d, v1.2d, #8
+    xar v13.2d, v13.2d, v2.2d, #8
+    xar v14.2d, v14.2d, v3.2d, #8
+    xar v30.2d, v30.2d, v16.2d, #8
+    xar v28.2d, v28.2d, v17.2d, #8
+    xar v29.2d, v29.2d, v18.2d, #8
+    add v10.4s, v10.4s, v15.4s
+    add v11.4s, v11.4s, v12.4s
+    add v8.4s, v8.4s, v13.4s
+    add v9.4s, v9.4s, v14.4s
+    add v26.4s, v26.4s, v30.4s
+    add v27.4s, v27.4s, v28.4s
+    add v24.4s, v24.4s, v29.4s
+    xar v5.2d, v5.2d, v10.2d, #7
+    xar v6.2d, v6.2d, v11.2d, #7
+    xar v7.2d, v7.2d, v8.2d, #7
+    xar v4.2d, v4.2d, v9.2d, #7
+    xar v21.2d, v21.2d, v26.2d, #7
+    xar v22.2d, v22.2d, v27.2d, #7
+    xar v23.2d, v23.2d, v24.2d, #7
+    str q30, [sp, #96]
+    ldr q30, [sp, #80]
+    xar v30.2d, v30.2d, v19.2d, #16
+    add v25.4s, v25.4s, v30.4s
+    xar v20.2d, v20.2d, v25.2d, #12
+    ldr q31, [x9, x12]
+    add v19.4s, v19.4s, v31.4s
+    add v19.4s, v19.4s, v20.4s
+    xar v30.2d, v30.2d, v19.2d, #8
+    add v25.4s, v25.4s, v30.4s
+    xar v20.2d, v20.2d, v25.2d, #7
+    add x5, x5, #16
+    cmp x5, x6
+    b.ne L_x4s_rnd
+    eor v0.16b, v0.16b, v8.16b
+    eor v1.16b, v1.16b, v9.16b
+    eor v2.16b, v2.16b, v10.16b
+    eor v3.16b, v3.16b, v11.16b
+    eor v4.16b, v4.16b, v12.16b
+    eor v5.16b, v5.16b, v13.16b
+    eor v6.16b, v6.16b, v14.16b
+    eor v7.16b, v7.16b, v15.16b
+    zip1 v8.2d, v0.2d, v1.2d
+    zip1 v9.2d, v2.2d, v3.2d
+    zip2 v10.2d, v0.2d, v1.2d
+    zip2 v11.2d, v2.2d, v3.2d
+    uzp1 v8.4s, v8.4s, v9.4s
+    uzp1 v10.4s, v10.4s, v11.4s
+    zip1 v12.2d, v4.2d, v5.2d
+    zip1 v13.2d, v6.2d, v7.2d
+    zip2 v14.2d, v4.2d, v5.2d
+    zip2 v15.2d, v6.2d, v7.2d
+    uzp1 v12.4s, v12.4s, v13.4s
+    uzp1 v14.4s, v14.4s, v15.4s
+    stp q8, q12, [x4, #0]
+    stp q10, q14, [x4, #32]
+    ldr q31, [sp, #96]
+    eor v16.16b, v16.16b, v24.16b
+    eor v17.16b, v17.16b, v25.16b
+    eor v18.16b, v18.16b, v26.16b
+    eor v19.16b, v19.16b, v27.16b
+    eor v20.16b, v20.16b, v28.16b
+    eor v21.16b, v21.16b, v29.16b
+    eor v22.16b, v22.16b, v30.16b
+    eor v23.16b, v23.16b, v31.16b
+    zip1 v0.2d, v16.2d, v17.2d
+    zip1 v1.2d, v18.2d, v19.2d
+    zip2 v2.2d, v16.2d, v17.2d
+    zip2 v3.2d, v18.2d, v19.2d
+    uzp1 v0.4s, v0.4s, v1.4s
+    uzp1 v2.4s, v2.4s, v3.4s
+    zip1 v4.2d, v20.2d, v21.2d
+    zip1 v5.2d, v22.2d, v23.2d
+    zip2 v6.2d, v20.2d, v21.2d
+    zip2 v7.2d, v22.2d, v23.2d
+    uzp1 v4.4s, v4.4s, v5.4s
+    uzp1 v6.4s, v6.4s, v7.4s
+    stp q0, q4, [x4, #64]
+    stp q2, q6, [x4, #96]
+    add x0, x0, #256
+    add x4, x4, #128
+    subs x1, x1, #1
+    b.ne L_x4s_loop
+    ldp d8, d9, [sp, #0]
+    ldp d10, d11, [sp, #16]
+    ldp d12, d13, [sp, #32]
+    ldp d14, d15, [sp, #48]
+    add sp, sp, #624
+L_x4s_done:
+    ret
+.p2align 4
+L_x4s_sched:
+    .byte 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240
+    .byte 32, 96, 48, 160, 112, 0, 64, 208, 16, 176, 192, 80, 144, 224, 240, 128
+    .byte 48, 64, 160, 192, 208, 32, 112, 224, 96, 80, 144, 0, 176, 240, 128, 16
+    .byte 160, 112, 192, 144, 224, 48, 208, 240, 64, 0, 176, 32, 80, 128, 16, 96
+    .byte 192, 208, 144, 176, 240, 160, 224, 128, 112, 32, 80, 48, 0, 16, 96, 64
+    .byte 144, 224, 176, 80, 128, 192, 240, 16, 208, 48, 0, 160, 32, 96, 64, 112
+    .byte 176, 240, 80, 0, 16, 144, 128, 96, 224, 160, 32, 192, 48, 64, 112, 208
+L_x4s_sched_end:
+.globl _blake3_servil_neon_x4_sha3_one_block_end
+.globl blake3_servil_neon_x4_sha3_one_block_end
+_blake3_servil_neon_x4_sha3_one_block_end:
+blake3_servil_neon_x4_sha3_one_block_end:
+
 #if defined(__ELF__) && defined(__linux__)
 .section .note.GNU-stack,"",@progbits
 #endif

@@ -356,6 +356,23 @@ def jobs():
         {**x2_ob, x2_perm: ("nop", [])},
         lambda: pp.prove_neon_x2_sha3_one_block(pobj),
     ))
+    # Compact rolled FEAT_SHA3 4-lane kernel (`x4_sha3_one_block`): planted
+    # faults in an `xar` rotation and the Instance-B `b14`/`b15` register swap.
+    x4s_end = psyms["blake3_servil_neon_x4_sha3_one_block_end"]
+    x4s_ob = real(pobj, psyms["blake3_servil_neon_x4_sha3_one_block"], x4s_end, llvm=True)
+    x4s_xar = next(a for a, (m, _) in sorted(x4s_ob.items()) if m == "xar")
+    m_, o_ = x4s_ob[x4s_xar]
+    out.append((
+        f"x4_sha3_one_block mutant, an xar rotation one bit off at {x4s_xar:#x}",
+        {**x4s_ob, x4s_xar: (m_, o_[:3] + [f"#{aarch64.imm(o_[3]) + 1}"])},
+        lambda: pp.prove_neon_x4_sha3_one_block(pobj, 1),
+    ))
+    x4s_swap = next(a for a, (m, o) in sorted(x4s_ob.items()) if m == "str" and o == ["q30", "[sp, #0x50]"])
+    out.append((
+        f"x4_sha3_one_block mutant, Instance-B b14 spill dropped at {x4s_swap:#x}",
+        {**x4s_ob, x4s_swap: ("nop", [])},
+        lambda: pp.prove_neon_x4_sha3_one_block(pobj, 1),
+    ))
     return out
 
 

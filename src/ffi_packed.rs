@@ -933,9 +933,11 @@ fn hash_one_block_non_mult4_aarch64(messages: &[u8], last_len: usize, key: &CVWo
 }
 
 /// Hash `3..=15` contiguous 64-byte zero-padded one-block messages (`last_len`
-/// in `0..=64`, `counter = 0`) on AArch64 using the compact (~1.45 KiB) rolled
-/// 4-lane NEON kernel (`blake3_servil_neon_x4_one_block`) for multiples of 4
-/// and the compact (~1.6 KiB) rolled `FEAT_SHA3` 3-lane hybrid
+/// in `0..=64`, `counter = 0`) on AArch64 using the compact (~1.56 KiB) rolled
+/// `FEAT_SHA3` 4-lane kernel (`blake3_servil_neon_x4_sha3_one_block`) for
+/// multiples of 4 when `FEAT_SHA3` is available (falling back to the ~1.45 KiB
+/// non-SHA3 `blake3_servil_neon_x4_one_block` otherwise), and the compact
+/// (~1.6 KiB) rolled `FEAT_SHA3` 3-lane hybrid
 /// (`blake3_servil_neon_x3_sha3_one_block`) for non-multiples of 4 when
 /// `FEAT_SHA3` is available (#780, #783).
 #[cfg(target_arch = "aarch64")]
@@ -948,6 +950,14 @@ pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &
     let flags_len = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | ((last_len as u32) << 16);
     if n & 3 != 0 {
         hash_one_block_non_mult4_aarch64(messages, last_len, key, flags, flags_len, outputs);
+        return;
+    }
+    if crate::neon_hybrid::sha3_detected() {
+        crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_sha3_one_block as *const ());
+        // Sound: `sha3_detected()` verified FEAT_SHA3; `n % 4 == 0` so `messages` and `outputs` cover `(n / 4) * 4` contiguous lanes.
+        unsafe {
+            ffi_neon::blake3_servil_neon_x4_sha3_one_block(messages.as_ptr(), (n / 4) as u64, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+        }
         return;
     }
     crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
@@ -976,9 +986,10 @@ pub(crate) fn hash_one_block_x2_sha3_aarch64(messages: &[u8], last_len: usize, k
 }
 
 #[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 3] {
+pub(crate) fn entries_neon() -> [(&'static str, *const ()); 4] {
     [
         ("x4_one_block", ffi_neon::blake3_servil_neon_x4_one_block as *const ()),
+        ("x4_sha3_one_block", ffi_neon::blake3_servil_neon_x4_sha3_one_block as *const ()),
         ("x3_sha3_one_block", ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const ()),
         ("x2_sha3_one_block", ffi_neon::blake3_servil_neon_x2_sha3_one_block as *const ()),
     ]
@@ -1303,6 +1314,7 @@ mod ffi_neon {
         pub fn blake3_servil_neon_x4_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_x4_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_x4_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
+        pub fn blake3_servil_neon_x4_sha3_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_x3_sha3_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_x2_sha3_one_block(input: *const u8, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
@@ -2140,12 +2152,19 @@ pub(crate) mod tests {
 
         // 2. One-block `hash_one_block_x4_aarch64` across n=3..=15, last_len in 0..=64, modes, and guard pages.
         let x4_ob = ffi_neon::blake3_servil_neon_x4_one_block as *const () as usize;
+        let x4s_ob = ffi_neon::blake3_servil_neon_x4_sha3_one_block as *const () as usize;
         let x3_ob = ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const () as usize;
         let has_sha3 = crate::neon_hybrid::sha3_detected();
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x4_one_block test")] {
             let (mk, mf) = mode.key_and_flags();
             for count in 3usize..=15 {
-                let want_entry = if count % 4 != 0 && has_sha3 { x3_ob } else { x4_ob };
+                let want_entry = if !has_sha3 {
+                    x4_ob
+                } else if count % 4 == 0 {
+                    x4s_ob
+                } else {
+                    x3_ob
+                };
                 for last_len in [0usize, 1, 16, 31, 32, 48, 63, 64] {
                     for at_end in [false, true] {
                         let mut input = Guarded::new(count * crate::BLOCK_LEN, at_end);
