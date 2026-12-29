@@ -1930,7 +1930,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         rs.tail_piece = pnode;
 
         let arg = ActionArg::RoomPiece { pnode, exec: ActionExec::from_flags(self.slots[s].mode != SlotMode::Default, written >= SME2_MIN_LEN) }.encode();
-        self.dispatch_one(arg);
+        self.dispatch_one(arg, true);
     }
 
     fn alloc_piece_node(&mut self, current_slot: usize) -> u32 {
@@ -2345,16 +2345,20 @@ impl<T, B, P> Pipeline<T, B, P> {
         let arg = if count == 1 && self.local_bytes >= ROOM_LEN && self.bufs.local_rooms[0] != NONE { base | ACTION_SME2 } else { base };
         #[cfg(not(target_arch = "aarch64"))]
         let arg = base;
-        self.dispatch_one(arg);
+        #[cfg(target_os = "linux")]
+        let producer_copying = self.bufs.local_rooms[0] != NONE && self.local_bytes >= ROOM_LEN;
+        #[cfg(not(target_os = "linux"))]
+        let producer_copying = false;
+        self.dispatch_one(arg, producer_copying);
     }
 
     #[inline]
-    fn dispatch_one(&mut self, arg: u64) {
-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false);
+    fn dispatch_one(&mut self, arg: u64, producer_copying: bool) {
+        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false, producer_copying);
     }
 
     fn dispatch_many(&mut self, count: usize, near: bool) {
-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near);
+        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near, false);
     }
 
     #[inline(always)]
@@ -2663,13 +2667,16 @@ impl OpenSlotMode for OverrideOpenMode {
 }
 
 #[inline]
-fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, storage: *const PipeStorage, args: &[u64], near: bool) {
+fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, storage: *const PipeStorage, args: &[u64], near: bool, producer_copying: bool) {
     let ctx = storage as *const ();
     match source_slot {
-        // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
-        // source (whose runner is `PipeStorage::run_action`), and
-        // `*storage` stays live until every published action finishes.
-        Some(_) => unsafe { pipe_slot.source.publish_actions(ctx, args, near) },
+        Some(_) => {
+            pipe_slot.source.set_producer_copying(producer_copying);
+            // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
+            // source (whose runner is `PipeStorage::run_action`), and
+            // `*storage` stays live until every published action finishes.
+            unsafe { pipe_slot.source.publish_actions(ctx, args, near) };
+        }
         None => {
             for &arg in args {
                 // Sound: `ctx` is this Pipeline's live `PipeStorage`, as `run_action` requires.

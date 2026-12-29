@@ -129,6 +129,11 @@ impl Park {
     /// local bits set and wake an extra local worker; progress never depends on
     /// this check because the existing progress wake remains unconditional.
     pub(crate) fn wake_if_place_asleep(&self) -> bool {
+        self.wake_if_place_asleep_filtered(|_| true)
+    }
+
+    /// Like [`wake_if_place_asleep`], preferring a local parked worker matching `accept`.
+    pub(crate) fn wake_if_place_asleep_filtered(&self, mut accept: impl FnMut(usize) -> bool) -> bool {
         let Some((places, _, here)) = self.near.get() else {
             return false;
         };
@@ -138,7 +143,7 @@ impl Park {
         if self.parked.iter().zip(mine.iter()).any(|(word, &mask)| mask != 0 && (word.load() & mask) != mask) {
             return false;
         }
-        self.wake_one_of(Some(mine))
+        self.wake_one_of_filtered(Some(mine), &mut accept) || self.wake_one_of(Some(mine))
     }
 
     /// Wake one parked worker of the waker's own place, if any (any
@@ -157,16 +162,68 @@ impl Park {
         assert!(self.near.set((places, beside, here)).is_ok(), "the workers' places are set once");
     }
 
+    /// Wake one parked worker matching `accept` (preferring the waker's own
+    /// place, then its socket, then any place unless `near_only` is set).
+    /// When `spill_past_skipped` is false and the caller's own place has a
+    /// parked worker rejected by `accept` (e.g. the producer's SMT sibling)
+    /// while other local workers are awake, returns false instead of spilling
+    /// small-message work across CCX caches.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn wake_one_filtered(&self, near_only: bool, spill_past_skipped: bool, mut accept: impl FnMut(usize) -> bool) -> bool {
+        if let Some((places, beside, here)) = self.near.get() {
+            let here = here();
+            if let Some(mine) = places.get(here) {
+                if self.wake_one_of_filtered(Some(mine), &mut accept) {
+                    return true;
+                }
+                if near_only {
+                    return false;
+                }
+                if !spill_past_skipped && self.parked.iter().zip(mine.iter()).any(|(w, &m)| (w.load() & m) != 0) {
+                    return false;
+                }
+            }
+            if beside.get(here).is_some_and(|b| self.wake_one_of_filtered(Some(b), &mut accept)) {
+                return true;
+            }
+        }
+        self.wake_one_of_filtered(None, &mut accept)
+    }
+
+    /// Whether at least one worker other than `me` is currently awake (not parked).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn has_other_awake(&self, me: usize) -> bool {
+        let mut parked_others = 0usize;
+        for (i, word) in self.parked.iter().enumerate() {
+            let mut bits = word.load();
+            if i == me / 64 {
+                bits &= !(1u64 << (me % 64));
+            }
+            parked_others += bits.count_ones() as usize;
+        }
+        parked_others + 1 < self.handles.len()
+    }
+
     /// [`Park::wake_one`] among the workers of `among` (None: all).
     fn wake_one_of(&self, among: Option<&[u64]>) -> bool {
+        self.wake_one_of_filtered(among, |_| true)
+    }
+
+    /// [`Park::wake_one`] among the workers of `among` (None: all) passing `accept`.
+    fn wake_one_of_filtered(&self, among: Option<&[u64]>, mut accept: impl FnMut(usize) -> bool) -> bool {
         for (i, (word, handles)) in self.parked.iter().zip(self.handles.chunks(64)).enumerate() {
             let mask = among.map_or(u64::MAX, |m| m[i]);
             let mut bits = word.load() & mask;
             while bits != 0 {
-                let bit = 1u64 << bits.trailing_zeros();
+                let tz = bits.trailing_zeros() as usize;
+                let bit = 1u64 << tz;
+                if !accept(i * 64 + tz) {
+                    bits &= !bit;
+                    continue;
+                }
                 let before = word.fetch_and(!bit);
                 if before & bit != 0 {
-                    handles[bit.trailing_zeros() as usize].get().expect("a parked worker has set its thread").unpark();
+                    handles[tz].get().expect("a parked worker has set its thread").unpark();
                     return true;
                 }
                 bits = before & !bit & mask;
@@ -481,5 +538,65 @@ pub(crate) mod test {
                 assert_eq!(later > 0, need > fanout, "need {need}, fan-out {fanout}");
             }
         }
+    }
+
+    /// Filtered wakes (`wake_one_filtered`, `wake_if_place_asleep_filtered`)
+    /// and `has_other_awake` (BLAKE3 #237): skip rejected sibling workers,
+    /// respect `near_only` and `spill_past_skipped`, fall back when only a
+    /// rejected worker sits in an all-asleep place, and handle >64 workers.
+    #[test]
+    #[cfg(not(shuttle))]
+    fn filtered_wakes_and_has_other_awake() {
+        std::thread_local! {
+            static HERE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        }
+        let parked_in = |p: &Park, n: usize| -> Vec<usize> { (0..n).filter(|&w| (p.parked[w / 64].load() >> (w % 64)) & 1 == 1).collect() };
+        // Two places in one socket: place 0 = {0, 1}, place 1 = {2, 3}.
+        let park = park_with(4, 4, &[0, 1, 2, 3]);
+        let places: Box<[Box<[u64]>]> = [vec![0b0011u64], vec![0b1100u64]].into_iter().map(Vec::into_boxed_slice).collect();
+        let beside: Box<[Box<[u64]>]> = [vec![0b1111u64], vec![0b1111u64]].into_iter().map(Vec::into_boxed_slice).collect();
+        park.set_places(places, beside, || HERE.with(|h| h.get()));
+
+        // All 4 parked -> no other worker awake for worker 0.
+        assert!(!park.has_other_awake(0));
+
+        // Reject worker 0 (e.g. producer's SMT sibling): wakes worker 1 in place 0.
+        HERE.with(|h| h.set(0));
+        assert!(park.wake_one_filtered(true, false, |w| w != 0));
+        assert_eq!(parked_in(&park, 4), [0, 2, 3]);
+        assert!(park.has_other_awake(0));
+        assert!(!park.has_other_awake(1));
+
+        // Place 0 now has only rejected worker 0 parked:
+        // - near_only = true -> false
+        // - spill_past_skipped = false -> false (do not spill small work off-CCX)
+        // - spill_past_skipped = true -> spills to place 1 (wakes worker 2)
+        assert!(!park.wake_one_filtered(true, true, |w| w != 0));
+        assert!(!park.wake_one_filtered(false, false, |w| w != 0));
+        assert_eq!(parked_in(&park, 4), [0, 2, 3]);
+        assert!(park.wake_one_filtered(false, true, |w| w != 0));
+        assert_eq!(parked_in(&park, 4), [0, 3]);
+
+        // wake_if_place_asleep_filtered prefers non-rejected worker in an
+        // all-asleep place and falls back when only a rejected worker is parked.
+        let p2 = park_with(4, 4, &[0, 1, 2]);
+        let places2: Box<[Box<[u64]>]> = [vec![0b0011u64], vec![0b0100u64]].into_iter().map(Vec::into_boxed_slice).collect();
+        let beside2 = places2.clone();
+        p2.set_places(places2, beside2, || HERE.with(|h| h.get()));
+        HERE.with(|h| h.set(0));
+        assert!(p2.wake_if_place_asleep_filtered(|w| w != 0));
+        assert_eq!(parked_in(&p2, 4), [0, 2]);
+        // Place 1 has only worker 2 parked and rejected: falls back to waking 2.
+        HERE.with(|h| h.set(1));
+        assert!(p2.wake_if_place_asleep_filtered(|w| w != 2));
+        assert_eq!(parked_in(&p2, 4), [0]);
+
+        // Multi-word (>64 workers) has_other_awake.
+        let all70: Vec<usize> = (0..70).collect();
+        let big = park_with(70, 4, &all70);
+        assert!(!big.has_other_awake(67));
+        assert!(big.wake_one_filtered(false, true, |w| w == 69));
+        assert!(big.has_other_awake(67));
+        assert!(!big.has_other_awake(69));
     }
 }

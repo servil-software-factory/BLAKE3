@@ -492,6 +492,7 @@ mod lanes {
             pub(crate) fn unregister(slot: usize) {
                 REGISTERED.lock().unwrap().retain(|&at| at != slot);
             }
+            pub(crate) fn set_producer_copying(&self, _copying: bool) {}
             pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], _near: bool) {
                 let mut waiting = self.waiting.lock().unwrap();
                 assert!(waiting.len() + args.len() <= self.actions, "more actions than the Source was made for");
