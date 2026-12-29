@@ -79,8 +79,6 @@ pub(crate) const X86_PACKED_OVERLAP_MIN: usize = 2;
 
 #[cfg(target_arch = "x86_64")]
 type PackedFn = unsafe extern "sysv64" fn(*const u8, u64, *const u32, u32, *mut u8);
-#[cfg(target_arch = "aarch64")]
-type PackedFn = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8);
 
 #[cfg(target_arch = "x86_64")]
 type PackedTweakFn = unsafe extern "sysv64" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64);
@@ -109,17 +107,6 @@ fn neon_x4_packed_tweak_kernel(len: usize) -> PackedTweakFn {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-#[inline]
-fn neon_packed_kernel(len: usize) -> PackedFn {
-    match len {
-        16 => ffi_neon::blake3_servil_neon_p11_packed16,
-        32 => ffi_neon::blake3_servil_neon_p11_packed32,
-        64 => ffi_neon::blake3_servil_neon_p11_packed64,
-        _ => unreachable!("asserted len in {{16, 32, 64}}"),
-    }
-}
-
 #[cfg(all(test, target_arch = "aarch64"))]
 std::thread_local! {
     /// When `Some`, records `(inputs_ptr, outputs_ptr, groups)` for each NEON
@@ -130,7 +117,7 @@ std::thread_local! {
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-unsafe fn call_neon_packed(kernel: PackedFn, inputs: *const u8, groups: u64, key: *const u32, root_flags: u32, outputs: *mut u8) {
+unsafe fn call_neon_packed(kernel: PackedTweakFn, inputs: *const u8, groups: u64, key: *const u32, root_flags: u32, outputs: *mut u8) {
     crate::ran_kernel(kernel as *const ());
     #[cfg(test)]
     let _ = NEON_PACKED_CALLS.try_with(|c| {
@@ -139,9 +126,10 @@ unsafe fn call_neon_packed(kernel: PackedFn, inputs: *const u8, groups: u64, key
         }
     });
     // Sound: forwarded from caller's `unsafe fn` contract (`11 * groups * len`
-    // readable input bytes and `11 * groups` writable 32-byte output slots).
+    // readable input bytes and `11 * groups` writable 32-byte output slots);
+    // null `counters` selects counter 0 on every lane.
     unsafe {
-        kernel(inputs, groups, key, root_flags, outputs);
+        kernel(inputs, groups, key, root_flags, outputs, core::ptr::null());
     }
 }
 
@@ -298,24 +286,35 @@ fn packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
 
 /// Out-of-line padded one-group tail for ordinary packed SIMD kernels
 /// (`W = 11` on AArch64 NEON; `W` in `{8, 16}` on x86-64 AVX2/AVX-512).
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn packed_tail<const N: usize, const W: usize>(kernel: PackedTweakFn, input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT_LEN]]) {
+    const { assert!(N == 16 || N == 32 || N == 64, "packed messages are 16, 32, or 64 bytes") };
+    const { assert!(W == 11, "AArch64 packed tail width is 11") };
+    let (chunks, tail) = input.as_chunks::<N>();
+    assert!(tail.is_empty(), "packed tail input size mismatch");
+    // Sound: caller verified the target ISA for `kernel` matching `(N, W)`;
+    // 1 group writes all `W` full digests from `W` padded lanes with counter 0.
+    unsafe {
+        padded_one_group::<N, OUT_LEN, W>(chunks, outputs, |in_ptr, out_ptr| {
+            call_neon_packed(kernel, in_ptr, 1, key.as_ptr(), root_flags, out_ptr);
+        });
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 #[inline(never)]
 fn packed_tail<const N: usize, const W: usize>(kernel: PackedFn, input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT_LEN]]) {
     const { assert!(N == 16 || N == 32 || N == 64, "packed messages are 16, 32, or 64 bytes") };
-    const { assert!(W == 8 || W == 11 || W == 16, "packed tail width is 8, 11, or 16") };
+    const { assert!(W == 8 || W == 16, "x86-64 packed tail width is 8 or 16") };
     let (chunks, tail) = input.as_chunks::<N>();
     assert!(tail.is_empty(), "packed tail input size mismatch");
     // Sound: caller verified the target ISA for `kernel` matching `(N, W)`;
     // 1 group writes all `W` full digests from `W` padded lanes.
     unsafe {
         padded_one_group::<N, OUT_LEN, W>(chunks, outputs, |in_ptr, out_ptr| {
-            #[cfg(target_arch = "aarch64")]
-            call_neon_packed(kernel, in_ptr, 1, key.as_ptr(), root_flags, out_ptr);
-            #[cfg(target_arch = "x86_64")]
-            {
-                crate::ran_kernel(kernel as *const ());
-                kernel(in_ptr, 1, key.as_ptr(), root_flags, out_ptr);
-            }
+            crate::ran_kernel(kernel as *const ());
+            kernel(in_ptr, 1, key.as_ptr(), root_flags, out_ptr);
         });
     }
 }
@@ -481,14 +480,14 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
                 crate::sme2::accept(kernel as *const (), svl)
             },
             |outputs, start, groups| {
-                let kernel = neon_packed_kernel(len);
+                let kernel = neon_packed_tweak_kernel(len);
                 // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; slices cover `11 * groups` lanes from `start`.
                 unsafe {
                     call_neon_packed(kernel, input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast());
                 }
             },
             |outputs| {
-                let kernel = neon_packed_kernel(len);
+                let kernel = neon_packed_tweak_kernel(len);
                 match len {
                     16 => packed_tail::<16, 11>(kernel, input, key, root_flags, outputs),
                     32 => packed_tail::<32, 11>(kernel, input, key, root_flags, outputs),
@@ -1307,10 +1306,6 @@ mod ffi_sme2 {
 #[cfg(target_arch = "aarch64")]
 mod ffi_neon {
     unsafe extern "C" {
-        pub fn blake3_servil_neon_p11_packed16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_neon_p11_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_neon_p11_packed64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-
         pub fn blake3_servil_neon_p11_packed_tweak16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_p11_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_p11_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
@@ -1374,9 +1369,10 @@ pub(crate) mod tests {
             #[cfg(target_arch = "aarch64")]
             Platform::SME2 => (16, [ffi_sme2::blake3_servil_sme2_packed16 as *const () as usize, ffi_sme2::blake3_servil_sme2_packed32 as *const () as usize]),
             #[cfg(target_arch = "aarch64")]
-            Platform::NEON => {
-                (11, [ffi_neon::blake3_servil_neon_p11_packed16 as *const () as usize, ffi_neon::blake3_servil_neon_p11_packed32 as *const () as usize])
-            }
+            Platform::NEON => (
+                11,
+                [ffi_neon::blake3_servil_neon_p11_packed_tweak16 as *const () as usize, ffi_neon::blake3_servil_neon_p11_packed_tweak32 as *const () as usize],
+            ),
             #[cfg(target_arch = "x86_64")]
             Platform::AVX512 => {
                 (16, [ffi_x86::blake3_servil_avx512_packed16 as *const () as usize, ffi_x86::blake3_servil_avx512_packed32 as *const () as usize])
@@ -1439,7 +1435,7 @@ pub(crate) mod tests {
         }
         #[cfg(target_arch = "aarch64")]
         if matches!(platform, Platform::NEON) && !crate::neon_hybrid::apple_cores() {
-            let expected64 = ffi_neon::blake3_servil_neon_p11_packed64 as *const () as usize;
+            let expected64 = ffi_neon::blake3_servil_neon_p11_packed_tweak64 as *const () as usize;
             for count in [group_len, 2 * group_len] {
                 let input = std::vec![0x5Au8; count * 64];
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
@@ -1517,9 +1513,9 @@ pub(crate) mod tests {
         crate::initialize();
         let neon = Platform::own_core();
         let neon_entries = [
-            ffi_neon::blake3_servil_neon_p11_packed16 as *const () as usize,
-            ffi_neon::blake3_servil_neon_p11_packed32 as *const () as usize,
-            ffi_neon::blake3_servil_neon_p11_packed64 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed_tweak16 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed_tweak32 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed_tweak64 as *const () as usize,
         ];
         let key_bytes = [0x42u8; 32];
         let ctx = "blake3-servil neon packed tail test";

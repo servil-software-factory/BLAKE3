@@ -33,7 +33,8 @@ F_DSPILL = 288  # unit 1 spilled d row (64 B)
 F_MSG0 = 352    # unit 0 transposed msg words (up to 16*16 = 256 B)
 F_MSG1 = 608    # unit 1 transposed msg words (256 B)
 F_GROUPS = 864  # remaining groups counter (u64)
-FRAME = 880
+F_SC_CTR = 880  # 3 scalar lane u64 counters (24 B; zeroed once for null-counters calls)
+FRAME = 912
 
 SC_REGS = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
 
@@ -56,7 +57,7 @@ def interleave(a, b):
     return out
 
 
-def scalar_one(slot, nbytes, nwords, tweak=False):
+def scalar_one(slot, nbytes, nwords):
     s = SC_REGS
     L = []
     e = lambda inst: L.append(f"    {inst}")
@@ -69,11 +70,8 @@ def scalar_one(slot, nbytes, nwords, tweak=False):
         e(f"ldp {s[i]}, {s[i + 1]}, [x26, #{4 * i}]")
     e(f"ldp {s[8]}, {s[9]}, [sp, #{F_IVT}]")
     e(f"ldp {s[10]}, {s[11]}, [sp, #{F_IVT + 8}]")
-    if tweak:
-        e(f"ldp {s[12]}, {s[13]}, [x29, #{8 * slot}]")
-    else:
-        e(f"mov {s[12]}, wzr")
-        e(f"mov {s[13]}, wzr")
+    e(f"ldr {s[12]}, [sp, #{F_SC_CTR + 8 * slot}]")
+    e(f"ldr {s[13]}, [sp, #{F_SC_CTR + 8 * slot + 4}]")
     e(f"mov {s[14]}, #{nbytes}")
     e(f"mov {s[15]}, w27")
 
@@ -243,7 +241,7 @@ def neon_store_quad(base_reg, slots, stride=32, base_off=0):
     return L
 
 
-def emit_kernel(name, nbytes, tweak=False):
+def emit_kernel(name, nbytes):
     nwords = nbytes // 4
     L = [
         f".globl _{name}",
@@ -265,15 +263,17 @@ def emit_kernel(name, nbytes, tweak=False):
     for i, r in enumerate(range(8, 16, 2)):
         e(f"stp d{r}, d{r + 1}, [sp, #{F_D8 + 16 * i}]")
 
-    # x30 = input, x26 = key, w28 = flags | (trunc16 << 8), w27 = flags & 0xff, x25 = out, x29 = counters (tweak)
+    # x30 = input, x26 = key, w28 = flags | (trunc16 << 8), w27 = flags & 0xff, x25 = out, x29 = counters (or NULL for counter 0)
     e("mov x30, x0")
     e(f"str x1, [sp, #{F_GROUPS}]")
     e("mov x26, x2")
     e("mov w28, w3")
     e("and w27, w3, #0xff")
     e("mov x25, x4")
-    if tweak:
-        e("mov x29, x5")
+    e("mov x29, x5")
+    e(f"str xzr, [sp, #{F_SC_CTR}]")
+    e(f"str xzr, [sp, #{F_SC_CTR + 8}]")
+    e(f"str xzr, [sp, #{F_SC_CTR + 16}]")
 
     for i in range(0, 4, 2):
         e(f"mov w6, #{IV[i] & 0xffff}")
@@ -312,20 +312,30 @@ def emit_kernel(name, nbytes, tweak=False):
     e(f"mov w6, #{nbytes}")
     e("dup v14.4s, w6")
     e("dup v15.4s, w27")
-    if tweak:
-        e("add x6, x29, #24")
-        e("ldp q28, q29, [x6]")
-        e("uzp1 v12.4s, v28.4s, v29.4s")
-        e("uzp2 v13.4s, v28.4s, v29.4s")
-        e("add x6, x29, #56")
-        e("ldp q28, q29, [x6]")
-        e("uzp1 v30.4s, v28.4s, v29.4s")
-        e("uzp2 v29.4s, v28.4s, v29.4s")
-        e(f"stp q30, q29, [sp, #{F_DSPILL}]")
-    else:
-        e("movi v12.4s, #0")
-        e("movi v13.4s, #0")
-        e(f"stp q12, q13, [sp, #{F_DSPILL}]")
+    zctr_lbl = f"L_{name}_zctr"
+    actr_lbl = f"L_{name}_actr"
+    e(f"cbz x29, {zctr_lbl}")
+    e("ldp x6, x7, [x29]")
+    e(f"str x6, [sp, #{F_SC_CTR}]")
+    e(f"str x7, [sp, #{F_SC_CTR + 8}]")
+    e("ldr x6, [x29, #16]")
+    e(f"str x6, [sp, #{F_SC_CTR + 16}]")
+    e("add x6, x29, #24")
+    e("ldp q28, q29, [x6]")
+    e("uzp1 v12.4s, v28.4s, v29.4s")
+    e("uzp2 v13.4s, v28.4s, v29.4s")
+    e("add x6, x29, #56")
+    e("ldp q28, q29, [x6]")
+    e("uzp1 v30.4s, v28.4s, v29.4s")
+    e("uzp2 v29.4s, v28.4s, v29.4s")
+    e(f"stp q30, q29, [sp, #{F_DSPILL}]")
+    e("add x29, x29, #88")
+    e(f"b {actr_lbl}")
+    L.append(f"{zctr_lbl}:")
+    e("movi v12.4s, #0")
+    e("movi v13.4s, #0")
+    e(f"stp q12, q13, [sp, #{F_DSPILL}]")
+    L.append(f"{actr_lbl}:")
     e(f"stp q14, q15, [sp, #{F_DSPILL + 32}]")
 
     neon_stream = []
@@ -337,7 +347,7 @@ def emit_kernel(name, nbytes, tweak=False):
 
     scalar_stream = []
     for s in range(3):
-        scalar_stream.extend(scalar_one(s, nbytes, nwords, tweak=tweak))
+        scalar_stream.extend(scalar_one(s, nbytes, nwords))
 
     L.extend(interleave(neon_stream, scalar_stream))
 
@@ -382,8 +392,6 @@ def emit_kernel(name, nbytes, tweak=False):
     L.append(f"L_{name}_next:")
     if nbytes > 0:
         e(f"add x30, x30, #{11 * nbytes}")
-    if tweak:
-        e("add x29, x29, #88")
     e(f"ldr x6, [sp, #{F_GROUPS}]")
     e("subs x6, x6, #1")
     e(f"str x6, [sp, #{F_GROUPS}]")
@@ -2811,9 +2819,7 @@ def main():
         ".text",
     ]
     for n in (16, 32, 64):
-        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed{n}", n))
-    for n in (16, 32, 64):
-        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed_tweak{n}", n, tweak=True))
+        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed_tweak{n}", n))
     parts.append(emit_compress_at("blake3_servil_aarch64_compress_at16", 16, reg_msg=True))
     parts.append(emit_compress_at("blake3_servil_aarch64_compress_at32", 32, reg_msg=False))
     parts.append(emit_neon_x4_unified())
