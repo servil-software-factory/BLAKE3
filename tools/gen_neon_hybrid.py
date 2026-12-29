@@ -257,6 +257,13 @@ class Scalar:
         out = []
         for i in range(0, 8, 2):
             out.append(f"ldp {self.r(i)}, {self.r(i + 1)}, [x2, #{4 * i}]")
+        if self.ctr_step == "dyn":
+            assert not ctr
+            out.append(f"add x4, x3, #{self.slot}")
+            if self.slot:
+                out.append("csel x4, x3, x4, eq")
+            out.append(f"str x4, [sp, #{self.tpl}]")
+            return out
         offset = self.slot * self.ctr_step
         if ctr:
             assert not self.spill_d
@@ -419,9 +426,19 @@ class Pair(Unit):
     def prologue(self):
         # Counters of the two chunks, each duplicated within its 64-bit lane.
         sa, sb = self.slots
-        return [
-            f"add x4, x3, #{sa * self.ctr_step}",
-            f"add x5, x3, #{sb * self.ctr_step}",
+        if self.ctr_step == "dyn":
+            out = [f"add x4, x3, #{sa}"]
+            if sa:
+                out.append("csel x4, x3, x4, eq")
+            out.append(f"add x5, x3, #{sb}")
+            if sb:
+                out.append("csel x5, x3, x5, eq")
+        else:
+            out = [
+                f"add x4, x3, #{sa * self.ctr_step}",
+                f"add x5, x3, #{sb * self.ctr_step}",
+            ]
+        return out + [
             "mov w6, w4",
             "bfi x6, x6, #32, #32",
             "mov w7, w5",
@@ -550,7 +567,13 @@ class Quad(Unit):
     def prologue(self):
         out = []
         for j, s in enumerate(self.slots):
-            out += [f"add x4, x3, #{s * self.ctr_step}", f"str w4, [sp, #{self.const + 4 * j}]", "lsr x4, x4, #32", f"str w4, [sp, #{self.const + 16 + 4 * j}]"]
+            if self.ctr_step == "dyn":
+                out.append(f"add x4, x3, #{s}")
+                if s:
+                    out.append("csel x4, x3, x4, eq")
+            else:
+                out.append(f"add x4, x3, #{s * self.ctr_step}")
+            out += [f"str w4, [sp, #{self.const + 4 * j}]", "lsr x4, x4, #32", f"str w4, [sp, #{self.const + 16 + 4 * j}]"]
         return out
 
     def transpose(self, temps):
@@ -1025,7 +1048,7 @@ def xof1_kernel(name, sc):
 ROLLED_K1 = True
 
 
-def kernel(name, scalars, units, partial=False, xof=False, last=False, seq_scalars=()):
+def kernel(name, scalars, units, partial=False, xof=False, last=False, seq_scalars=(), parent_alias=None):
     """A kernel over whole chunks. With `partial`, the last scalar hashes a
     partial chunk: its block count and final block length arrive in x6 as
     `blocks | last_len << 8` (blocks in 1..=the others' count, last_len in
@@ -1055,7 +1078,20 @@ def kernel(name, scalars, units, partial=False, xof=False, last=False, seq_scala
     x_pairs, d_pairs = callee_saved(scalars + ([seq_scalars[0]] if seq_scalars else []), units)
     L = []
     e = L.append
-    e(f"{name}:")
+    if parent_alias:
+        for obj in list(scalars) + list(seq_scalars) + list(units):
+            obj.ctr_step = "dyn"
+        body_lbl = f"L_{name}_body"
+        e(f"{parent_alias}:")
+        e("mov x16, #0")
+        e(f"b {body_lbl}")
+        e(".p2align 4")
+        e(f"_{name}:")
+        e(f"{name}:")
+        e("mov x16, #1")
+        e(f"{body_lbl}:")
+    else:
+        e(f"{name}:")
     e(f"sub sp, sp, #{frame}")
     for lo, hi in x_pairs:
         e(f"stp x{lo}, x{hi}, [sp, #{F_X19 + 8 * (lo - 19)}]")
@@ -1103,6 +1139,8 @@ def kernel(name, scalars, units, partial=False, xof=False, last=False, seq_scala
         e(f"mov w7, #{IV[i + 1] & 0xffff}")
         e(f"movk w7, #{IV[i + 1] >> 16}, lsl #16")
         e(f"stp w6, w7, [sp, #{F_IVT + 4 * i}]")
+    if parent_alias:
+        e("cmp x16, #0")
     if units:
         for i in range(4):
             e(f"ldr s0, [sp, #{F_IVT + 4 * i}]")
@@ -1136,8 +1174,13 @@ def kernel(name, scalars, units, partial=False, xof=False, last=False, seq_scala
         for i in range(0, 8, 2):
             e(f"ldp {sc.r(i)}, {sc.r(i + 1)}, [x2, #{4 * i}]")
             e(f"stp {sc.r(i)}, {sc.r(i + 1)}, [x4, #{4 * i}]")
-        offset = sc.slot * sc.ctr_step
-        e(f"add x4, x3, #{offset}")
+        if sc.ctr_step == "dyn":
+            e(f"add x4, x3, #{sc.slot}")
+            if sc.slot:
+                e("csel x4, x3, x4, eq")
+        else:
+            offset = sc.slot * sc.ctr_step
+            e(f"add x4, x3, #{offset}")
         e(f"str x4, [sp, #{sc.tpl}]")
     x1_is_pointer = "x1" in pregs.values()
     if x1_is_pointer:
@@ -1482,6 +1525,21 @@ def one_block_leaf(name, *, is_32b=False):
     return L
 
 
+PARENT_ALIASES = {
+    "k2": "p2",
+    "k3": "p3",
+    "k4": "p4",
+    "k5": "p5",
+    "k7": "p7",
+    "k9": "p9",
+    "k10": "pn10",
+    "kn2": "pn2",
+    "kn4": "pn4",
+    "kn5": "pn5",
+    "kn6": "pn6",
+}
+
+
 def build():
     # One scalar chunk: 16 state registers w6..w17, w19..w22; message temp w23.
     one = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
@@ -1508,23 +1566,16 @@ def build():
     pquad = lambda idx, slots: Quad(idx, slots, u0 if idx == 0 else u1, idx == 1, "v28", "v29", rtemp="v30", **P)
     # The same with the Gs a step at a time, for the kn and pn kernels.
     nquad = lambda idx, slots: Quad(idx, slots, u0 if idx == 0 else u1, idx == 1, "v28", "v29", rtemp="v30", steps=True)
-    npquad = lambda idx, slots: Quad(idx, slots, u0 if idx == 0 else u1, idx == 1, "v28", "v29", rtemp="v30", steps=True, **P)
     # A parent (or one-block message) on the integer units beside NEON parents.
     psc1 = lambda slot: [Scalar(0, slot, one, "w23", preg="x24", ctr_step=0)]
     psc2 = lambda s0, s1: [Scalar(0, s0, two_a, "w2", "w3", preg="x0", ctr_step=0), Scalar(1, s1, two_b, "w4", "w5", preg="x1", ctr_step=0)]
     # Zero-spill sequential scalars sharing the single 16-register file (#523).
     seq2 = lambda s0, s1: [Scalar(0, s0, one, "w23", preg="x24"), Scalar(1, s1, one, "w23", preg="x24")]
-    pseq2 = lambda s0, s1: [Scalar(0, s0, one, "w23", preg="x24", ctr_step=0), Scalar(1, s1, one, "w23", preg="x24", ctr_step=0)]
     return {
-        "p2": kernel("blake3_servil_hybrid_p2", [], [plone((0, 1))]),
-        "p4": kernel("blake3_servil_hybrid_p4", psc2(0, 1), [plone((2, 3))]),
+        # p2, p3, p4, p5, p7, p9, pn2, pn4, pn5, pn6, pn10 share their chunk
+        # siblings' bodies via 2-instruction `mov x16, #0; b` entry stubs
+        # (PARENT_ALIASES); p8 stays standalone (rolled quads vs kn8 unrolled).
         "p8": kernel("blake3_servil_hybrid_p8", [], [pquad(0, (0, 1, 2, 3)), pquad(1, (4, 5, 6, 7))]),
-        # p3, p5, p7, p9: one block more on the integer units beside the
-        # NEON parents, as k3, k5, k7, k9 do for chunks.
-        "p3": kernel("blake3_servil_hybrid_p3", psc1(0), [plone((1, 2))]),
-        "p5": kernel("blake3_servil_hybrid_p5", psc1(0), [ppair(0, (1, 2)), ppair(1, (3, 4))]),
-        "p7": kernel("blake3_servil_hybrid_p7", psc1(0), [pquad(0, (1, 2, 3, 4)), ppair(1, (5, 6))]),
-        "p9": kernel("blake3_servil_hybrid_p9", psc1(0), [pquad(0, (1, 2, 3, 4)), pquad(1, (5, 6, 7, 8))]),
         # l<n>: p<n> with each lane's last block and length its own (#247),
         # for items of up to a chunk grouped by their whole blocks.
         "l2": kernel("blake3_servil_hybrid_l2", [], [plone((0, 1))], last=True),
@@ -1535,15 +1586,15 @@ def build():
         "l8": kernel("blake3_servil_hybrid_l8", [], [pquad(0, (0, 1, 2, 3)), pquad(1, (4, 5, 6, 7))], last=True),
         "l9": kernel("blake3_servil_hybrid_l9", psc1(0), [pquad(0, (1, 2, 3, 4)), pquad(1, (5, 6, 7, 8))], last=True),
         "k1": kernel("blake3_servil_hybrid_k1", sc1(0), []),
-        "k2": kernel("blake3_servil_hybrid_k2", [], [lone_pair((0, 1))]),
-        "k3": kernel("blake3_servil_hybrid_k3", sc1(0), [lone_pair((1, 2))]),
-        "k4": kernel("blake3_servil_hybrid_k4", sc2(0, 1), [lone_pair((2, 3))]),
-        "k5": kernel("blake3_servil_hybrid_k5", sc1(0), [pair(0, (1, 2)), pair(1, (3, 4))]),
+        "k2": kernel("blake3_servil_hybrid_k2", [], [lone_pair((0, 1))], parent_alias="blake3_servil_hybrid_p2"),
+        "k3": kernel("blake3_servil_hybrid_k3", sc1(0), [lone_pair((1, 2))], parent_alias="blake3_servil_hybrid_p3"),
+        "k4": kernel("blake3_servil_hybrid_k4", sc2(0, 1), [lone_pair((2, 3))], parent_alias="blake3_servil_hybrid_p4"),
+        "k5": kernel("blake3_servil_hybrid_k5", sc1(0), [pair(0, (1, 2)), pair(1, (3, 4))], parent_alias="blake3_servil_hybrid_p5"),
         "k6": kernel("blake3_servil_hybrid_k6", [], [pair(0, (2, 3)), pair(1, (4, 5))], seq_scalars=seq2(0, 1)),
-        "k7": kernel("blake3_servil_hybrid_k7", sc1(0), [quad(0, (1, 2, 3, 4)), pair(1, (5, 6))]),
+        "k7": kernel("blake3_servil_hybrid_k7", sc1(0), [quad(0, (1, 2, 3, 4)), pair(1, (5, 6))], parent_alias="blake3_servil_hybrid_p7"),
         "k8": kernel("blake3_servil_hybrid_k8", [], [quad(0, (2, 3, 4, 5)), pair(1, (6, 7))], seq_scalars=seq2(0, 1)),
-        "k9": kernel("blake3_servil_hybrid_k9", sc1(0), [quad(0, (1, 2, 3, 4)), quad(1, (5, 6, 7, 8))]),
-        "k10": kernel("blake3_servil_hybrid_k10", [], [nquad(0, (2, 3, 4, 5)), quad(1, (6, 7, 8, 9))], seq_scalars=seq2(0, 1)),
+        "k9": kernel("blake3_servil_hybrid_k9", sc1(0), [quad(0, (1, 2, 3, 4)), quad(1, (5, 6, 7, 8))], parent_alias="blake3_servil_hybrid_p9"),
+        "k10": kernel("blake3_servil_hybrid_k10", [], [nquad(0, (2, 3, 4, 5)), quad(1, (6, 7, 8, 9))], seq_scalars=seq2(0, 1), parent_alias="blake3_servil_hybrid_pn10"),
         # q<n> (n = 2..=9): n whole chunks and, in the last slot, a partial
         # chunk on the scalar side, which finishes early; the others run on
         # alone. One whole chunk plus a partial one (`n = 1`) uses `k2` on
@@ -1560,16 +1611,11 @@ def build():
         # kn<n>, pn<n>: chunks and parents on scalars and quads alone, which
         # need no SHA-3 (the quads rotate with rev32, tbl, and shl + sri):
         # with k1, k9, k10, p8, and p9, every count on a CPU without SHA-3.
-        "kn2": kernel("blake3_servil_hybrid_kn2", sc2(0, 1), []),
-        "kn4": kernel("blake3_servil_hybrid_kn4", [], [nquad(0, (0, 1, 2, 3))]),
-        "kn5": kernel("blake3_servil_hybrid_kn5", sc1(0), [nquad(0, (1, 2, 3, 4))]),
-        "kn6": kernel("blake3_servil_hybrid_kn6", [], [nquad(0, (2, 3, 4, 5))], seq_scalars=seq2(0, 1)),
+        "kn2": kernel("blake3_servil_hybrid_kn2", sc2(0, 1), [], parent_alias="blake3_servil_hybrid_pn2"),
+        "kn4": kernel("blake3_servil_hybrid_kn4", [], [nquad(0, (0, 1, 2, 3))], parent_alias="blake3_servil_hybrid_pn4"),
+        "kn5": kernel("blake3_servil_hybrid_kn5", sc1(0), [nquad(0, (1, 2, 3, 4))], parent_alias="blake3_servil_hybrid_pn5"),
+        "kn6": kernel("blake3_servil_hybrid_kn6", [], [nquad(0, (2, 3, 4, 5))], seq_scalars=seq2(0, 1), parent_alias="blake3_servil_hybrid_pn6"),
         "kn8": kernel("blake3_servil_hybrid_kn8", [], [nquad(0, (0, 1, 2, 3)), nquad(1, (4, 5, 6, 7))]),
-        "pn2": kernel("blake3_servil_hybrid_pn2", psc2(0, 1), []),
-        "pn4": kernel("blake3_servil_hybrid_pn4", [], [npquad(0, (0, 1, 2, 3))]),
-        "pn5": kernel("blake3_servil_hybrid_pn5", psc1(0), [npquad(0, (1, 2, 3, 4))]),
-        "pn6": kernel("blake3_servil_hybrid_pn6", [], [npquad(0, (2, 3, 4, 5))], seq_scalars=pseq2(0, 1)),
-        "pn10": kernel("blake3_servil_hybrid_pn10", [], [npquad(0, (2, 3, 4, 5)), npquad(1, (6, 7, 8, 9))], seq_scalars=pseq2(0, 1)),
         # x<n>: extended output, n blocks of one block's output at counters
         # counter + i (every table entry the same block), both halves; x1
         # on the integer units, x4 and x8 on NEON quads.
@@ -1638,26 +1684,34 @@ HEADER = """\
 
 
 def asm_source(kernels):
-    names = [f"blake3_servil_hybrid_{k}" for k in kernels]
     out = [HEADER]
-    for n in names:
-        out.append(f".global {n}")
-        out.append(f".global _{n}")
-        # Where each kernel's code ends, for a caller that prefetches it.
-        out.append(f".global {n}_end")
-        out.append(f".global _{n}_end")
+    for k in kernels:
+        syms = [f"blake3_servil_hybrid_{k}"]
+        if k in PARENT_ALIASES:
+            syms.append(f"blake3_servil_hybrid_{PARENT_ALIASES[k]}")
+        for n in syms:
+            out.append(f".global {n}")
+            out.append(f".global _{n}")
+            # Where each kernel's code ends, for a caller that prefetches it.
+            out.append(f".global {n}_end")
+            out.append(f".global _{n}_end")
     for n in GLOBALS:
         out.append(f".global {n}")
     out.append("#ifdef __APPLE__\n.text\n#else\n.section .text\n#endif")
     out.append(MACROS)
-    for name, body in zip(names, kernels.values()):
+    for k, body in kernels.items():
+        name = f"blake3_servil_hybrid_{k}"
+        alias = f"blake3_servil_hybrid_{PARENT_ALIASES[k]}" if k in PARENT_ALIASES else None
         out.append("        .p2align 6")
-        out.append(f"_{name}:")
+        out.append(f"_{alias}:" if alias else f"_{name}:")
         for ins in body:
             if ins.endswith(":"):
                 out.append(ins)
             else:
                 out.append("        " + ins)
+        if alias:
+            out.append(f"_{alias}_end:")
+            out.append(f"{alias}_end:")
         out.append(f"_{name}_end:")
         out.append(f"{name}_end:")
         out.append("")

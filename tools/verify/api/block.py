@@ -94,7 +94,7 @@ COMMON = {
 
 
 NATIVE = COMMON | {
-    'c/blake3_neon_hybrid_aarch64.S': '6f2762c62245a544fec056cf2773b16d8ccf2915c16598a0c96fc439fffa8200',
+    'c/blake3_neon_hybrid_aarch64.S': 'fc4a614ea3d500e8ff5603b6b971438ea7a1bcf9eb2ff161d5c2c0f04427c37a',
 }
 
 
