@@ -90,29 +90,16 @@ theorem check_input_room_overflow (count : U64) (incoming : Usize)
              hnd, han, bind_ok]
 
 /-- **Theorem (`IncVerify.new_with_domain_exact`):** `Hasher::new_with_domain`
-    initializes a fresh `ChunkState` for `(d.key, 0, d.flags, plat)`,
-    an empty `CvStack` and `Stage`, and `state = HasherState::from_hint(length_hint)`. -/
+    initializes a fresh `ChunkState` for `(d.key, 0, d.flags, plat)` and an
+    empty `CvStack` and `Stage`. -/
 theorem new_with_domain_exact [rt : IncRuntime] (hc : IncContract rt)
-    (d : domain.Domain) (plat : platform.Platform) (length_hint : Option U64)
-    (st : incremental.HasherState)
-    (hst : incremental.HasherState.from_hint length_hint = ok st) :
-    incremental.Hasher.new_with_domain d plat length_hint =
-      ok ⟨⟨d, ⟨d.key, 0#u64, d.flags, plat, []⟩, ⟨[], []⟩⟩, ⟨[]⟩, st⟩ := by
+    (d : domain.Domain) (plat : platform.Platform) :
+    incremental.Hasher.new_with_domain d plat =
+      ok ⟨⟨d, ⟨d.key, 0#u64, d.flags, plat, []⟩, ⟨[], []⟩⟩, ⟨[]⟩⟩ := by
   simp only [incremental.Hasher.new_with_domain, domain.Domain.impl.key, domain.Domain.impl.flags,
              hasher.ChunkState.new, hc.chunk_new_exact,
              hasher.CvStack.new, hc.cvstack_new_exact,
-             incremental.stage.Stage.new, hc.stage_new_exact, hst, bind_ok]
-
-/-- **Theorem (`IncVerify.new_with_domain_none_ready`):** `Hasher::new_with_domain`
-    with `length_hint = none` produces `Ready 0#u8` state and a fresh core. -/
-theorem new_with_domain_none_ready [rt : IncRuntime] (hc : IncContract rt)
-    (d : domain.Domain) (plat : platform.Platform) :
-    incremental.Hasher.new_with_domain d plat none =
-      ok ⟨⟨d, ⟨d.key, 0#u64, d.flags, plat, []⟩, ⟨[], []⟩⟩, ⟨[]⟩, .Ready 0#u8⟩ := by
-  have hst : incremental.HasherState.from_hint none = ok (.Ready 0#u8) := by
-    simp only [incremental.HasherState.from_hint, incremental.HintCode.from_hint,
-               incremental.HintCode.NONE, bind_ok]
-  exact new_with_domain_exact hc d plat none (.Ready 0#u8) hst
+             incremental.stage.Stage.new, hc.stage_new_exact, bind_ok]
 
 /-- **Theorem (`IncVerify.is_plain_exact`):** `Hasher::is_plain` returns `true`
     iff `core.domain.flags = 0#u8`. -/

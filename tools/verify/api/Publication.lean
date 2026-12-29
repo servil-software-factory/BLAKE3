@@ -12,7 +12,7 @@ abbrev Platform := platform.Platform
 abbrev tag : Platform → U8 := platform.Platform.tag
 
 theorem tags (p : Platform) :
-    UScalar.cast .U8 (read_discriminant p) = tag p ∧ tag p ≠ 0#u8 ∧
+    UScalar.cast .U8 (read_discriminant p) = tag p ∧ tag p ≥ 3#u8 ∧
     platform.Platform.from_code (tag p) = ok (some p) := by
   cases p <;> exact ⟨by rfl',by decide,by unfold platform.Platform.from_code; rfl⟩
 
@@ -64,14 +64,17 @@ theorem replace (hi old new : U8) :
   unfold x y at both
   simp only [platform.with_platform,Std.lift,bind_ok,both]
 
-theorem initial : platform.DETECTED = ok ⟨0#u16⟩ ∧ self_test.INIT_STATE = ok ⟨0#u64⟩ := by
-  rw [platform.DETECTED,self_test.INIT_STATE]; exact ⟨rfl,rfl⟩
+theorem initial : platform.DETECTED = ok ⟨0#u16⟩ := by
+  rw [platform.DETECTED]; rfl
 
 theorem inspected (h : Runtime) (hi lo : U8)
     (read : h.startup.read ⟨0#u16⟩ .Acquire = ok (slot hi lo)) :
-    @platform.is_initialized h = ok (lo != 0#u8) := by
+    @platform.is_initialized h = ok (decide (3 ≤ lo.val)) := by
+  have hge : decide (lo >= platform.MIN_PLATFORM_CODE) = decide (3 ≤ lo.val) := by
+    unfold platform.MIN_PLATFORM_CODE
+    exact decide_eq_decide.mpr (UScalar.le_equiv 3#u8 lo)
   simp only [platform.is_initialized,initial,core.sync.atomic.AtomicU16Align2U16.load,
-    bind_ok,read,platform.is_initialized_word,Std.lift,low]
+    bind_ok,read,platform.is_initialized_word,Std.lift,low,hge]
 
 theorem published (h : Runtime) (hi : U8) (p : Platform)
     (read : h.startup.read ⟨0#u16⟩ .Relaxed = ok (slot hi (tag p))) :
@@ -79,23 +82,21 @@ theorem published (h : Runtime) (hi : U8) (p : Platform)
   simp only [platform.Platform.detect,initial,core.sync.atomic.AtomicU16Align2U16.load,
     bind_ok,read,Std.lift,low,(tags p).2.2]
 
-theorem premature (h : Runtime) (hi : U8)
-    (read : h.startup.read ⟨0#u16⟩ .Relaxed = ok (slot hi 0#u8)) :
+theorem premature (h : Runtime) (hi lo : U8)
+    (unpub : lo = 0#u8 ∨ lo = 1#u8)
+    (read : h.startup.read ⟨0#u16⟩ .Relaxed = ok (slot hi lo)) :
     @platform.Platform.detect h = fail .panic := by
-  have none0 : platform.Platform.from_code 0#u8 = ok none := by
-    unfold platform.Platform.from_code; rfl
+  have noneLo : platform.Platform.from_code lo = ok none := by
+    rcases unpub with rfl | rfl <;> (unfold platform.Platform.from_code; rfl)
   simp only [platform.Platform.detect,initial,core.sync.atomic.AtomicU16Align2U16.load,
-    bind_ok,read,Std.lift,low,none0,platform.not_initialized]
+    bind_ok,read,Std.lift,low,noneLo,platform.not_initialized]
 
 /-- Subsequent reads see the given word. Even the initialization service
     calls would fail on this path. -/
 abbrev warm (v : U16) : Startup where
   read _ _ := ok v
-  pid := fail .panic
-  enter _ _ _ _ _ := fail .panic
-  finish _ _ _ := fail .panic
   record _ _ _ _ _ := fail .panic
   checks := fail .panic
-  wait _ := fail .panic
+  stop := fail .panic
 
 end Launch

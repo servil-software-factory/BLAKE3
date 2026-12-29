@@ -141,11 +141,14 @@ def reject(folder: Path, name: str, rel: str, old: str, new: str, expected_mod: 
         '-dest', str(w / 'raw'), str(w / 'api.llbc'),
     ], cwd=staged, env=c_env, out=w / 'aeneas.log', timeout=120)
 
+    shutil.copy2(EXTRA_DIR / 'Api' / 'TypesExternal.lean', w / 'gen' / 'Api' / 'TypesExternal.lean')
     shutil.copy2(EXTRA_DIR / 'Api' / 'FunsExternal.lean', w / 'gen' / 'Api' / 'FunsExternal.lean')
-    shutil.copy2(w / 'raw' / 'Types.lean', w / 'gen' / 'Api' / 'Types.lean')
+    types = (w / 'raw' / 'Types.lean').read_text().replace('public import TypesExternal', 'public import Api.TypesExternal')
     funs = (w / 'raw' / 'Funs.lean').read_text()
     funs = funs.replace('public import Types', 'public import Api.Types')
     funs = funs.replace('public import FunsExternal', 'public import Api.FunsExternal')
+    types, funs = extra_check.certificate.fix_nonzero_trait(types, funs)
+    (w / 'gen' / 'Api' / 'Types.lean').write_text(types)
     marker = f'namespace {extra_check.NS}\n'
     funs = funs.replace(marker, marker + 'variable [rt : ExtraRuntime]\n', 1)
     (w / 'gen' / 'Api' / 'Funs.lean').write_text(funs)
@@ -167,6 +170,7 @@ def reject(folder: Path, name: str, rel: str, old: str, new: str, expected_mod: 
     prereqs = [
         (ROOT / 'c2sp' / 'BLAKE3' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', ROOT / 'c2sp' / 'BLAKE3'),
         (API / 'Checked.lean', w / 'obj' / 'Checked.olean', API),
+        (w / 'gen' / 'Api' / 'TypesExternal.lean', w / 'obj' / 'Api' / 'TypesExternal.olean', w / 'gen'),
         (w / 'gen' / 'Api' / 'Types.lean', w / 'obj' / 'Api' / 'Types.olean', w / 'gen'),
         (w / 'gen' / 'Api' / 'FunsExternal.lean', w / 'obj' / 'Api' / 'FunsExternal.olean', w / 'gen'),
         (w / 'gen' / 'Api' / 'Funs.lean', w / 'obj' / 'Api' / 'Funs.olean', w / 'gen'),

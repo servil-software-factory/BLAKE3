@@ -86,11 +86,16 @@ pub(crate) unsafe fn svl_lanes() -> u64 {
     unsafe { ffi::blake3_servil_sme2_svl_lanes() }
 }
 
-/// Whether a kernel's returned SVL lane count matches the 512-bit (16-lane)
-/// kernels.
-#[inline]
-fn svl_ok(lanes: u64) -> bool {
-    lanes == GROUP as u64
+/// Record a 512-bit SME2 kernel call and return `true` iff `lanes == GROUP`
+/// (the calling thread's SVL matched 512 bits and the kernel ran).
+#[inline(always)]
+pub(crate) fn accept(kernel: *const (), lanes: u64) -> bool {
+    if lanes == GROUP as u64 {
+        crate::ran_kernel(kernel);
+        true
+    } else {
+        false
+    }
 }
 
 // Unsafe because this may only be called on CPUs that report SME2, and on
@@ -126,8 +131,7 @@ pub unsafe fn hash_many<const N: usize>(
                     full_groups as u64,
                 )
             };
-            if svl_ok(lanes) {
-                crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_512 as *const ());
+            if accept(ffi::blake3_servil_sme2_hash16_chunks_512 as *const (), lanes) {
                 done = full_groups * GROUP;
             }
         } else if N == BLOCK_LEN && !increment_counter.yes() {
@@ -162,10 +166,9 @@ pub unsafe fn hash_many<const N: usize>(
                         groups as u64,
                     )
                 };
-                if !svl_ok(lanes) {
+                if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), lanes) {
                     break;
                 }
-                crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
                 group += groups;
             }
             done = group * GROUP;
@@ -183,8 +186,7 @@ pub unsafe fn hash_many<const N: usize>(
                     blocks as u64,
                 )
             };
-            if svl_ok(lanes) {
-                crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
+            if accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), lanes) {
                 done = full_groups * GROUP;
             }
         }
@@ -268,8 +270,7 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
         } else {
             unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), flags as u32, out.as_mut_ptr(), full_groups as u64) }
         };
-        if svl_ok(lanes) {
-            crate::ran_kernel(ffi::blake3_servil_sme2_packed64 as *const ());
+        if accept(ffi::blake3_servil_sme2_packed64 as *const (), lanes) {
             done = full_groups * GROUP;
         }
     }
@@ -334,8 +335,7 @@ pub unsafe fn hash_messages_raw(lanes: &[*const u8], blocks: usize, key: &CVWord
             blocks as u64,
         )
     };
-    if svl_ok(lanes_returned) {
-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
+    if accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), lanes_returned) {
         return;
     }
     // Sound: NEON is baseline on AArch64; `lanes[..count]` and `out` hold `count` valid inputs/outputs.
@@ -362,8 +362,7 @@ pub unsafe fn hash_groups_at(chunks: &[&[u8; CHUNK_LEN]], counters: &[u64], key:
             counters.len() as u64,
         )
     };
-    if svl_ok(lanes) {
-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_at_512 as *const ());
+    if accept(ffi::blake3_servil_sme2_hash16_chunks_at_512 as *const (), lanes) {
         return;
     }
     for (g, (&counter, group)) in counters.iter().zip(chunks.chunks_exact(GROUP)).enumerate() {
@@ -422,10 +421,9 @@ pub unsafe fn hash_chunked_messages(lanes: &[*const u8; GROUP], len: usize, key:
         // The whole chunks, one group per chunk index, the counter stepping
         // by one from group to group; then the last chunk.
         let n = ffi::blake3_servil_sme2_hash16_messages_512(table, key.as_ptr(), 0, chunk_flags | 1 << 32, cvs, (chunks - 1) as u64, 16);
-        if !svl_ok(n) {
+        if !accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), n) {
             return hash_chunked_messages_neon(lanes, len, key, flags, out);
         }
-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
         let last_flags = chunk_flags | ((last_len % BLOCK_LEN) as u64) << 40;
         let n = ffi::blake3_servil_sme2_hash16_messages_512(
             table.add((chunks - 1) * GROUP),
@@ -436,10 +434,9 @@ pub unsafe fn hash_chunked_messages(lanes: &[*const u8; GROUP], len: usize, key:
             1,
             last_blocks as u64,
         );
-        if !svl_ok(n) {
+        if !accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), n) {
             return hash_chunked_messages_neon(lanes, len, key, flags, out);
         }
-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
         // Parent levels: node j of the next level joins nodes 2j and 2j + 1
         // (gathered into one 64-byte block per lane, sixteen per group); an
         // odd last node carries up. Down to two nodes, then the root.
@@ -460,17 +457,15 @@ pub unsafe fn hash_chunked_messages(lanes: &[*const u8; GROUP], len: usize, key:
                 core::ptr::copy_nonoverlapping(cv(nodes - 1, 0), cv(parents, 0), GROUP * OUT_LEN);
             }
             let n = ffi::blake3_servil_sme2_hash16_parents_512(pairs, key.as_ptr(), 0, (flags | PARENT) as u32, cvs, parents as u64);
-            if !svl_ok(n) {
+            if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), n) {
                 return hash_chunked_messages_neon(lanes, len, key, flags, out);
             }
-            crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
             nodes = parents + nodes % 2;
         }
         let n = ffi::blake3_servil_sme2_hash16_parents_512(pairs, key.as_ptr(), 0, (flags | PARENT | ROOT) as u32, cvs, 1);
-        if !svl_ok(n) {
+        if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), n) {
             return hash_chunked_messages_neon(lanes, len, key, flags, out);
         }
-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
         core::ptr::copy_nonoverlapping(cvs, out.as_mut_ptr(), count * OUT_LEN);
     }
 }
@@ -579,7 +574,9 @@ pub unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, c
 /// level's parents compress bytes nobody reads), so no NEON or scalar work
 /// falls between the SME2 kernels: 0.25 µs of other work between them puts
 /// the SME unit in its slow state for the next ones (the module's
-/// documentation).
+/// documentation). When the static `.bss` workspace is currently leased by
+/// another thread or the calling thread's SVL is not 512 bits, falls back to
+/// [`walk_neon_contended`] (bounded ~1.5 KiB stack, zero `unsafe`, NEON only).
 ///
 /// # Safety
 ///
@@ -655,83 +652,11 @@ pub unsafe fn compress_subtree_flat_to_cv(input: &[u8], ahead: usize, key: &CVWo
     out
 }
 
-/// The flat walk until `keep` chaining values remain (DEGREE, 2, or 1),
-/// which it copies into `out`. `ahead` bytes of the caller's input follow
-/// `input` in memory: the walk first prefetches as many of them as it
-/// hashes, into L2 (the next subtree's), so they arrive while it hashes.
-/// The SME unit's loads leave DRAM-resident input to come one stall after
-/// another: hash() of 128 MiB not in the caches, VM, 0.188 -> 0.162 ns/B;
-/// the same in the caches +0.6% (1 MiB 0.153 -> 0.154). Bytes past the
-/// caller's input are never prefetched (a lone 1 MiB from DRAM ran 10%
-/// slower so).
-#[inline(always)]
-unsafe fn flat_walk(
-    first: Option<&[u8; CHUNK_LEN]>,
-    input: &[u8],
-    ahead: usize,
-    key: &CVWords,
-    chunk_counter: u64,
-    flags: u8,
-    keep: usize,
-    out: &mut [u8],
-) -> usize {
-    let total_len = if first.is_some() { input.len().checked_add(CHUNK_LEN).expect("flat subtree length overflow") } else { input.len() };
-    assert!(flat_takes(total_len), "a whole subtree of 32 to 1024 chunks");
-    assert!(keep == DEGREE || keep == 2 || keep == 1, "the flat walk keeps DEGREE, 2, or 1 chaining values");
-    assert!(out.len() >= keep * OUT_LEN, "room for the chaining values kept");
-    assert!(keep < total_len / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
-    let n = total_len / CHUNK_LEN;
-    let layout = scratch_layout(n, SCRATCH);
-    let lane_groups = 8 * (n / 144);
-    let plain_groups = (n - HYBRID_GROUP * lane_groups) / GROUP;
-    assert_eq!(HYBRID_GROUP * lane_groups + GROUP * plain_groups, n, "SME2 flat walk chunk partition");
-    let mut line = input.as_ptr() as usize + input.len();
-    let end = line + ahead.min(total_len);
-    while line < end {
-        // Sound: a prefetch never faults, whatever the address.
-        unsafe { core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) line, options(nostack, readonly, preserves_flags)) };
-        line += 128;
-    }
-    if WORKSPACE_BUSY.compare_exchange(false, true, core::sync::atomic::Ordering::Acquire, core::sync::atomic::Ordering::Relaxed).is_ok() {
-        let base = SME2_WORKSPACE.0.get().cast::<u8>();
-        // Sound: exclusive lease via `WORKSPACE_BUSY` (`Acquire`) on the single
-        // 4 KiB-aligned 64 KiB `.bss` static workspace; preconditions and layout
-        // were validated above and production `walk_in` invokes only leaf
-        // kernels without re-entering `flat_walk` (if a process ever aborted or
-        // forked while leased, `WORKSPACE_BUSY` stays set and callers fall back
-        // safely to `walk_neon_contended` without data race or deadlock).
-        let kept = unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH, layout, lane_groups, plain_groups) };
-        WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
-        return kept;
-    }
-    // Contended fallback (reachable when another thread holds the `.bss`
-    // workspace concurrently): bounded ~1.5 KiB-stack NEON fold.
-    walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n)
-}
-
-/// Single 4 KiB-aligned 64 KiB `.bss` static workspace for the SME2 flat walk.
-///
-/// Off the stack (a 64 KiB stack frame is probed page-by-page on entry, putting
-/// the SME unit into its slow state at certain stack depths) and aligned to a
-/// 4 KiB boundary so the buffer residues mod 4 KiB computed by [`scratch_layout`]
-/// (0, 1 KiB, and 3 KiB) match their actual addresses. Zero-initialized in `.bss`
-/// (zero binary bloat, zero `mmap`/`pthread` syscalls, works on every OS and
-/// bare-metal `aarch64-unknown-none`). Normal single-thread or `Sme2Turn`-advised
-/// calls acquire the workspace uncontended in a single non-blocking atomic CAS;
-/// simultaneous callers fall back safely to [`walk_neon_contended`].
-#[repr(C, align(4096))]
-struct StaticWorkspace(core::cell::UnsafeCell<[u8; SCRATCH]>);
-
-// Sound: access to `SME2_WORKSPACE` is serialized exclusively by `WORKSPACE_BUSY`
-// (`Acquire` on lease acquisition, `Release` on release).
-unsafe impl Sync for StaticWorkspace {}
-
-static SME2_WORKSPACE: StaticWorkspace = StaticWorkspace(core::cell::UnsafeCell::new([0u8; SCRATCH]));
-static WORKSPACE_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// Contended fallback for [`flat_walk`] when another thread already holds
-/// `SME2_WORKSPACE`: folds the `n` chunks into `keep` subtree CVs using NEON
-/// with only ~1.5 KiB of stack storage and zero syscalls.
+/// Bounded-stack (~1.5 KiB, zero-`unsafe`, non-recursive) NEON fallback for
+/// [`flat_walk`] when `WORKSPACE_BUSY` is held by another caller or when the
+/// calling thread's SME2 SVL is not 512 bits. Keeps small worker stacks (16 KiB)
+/// off the wide recursive `tree::root_children` frames and guarantees NEON
+/// execution instead of re-entering SME2.
 #[cold]
 #[inline(never)]
 fn walk_neon_contended(
@@ -767,19 +692,16 @@ fn walk_neon_contended(
                 };
                 table.push(chunk);
             }
-            // Sound: NEON is baseline on AArch64; `table` has `step <= GROUP` chunks.
-            unsafe {
-                crate::neon_hybrid::hash_many(
-                    &table,
-                    key,
-                    chunk_counter + (base_idx + local) as u64,
-                    IncrementCounter::Yes,
-                    flags,
-                    crate::CHUNK_START,
-                    crate::CHUNK_END,
-                    &mut group_cvs[..step * OUT_LEN],
-                );
-            }
+            crate::platform::Platform::NEON.hash_many(
+                &table,
+                key,
+                chunk_counter + (base_idx + local) as u64,
+                IncrementCounter::Yes,
+                flags,
+                crate::CHUNK_START,
+                crate::CHUNK_END,
+                &mut group_cvs[..step * OUT_LEN],
+            );
             for j in 0..step {
                 stack[sp].copy_from_slice(&group_cvs[j * OUT_LEN..][..OUT_LEN]);
                 sp += 1;
@@ -798,12 +720,87 @@ fn walk_neon_contended(
             }
             local += step;
         }
-        // Debug-only: `sub_chunks` is a power of two so the stack reduces to a single root CV.
+        // Debug-only: `sub` is a power of two so the stack reduces to one root CV.
         debug_assert_eq!(sp, 1);
         out[slot * OUT_LEN..][..OUT_LEN].copy_from_slice(&stack[0]);
     }
     keep
 }
+
+/// The flat walk until `keep` chaining values remain (DEGREE, 2, or 1),
+/// which it copies into `out`. `ahead` bytes of the caller's input follow
+/// `input` in memory: the walk first prefetches as many of them as it
+/// hashes, into L2 (the next subtree's), so they arrive while it hashes.
+/// The SME unit's loads leave DRAM-resident input to come one stall after
+/// another: hash() of 128 MiB not in the caches, VM, 0.188 -> 0.162 ns/B;
+/// the same in the caches +0.6% (1 MiB 0.153 -> 0.154). Bytes past the
+/// caller's input are never prefetched (a lone 1 MiB from DRAM ran 10%
+/// slower so).
+#[inline(always)]
+unsafe fn flat_walk(
+    first: Option<&[u8; CHUNK_LEN]>,
+    input: &[u8],
+    ahead: usize,
+    key: &CVWords,
+    chunk_counter: u64,
+    flags: u8,
+    keep: usize,
+    out: &mut [u8],
+) -> usize {
+    let total_len = if first.is_some() { input.len().checked_add(CHUNK_LEN).expect("flat subtree length overflow") } else { input.len() };
+    assert!(flat_takes(total_len), "a whole subtree of 32 to 1024 chunks");
+    assert!(keep == DEGREE || keep == 2 || keep == 1, "the flat walk keeps DEGREE, 2, or 1 chaining values");
+    assert!(out.len() >= keep * OUT_LEN, "room for the chaining values kept");
+    assert!(keep < total_len / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
+    let n = total_len / CHUNK_LEN;
+    let layout = scratch_layout(n, SCRATCH);
+    let lane_groups = 8 * (n / 144);
+    let plain_groups = (n - HYBRID_GROUP * lane_groups) / GROUP;
+    assert_eq!(HYBRID_GROUP * lane_groups + GROUP * plain_groups, n, "SME2 flat walk chunk partition");
+    if WORKSPACE_BUSY.compare_exchange(false, true, core::sync::atomic::Ordering::Acquire, core::sync::atomic::Ordering::Relaxed).is_err() {
+        return walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n);
+    }
+    let mut line = input.as_ptr() as usize + input.len();
+    let end = line + ahead.min(total_len);
+    while line < end {
+        // Sound: a prefetch never faults, whatever the address.
+        unsafe { core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) line, options(nostack, readonly, preserves_flags)) };
+        line += 128;
+    }
+    let base = SME2_WORKSPACE.0.get().cast::<u8>();
+    // Sound: exclusive lease via `WORKSPACE_BUSY` (`Acquire`) on the single
+    // 4 KiB-aligned 64 KiB `.bss` static workspace; preconditions and layout
+    // were validated above and production `walk_in` invokes only leaf
+    // kernels without re-entering `flat_walk`. A losing caller returned above
+    // without touching the lease; if this lease-holder's thread SVL is not
+    // 512 bits, it releases the lease below and delegates to `walk_neon_contended`.
+    let kept = unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, layout, lane_groups, plain_groups) };
+    WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
+    match kept {
+        Some(k) => k,
+        None => walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n),
+    }
+}
+
+/// Single 4 KiB-aligned 64 KiB `.bss` static workspace for the SME2 flat walk.
+///
+/// Off the stack (a 64 KiB stack frame is probed page-by-page on entry, putting
+/// the SME unit into its slow state at certain stack depths) and aligned to a
+/// 4 KiB boundary so the buffer residues mod 4 KiB computed by [`scratch_layout`]
+/// (0, 1 KiB, and 3 KiB) match their actual addresses. Zero-initialized in `.bss`
+/// (zero binary bloat, zero `mmap`/`pthread` syscalls, works on every OS and
+/// bare-metal `aarch64-unknown-none`). Normal single-thread or `Sme2Turn`-advised
+/// calls acquire the workspace uncontended in a single non-blocking atomic CAS;
+/// simultaneous callers delegate to bounded-stack [`walk_neon_contended`].
+#[repr(C, align(4096))]
+struct StaticWorkspace(core::cell::UnsafeCell<[u8; SCRATCH]>);
+
+// Sound: access to `SME2_WORKSPACE` is serialized exclusively by `WORKSPACE_BUSY`
+// (`Acquire` on lease acquisition, `Release` on release).
+unsafe impl Sync for StaticWorkspace {}
+
+static SME2_WORKSPACE: StaticWorkspace = StaticWorkspace(core::cell::UnsafeCell::new([0u8; SCRATCH]));
+static WORKSPACE_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The flat walk in `block`, SCRATCH bytes on a 4 KiB boundary, which
 /// holds the pointer table at its start and the chaining values where
@@ -821,11 +818,10 @@ unsafe fn walk_in(
     out: &mut [u8],
     n: usize,
     base: *mut u8,
-    scratch_len: usize,
     (cvs_at, half_at): (usize, usize),
     lane_groups: usize,
     plain_groups: usize,
-) -> usize {
+) -> Option<usize> {
     let table = base as *mut *const u8;
     if let Some(c0) = first {
         // Sound: `scratch_layout` reserves `8 * n` bytes at `base`; `c0` holds `CHUNK_LEN` bytes.
@@ -841,7 +837,7 @@ unsafe fn walk_in(
         }
     }
     let table = table as *const *const u8;
-    // Sound: `scratch_layout` asserted `cvs_at` and `half_at` and their working buffers fit inside `scratch_len`.
+    // Sound: `scratch_layout` asserted `cvs_at` and `half_at` and their working buffers fit inside `SCRATCH`.
     let (mut src, mut dst) = unsafe { (base.add(cvs_at), base.add(half_at)) };
 
     let chunk_flags = flags as u32 | (crate::CHUNK_START as u32) << 8 | (crate::CHUNK_END as u32) << 16;
@@ -849,10 +845,9 @@ unsafe fn walk_in(
     unsafe {
         if lane_groups > 0 {
             let lanes = ffi::blake3_servil_sme2x2_hash_chunks_512(table, key.as_ptr(), chunk_counter, chunk_flags, src, lane_groups as u64);
-            if !svl_ok(lanes) {
-                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+            if !accept(ffi::blake3_servil_sme2x2_hash_chunks_512 as *const (), lanes) {
+                return None;
             }
-            crate::ran_kernel(ffi::blake3_servil_sme2x2_hash_chunks_512 as *const ());
         }
         let done = HYBRID_GROUP * lane_groups;
         let lanes = ffi::blake3_servil_sme2_hash16_chunks_512(
@@ -863,10 +858,9 @@ unsafe fn walk_in(
             src.add(done * OUT_LEN),
             plain_groups as u64,
         );
-        if !svl_ok(lanes) {
-            return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+        if !accept(ffi::blake3_servil_sme2_hash16_chunks_512 as *const (), lanes) {
+            return None;
         }
-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_512 as *const ());
         // Parent levels: pairs of adjacent chaining values, contiguous, from
         // `src` into `dst`, until `keep` values remain. A level of fewer than
         // sixteen parents reads 32 values from `src` and writes 16 into
@@ -881,101 +875,15 @@ unsafe fn walk_in(
             let parents = count / 2;
             let groups = parents.div_ceil(GROUP);
             let lanes = ffi::blake3_servil_sme2_hash16_parents_512(src, key.as_ptr(), 0, (flags | crate::PARENT) as u32, dst, groups as u64);
-            if !svl_ok(lanes) {
-                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
+            if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), lanes) {
+                return None;
             }
-            crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
             count = parents;
             core::mem::swap(&mut src, &mut dst);
         }
         core::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), keep * OUT_LEN);
     }
-    keep
-}
-
-/// Cold NEON fallback for [`walk_in`] when the calling thread's SVL is not
-/// 512 bits (possible per-thread on Linux). Reuses `base` (`scratch_len` bytes)
-/// with zero additional heap or large stack allocation.
-#[cold]
-#[inline(never)]
-unsafe fn walk_in_neon(
-    first: Option<&[u8; CHUNK_LEN]>,
-    input: &[u8],
-    key: &CVWords,
-    chunk_counter: u64,
-    flags: u8,
-    keep: usize,
-    out: &mut [u8],
-    n: usize,
-    base: *mut u8,
-    scratch_len: usize,
-) -> usize {
-    let (cvs_at, half_at) = scratch_layout(n, scratch_len);
-    // Sound: `scratch_layout` verified `cvs_at` and `half_at` fit in `base[..scratch_len]`.
-    let (mut src, mut dst) = unsafe { (base.add(cvs_at), base.add(half_at)) };
-    // Sound: `base` backs the exclusively leased `[u8; SCRATCH]` workspace;
-    // zero both working ranges before forming `&mut [u8]` slices.
-    unsafe {
-        core::ptr::write_bytes(src, 0, n * OUT_LEN);
-        core::ptr::write_bytes(dst, 0, (n / 2) * OUT_LEN);
-    }
-    let chunks = input.as_chunks::<CHUNK_LEN>().0;
-    // Sound: `src[..n * OUT_LEN]` was just zero-initialized above and is exclusively owned.
-    let src_bytes = unsafe { core::slice::from_raw_parts_mut(src, n * OUT_LEN) };
-    for g in 0..(n / GROUP) {
-        let mut table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = crate::stack_vec::StackVec::new();
-        let start = g * GROUP;
-        for j in 0..GROUP {
-            let idx = start + j;
-            let chunk = match first {
-                Some(c0) if idx == 0 => c0,
-                Some(_) => &chunks[idx - 1],
-                None => &chunks[idx],
-            };
-            table.push(chunk);
-        }
-        // Sound: NEON is baseline on AArch64; `table` and `src_bytes` slice have matching `GROUP` entries.
-        unsafe {
-            crate::neon_hybrid::hash_many(
-                &table,
-                key,
-                chunk_counter + start as u64,
-                IncrementCounter::Yes,
-                flags,
-                crate::CHUNK_START,
-                crate::CHUNK_END,
-                &mut src_bytes[start * OUT_LEN..][..GROUP * OUT_LEN],
-            );
-        }
-    }
-    let mut count = n;
-    while count > keep {
-        let parents = count / 2;
-        // Sound: `src[..count * OUT_LEN]` and `dst[..parents * OUT_LEN]` are disjoint initialized slices inside `base[..SCRATCH]`.
-        let pairs = unsafe { core::slice::from_raw_parts(src, count * OUT_LEN) }.as_chunks::<BLOCK_LEN>().0;
-        let dst_bytes = unsafe { core::slice::from_raw_parts_mut(dst, parents * OUT_LEN) };
-        for (g, group) in pairs.chunks(GROUP).enumerate() {
-            let table: crate::stack_vec::StackVec<&[u8; BLOCK_LEN], GROUP> = group.iter().collect();
-            // Sound: NEON is baseline on AArch64; `table` and `dst_bytes` slice have matching `group.len()` entries.
-            unsafe {
-                crate::neon_hybrid::hash_many(
-                    &table,
-                    key,
-                    0,
-                    IncrementCounter::No,
-                    flags | crate::PARENT,
-                    0,
-                    0,
-                    &mut dst_bytes[g * GROUP * OUT_LEN..][..group.len() * OUT_LEN],
-                );
-            }
-        }
-        count = parents;
-        core::mem::swap(&mut src, &mut dst);
-    }
-    // Sound: `src` holds `keep * OUT_LEN` initialized bytes disjoint from `out`.
-    unsafe { core::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), keep * OUT_LEN) };
-    keep
+    Some(keep)
 }
 
 /// Bytes of the flat walk's scratch: the pointer table, the chaining
@@ -1043,41 +951,66 @@ mod scratch_layout_tests {
     }
 
     #[test]
-    fn test_contended_workspace_fallback_matches_on_this_core_across_sizes() {
+    fn test_contended_workspace_uses_bounded_stack_neon_fallback() {
         crate::initialize();
-        let mut data = std::vec![0u8; 1024 * CHUNK_LEN];
+        let mut data = std::vec![0u8; FLAT_MAX_CHUNKS * CHUNK_LEN + 777];
         crate::test::paint_test_input(&mut data);
         let first: &[u8; CHUNK_LEN] = data[..CHUNK_LEN].try_into().unwrap();
         let key_bytes = [0x4bu8; 32];
-        let key_words = crate::platform::words_from_le_bytes_32(&key_bytes);
-        // Hold `WORKSPACE_BUSY` to force `flat_walk` onto `walk_neon_contended`.
+        // Hold `WORKSPACE_BUSY` to force `flat_walk` into bounded-stack NEON fallback.
         assert!(!WORKSPACE_BUSY.swap(true, core::sync::atomic::Ordering::Acquire));
-        let cases: &[(usize, usize)] = &[(32, 1), (32, 2), (64, 2), (128, 2), (256, DEGREE), (512, 1), (1024, 1), (1024, DEGREE)];
-        let modes: &[(crate::Mode<'_>, &CVWords, u8)] = &[(crate::Mode::Plain, crate::IV, 0), (crate::Mode::Keyed(&key_bytes), &key_words, crate::KEYED_HASH)];
-        for &(mode, key, flags) in modes {
-            let tree = crate::throughput::TreeHasher::new(mode).on_this_core();
-            for &(chunks, keep) in cases {
-                let sub_chunks = chunks / keep;
-                let level = sub_chunks.trailing_zeros();
-                for chunk_counter in [0u64, 1024u64, 1u64 << 32] {
-                    let mut out = std::vec![0u8; keep * OUT_LEN];
-                    // Sound: `WORKSPACE_BUSY` is held so `flat_walk` runs safe NEON fallback without touching SME2.
-                    let kept = unsafe { flat_walk(None, &data[..chunks * CHUNK_LEN], 0, key, chunk_counter, flags, keep, &mut out) };
-                    assert_eq!(kept, keep);
-                    let mut out_first = std::vec![0u8; keep * OUT_LEN];
-                    // Sound: `WORKSPACE_BUSY` is held so `flat_walk` runs safe NEON fallback without touching SME2.
-                    let kept_first =
-                        unsafe { flat_walk(Some(first), &data[CHUNK_LEN..chunks * CHUNK_LEN], 0, key, chunk_counter, flags, keep, &mut out_first) };
-                    assert_eq!(kept_first, keep);
-                    assert_eq!(out_first, out);
-                    let base_idx = chunk_counter / (sub_chunks as u64);
-                    for i in 0..keep {
-                        let cv = tree.subtree_cv(level, base_idx + i as u64, &data[i * sub_chunks * CHUNK_LEN..][..sub_chunks * CHUNK_LEN]);
-                        assert_eq!(&out[i * OUT_LEN..][..OUT_LEN], cv.as_bytes(), "chunks={chunks} keep={keep} ctr={chunk_counter} flags={flags} idx={i}");
-                    }
+        let mut out = [0u8; 2 * OUT_LEN];
+        let sme2_syms = [
+            ffi::blake3_servil_sme2_hash16_chunks_512 as *const () as usize,
+            ffi::blake3_servil_sme2_hash16_parents_512 as *const () as usize,
+            ffi::blake3_servil_sme2x2_hash_chunks_512 as *const () as usize,
+        ];
+        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+        // Sound: `WORKSPACE_BUSY` is held so `flat_walk` runs `walk_neon_contended` without touching SME2.
+        assert_eq!(unsafe { flat_walk(None, &data[..32 * CHUNK_LEN], 0, crate::IV, 0, 0, 2, &mut out) }, 2);
+        assert_eq!(unsafe { flat_walk(Some(first), &data[CHUNK_LEN..32 * CHUNK_LEN], 0, crate::IV, 0, 0, 2, &mut out) }, 2);
+        crate::RAN_ENTRIES.with(|r| {
+            let entries = r.borrow();
+            for sym in sme2_syms {
+                assert!(!entries.contains(&sym), "contended fallback must not invoke SME2 assembly");
+            }
+        });
+
+        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key_bytes)] {
+            let tree = crate::throughput::TreeHasher::new(mode);
+            let neon = tree.clone().on_this_core();
+            for len in [32 * CHUNK_LEN, 64 * CHUNK_LEN, 256 * CHUNK_LEN, FLAT_MAX_CHUNKS * CHUNK_LEN, FLAT_MAX_CHUNKS * CHUNK_LEN + 777] {
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                assert_eq!(tree.hash(&data[..len]), neon.hash(&data[..len]), "TreeHasher::hash len={len}");
+                if len <= FLAT_MAX_CHUNKS * CHUNK_LEN {
+                    crate::RAN_ENTRIES.with(|r| {
+                        let entries = r.borrow();
+                        for sym in sme2_syms {
+                            assert!(!entries.contains(&sym), "contended flat tree len={len} must not bounce into SME2");
+                        }
+                    });
                 }
+                let mut h = tree.hasher();
+                h.update(&data[..111]);
+                h.update(&data[111..len]);
+                assert_eq!(h.finalize(), neon.hash(&data[..len]), "Hasher framed update len={len}");
             }
         }
+        // Regression test (Rule 2 B1): even under `WORKSPACE_BUSY` contention,
+        // hashing a full 1 MiB subtree must fit on a small worker thread stack
+        // (16 KiB in release, 64 KiB in debug where unoptimized frames are larger)
+        // without overflowing into the wide 128-slot recursive tree walk.
+        let expected_1m = crate::throughput::TreeHasher::new(crate::Mode::Plain).on_this_core().hash(&data[..FLAT_MAX_CHUNKS * CHUNK_LEN]);
+        let slice_1m = std::sync::Arc::new(data[..FLAT_MAX_CHUNKS * CHUNK_LEN].to_vec());
+        let stack_bytes = if cfg!(debug_assertions) { 64 * 1024 } else { 16 * 1024 };
+        let got = std::thread::Builder::new()
+            .name("contended-small-stack".into())
+            .stack_size(stack_bytes)
+            .spawn(move || crate::convenience::hash(&slice_1m))
+            .expect("spawn small-stack worker")
+            .join()
+            .expect("1 MiB hash under WORKSPACE_BUSY contention must not overflow worker stack");
+        assert_eq!(got, expected_1m);
         WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
     }
 }
@@ -1108,12 +1041,7 @@ pub unsafe fn xof_many(cv: &CVWords, block: &[u8; crate::BLOCK_LEN], block_len: 
     let lanes = unsafe {
         ffi::blake3_servil_sme2_xof16_512(cv.as_ptr(), block.as_ptr(), counter, flags as u64 | (block_len as u64) << 8, out.as_mut_ptr(), groups as u64)
     };
-    if svl_ok(lanes) {
-        crate::ran_kernel(ffi::blake3_servil_sme2_xof16_512 as *const ());
-        groups * GROUP * crate::BLOCK_LEN
-    } else {
-        0
-    }
+    if accept(ffi::blake3_servil_sme2_xof16_512 as *const (), lanes) { groups * GROUP * crate::BLOCK_LEN } else { 0 }
 }
 
 /// Every SME2 assembly entry point, named (for the self-test's test).
@@ -1212,10 +1140,10 @@ mod test {
     }
 
     #[test]
-    fn svl_ok_accepts_only_sixteen_lanes() {
-        assert!(svl_ok(16));
+    fn accept_checks_only_sixteen_lanes() {
+        assert!(accept(core::ptr::null(), 16));
         for lanes in [0, 4, 8, 15, 17, 32, 64] {
-            assert!(!svl_ok(lanes), "lanes={lanes}");
+            assert!(!accept(core::ptr::null(), lanes), "lanes={lanes}");
         }
     }
 
@@ -1225,30 +1153,6 @@ mod test {
     #[test]
     fn neon_fallbacks_match_blake3_reference() {
         crate::initialize();
-        #[repr(C, align(4096))]
-        struct TestScratch([core::mem::MaybeUninit<u8>; SCRATCH]);
-        let mut scratch = TestScratch([core::mem::MaybeUninit::uninit(); SCRATCH]);
-        let base = scratch.0.as_mut_ptr() as *mut u8;
-        let mut data = std::vec![0u8; 256 * CHUNK_LEN];
-        crate::test::paint_test_input(&mut data);
-        for &(chunks, keep) in &[(32usize, 1usize), (32, 2), (64, 2), (256, DEGREE)] {
-            let input = &data[..chunks * CHUNK_LEN];
-            let mut out = std::vec![0u8; keep * OUT_LEN];
-            let got_keep = unsafe { walk_in_neon(None, input, crate::IV, 0, 0, keep, &mut out, chunks, base, SCRATCH) };
-            assert_eq!(got_keep, keep);
-            let mut out_first = std::vec![0u8; keep * OUT_LEN];
-            let first_chunk: &[u8; CHUNK_LEN] = input[..CHUNK_LEN].try_into().unwrap();
-            let got_first = unsafe { walk_in_neon(Some(first_chunk), &input[CHUNK_LEN..], crate::IV, 0, 0, keep, &mut out_first, chunks, base, SCRATCH) };
-            assert_eq!(got_first, keep);
-            assert_eq!(out_first, out);
-            let sub_len = (chunks / keep) * CHUNK_LEN;
-            for i in 0..keep {
-                let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain).on_this_core();
-                let level = (sub_len / CHUNK_LEN).trailing_zeros();
-                let cv = tree.subtree_cv(level, i as u64, &input[i * sub_len..][..sub_len]);
-                assert_eq!(&out[i * OUT_LEN..][..OUT_LEN], cv.as_bytes(), "chunks={chunks} keep={keep} idx={i}");
-            }
-        }
         // Chunked-messages NEON fallback across 2, 3, and 15 chunks.
         let mut golden = crate::test::Golden::new("sme2_chunked_messages_neon");
         for len in [2 * CHUNK_LEN, 2 * CHUNK_LEN + 137, 15 * CHUNK_LEN - 19] {

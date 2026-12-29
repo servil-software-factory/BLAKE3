@@ -98,8 +98,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'update_reader_swallows_error',
         'threads/src/wrappers.rs',
-        '        crate::io::copy_wide(reader, self)?;',
-        '        let read = crate::io::copy_wide(reader, self);\n'
+        '        crate::io::copy_wide(reader, self, length_hint)?;',
+        '        let read = crate::io::copy_wide(reader, self, length_hint);\n'
         '        if read.is_err() { return Ok(self); }\n        read?;',
         'WrappersAndIo',
         'dev',
@@ -107,9 +107,9 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'update_reader_rolls_back_on_error',
         'threads/src/wrappers.rs',
-        '        crate::io::copy_wide(reader, self)?;',
+        '        crate::io::copy_wide(reader, self, length_hint)?;',
         '        let mut staged = self.clone();\n'
-        '        crate::io::copy_wide(reader, &mut staged)?;\n        *self = staged;',
+        '        crate::io::copy_wide(reader, &mut staged, length_hint)?;\n        *self = staged;',
         'WrappersAndIo',
         'dev',
     ),

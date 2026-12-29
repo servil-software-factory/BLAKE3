@@ -157,7 +157,7 @@ structure IncContract (rt : IncRuntime) : Prop where
       ch'.key = ch.key ∧ ch'.flags = ch.flags ∧ ch'.platform = ch.platform ∧
       ch'.buf = ch.buf ∧ ch'.counter.val = ch.counter.val + n.val
   platform_detect_exact : rt.platform_detect = ok 0
-  platform_own_core_exact : rt.platform_own_core = ok 1
+  platform_to_own_core_exact : ∀ p, rt.platform_to_own_core p = ok 1
   stage_new_exact : rt.stage_new = ok ⟨[]⟩
   stage_clear_exact : ∀ st, rt.stage_clear st = ok ⟨[]⟩
   stage_len_exact : ∀ st, st.buf.length ≤ 16384 →
@@ -167,7 +167,6 @@ structure IncContract (rt : IncRuntime) : Prop where
     ∃ sl : S U8, rt.stage_as_bytes st = ok sl ∧ sl.val = st.buf
   kernels_on_exact : ∀ d ch p pl, rt.kernels_on d ch p pl = ok ⟨d.key, d.flags, p⟩
   core_kernels_exact : ∀ c, rt.core_kernels c = ok ⟨c.domain.key, c.domain.flags, c.chunk_state.platform⟩
-  hint_buffer_cap_total : ∀ hc, ∃ o : Option Usize, rt.hint_buffer_cap hc = ok o
   prefetch_cold_total : ∀ n p b, rt.prefetch_cold n p b = ok ()
   -- Exact C2SP semantics of `hasher::{final_node, above}` and `crate::subtree_output`:
   hasher_final_node_exact : ∀ k ch st,
@@ -193,7 +192,6 @@ structure IncContract (rt : IncRuntime) : Prop where
       (hold = false → rem.val = []) ∧
       HasherWF h' ∧ h'.core.domain = h.core.domain ∧
       h'.core.chunk_state.platform = h.core.chunk_state.platform ∧
-      h'.state = h.state ∧
       hasherBytes h' = hasherBytes h ++ consumed
   output_root_hash_exact : ∀ o,
     ∃ h : inc_api.Hash, rt.output_root_hash o = ok h ∧
@@ -230,7 +228,7 @@ def exampleRuntime : IncRuntime where
       ok { ch with counter := ctr' }
     else fail .panic
   platform_detect := ok 0
-  platform_own_core := ok 1
+  platform_to_own_core _ := ok 1
   stage_new := ok ⟨[]⟩
   stage_clear _ := ok ⟨[]⟩
   stage_len st :=
@@ -245,7 +243,6 @@ def exampleRuntime : IncRuntime where
     if h : st.buf.length ≤ Usize.max then ok (Slice.from st.buf h) else fail .panic
   kernels_on d _ p _ := ok ⟨d.key, d.flags, p⟩
   core_kernels c := ok ⟨c.domain.key, c.domain.flags, c.chunk_state.platform⟩
-  hint_buffer_cap _ := ok none
   prefetch_cold _ _ _ := ok ()
   hasher_final_node k ch st := ok ⟨k.key, k.flags, 0#u64, st.data ++ ch.buf⟩
   subtree_output inp key ctr flags _ := ok ⟨key, flags, ctr, inp.val⟩
@@ -291,8 +288,8 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
   refine ⟨exampleRuntime,
     ⟨fun _ => rfl, rfl, fun _ => rfl, fun _ _ => rfl, ?_,
      fun _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ => rfl, fun _ => rfl,
-     fun _ _ => rfl, ?_, ?_, rfl, rfl, rfl, fun _ => rfl, ?_, fun _ => rfl, ?_, fun _ _ _ _ => rfl, fun _ => rfl,
-     fun _ => ⟨none, rfl⟩, fun _ _ _ => rfl,
+     fun _ _ => rfl, ?_, ?_, rfl, fun _ => rfl, rfl, fun _ => rfl, ?_, fun _ => rfl, ?_, fun _ _ _ _ => rfl, fun _ => rfl,
+     fun _ _ _ => rfl,
      fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ _ _ => rfl,
      ?_, ?_, ?_, ?_, fun _ => rfl⟩⟩
   · intro s _ target
@@ -341,7 +338,7 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
     refine ⟨Slice.from [] (Nat.zero_le _), { h with core := c', stage := ⟨[]⟩ }, inp.val,
             by change (if h : _ then _ else _) = _; rw [dite_eq_left hch_lt],
             by simp [Slice.from_val], fun _ => by simp [Slice.from_val],
-            ⟨⟨rfl, rfl, ?_, ?_, ?_⟩, by simp, ?_⟩, rfl, rfl, rfl, ?_⟩
+            ⟨⟨rfl, rfl, ?_, ?_, ?_⟩, by simp, ?_⟩, rfl, rfl, ?_⟩
     · rw [List.length_drop]; omega
     · rw [List.length_take, UScalar.ofNatCore_val_eq]; omega
     · rw [UScalar.ofNatCore_val_eq, List.length_drop]; omega

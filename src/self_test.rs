@@ -30,10 +30,10 @@
 //! that case's fold; unusual alignments and lengths catch alignment/padding
 //! faults.
 //!
-//! `initialize()` runs it once per process through a lock-free atomic barrier and
-//! allocates nothing: its case buffers (~6 KiB total, excluding kernel call
-//! frames; tested inside a 128 KiB thread stack) live on the calling thread's
-//! stack while it runs.
+//! `initialize()` runs it once per process via `DETECTED`'s atomic low-byte
+//! transition (`0 -> INITIALIZING -> platform`) and allocates nothing: its
+//! case buffers (~6 KiB total, excluding kernel call frames; tested inside a
+//! 128 KiB thread stack) live on the calling thread's stack while it runs.
 
 use crate::platform::Platform;
 
@@ -203,17 +203,21 @@ fn many(platform: Platform, messages: &[u8], offset: usize, len: usize, out: &mu
         message[..len].copy_from_slice(&bytes[..len]);
     }
     let mut digests = [[0u8; crate::OUT_LEN]; BATCH_COUNT];
+    // Sound: `buffer` is zero-initialized, `batch` spans `count` whole
+    // `slot`-byte slots (`slot = slot_len(len)`), and only `message[..len]`
+    // was written so trailing padding bytes `message[len..slot]` remain zero.
+    let part = unsafe { crate::throughput::Part::from_checked_slots(batch, len, slot) };
     #[cfg(target_arch = "aarch64")]
     let sme2_verified = if matches!(platform, Platform::SME2) && len == crate::BLOCK_LEN && count >= 2 {
         let turn = crate::platform::Sme2Turn::take(platform, true);
         crate::many::hash_run(batch, crate::IV, 0, &mut digests[..count], turn.platform())
     } else {
-        crate::hash_many_serial_from(platform, batch, len, slot, crate::IV, 0, &mut digests[..count]);
+        crate::hash_many_serial_from(platform, part, crate::IV, 0, &mut digests[..count]);
         false
     };
     #[cfg(not(target_arch = "aarch64"))]
     let sme2_verified = {
-        crate::hash_many_serial_from(platform, batch, len, slot, crate::IV, 0, &mut digests[..count]);
+        crate::hash_many_serial_from(platform, part, crate::IV, 0, &mut digests[..count]);
         false
     };
     for (to, digest) in out.chunks_mut(crate::OUT_LEN).zip(&digests) {
@@ -370,25 +374,8 @@ pub(crate) fn fail_stop() -> ! {
     arch_fail_stop()
 }
 
-#[cfg(unix)]
-type InitAtomic = core::sync::atomic::AtomicU64;
-#[cfg(unix)]
-type InitVal = u64;
-#[cfg(not(unix))]
-type InitAtomic = core::sync::atomic::AtomicU8;
-#[cfg(not(unix))]
-type InitVal = u8;
-
-/// Process-wide initialization state for `ensure_slow()`:
-/// `0` = uninitialized, `2` = initialized, `(1u64 << 32) | pid` (on Unix) or `1`
-/// (on non-Unix) = currently running in that process. Packing the owning Unix
-/// PID atomically into the running tag prevents a post-`fork()` child from
-/// deadlocking forever if `fork()` happened while another thread held the
-/// barrier; non-Unix targets (including 32-bit Cortex-M) stay on `AtomicU8`.
-static INIT_STATE: InitAtomic = InitAtomic::new(0);
-
 /// Test-only rendezvous hooks so a subprocess test can hold the real winner
-/// inside `run()` while real contending callers park in `INIT.call_once`.
+/// inside `run()` while verifying publication ordering and concurrent-init fail-stop.
 #[cfg(test)]
 static HOLD_RUN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
@@ -404,10 +391,9 @@ static PLANTED_FAILURE: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 #[cfg(test)]
 static PLANTED_WRONG_CASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
 
-/// Run the self-test unless it has passed: once per process, the first
-/// caller running it and any other waiting. `platform::is_initialized()`
-/// loads `DETECTED` with `Acquire`, pairing with `Platform::record`'s
-/// `Release` store at the end of `run()`.
+/// Run the self-test unless a verified platform has already been published in
+/// `DETECTED`. `platform::is_initialized()` loads `DETECTED` with `Acquire`,
+/// pairing with `Platform::record`'s `Release` store at the end of `run()`.
 #[inline]
 pub(crate) fn ensure() {
     if !crate::platform::is_initialized() {
@@ -424,76 +410,24 @@ impl Drop for Failed {
     }
 }
 
+/// Startup self-test transition via `DETECTED`'s low byte (`0 -> INITIALIZING -> platform`).
+///
+/// Post-initialization calls return immediately (`AlreadyInitialized`). A
+/// concurrent `initialize()` call while another thread is still running the
+/// startup self-test violates the single-threaded startup-coordination contract
+/// and immediately `fail_stop()`s (`ConcurrentInit`), eliminating OS wait
+/// primitives and fork-mid-init state from `blake3-servil-core`.
 #[cold]
 #[inline(never)]
 fn ensure_slow() {
-    use core::sync::atomic::Ordering::{Acquire, Release};
-
-    #[cfg(unix)]
-    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
-    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
-    unsafe extern "C" {
-        fn getpid() -> core::ffi::c_int;
-        fn usleep(usec: u32) -> core::ffi::c_int;
-    }
-    #[cfg(target_os = "windows")]
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn Sleep(dw_milliseconds: u32);
-    }
-
-    #[cfg(unix)]
-    // Sound: POSIX `getpid()` takes no arguments and cannot fail.
-    let running_tag: InitVal = (1u64 << 32) | u64::from(unsafe { getpid() }.cast_unsigned());
-    #[cfg(not(unix))]
-    let running_tag: InitVal = 1;
-
-    // Pure `no_std` once-barrier: allocates nothing, runs `run()` once per
-    // process (publishing the verified platform before storing state `2`), and
-    // holds any concurrent callers until verification completes. On Unix, if a
-    // `fork()` child observes a running tag owned by a different (parent) PID,
-    // it reclaims the barrier atomically so the child never deadlocks waiting
-    // on a parent thread that does not exist after `fork()`. On hosted OSes,
-    // contending waiters block briefly in the kernel (`usleep` on Unix,
-    // `Sleep(1)` on Windows — not `Sleep(0)`, which only yields to
-    // equal-or-higher-priority threads) so a higher-priority waiter cannot
-    // starve the initializer on a single CPU. On bare metal (`target_os = "none"`),
-    // callers must invoke `initialize()` before enabling preemptive scheduling
-    // of other hashing tasks.
-    let mut expected: InitVal = 0;
-    loop {
-        match INIT_STATE.compare_exchange(expected, running_tag, Acquire, Acquire) {
-            Ok(_) => {
-                let failed = Failed;
-                run();
-                core::mem::forget(failed);
-                INIT_STATE.store(2, Release);
-                return;
-            }
-            Err(2) => return,
-            Err(cur) if cur == running_tag => {
-                expected = 0;
-                #[cfg(unix)]
-                // Sound: POSIX `usleep(50)` takes a plain `u32` microsecond count
-                // and has no pointer or lifetime preconditions.
-                unsafe {
-                    let _ = usleep(50);
-                }
-                #[cfg(target_os = "windows")]
-                // Sound: Win32 `Sleep(1)` blocks for at least 1 ms so lower-priority
-                // threads can run, with no pointer or lifetime preconditions.
-                unsafe {
-                    Sleep(1);
-                }
-                #[cfg(not(any(unix, target_os = "windows")))]
-                core::hint::spin_loop();
-            }
-            Err(cur) => {
-                // Either `cur == 0` (reset) or a stale parent-PID running tag
-                // inherited across `fork()`: attempt to claim `cur -> running_tag`.
-                expected = cur;
-            }
+    match crate::platform::try_begin_init() {
+        crate::platform::InitClaim::Claimed => {
+            let failed = Failed;
+            run();
+            core::mem::forget(failed);
         }
+        crate::platform::InitClaim::AlreadyInitialized => {}
+        crate::platform::InitClaim::ConcurrentInit => fail_stop(),
     }
 }
 
@@ -588,25 +522,33 @@ mod test {
         }
     }
 
-    /// Contending threads calling `initialize()` while the winner has finished
-    /// kernel checks and is held just before `platform.record()` wait on the
-    /// lock-free atomic barrier until publication completes, then all wake and observe
-    /// `is_initialized() == true`. Also proves `platform.record()` cannot move
-    /// ahead of kernel verification and that nonzero high family/width bits in
-    /// `DETECTED` never masquerade as initialized when the low byte is zero.
+    /// `is_initialized_word` rejects both `0` (uninitialized) and `1`
+    /// (`INITIALIZING`) regardless of high-byte cache bits, and accepts
+    /// published platform discriminants (`>= 3`).
     #[test]
-    fn test_a_waiting_thread_takes_the_verdict() {
-        use core::sync::atomic::Ordering::{Acquire, Release};
+    fn test_detected_init_word_encoding() {
         assert!(!crate::platform::is_initialized_word(0x0000));
         assert!(!crate::platform::is_initialized_word(0xff00));
-        assert!(crate::platform::is_initialized_word(0x0001));
-        assert!(crate::platform::is_initialized_word(0xff01));
-        const CHILD: &str = "BLAKE3_SERVIL_TEST_WAITERS";
-        if std::env::var_os(CHILD).is_some() {
-            // Seed a nonzero high-byte bit (matching e.g. an Arm family-cache
-            // write occurring before `platform.record()`) so the real
-            // `is_initialized()` fast path is tested against nonzero high bits
-            // with low byte zero, and verified to preserve high bits on record.
+        assert!(!crate::platform::is_initialized_word(0x0001));
+        assert!(!crate::platform::is_initialized_word(0xff01));
+        assert!(!crate::platform::is_initialized_word(0x0002));
+        assert!(crate::platform::is_initialized_word(0x0003));
+        assert!(crate::platform::is_initialized_word(0xff06));
+    }
+
+    /// Verifies `DETECTED` startup state transitions in isolated child processes:
+    /// 1. While `initialize()` is mid-self-test, `is_initialized()` remains
+    ///    `false`, `Platform::detect()` panics, and once verification completes,
+    ///    `platform.record()` preserves high-byte cache bits and subsequent
+    ///    concurrent `initialize()` calls are idempotent no-ops.
+    /// 2. A concurrent `initialize()` call while another thread is still
+    ///    running the startup self-test breaks the caller startup-coordination
+    ///    contract and immediately `fail_stop()`s.
+    #[test]
+    fn test_detected_init_publication_and_concurrent_init_aborts_fail_stop() {
+        use core::sync::atomic::Ordering::{Acquire, Release};
+        const CHILD: &str = "BLAKE3_SERVIL_TEST_INIT_CONTRACT";
+        if let Ok(mode) = std::env::var(CHILD) {
             crate::platform::seed_high_bits_for_test(0x0200);
             assert!(!crate::platform::is_initialized(), "high bits alone must not mark platform initialized");
             HOLD_RUN.store(true, Release);
@@ -614,61 +556,62 @@ mod test {
             while !IN_RUN.load(Acquire) {
                 std::thread::yield_now();
             }
-            // Winner is held inside `run_checks()` before it returns to
-            // `ensure_slow()`: publication must NOT have happened yet, even
-            // with nonzero high bits in `DETECTED`.
+            // Winner holds `DETECTED` low byte == `INITIALIZING` (1): publication
+            // must not have occurred and `Platform::detect()` must still refuse.
             assert!(!crate::platform::is_initialized(), "platform must not be published before startup checks finish");
-            let started = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-            let done = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-            let waiters: std::vec::Vec<_> = (0..3)
-                .map(|_| {
-                    let started = std::sync::Arc::clone(&started);
-                    let done = std::sync::Arc::clone(&done);
-                    std::thread::spawn(move || {
-                        started.fetch_add(1, Release);
-                        crate::initialize();
-                        done.fetch_add(1, Release);
-                    })
-                })
-                .collect();
-            while started.load(Acquire) < 3 {
-                std::thread::yield_now();
+            assert!(std::panic::catch_unwind(crate::platform::Platform::detect).is_err(), "Platform::detect() must panic while initializing");
+            if mode == "race" {
+                // Violating caller startup coordination must fail-stop immediately.
+                let _ = std::panic::catch_unwind(crate::initialize);
+                std::process::exit(0);
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            assert_eq!(done.load(Acquire), 0, "waiters must block until the self-test finishes");
             HOLD_RUN.store(false, Release);
             winner.join().expect("winner completed");
-            for waiter in waiters {
-                waiter.join().expect("waiter woke after verdict");
-            }
-            assert_eq!(done.load(Acquire), 3);
             assert!(crate::platform::is_initialized());
             assert_ne!(crate::platform::high_bits_for_test() & 0x0200, 0, "platform.record() must preserve high-byte cache bits");
+            // Post-init concurrent calls to `initialize()` are idempotent no-ops.
+            let callers: std::vec::Vec<_> = (0..4).map(|_| std::thread::spawn(crate::initialize)).collect();
+            for c in callers {
+                c.join().expect("post-init initialize() is idempotent");
+            }
             std::process::exit(0);
         }
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "self_test::test::test_a_waiting_thread_takes_the_verdict", "--nocapture", "--test-threads", "1"])
-            .env(CHILD, "1")
-            .spawn()
-            .expect("spawn child");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(if under_emulator!() { 30 } else { 10 });
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("try_wait") {
-                break status;
+        let run_child = |mode: &str| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "self_test::test::test_detected_init_publication_and_concurrent_init_aborts_fail_stop", "--nocapture", "--test-threads", "1"])
+                .env(CHILD, mode)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn child");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(if under_emulator!() { 30 } else { 10 });
+            loop {
+                if let Some(status) = child.try_wait().expect("try_wait") {
+                    return status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("child mode={mode} timed out");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("waiter subprocess timed out");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        assert!(status.success(), "waiter subprocess failed: {status:?}");
+        let ok_status = run_child("publish");
+        assert!(ok_status.success(), "publish child failed: {ok_status:?}");
+        let race_status = run_child("race");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            assert_eq!(race_status.signal(), Some(6), "concurrent uninitialized initialize() must SIGABRT: {race_status:?}");
+        }
+        #[cfg(target_os = "windows")]
+        assert_eq!(race_status.code(), Some(0xC000_0409u32 as i32), "concurrent uninitialized initialize() must fail-fast: {race_status:?}");
     }
 
     /// `outputs` as `chain` takes it: the bytes written into its buffer.
     /// On an SME2 host, if the SME2 kernel declines during startup (e.g., due
-    /// to an unexpected SVL or TPIDR2 state), public `initialize()` (`Once`)
+    /// to an unexpected SVL or TPIDR2 state), public `initialize()`
     /// must downgrade the verified platform to `Platform::NEON` and keep it
     /// downgraded on subsequent `initialize()` calls. Runs in its own nextest
     /// process on both native Arm and QEMU.
@@ -687,11 +630,11 @@ mod test {
         // promote the already-published NEON selection back to SME2.
         crate::sme2::PLANTED_SME2_DECLINE.store(false, Relaxed);
         crate::initialize();
-        assert_eq!(Platform::detect(), Platform::NEON, "Once must not promote NEON back to SME2");
-        assert!(!crate::__private::has_sme2(), "has_sme2() must stay false after Once");
+        assert_eq!(Platform::detect(), Platform::NEON, "subsequent initialize() must not promote NEON back to SME2");
+        assert!(!crate::__private::has_sme2(), "has_sme2() must stay false after subsequent initialize()");
     }
 
-    /// On an SME2 host without a declined kernel, public `initialize()` (`Once`)
+    /// On an SME2 host without a declined kernel, public `initialize()`
     /// verifies and publishes `Platform::SME2`. Separate nextest test process.
     #[cfg(target_arch = "aarch64")]
     #[test]
@@ -885,49 +828,5 @@ mod windows_stops {
             .expect("spawn child");
         assert_eq!(out.status.code(), Some(0xC000_0409u32 as i32), "expected Windows fail-fast exit code: {:?}", out.status);
         assert!(out.stderr.is_empty(), "crash-only fail-stop must do zero stderr I/O: {:?}", std::string::String::from_utf8_lossy(&out.stderr));
-    }
-}
-
-#[cfg(all(test, unix))]
-mod unix_fork_init {
-    use super::*;
-
-    #[test]
-    fn test_initialize_does_not_deadlock_in_child_forked_during_init() {
-        // Under `cargo nextest` (required by `aaa_require_nextest`), each test runs
-        // in a fresh process where `INIT_STATE == 0`; using `libc::fork()` directly
-        // avoids `Command::new(current_exe())` so this also runs under QEMU user-mode.
-        assert!(!crate::platform::is_initialized(), "requires a fresh uninitialized test process");
-        HOLD_RUN.store(true, core::sync::atomic::Ordering::Release);
-        let t = std::thread::spawn(|| {
-            crate::initialize();
-        });
-        while !IN_RUN.load(core::sync::atomic::Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        // Sound: fork while thread `t` holds `INIT_STATE == running_tag(parent_pid)`.
-        let pid = unsafe { libc::fork() };
-        assert!(pid >= 0, "fork failed");
-        if pid == 0 {
-            // Sound: bound child to 5 seconds (allows QEMU/SDE startup) so an unfixed deadlock fails fast.
-            unsafe {
-                libc::alarm(5);
-            }
-            HOLD_RUN.store(false, core::sync::atomic::Ordering::Release);
-            crate::initialize();
-            let h = crate::convenience::hash(b"fork-ok");
-            // Sound: `_exit` terminates the forked test child without running parent destructors.
-            unsafe {
-                let want = crate::Hash::from_bytes(crate::test_support::from_hex("762ce925cf55e70592b3adf572bcf5e96bad93c84104c5ca9538b34f9fe08223"));
-                libc::_exit(if *h.as_bytes() == *want.as_bytes() { 0 } else { 2 });
-            }
-        }
-        HOLD_RUN.store(false, core::sync::atomic::Ordering::Release);
-        t.join().unwrap();
-        let mut status: libc::c_int = 0;
-        // Sound: waits for the child PID just returned by `fork()`.
-        let waited = unsafe { libc::waitpid(pid, &raw mut status, 0) };
-        assert_eq!(waited, pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "forked child failed or deadlocked: status={status:#x}");
     }
 }

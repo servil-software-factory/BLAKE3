@@ -33,7 +33,6 @@ START_FROM = (
     'crate::convenience::hash_xof',
     'crate::throughput::TreeHasher::new',
     'crate::throughput::TreeHasher::on_this_core',
-    'crate::throughput::TreeHasher::platform',
     'crate::throughput::TreeHasher::turn',
     'crate::throughput::TreeHasher::turn_if',
     'crate::throughput::TreeHasher::hash',
@@ -79,7 +78,6 @@ CLAIMS = (
     'TreeVerify.last_max_refuses',
     'TreeVerify.tree_hasher_new_c2sp',
     'TreeVerify.tree_hasher_on_this_core_exact',
-    'TreeVerify.tree_hasher_platform_dispatch',
     'TreeVerify.tree_hasher_turn_threshold',
     'TreeVerify.tree_hasher_hash_c2sp',
     'TreeVerify.subtree_cv_c2sp',
@@ -92,7 +90,6 @@ CLAIMS = (
     'TreeVerify.last_cv_refuses_empty',
     'TreeVerify.last_cv_refuses_oversized',
     'TreeVerify.root_children_valid',
-    'TreeVerify.root_children_refuses_unset',
     'TreeVerify.root_children_refuses_nonzero_index',
     'TreeVerify.root_children_refuses_chunk_mismatch',
     'TreeVerify.root_children_refuses_len_mismatch',
@@ -106,8 +103,7 @@ CLAIMS = (
 DEFINITIONS = (
     'tree_api.convenience.hash_xof',
     'tree_api.throughput.TreeHasher.new',
-    'tree_api.throughput.TreeHasher.impl.on_this_core',
-    'tree_api.throughput.TreeHasher.platform',
+    'tree_api.throughput.TreeHasher.on_this_core',
     'tree_api.throughput.TreeHasher.turn_if',
     'tree_api.throughput.TreeHasher.turn',
     'tree_api.throughput.TreeHasher.hash',
@@ -165,18 +161,17 @@ open Aeneas Aeneas.Std Result tree_api TreeVerify
             Blake3.blake3 (modeKey mode) (modeFlags mode) (bytes input.val) outLen)
 #check (tree_hasher_hasher_exact :
     ∀ [rt : TreeRuntime], TreeContract rt →
-      ∀ (th : throughput.TreeHasher) (hint : Option U64),
+      ∀ (th : throughput.TreeHasher),
         ∃ h : incremental.Hasher,
-          throughput.TreeHasher.hasher th hint = ok h ∧
+          throughput.TreeHasher.hasher th = ok h ∧
           h.key = th.domain.key ∧
           h.flags = th.domain.flags ∧
-          h.platform = (if th.on_this_core then .ownCore else .detected) ∧
-          h.length_hint = hint ∧
+          h.platform = th.platform ∧
           h.absorbed = [])
 #check (tree_hasher_compressor_exact :
     ∀ [TreeRuntime] (th : throughput.TreeHasher),
       throughput.TreeHasher.compressor th =
-        ok { domain := th.domain, on_this_core := th.on_this_core })
+        ok { domain := th.domain, platform := th.platform })
 """
 
 
@@ -232,11 +227,11 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     df = (dev_dir / 'gen' / 'Api' / 'Funs.lean').read_text()
     rf = (rel_dir / 'gen' / 'Api' / 'Funs.lean').read_text()
     dm, rm = df.count('massert '), rf.count('massert ')
-    assert dm == 6 and rm == 6, (dm, rm)
+    assert dm == 7 and rm == 7, (dm, rm)
     ops = ('wrapping_add', 'wrapping_sub', 'wrapping_mul', 'wrapping_shl', 'wrapping_shr')
     dw = sum(df.count(w) for w in ops)
     rw = sum(rf.count(w) for w in ops)
-    assert dw == 0 and rw == 27, (dw, rw)
+    assert dw == 1 and rw == 28, (dw, rw)
     return {
         'types_identical': True,
         'dev_massert': dm,
@@ -251,10 +246,11 @@ def prepare_generated(raw_dir: Path, gen_api: Path):
     shutil.copy2(TREE_DIR / 'Api' / 'FunsExternal.lean', gen_api / 'FunsExternal.lean')
     types = (raw_dir / 'Types.lean').read_text()
     types = types.replace('public import TypesExternal', 'public import Api.TypesExternal')
-    (gen_api / 'Types.lean').write_text(types)
     funs = (raw_dir / 'Funs.lean').read_text()
     funs = funs.replace('public import Types', 'public import Api.Types')
     funs = funs.replace('public import FunsExternal', 'public import Api.FunsExternal')
+    types, funs = certificate.fix_nonzero_trait(types, funs)
+    (gen_api / 'Types.lean').write_text(types)
     marker = f'namespace {NS}\n'
     assert marker in funs
     funs = funs.replace(marker, marker + 'variable [rt : TreeRuntime]\n', 1)

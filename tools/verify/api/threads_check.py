@@ -165,16 +165,16 @@ open Aeneas Aeneas.Std Result threads_api ThreadsVerify
         now.val + owed.val = need.val)
 #check (finish_pieces_c2sp :
     ∀ [rt : ThreadsRuntime], ThreadsContract rt →
-      ∀ (th : CoreTree) (stack : Slice CoreCv) (used : Usize) (count : U64)
-        (last final : CoreLastCv) (len : U64) (l : Nat),
-        used.val ≤ popcount64 count →
-        ∀ (hpos : 1 ≤ used.val) (hle : used.val ≤ stack.val.length),
-          ValidPlace l 0 → (stack.val[0]'(by omega)).place.val = placeNat l 0 →
-          RightFold th ((stack.val.take used.val).drop 1) last final →
-          final.first_chunk.val = 2 ^ l → 1024 * 2 ^ l + final.len.val = len.val →
-          ∃ h : CoreHash,
-            pipeline.finish_pieces th stack used count last len = ok (h, stack) ∧
-            bytes h.val = c2spRootBytes th (stack.val[0]'(by omega)).value final.value)
+      ∀ (th : CoreTree) (stack : Slice (Option CoreCv)) (first : CoreCv) (rest : List CoreCv)
+        (used : Usize) (count : U64) (last final : CoreLastCv) (len : U64) (l : Nat),
+        used.val ≤ popcount64 count → used.val ≤ stack.val.length →
+        stack.val.take used.val = (first :: rest).map some →
+        ValidPlace l 0 → first.place.val = placeNat l 0 →
+        RightFold th rest last final →
+        final.first_chunk.val = 2 ^ l → 1024 * 2 ^ l + final.len.val = len.val →
+        ∃ h : CoreHash,
+          pipeline.finish_pieces th stack used count last len = ok (h, stack) ∧
+          bytes h.val = c2spRootBytes th first.value final.value)
 """
 
 

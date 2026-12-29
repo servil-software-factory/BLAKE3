@@ -71,14 +71,14 @@ pub(crate) fn packed(len: usize, slot: usize) -> bool {
     matches!(len, 16 | 32) && slot == len
 }
 
-/// `outputs[i] = hash(input[i * slot..][..len])` for every message, with
-/// `slot = slot_len(len)`, in the mode of `key` and `flags` (IV and 0 for
-/// plain hashing), on `platform`: messages of up to a chunk go to
-/// the kernels TABLE at a time, 2 to 15 chunks side by side on SME2, others
-/// through the one-message path. Requires `input.len() == slot *
-/// outputs.len()` and every slot's bytes past `len` zero (a Batch's, or
-/// the crate's own).
-pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+/// `outputs[i] = hash(part.bytes()[i * part.slot()..][..part.message_len()])`
+/// for every message in the checked [`Part`](crate::throughput::Part), in the
+/// mode of `key` and `flags` (IV and 0 for plain hashing), on `platform`:
+/// messages of up to a chunk go to the kernels TABLE at a time, 2 to 15 chunks
+/// side by side on SME2, others through the one-message path. Requires one
+/// output per message in `part` (`part.len() == outputs.len()`).
+pub fn hash_many_on(part: crate::throughput::Part<'_>, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+    let (input, len, slot) = (part.bytes(), part.message_len(), part.slot());
     // One-block messages first, on the path they took before slots (a
     // shared entry cost 64 B x 3 7% in the regression check).
     if len == BLOCK_LEN && outputs.len() >= 2 {
@@ -1271,6 +1271,11 @@ mod test {
         bytes
     }
 
+    /// Test helper: wrap raw slot bytes in a checked `Part` and dispatch to `hash_many_on`.
+    fn hash_many_raw(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+        hash_many_on(crate::throughput::Part::from_test_slots(input, len, slot), key, flags, outputs, platform);
+    }
+
     /// Message `i` of a batch of `len`-byte messages.
     fn message(input: &[u8], len: usize, i: usize) -> &[u8] {
         &input[i * slot_len(len)..][..len]
@@ -1353,7 +1358,7 @@ mod test {
             let m64 = messages(BLOCK_LEN, 6);
             let mut out6 = vec![[0u8; OUT_LEN]; 6];
             assert_eq!(
-                calls(&mut || hash_many_on(&m64, BLOCK_LEN, BLOCK_LEN, crate::IV, 0, &mut out6, platform)),
+                calls(&mut || hash_many_raw(&m64, BLOCK_LEN, BLOCK_LEN, crate::IV, 0, &mut out6, platform)),
                 vec![(1, 6)],
                 "64 B unrounded on {platform:?}"
             );
@@ -1376,7 +1381,7 @@ mod test {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].set(0));
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                let got = calls(&mut || hash_many_on(&m128[..count * 2 * BLOCK_LEN], 2 * BLOCK_LEN, 2 * BLOCK_LEN, crate::IV, 0, &mut out, platform));
+                let got = calls(&mut || hash_many_raw(&m128[..count * 2 * BLOCK_LEN], 2 * BLOCK_LEN, 2 * BLOCK_LEN, crate::IV, 0, &mut out, platform));
                 let ran_entries: std::collections::BTreeSet<usize> = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert_eq!(
                     ran_entries,
@@ -1431,7 +1436,7 @@ mod test {
             for count in [9usize, 10] {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                let got = calls(&mut || hash_many_on(&m192[..count * 3 * BLOCK_LEN], 3 * BLOCK_LEN, 3 * BLOCK_LEN, crate::IV, 0, &mut out, platform));
+                let got = calls(&mut || hash_many_raw(&m192[..count * 3 * BLOCK_LEN], 3 * BLOCK_LEN, 3 * BLOCK_LEN, crate::IV, 0, &mut out, platform));
                 let ran_entries: std::collections::BTreeSet<usize> = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert_eq!(
                     ran_entries,
@@ -1451,7 +1456,7 @@ mod test {
             for count in [3usize, 5, 9, 10, 15, 16, 19, 31] {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                let got = calls(&mut || hash_many_on(&m256[..count * 4 * BLOCK_LEN], 4 * BLOCK_LEN, 4 * BLOCK_LEN, crate::IV, 0, &mut out, platform));
+                let got = calls(&mut || hash_many_raw(&m256[..count * 4 * BLOCK_LEN], 4 * BLOCK_LEN, 4 * BLOCK_LEN, crate::IV, 0, &mut out, platform));
                 let ran_entries: std::collections::BTreeSet<usize> = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert_eq!(
                     ran_entries,
@@ -1500,7 +1505,7 @@ mod test {
             let mut g1k = crate::test::Golden::new("many_blocks_m1k");
             for count in [9usize, 15, 19, 31] {
                 let mut out = vec![[0u8; OUT_LEN]; count];
-                let got = calls(&mut || hash_many_on(&m1k[..count * CHUNK_LEN], CHUNK_LEN, CHUNK_LEN, crate::IV, 0, &mut out, platform));
+                let got = calls(&mut || hash_many_raw(&m1k[..count * CHUNK_LEN], CHUNK_LEN, CHUNK_LEN, crate::IV, 0, &mut out, platform));
                 let want: Vec<(usize, usize)> = if wide {
                     match count {
                         9 | 15 => vec![(16, 16)],
@@ -1542,7 +1547,7 @@ mod test {
             if is_512 || is_2 {
                 let m2k = messages(2 * CHUNK_LEN, 15);
                 let mut out = vec![[0u8; OUT_LEN]; 15];
-                let got = calls(&mut || hash_many_on(&m2k[..7 * 2 * CHUNK_LEN], 2 * CHUNK_LEN, 2 * CHUNK_LEN, crate::IV, 0, &mut out[..7], platform));
+                let got = calls(&mut || hash_many_raw(&m2k[..7 * 2 * CHUNK_LEN], 2 * CHUNK_LEN, 2 * CHUNK_LEN, crate::IV, 0, &mut out[..7], platform));
                 assert_eq!(got, vec![(16, 8), (16, 8), (1, 7)], "2048 B n=7 across on {platform:?}");
                 let mut g2k7 = crate::test::Golden::new("many_blocks_m2k_7");
                 for i in 0..7 {
@@ -1550,7 +1555,7 @@ mod test {
                 }
                 g2k7.check(0x943fc8e1cf2548c5);
                 if is_512 {
-                    let got15 = calls(&mut || hash_many_on(&m2k, 2 * CHUNK_LEN, 2 * CHUNK_LEN, crate::IV, 0, &mut out, platform));
+                    let got15 = calls(&mut || hash_many_raw(&m2k, 2 * CHUNK_LEN, 2 * CHUNK_LEN, crate::IV, 0, &mut out, platform));
                     let want15 = if wide { vec![(1, 8), (16, 8), (16, 8), (1, 7)] } else { vec![(16, 16), (16, 16), (1, 15)] };
                     assert_eq!(got15, want15, "2048 B n=15 across on AVX-512");
                     let mut g2k15 = crate::test::Golden::new("many_blocks_m2k_15");
@@ -1587,21 +1592,21 @@ mod test {
         let has = |ran: u32, kind: Ran| ran & kind as u32 != 0;
         let mut out = vec![[0u8; OUT_LEN]; 16];
         let blocks = messages(BLOCK_LEN, 2);
-        let r = ran(&mut || hash_many_on(&blocks[..BLOCK_LEN], BLOCK_LEN, BLOCK_LEN, IV, 0, &mut out[..1], avx2));
+        let r = ran(&mut || hash_many_raw(&blocks[..BLOCK_LEN], BLOCK_LEN, BLOCK_LEN, IV, 0, &mut out[..1], avx2));
         assert!(!has(r, Ran::BlockRun), "one block alone: the general way");
-        let r = ran(&mut || hash_many_on(&blocks, BLOCK_LEN, BLOCK_LEN, IV, 0, &mut out[..2], avx2));
+        let r = ran(&mut || hash_many_raw(&blocks, BLOCK_LEN, BLOCK_LEN, IV, 0, &mut out[..2], avx2));
         assert!(has(r, Ran::BlockRun), "two blocks: the table");
         // Up to a chunk, two messages or more: the short runs; one alone,
         // or longer than a chunk, the one-message way.
         for len in [65, 500, CHUNK_LEN] {
             let two = messages(len, 2);
-            let r = ran(&mut || hash_many_on(&two[..slot_len(len)], len, slot_len(len), IV, 0, &mut out[..1], avx2));
+            let r = ran(&mut || hash_many_raw(&two[..slot_len(len)], len, slot_len(len), IV, 0, &mut out[..1], avx2));
             assert!(has(r, Ran::MessageAlone) && !has(r, Ran::ShortRun), "{len} B alone: one message");
-            let r = ran(&mut || hash_many_on(&two, len, slot_len(len), IV, 0, &mut out[..2], avx2));
+            let r = ran(&mut || hash_many_raw(&two, len, slot_len(len), IV, 0, &mut out[..2], avx2));
             assert!(has(r, Ran::ShortRun) && !has(r, Ran::MessageAlone), "two of {len} B: a short run");
         }
         let two = messages(CHUNK_LEN + 1, 2);
-        let r = ran(&mut || hash_many_on(&two, CHUNK_LEN + 1, slot_len(CHUNK_LEN + 1), IV, 0, &mut out[..2], avx2));
+        let r = ran(&mut || hash_many_raw(&two, CHUNK_LEN + 1, slot_len(CHUNK_LEN + 1), IV, 0, &mut out[..2], avx2));
         assert!(!has(r, Ran::ShortRun), "two of a chunk and a byte: past the short runs");
         let check_digests = |buf: &[u8], len: usize, out: &[[u8; OUT_LEN]]| {
             for (i, o) in out.iter().enumerate() {
@@ -1613,11 +1618,11 @@ mod test {
         assert_eq!(across_from(len, avx2), Some(8));
         let eight = messages(len, 8);
         out.fill([0xAA; OUT_LEN]);
-        let r = ran(&mut || hash_many_on(&eight[..7 * slot_len(len)], len, slot_len(len), IV, 0, &mut out[..7], avx2));
+        let r = ran(&mut || hash_many_raw(&eight[..7 * slot_len(len)], len, slot_len(len), IV, 0, &mut out[..7], avx2));
         assert!(has(r, Ran::MessageAlone) && !has(r, Ran::Across), "seven: one at a time");
         check_digests(&eight, len, &out[..7]);
         out.fill([0xAA; OUT_LEN]);
-        let r = ran(&mut || hash_many_on(&eight, len, slot_len(len), IV, 0, &mut out[..8], avx2));
+        let r = ran(&mut || hash_many_raw(&eight, len, slot_len(len), IV, 0, &mut out[..8], avx2));
         assert!(has(r, Ran::Across) && !has(r, Ran::MessageAlone), "eight: across");
         check_digests(&eight, len, &out[..8]);
         if let Some(avx512) = Platform::avx512() {
@@ -1628,23 +1633,23 @@ mod test {
                 let len = chunks * CHUNK_LEN;
                 let batch = messages(len, 32);
                 out32.fill([0xAA; OUT_LEN]);
-                let r = ran(&mut || hash_many_on(&batch[..15 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..15], avx512));
+                let r = ran(&mut || hash_many_raw(&batch[..15 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..15], avx512));
                 assert!(has(r, Ran::MessageAlone) && !has(r, Ran::Across), "AVX-512 {chunks} KiB x 15: serial");
                 check_digests(&batch, len, &out32[..15]);
                 out32.fill([0xAA; OUT_LEN]);
-                let r = ran(&mut || hash_many_on(&batch[..16 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..16], avx512));
+                let r = ran(&mut || hash_many_raw(&batch[..16 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..16], avx512));
                 assert!(has(r, Ran::Across) && !has(r, Ran::MessageAlone), "AVX-512 {chunks} KiB x 16: across");
                 check_digests(&batch, len, &out32[..16]);
                 out32.fill([0xAA; OUT_LEN]);
-                let r = ran(&mut || hash_many_on(&batch[..17 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..17], avx512));
+                let r = ran(&mut || hash_many_raw(&batch[..17 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..17], avx512));
                 assert!(has(r, Ran::Across) && has(r, Ran::MessageAlone), "AVX-512 {chunks} KiB x 17: 16 across + 1 serial");
                 check_digests(&batch, len, &out32[..17]);
                 out32.fill([0xAA; OUT_LEN]);
-                let r = ran(&mut || hash_many_on(&batch[..31 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..31], avx512));
+                let r = ran(&mut || hash_many_raw(&batch[..31 * slot_len(len)], len, slot_len(len), IV, 0, &mut out32[..31], avx512));
                 assert!(has(r, Ran::Across) && has(r, Ran::MessageAlone), "AVX-512 {chunks} KiB x 31: 16 across + 15 serial");
                 check_digests(&batch, len, &out32[..31]);
                 out32.fill([0xAA; OUT_LEN]);
-                let r = ran(&mut || hash_many_on(&batch, len, slot_len(len), IV, 0, &mut out32[..32], avx512));
+                let r = ran(&mut || hash_many_raw(&batch, len, slot_len(len), IV, 0, &mut out32[..32], avx512));
                 assert!(has(r, Ran::Across) && !has(r, Ran::MessageAlone), "AVX-512 {chunks} KiB x 32: all across");
                 check_digests(&batch, len, &out32[..32]);
             }
@@ -1652,7 +1657,7 @@ mod test {
             let len_p = 3 * CHUNK_LEN + 1;
             let batch_p = messages(len_p, 17);
             out32.fill([0xAA; OUT_LEN]);
-            let r = ran(&mut || hash_many_on(&batch_p, len_p, slot_len(len_p), IV, 0, &mut out32[..17], avx512));
+            let r = ran(&mut || hash_many_raw(&batch_p, len_p, slot_len(len_p), IV, 0, &mut out32[..17], avx512));
             assert!(has(r, Ran::Across) && !has(r, Ran::MessageAlone), "AVX-512 partial x 17: all across");
             check_digests(&batch_p, len_p, &out32[..17]);
         }
@@ -1799,7 +1804,7 @@ mod test {
                     for ((key_words, flags), want) in modes.iter().zip(&wants) {
                         for &platform in &platforms {
                             let mut out = vec![[0xAA; OUT_LEN]; count + 1];
-                            hash_many_on(input, len, slot_len(len), key_words, *flags, &mut out[..count], platform);
+                            hash_many_raw(input, len, slot_len(len), key_words, *flags, &mut out[..count], platform);
                             assert_eq!(&out[..count], want, "{platform:?}, {count} x {len}, offset {offset}, flags {flags}");
                             assert_eq!(out[count], [0xAA; OUT_LEN]);
                         }
@@ -1993,7 +1998,7 @@ mod test {
                     let want: Vec<[u8; OUT_LEN]> = (0..count).map(|i| one(message(&input, len, i))).collect();
                     for &platform in &platforms {
                         let mut out = vec![[0u8; OUT_LEN]; count];
-                        hash_many_on(&input, len, slot_len(len), key_words, *flags, &mut out, platform);
+                        hash_many_raw(&input, len, slot_len(len), key_words, *flags, &mut out, platform);
                         assert_eq!(out, want, "{platform:?}, flags {flags}, {count} x {len} B");
                     }
                 }
@@ -2035,7 +2040,7 @@ mod test {
     #[should_panic(expected = "input holds one slot per output")]
     fn test_a_short_input_is_refused_before_the_kernels() {
         crate::initialize();
-        hash_many_on(&[0u8; 64], 64, 64, crate::IV, 0, &mut [[0u8; OUT_LEN]; 2], crate::platform::Platform::detect());
+        hash_many_raw(&[0u8; 64], 64, 64, crate::IV, 0, &mut [[0u8; OUT_LEN]; 2], crate::platform::Platform::detect());
     }
 
     /// The slot check too, in every build: this call crashed 0.9.0's
@@ -2044,7 +2049,7 @@ mod test {
     #[should_panic(expected = "a slot is whole blocks or a packed message")]
     fn test_a_slot_of_another_size_is_refused_before_the_kernels() {
         crate::initialize();
-        hash_many_on(&[0u8; 2], 64, 1, crate::IV, 0, &mut [[0u8; OUT_LEN]; 2], crate::platform::Platform::detect());
+        hash_many_raw(&[0u8; 2], 64, 1, crate::IV, 0, &mut [[0u8; OUT_LEN]; 2], crate::platform::Platform::detect());
     }
 
     #[test]
@@ -2094,7 +2099,7 @@ mod test {
         // Empty output slices do no hashing.
         for (len, slot) in [(0usize, BLOCK_LEN), (32, 32), (64, BLOCK_LEN)] {
             crate::RAN.with(|r| r.set(0));
-            hash_many_on(&[], len, slot, crate::IV, 0, &mut [], platform);
+            hash_many_raw(&[], len, slot, crate::IV, 0, &mut [], platform);
             assert_eq!(crate::RAN.with(|r| r.get()), 0, "empty batch len={len} slot={slot} should record no path");
         }
         let mut golden = crate::test::Golden::new("many_single_message_batch");
@@ -2104,7 +2109,7 @@ mod test {
             for &(_mode, key, flags) in &modes {
                 let mut out = [[0u8; OUT_LEN]; 1];
                 crate::RAN.with(|r| r.set(0));
-                hash_many_on(&buf, len, slot, key, flags, &mut out, platform);
+                hash_many_raw(&buf, len, slot, key, flags, &mut out, platform);
                 let ran = crate::RAN.with(|r| r.get());
                 assert!(ran & crate::Ran::MessageAlone as u32 != 0, "len={len} should record MessageAlone");
                 golden.add(&out[0]);
@@ -2117,7 +2122,7 @@ mod test {
             for &(_mode, key, flags) in &modes {
                 let mut out = [[0u8; OUT_LEN]; 1];
                 crate::RAN.with(|r| r.set(0));
-                hash_many_on(&msg, len, len, key, flags, &mut out, platform);
+                hash_many_raw(&msg, len, len, key, flags, &mut out, platform);
                 let ran = crate::RAN.with(|r| r.get());
                 assert!(ran & crate::Ran::MessageAlone as u32 != 0, "packed len={len} should record MessageAlone");
                 golden.add(&out[0]);

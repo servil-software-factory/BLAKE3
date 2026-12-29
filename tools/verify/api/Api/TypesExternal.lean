@@ -18,6 +18,8 @@ structure actual_api.core.slice.iter.ChunksExactMut (T : Type) where
     are service replies. No memory layout or concurrency model. -/
 abbrev actual_api.core.sync.atomic.private.Align1 (T : Type) := T
 abbrev actual_api.core.sync.atomic.private.Align2 (T : Type) := T
-abbrev actual_api.core.sync.atomic.private.Align8 (T : Type) := T
 structure actual_api.core.sync.atomic.Atomic (T _storage : Type) where
   initial : T
+
+abbrev actual_api.core.num.niche_types.NonZeroU64Inner := Unit
+abbrev actual_api.core.num.nonzero.NonZero (T : Type _) (_ : Type _) := T

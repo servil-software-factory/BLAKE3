@@ -38,7 +38,8 @@ SCHEDULE = ('ChunkProgram.checked', 'ChunkProgram.run_standard', 'ChunkProgram.r
 # Both families run the same startup code.
 STARTUP_PATHS = {
     'Launch.reused': ('Launch.inspected',),
-    'Launch.first': ('Launch.inspected', 'Launch.slow', 'Launch.record_step', 'Launch.replace'),
+    'Launch.first': ('Launch.inspected', 'Launch.begin_step', 'Launch.record_step', 'Launch.replace'),
+    'Launch.concurrent': ('Launch.inspected', 'actual_api.self_test.fail_stop'),
     'Launch.too_early': ('Launch.premature', 'actual_api.convenience.hash'),
     'Launch.long': ('Launch.invoke', 'Launch.first', 'Launch.published', 'Launch.deliver_at', 'Launch.after',
                     'Entry.plain', 'Entry.hash_with', 'Blake3.hash',
@@ -58,9 +59,8 @@ ARM_PATHS = STARTUP_PATHS | {
 }
 STARTUP_CODE_PATHS = {
     'Launch.invoke': tuple('actual_api.' + n for n in (
-        'initialize', 'self_test.ensure', 'platform.is_initialized', 'self_test.ensure_slow_loop.body',
-        'self_test.run_checks', 'platform.Platform.record_loop.body', 'platform.with_platform',
-        'core.sync.atomic.AtomicU64Align8U64.compare_exchange', 'core.sync.atomic.AtomicU64Align8U64.store',
+        'initialize', 'self_test.ensure', 'platform.is_initialized', 'platform.try_begin_init_loop.body',
+        'self_test.run_checks', 'self_test.fail_stop', 'platform.Platform.record_loop.body', 'platform.with_platform',
         'core.sync.atomic.AtomicU16Align2U16.compare_exchange_weak', 'Hash.as_bytes')),
     'actual_api.platform.Platform.detect': ('actual_api.platform.not_initialized',
         'actual_api.platform.Platform.from_code', 'actual_api.core.sync.atomic.AtomicU16Align2U16.load'),
@@ -75,7 +75,7 @@ CONTEXT = ('actual_api.throughput.context_key', 'actual_api.domain.Domain.from_m
            'actual_api.platform.words_from_le_bytes_32')
 CODE_PATHS = {
     'Entry.prepare': CONTEXT + ('actual_api.throughput.TreeHasher.new',
-                                'actual_api.throughput.TreeHasher.impl.on_this_core'),
+                                'actual_api.throughput.TreeHasher.on_this_core'),
     'actual_api.convenience.hash_with': CONTEXT + WALK + (
         'actual_api.Mode.key', 'actual_api.Mode.key_and_flags', 'actual_api.hash_serial_cold',
         'actual_api.core.mem.maybe_uninit.MaybeUninit.write'),
@@ -269,6 +269,57 @@ def replay(path, expected, claims, definitions):
         assert sha256(path.read_bytes()).hexdigest() == expected, 'export changed during replay'
         checkers[name] = sha256(tool.read_bytes()).hexdigest()
     return result | dict(sha256=expected, size=path.stat().st_size, kernel=checkers['leanchecker'], checkers=checkers)
+
+
+def fix_nonzero_trait(types_text: str, funs_text: str) -> tuple[str, str]:
+    """Disambiguate Aeneas 0.1.341's duplicate `markerCopyInst` field emitted
+    for stdlib `core::num::nonzero::ZeroablePrimitive` (two `Copy` supertraits).
+    Strictly exact-match and reversible."""
+    t_old = (
+        '  markerCopyInst : core.marker.Copy Self\n'
+        '  markerCopyInst : core.marker.Copy Self_NonZeroInner\n'
+    )
+    t_new = (
+        '  markerCopyInst : core.marker.Copy Self\n'
+        '  innerCopyInst : core.marker.Copy Self_NonZeroInner\n'
+    )
+    f_old = (
+        '  markerCopyInst := core.marker.CopyU64\n'
+        '  markerCopyInst := core.num.niche_types.NonZeroU64Inner.Insts.CoreMarkerCopy\n'
+    )
+    f_new = (
+        '  markerCopyInst := core.marker.CopyU64\n'
+        '  innerCopyInst := core.num.niche_types.NonZeroU64Inner.Insts.CoreMarkerCopy\n'
+    )
+    if t_old in types_text:
+        if types_text.count(t_old) != 1 or t_new in types_text:
+            raise RuntimeError('fix_nonzero_trait: unexpected ZeroablePrimitive layout in Types.lean')
+        types_new = types_text.replace(t_old, t_new, 1)
+        if types_new.replace(t_new, t_old, 1) != types_text:
+            raise RuntimeError('fix_nonzero_trait: Types.lean transform not reversible')
+        types_text = types_new
+    if f_old in funs_text:
+        if funs_text.count(f_old) != 1 or f_new in funs_text:
+            raise RuntimeError('fix_nonzero_trait: unexpected ZeroablePrimitive impl in Funs.lean')
+        funs_new = funs_text.replace(f_old, f_new, 1)
+        if funs_new.replace(f_new, f_old, 1) != funs_text:
+            raise RuntimeError('fix_nonzero_trait: Funs.lean transform not reversible')
+        funs_text = funs_new
+    if 'core.num.nonzero.NonZero.new' in funs_text:
+        nz_guarded = (
+            'def throughput.nonzero_u64\n'
+            '  (v : Std.U64) :\n'
+            '  Result (core.num.nonzero.NonZero Std.U64\n'
+            '    core.num.niche_types.NonZeroU64Inner)\n'
+            '  := do\n'
+            '  massert (v != 0#u64)\n'
+            '  let o ←\n'
+            '    core.num.nonzero.NonZero.new\n'
+            '      U64.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroU64Inner v\n'
+        )
+        if funs_text.count('core.num.nonzero.NonZero.new') != 1 or funs_text.count(nz_guarded) != 1:
+            raise RuntimeError('fix_nonzero_trait: NonZero.new must appear solely inside guarded throughput.nonzero_u64')
+    return types_text, funs_text
 
 
 def from_policy(path, policy, profile):

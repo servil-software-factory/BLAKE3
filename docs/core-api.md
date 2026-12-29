@@ -104,7 +104,7 @@ The convenience API.
 A message's hash, fed in pieces.
 
 ```rust
-fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self
+fn new(mode: Mode<'_>) -> Self
 fn on_this_core(self) -> Self
 fn update(&mut self, input: &[u8]) -> &mut Self
 fn finalize(&self) -> Hash
@@ -119,8 +119,8 @@ Implements: `Clone`, `Debug`.
 The throughput API, for power users.
 
 
-- `fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; 32]])`  
-  The hash of each message `which` names.
+- `fn finalize_each<H: BorrowMut<Hasher>>(hashers: &mut [H], out: &mut [[u8; 32]])`  
+  The hash of each hasher in `hashers`.
 - `fn hash_each(mode: Mode<'_>, items: &[Blocks<'_>], out: &mut [[u8; 32]])`  
   The hash of each message, of any lengths, on the calling thread.
 - `fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])])`  
@@ -220,7 +220,6 @@ fn part(&self, messages: Range<usize>) -> Part<'_>
 The chaining value of a **whole** subtree, with its place.
 
 ```rust
-const fn unset() -> Self
 const fn at(level: u32, index: u64, bytes: [u8; 32]) -> Self
 const fn as_bytes(&self) -> &[u8; 32]
 const fn level(&self) -> u32
@@ -254,18 +253,34 @@ fn on_this_core(self) -> Self
 fn hash(&self, input: &[u8]) -> Hash
 fn hash_slices(&self, slices: &[&[u8]]) -> Hash
 fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
-fn hasher(&self, length_hint: Option<u64>) -> Hasher
+fn hasher(&self) -> Hasher
 fn compressor(&self) -> Compressor
 fn hash_each(&self, items: &[Blocks<'_>], out: &mut [[u8; 32]])
+fn hash_blocks(&self, input: Blocks<'_>) -> Hash
 fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
 fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv
 fn parent_cv(&self, left: &Cv, right: &Cv) -> Cv
 fn last_parent_cv(&self, left: &Cv, right: &LastCv) -> LastCv
-fn parent_cvs(&self, children: &[Cv], out: &mut [Cv])
+fn parent_cvs<'a>(&self, children: &[Cv], out: &'a mut [MaybeUninit<Cv>]) -> &'a mut [Cv]
 fn root_hash(&self, left: &Cv, right: &LastCv, len: u64) -> Hash
 ```
 
 Implements: `Clone`.
+
+
+### `struct MerklePaths<'a>`
+
+Checked borrowed descriptor of parallel binary Merkle authentication paths of uniform height for `Compressor::compress_merkle_paths_16`.
+
+```rust
+fn from_nodes(records: &'a [[u8; 16]], record_stride: usize, height: usize, indices: &'a [u32], node_base_counters: &'a [u64], level_stride: u64) -> Self
+fn from_leaves(records: &'a [[u8; 16]], record_stride: usize, height: usize, indices: &'a [u32], leaf_counters: &'a [u64], node_base_counters: &'a [u64], level_stride: u64) -> Self
+const fn len(&self) -> usize
+const fn is_empty(&self) -> bool
+const fn height(&self) -> usize
+```
+
+Implements: `Clone`, `Copy`.
 
 
 ### `struct Compressor`
@@ -283,7 +298,7 @@ fn compress_counter_range<const OUT: usize>(&self, input: &[u8], start_counter: 
 fn compress_chains_16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
 fn compress_chains_16_strided(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
 fn compress_merkle_path_16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16]
-fn compress_merkle_paths_16(&self, records: &[[u8; 16]], record_stride: usize, height: usize, indices: &[u32], leaf_counters: Option<&[u64]>, node_base_counters: &[u64], level_stride: u64, out: &mut [[u8; 16]])
+fn compress_merkle_paths_16(&self, paths: MerklePaths<'_>, out: &mut [[u8; 16]])
 ```
 
 Implements: `Clone`.

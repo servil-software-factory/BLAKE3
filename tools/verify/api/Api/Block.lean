@@ -14,19 +14,15 @@ theorem twiceMaxDegree_eq : twiceMaxDegree.val = 2 * maxDegree.val := by decide
 
 abbrev Order := core.sync.atomic.Ordering
 abbrev Detected := core.sync.atomic.Atomic U16 (core.sync.atomic.private.Align2 U16)
-abbrev Barrier := core.sync.atomic.Atomic U64 (core.sync.atomic.private.Align8 U64)
 abbrev Exchange (T : Type) := T → T → Order → Order → Result (core.result.Result T T)
 
-/-- Atomic and OS observations and the six-case self-test worker. No
-    replacement for initialize, the startup barrier, publication or detect. -/
+/-- Atomic observations and the six-case self-test worker. No replacement
+    for initialize, the startup claim/publication word, or detect. -/
 structure Startup where
   read : Detected → Order → Result U16
   record : Detected → Exchange U16
-  enter : Barrier → Exchange U64
-  finish : Barrier → U64 → Order → Result Unit
-  pid : Result I32
-  wait : U32 → Result I32
   checks : Result (platform.Platform × Usize)
+  stop : Result Never
 
 class Runtime where
   kernel : Bool → CV → Block → U64 → U64 → Result CV

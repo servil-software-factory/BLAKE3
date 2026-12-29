@@ -1,90 +1,10 @@
 import Contract
 
-/-! Verification of `blake3_servil_core::incremental` state machine & length accounting:
-    - `HintCode::from_hint`: exact page-quantized hint encoding and saturation at `253` (1 MiB).
-    - `HasherState::from_hint`: constructs `Ready c` with exact `hintCodeSpec` and `c ≤ 253` in
-      the 2-byte enum layout.
+/-! Verification of `blake3_servil_core::incremental` length accounting & mode/stage predicates:
     - `check_input_room`: exact `2^64 - 1` BLAKE3 message-length domain guard.
-    - `Hasher::{mark_finishing, clear_finishing}`: `finalize_each` duplicate-hasher detection
-      and exact hint-preserving rollback (`clear_finishing (mark_finishing h) = ok (false, h)`).
     - `Domain::is_plain`, `HasherCore::count`, `Hasher::count`, `is_plain_single_chunk_staged`. -/
 open Aeneas Aeneas.Std Result hasher_api Checked
 namespace HasherVerify
-
-/-- Exact specification of `HintCode::from_hint`:
-    - `none` or `< 8192` → `0` (`NONE`)
-    - otherwise `min (n / 4096 + 1) 253` (`SATURATED_1MIB`). -/
-def hintCodeSpec : Option Nat → Nat
-  | none => 0
-  | some n => if n < 8192 then 0 else min (n / 4096 + 1) 253
-
-/-- **Theorem (`HasherVerify.hint_code_from_hint_exact`):** `HintCode::from_hint` matches
-    `hintCodeSpec` for every `hint : Option U64` (and always produces a code `≤ 253`),
-    identically in `dev` and `release`. -/
-theorem hint_code_from_hint_exact [HasherRuntime] (hint : Option U64) :
-    ∃ c : incremental.HintCode,
-      incremental.HintCode.from_hint hint = ok c ∧
-      c.val = hintCodeSpec (hint.map UScalar.val) ∧
-      c.val ≤ 253 := by
-  cases hint with
-  | none =>
-    refine ⟨0#u8, ?_, by rw [lit]; rfl, by rw [lit]; omega⟩
-    simp only [incremental.HintCode.from_hint, incremental.HintCode.NONE]
-  | some n =>
-    obtain ⟨k8, hk8_ok, hk8_v⟩ := Checked.succeeds (UScalar.mul_spec (x := 8#u64) (y := 1024#u64)
-      (by rw [lit, lit, UScalar.max, UScalarTy.U64_numBits_eq]; omega))
-    have hk8_w : Std.U64.wrapping_mul 8#u64 1024#u64 = k8 := wrapMulAny _ _ _ hk8_v
-    have hk8_wl : Std.lift (Std.U64.wrapping_mul 8#u64 1024#u64) = ok k8 := congrArg ok hk8_w
-    rw [lit, lit] at hk8_v
-    by_cases hlt : n.val < 8192
-    · have hlt' : n < k8 := (UScalar.lt_equiv ..).mpr (by rw [hk8_v]; exact hlt)
-      refine ⟨0#u8, ?_, by simp [hintCodeSpec, hlt], by rw [lit]; omega⟩
-      simp only [incremental.HintCode.from_hint, And.intro hk8_ok hk8_wl, bind_ok, hlt', ↓reduceIte,
-                 incremental.HintCode.NONE]
-    · have hnlt : ¬ (n < k8) := fun h => hlt (by have := (UScalar.lt_equiv ..).mp h; rw [hk8_v] at this; exact this)
-      obtain ⟨q, hq_ok, hq_v⟩ := UScalar.div_spec n (y := 4096#u64) (by rw [lit]; omega)
-      rw [lit] at hq_v
-      have hq_le : q.val ≤ 2 ^ 64 - 2 := by
-        have hb := n.hBounds
-        rw [UScalarTy.U64_numBits_eq] at hb
-        omega
-      let pages := core.num.U64.saturating_add q 1#u64
-      have hpages_v : pages.val = q.val + 1 := by
-        simp only [pages, core.num.U64.saturating_add, UScalar.saturating_add,
-                   UScalar.max, UScalarTy.U64_numBits_eq, lit]
-        change (BitVec.ofNat 64 (min (2 ^ 64 - 1) (q.val + 1))).toNat = q.val + 1
-        rw [BitVec.toNat_ofNat, Nat.min_eq_right (by omega), Nat.mod_eq_of_lt (by omega)]
-      have hsat_from : (core.convert.num.FromU64U8.from incremental.HintCode.SATURATED_1MIB).val = 253 := by
-        unfold incremental.HintCode.SATURATED_1MIB core.convert.num.FromU64U8.from; rfl
-      by_cases hge : 253 ≤ pages.val
-      · have hge' : core.num.U64.saturating_add q 1#u64 ≥ core.convert.num.FromU64U8.from 253#u8 :=
-          (UScalar.le_equiv ..).mpr (by rw [show core.convert.num.FromU64U8.from 253#u8 =
-            core.convert.num.FromU64U8.from incremental.HintCode.SATURATED_1MIB by unfold incremental.HintCode.SATURATED_1MIB; rfl, hsat_from]; exact hge)
-        refine ⟨253#u8, ?_, ?_, by rw [lit]⟩
-        · simp only [incremental.HintCode.from_hint, And.intro hk8_ok hk8_w, bind_ok, hnlt, ↓reduceIte,
-                     hq_ok, Std.lift, incremental.HintCode.SATURATED_1MIB, hge']
-        · simp only [Option.map_some, hintCodeSpec, hlt, ↓reduceIte, lit]; omega
-      · have hlt253 : pages.val < 253 := by omega
-        have hnge : ¬ (core.num.U64.saturating_add q 1#u64 ≥
-            core.convert.num.FromU64U8.from incremental.HintCode.SATURATED_1MIB) :=
-          fun h => hge (by have := (UScalar.le_equiv ..).mp h; rw [hsat_from] at this; exact this)
-        let c : U8 := UScalar.cast .U8 pages
-        have hc_v : c.val = pages.val := by
-          simp only [c, UScalar.cast_val_eq, UScalarTy.U8_numBits_eq]
-          exact Nat.mod_eq_of_lt (by omega)
-        refine ⟨c, ?_, ?_, by omega⟩
-        · simp only [incremental.HintCode.from_hint, And.intro hk8_ok hk8_w, bind_ok, hnlt, ↓reduceIte,
-                     hq_ok, Std.lift, hnge, c, pages]
-        · simp only [Option.map_some, hintCodeSpec, hlt, ↓reduceIte]; omega
-
-/-- **Theorem (`HasherVerify.hasher_state_from_hint_ready`):** `HasherState::from_hint` ALWAYS
-    produces a `Ready c` state with exact `c.val = hintCodeSpec` and `c.val ≤ 253`. -/
-theorem hasher_state_from_hint_ready [HasherRuntime] (hint : Option U64) :
-    ∃ c : incremental.HintCode,
-      incremental.HasherState.from_hint hint = ok (.Ready c) ∧
-      c.val = hintCodeSpec (hint.map UScalar.val) ∧ c.val ≤ 253 := by
-  obtain ⟨c, hc_ok, hc_spec, hc_le⟩ := hint_code_from_hint_exact hint
-  exact ⟨c, by simp only [incremental.HasherState.from_hint, hc_ok, bind_ok], hc_spec, hc_le⟩
 
 /-- **Theorem (`HasherVerify.check_input_room_ok`):** `incremental::check_input_room` succeeds
     with `ok ()` whenever `count + incoming < 2^64`, identically in `dev` and `release`. -/
@@ -125,38 +45,6 @@ theorem check_input_room_overflow [HasherRuntime] (count : U64) (incoming : Usiz
       hasher_api.core.fmt.Arguments.new p a = ok fmtArg := fun _ _ => rfl
   simp only [incremental.check_input_room, Std.lift, bind_ok, And.intro hrem_ok hrem_w, hnle, ↓reduceIte,
              hnd, han]
-
-/-- **Theorem (`HasherVerify.mark_finishing_exact`):** `Hasher::mark_finishing` transitions
-    `Ready c → Finishing c` returning `false`, and leaves `Finishing c` unchanged returning `true`. -/
-theorem mark_finishing_exact [HasherRuntime] (h : incremental.Hasher) :
-    (∀ c, h.state = .Ready c →
-      incremental.Hasher.mark_finishing h = ok (false, { h with state := .Finishing c })) ∧
-    (∀ c, h.state = .Finishing c →
-      incremental.Hasher.mark_finishing h = ok (true, h)) := by
-  refine ⟨fun c hs => ?_, fun c hs => ?_⟩
-  · simp only [incremental.Hasher.mark_finishing, hs]
-  · simp only [incremental.Hasher.mark_finishing, hs]
-
-/-- **Theorem (`HasherVerify.clear_finishing_exact`):** `Hasher::clear_finishing` transitions
-    `Finishing c → Ready c` (leaving `Ready c` unchanged) and preserves every `HintCode` so
-    `clear_finishing (mark_finishing h) = ok (false, h)` for every `Ready` hasher. -/
-theorem clear_finishing_exact [HasherRuntime] (h : incremental.Hasher) :
-    (∀ c, h.state = .Finishing c →
-      incremental.Hasher.clear_finishing h = ok { h with state := .Ready c }) ∧
-    (∀ c, h.state = .Ready c →
-      incremental.Hasher.clear_finishing h = ok h) ∧
-    (∀ c, h.state = .Ready c →
-      (do let (was, h1) ← incremental.Hasher.mark_finishing h
-          let h2 ← incremental.Hasher.clear_finishing h1
-          ok (was, h2)) = ok (false, h)) := by
-  refine ⟨fun c hs => by simp only [incremental.Hasher.clear_finishing, hs],
-          fun c hs => by simp only [incremental.Hasher.clear_finishing, hs],
-          fun c hs => ?_⟩
-  cases h with
-  | mk core stage state =>
-    simp at hs; subst hs
-    simp only [incremental.Hasher.mark_finishing, incremental.Hasher.clear_finishing, bind_ok]
-    exact Aeneas.Std.bind_ok _ _
 
 /-- **Theorem (`HasherVerify.domain_is_plain_exact`):** `Domain::is_plain` returns `true` iff
     `flags = 0#u8`. -/

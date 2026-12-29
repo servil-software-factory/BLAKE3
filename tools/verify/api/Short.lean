@@ -41,6 +41,6 @@ theorem derive_short (ctx : Str) (fits : ctx.val.length ≤ 1024) :
   intro x small
   obtain ⟨v,call,value⟩ := Entry.with_from (.DeriveKeyWith ck) x (.prepared ck) (cold ready native x small)
   refine ⟨v,?_,call,?_⟩
-  · rw [(Entry.first ctx false).2 x,got,bind_ok,call]
+  · rw [(Entry.first ready ctx false).2 x,got,bind_ok,call]
   · rw [Blake3.derive_key,← key]; exact value
 end Serial

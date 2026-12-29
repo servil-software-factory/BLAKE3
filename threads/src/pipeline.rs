@@ -495,7 +495,7 @@ impl PipeStorage {
                 })
                 .collect(),
             hashes: (0..messages).map(|_| UnsafeCell::new([0u8; OUT_LEN])).collect(),
-            cvs: (0..messages).map(|_| UnsafeCell::new(PieceValues { whole: [Cv::unset(); MAX_SLOT_PIECES], last: None })).collect(),
+            cvs: (0..messages).map(|_| UnsafeCell::new(PieceValues { whole: [None; MAX_SLOT_PIECES], last: None })).collect(),
             slot_done: (0..messages).map(|_| Aligned128(AtomicBool::new(true))).collect(),
             tasks_left: (0..messages).map(|_| Aligned128(AtomicUsize::new(0))).collect(),
             multi: (0..messages).map(|_| UnsafeCell::new(MultiDesc::empty())).collect(),
@@ -506,7 +506,7 @@ impl PipeStorage {
                     offset: UnsafeCell::new(0),
                     len: UnsafeCell::new(0),
                     index: UnsafeCell::new(0),
-                    out: Aligned128(UnsafeCell::new(RoomValue::Whole(Cv::unset()))),
+                    out: Aligned128(UnsafeCell::new(RoomValue::Empty)),
                     done: Aligned128(AtomicBool::new(true)),
                     next: UnsafeCell::new(NONE),
                 })
@@ -655,6 +655,7 @@ struct PieceNode {
 
 #[derive(Clone, Copy)]
 enum RoomValue {
+    Empty,
     // A first room might be the whole message. Keep both children of its root.
     First([Cv; 2]),
     Whole(Cv),
@@ -662,7 +663,7 @@ enum RoomValue {
 }
 
 struct PieceValues {
-    whole: [Cv; MAX_SLOT_PIECES],
+    whole: [Option<Cv>; MAX_SLOT_PIECES],
     last: Option<LastCv>,
 }
 
@@ -948,7 +949,7 @@ impl PipeStorage {
                     let value = tree.subtree_cv(level, piece_idx as u64, bytes);
                     // Sound: a separate slot for each index (submit_multi_slice
                     // limits the count); form no borrow of other workers' slots.
-                    unsafe { core::ptr::addr_of_mut!((*values).whole).cast::<Cv>().add(piece_idx).write(value) };
+                    unsafe { core::ptr::addr_of_mut!((*values).whole).cast::<Option<Cv>>().add(piece_idx).write(Some(value)) };
                 }
                 core::ptr::addr_of!(self.tasks_left[slot].0)
             }
@@ -978,41 +979,43 @@ impl PipeStorage {
 
 /// Settle the lazy merges of `count` equal-size pieces. The 1-bits of
 /// `count` name the whole subtrees left on the stack, largest first.
-fn merge_pieces(tree: &TreeHasher, stack: &mut [Cv], mut used: usize, count: u64) -> usize {
+fn merge_pieces(tree: &TreeHasher, stack: &mut [Option<Cv>], mut used: usize, count: u64) -> usize {
     let merges = used.saturating_sub(count.count_ones() as usize);
     for _ in 0..merges {
-        stack[used - 2] = tree.parent_cv(&stack[used - 2], &stack[used - 1]);
+        let left = stack[used - 2].expect("occupied piece stack slot");
+        let right = stack[used - 1].expect("occupied piece stack slot");
+        stack[used - 2] = Some(tree.parent_cv(&left, &right));
         used -= 1;
     }
     used
 }
 
 /// Add a whole piece. The same fold serves slice pieces and rooms.
-fn push_piece(tree: &TreeHasher, stack: &mut [Cv], used: &mut usize, preceding: u64, piece: Cv) {
+fn push_piece(tree: &TreeHasher, stack: &mut [Option<Cv>], used: &mut usize, preceding: u64, piece: Cv) {
     let n = merge_pieces(tree, stack, *used, preceding);
-    stack[n] = piece;
+    stack[n] = Some(piece);
     *used = n + 1;
 }
 
 /// The whole subtrees meet the final piece on the right edge. Check the
 /// root against the submitted length.
-fn finish_pieces(tree: &TreeHasher, stack: &mut [Cv], used: usize, count: u64, mut last: LastCv, len: u64) -> Hash {
+fn finish_pieces(tree: &TreeHasher, stack: &mut [Option<Cv>], used: usize, count: u64, mut last: LastCv, len: u64) -> Hash {
     let used = merge_pieces(tree, stack, used, count);
     let (first, rest) = stack[..used].split_first().expect("a whole piece before the last");
     for left in rest.iter().rev() {
-        last = tree.last_parent_cv(left, &last);
+        last = tree.last_parent_cv(&left.expect("occupied piece stack slot"), &last);
     }
-    tree.root_hash(first, &last, len)
+    tree.root_hash(&first.expect("occupied piece stack slot"), &last, len)
 }
 
-fn fold_multi_cvs(tree: &TreeHasher, whole: &[Cv], last: LastCv, len: u64) -> Hash {
+fn fold_multi_cvs(tree: &TreeHasher, whole: &[Option<Cv>], last: LastCv, len: u64) -> Hash {
     // There is always a separate last piece. Below a power-of-two cap,
     // no push needs more slots than the cap's base-two logarithm.
     const { assert!(MAX_SLOT_PIECES.is_power_of_two()) };
-    let mut stack = [Cv::unset(); MAX_SLOT_PIECES.ilog2() as usize];
+    let mut stack: [Option<Cv>; MAX_SLOT_PIECES.ilog2() as usize] = [const { None }; MAX_SLOT_PIECES.ilog2() as usize];
     let mut used = 0;
-    for (i, &value) in whole.iter().enumerate() {
-        push_piece(tree, &mut stack, &mut used, i as u64, value);
+    for (i, value) in whole.iter().enumerate() {
+        push_piece(tree, &mut stack, &mut used, i as u64, value.expect("every piece supplied its value"));
     }
     finish_pieces(tree, &mut stack, used, whole.len() as u64, last, len)
 }
@@ -2402,6 +2405,7 @@ impl<T, B, P> Pipeline<T, B, P> {
             let cvs = unsafe { &mut (*st.cvs[s].get()).whole };
             if ended && rs.merged_pieces + 1 == rs.len.div_ceil(ROOM_LEN as u64) {
                 let root = match out {
+                    RoomValue::Empty => unreachable!("completed piece has a value"),
                     RoomValue::First([left, right]) => tree.root_hash(&left, &right.into(), rs.len),
                     RoomValue::Whole(cv) => finish_pieces(tree, cvs, rs.stack_len, rs.merged_pieces, cv.into(), rs.len),
                     RoomValue::Last(last) => finish_pieces(tree, cvs, rs.stack_len, rs.merged_pieces, last, rs.len),
@@ -2412,6 +2416,7 @@ impl<T, B, P> Pipeline<T, B, P> {
                 return;
             }
             let cv = match out {
+                RoomValue::Empty => unreachable!("completed piece has a value"),
                 RoomValue::First([left, right]) => tree.parent_cv(&left, &right),
                 RoomValue::Whole(cv) => cv,
                 RoomValue::Last(_) => panic!("a short room is the last piece"),

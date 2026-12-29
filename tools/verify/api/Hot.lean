@@ -86,10 +86,9 @@ theorem too_long (x : S U8) (cv : CV) (f : U8) (h : 64 < x.val.length) :
 
 variable [host : Runtime] [pending : Pending]
 
-/-- Detection and the long-worker response are arbitrary here. -/
+/-- The one-block vs long-worker cutoff: detection already happened in `TreeHasher::new`. -/
 theorem route (s : TreeHasher) (x : S U8) : s.hash x =
-    if x.val.length ≤ 64 then
-      Std.bind platform.Platform.detect (fun _ => hash_one_block_root x s.domain.key s.domain.flags)
+    if x.val.length ≤ 64 then hash_one_block_root x s.domain.key s.domain.flags
     else s.hash_long x := by
   have e : x.len ≤ BLOCK_LEN ↔ x.val.length ≤ 64 := by rw [UScalar.le_equiv,BLOCK_LEN]; rfl
   simp only [TreeHasher.hash,e,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok]
@@ -114,26 +113,24 @@ theorem single (native : C1out hot) (x : S U8) (cv : CV) (f : U8) (h : x.val.len
 
 /-- C2SP on 0..=64 for every existing receiver. No cold, tree or
     in-place compression contract is used. -/
-theorem hash (ready : Ready host) (native : C1out hot) (s : TreeHasher) (x : S U8)
+theorem hash (native : C1out hot) (s : TreeHasher) (x : S U8)
     (h : x.val.length ≤ 64) :
     ∃ out, s.hash x = ok out ∧ out.val.map byte =
       (Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) 32).data.toList := by
-  obtain ⟨p,hp⟩ := ready
   obtain ⟨out,run,post⟩ := single native x s.domain.key s.domain.flags h
   refine ⟨out,?_,?_⟩
-  · rw [route,ite_eq_left h,hp,bind_ok,run]
+  · rw [route,ite_eq_left h,run]
   · rw [post]; exact (window _ _ _ 0 (by simpa using h) (by decide)).2
 
 /-- Equality of the complete outputs of the two different Rust paths.
     At counter zero the packed API and the hot hash are interchangeable
     under their *separate* native contracts, including on a full block. -/
-theorem same (ready : Ready host) (unrolled : C1out hot) (packed : C1 host) (short : Short host)
+theorem same (unrolled : C1out hot) (packed : C1 host) (short : Short host)
     (s : TreeHasher) (x : S U8) (h : x.val.length ≤ 64) :
     s.hash x = Std.bind s.compressor (fun c => c.compress_at x 0#u64) := by
   obtain ⟨a,run,post⟩ := single unrolled x s.domain.key s.domain.flags h
-  obtain ⟨b,other,value⟩ := compress_at ready packed short ⟨s.domain, s.on_this_core⟩ x 0#u64 h
-  obtain ⟨p,hp⟩ := ready
-  rw [route,ite_eq_left h,hp,bind_ok,run,TreeHasher.compressor,bind_ok,other]
+  obtain ⟨b,other,value⟩ := compress_at packed short ⟨s.domain, s.platform⟩ x 0#u64 h
+  rw [route,ite_eq_left h,run,TreeHasher.compressor,bind_ok,other]
   apply congrArg ok; apply Std.Array.ext
   apply (List.map_injective_iff.mpr (show Function.Injective byte from
     fun a b e => congrArg (fun u : UInt8 => (⟨u.toBitVec⟩ : U8)) e))
@@ -142,7 +139,7 @@ theorem same (ready : Ready host) (unrolled : C1out hot) (packed : C1 host) (sho
 /-- Actual methods from construction to the digest byte accessor. -/
 noncomputable def call (m : Mode) (own : Bool) (x : S U8) : Result (List UInt8) := do
   let s ← TreeHasher.new m
-  let s ← if own then TreeHasher.impl.on_this_core s else ok s
+  let s ← if own then TreeHasher.on_this_core s else ok s
   let v ← s.hash x
   let out ← Hash.as_bytes v
   ok (out.val.map byte)
@@ -150,13 +147,15 @@ noncomputable def call (m : Mode) (own : Bool) (x : S U8) : Result (List UInt8) 
 variable {m : Mode} {k : KeyWords} {f : UInt32}
 
 /-- Set up and observe the call without assuming that hashing succeeds. -/
-theorem receiver (mode : DomainOf host m k f) (own : Bool) (x : S U8) :
-    ∃ s : TreeHasher, s.on_this_core = own ∧ words s.domain.key = k ∧ s.domain.flags.val.toUInt32 = f ∧
+theorem receiver (ready : Ready host) (mode : DomainOf host m k f) (own : Bool) (x : S U8) :
+    ∃ s : TreeHasher, (own = true → s.platform = .NEON) ∧ words s.domain.key = k ∧ s.domain.flags.val.toUInt32 = f ∧
       call m own x = Std.bind (s.hash x) (fun out => ok (out.val.map byte)) := by
-  obtain ⟨d,init,keys,flags⟩ := setup mode
-  have core : (if own then TreeHasher.impl.on_this_core ⟨d,false⟩ else ok ⟨d,false⟩) = ok ⟨d,own⟩ := by
-    cases own <;> rfl
-  refine ⟨⟨d,own⟩,rfl,keys,flags,?_⟩
+  obtain ⟨p,hp⟩ := ready
+  obtain ⟨d,init,keys,flags⟩ := setup hp mode
+  have core : (if own then TreeHasher.on_this_core ⟨d,p⟩ else ok ⟨d,p⟩) =
+      ok ⟨d, if own then platform.Platform.NEON else p⟩ := by
+    cases own <;> simp [TreeHasher.on_this_core, selected]
+  refine ⟨⟨d, if own then platform.Platform.NEON else p⟩,fun ho => by simp [ho],keys,flags,?_⟩
   simp only [call,init,core,bind_ok,Hash.as_bytes]
 
 /-- Raw context strings need a separate observation of `context_key`.
@@ -164,8 +163,8 @@ theorem receiver (mode : DomainOf host m k f) (own : Bool) (x : S U8) :
 theorem configured (ready : Ready host) (native : C1out hot)
     (mode : DomainOf host m k f) (own : Bool) (x : S U8) (h : x.val.length ≤ 64) :
     call m own x = ok (Blake3.blake3 k f (bytes x.val) 32).data.toList := by
-  obtain ⟨s,_,keys,flags,use⟩ := receiver mode own x
-  obtain ⟨v,run,post⟩ := hash ready native s x h
+  obtain ⟨s,_,keys,flags,use⟩ := receiver ready mode own x
+  obtain ⟨v,run,post⟩ := hash native s x h
   rw [use,run,bind_ok,post,keys,flags]
 
 end Hot

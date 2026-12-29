@@ -9,15 +9,14 @@ namespace OneBlock
 def Ready (host : Runtime) := ∃ p, @platform.Platform.detect host = ok p
 variable [host : Runtime]
 
-theorem selected (s : TreeHasher) (p : platform.Platform) (h : platform.Platform.detect = ok p) :
-    s.platform = ok (if s.on_this_core then platform.Platform.NEON else p) := by
-  cases p <;> cases e : s.on_this_core <;>
-    simp [TreeHasher.platform,platform.Platform.own_core,h,e]
+omit host in
+theorem selected (p : platform.Platform) :
+    platform.Platform.to_own_core p = ok platform.Platform.NEON := by
+  cases p <;> simp [platform.Platform.to_own_core]
 
-theorem selected_compressor (s : Compressor) (p : platform.Platform) (h : platform.Platform.detect = ok p) :
-    s.platform = ok (if s.on_this_core then platform.Platform.NEON else p) := by
-  cases p <;> cases e : s.on_this_core <;>
-    simp [Compressor.platform,platform.Platform.own_core,h,e]
+omit host in
+theorem selected_compressor (s : Compressor) :
+    Compressor.impl.platform s = ok s.platform := rfl
 
 omit host in
 private theorem size32 (k : KeyWords) (m : UInt32) (b : ByteArray) (t : UInt64) :
@@ -26,46 +25,42 @@ private theorem size32 (k : KeyWords) (m : UInt32) (b : ByteArray) (t : UInt64) 
   exact (encodedLength _).trans (by rw [Vector.length_toList])
 
 /-- Every existing receiver, every u64 counter, including those beyond the XOF limit. -/
-theorem compress_at (startup : Ready host) (native : C1 host) (short : Short host) (s : Compressor)
+theorem compress_at (native : C1 host) (short : Short host) (s : Compressor)
     (x : S U8) (t : U64) (h : x.val.length ≤ 64) :
     ∃ out, s.compress_at x t = ok out ∧
       out.val.map byte = root32 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) t.val.toUInt64 := by
-  obtain ⟨p,hp⟩ := startup
   obtain ⟨out,run,post⟩ := scalar native short 32#usize x t s.domain.key s.domain.flags
-    (if s.on_this_core then platform.Platform.NEON else p) (.inr rfl) h
+    s.platform (.inr rfl) h
   refine ⟨out,?_,?_⟩
   · simp only [Compressor.compress_at,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
-      selected_compressor s p hp,run,Hash.from_bytes]
+      selected_compressor s,run,Hash.from_bytes]
   · rw [List.take_of_length_le (by rw [size32,lit])] at post
     exact post
 
 /-- A statement on the actual method, not the accessor pipeline: it is
     the call to compress_at that refuses the length. Does not require C1. -/
-theorem too_long (startup : Ready host) (s : Compressor) (x : S U8) (t : U64)
+theorem too_long (s : Compressor) (x : S U8) (t : U64)
     (h : x.val.length > 64) : s.compress_at x t = fail .panic := by
-  obtain ⟨p,hp⟩ := startup
   simp only [Compressor.compress_at,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
-    selected_compressor s p hp,rejected _ _ _ _ _ _ h,bind_fail]
+    selected_compressor s,rejected _ _ _ _ _ _ h,bind_fail]
 
 /-- `Compressor::compress_at_16`: exact first 16 bytes of C2SP root compression
     for every existing receiver, every u64 counter, and every input `≤ 64` bytes. -/
-theorem compress_at_16 (startup : Ready host) (native : C1 host) (short : Short host) (s : Compressor)
+theorem compress_at_16 (native : C1 host) (short : Short host) (s : Compressor)
     (x : S U8) (t : U64) (h : x.val.length ≤ 64) :
     ∃ out, s.compress_at_16 x t = ok out ∧
       out.val.map byte = (root32 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) t.val.toUInt64).take 16 := by
-  obtain ⟨p,hp⟩ := startup
   obtain ⟨out,run,post⟩ := scalar native short 16#usize x t s.domain.key s.domain.flags
-    (if s.on_this_core then platform.Platform.NEON else p) (.inl rfl) h
+    s.platform (.inl rfl) h
   refine ⟨out,?_,?_⟩
   · simp only [Compressor.compress_at_16,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
-      selected_compressor s p hp,run]
+      selected_compressor s,run]
   · simpa [lit] using post
 
 /-- `Compressor::compress_at_16` refuses inputs longer than 64 bytes with `panic`. -/
-theorem trunc16_too_long (startup : Ready host) (s : Compressor) (x : S U8) (t : U64)
+theorem trunc16_too_long (s : Compressor) (x : S U8) (t : U64)
     (h : x.val.length > 64) : s.compress_at_16 x t = fail .panic := by
-  obtain ⟨p,hp⟩ := startup
   simp only [Compressor.compress_at_16,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
-    selected_compressor s p hp,rejected _ _ _ _ _ _ h]
+    selected_compressor s,rejected _ _ _ _ _ _ h]
 
 end OneBlock

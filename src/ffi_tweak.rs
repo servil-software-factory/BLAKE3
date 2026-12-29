@@ -239,12 +239,7 @@ fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags
             let call_sme2 = |kernel: unsafe extern "C" fn(u64, u64, *const u32, u32, *mut u8) -> u64, start: usize, g: usize, out: &mut [[u8; OUT]]| {
                 // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and TPIDR2_EL0; slices cover `w * g` slots without `u32` wrap.
                 let svl = unsafe { kernel(cur_ctr.wrapping_add(start as u64), g as u64, key.as_ptr(), root_flags, out[start..].as_mut_ptr().cast()) };
-                if svl == 16 {
-                    crate::ran_kernel(kernel as *const ());
-                    true
-                } else {
-                    false
-                }
+                crate::sme2::accept(kernel as *const (), svl)
             };
             done += run_seq_aarch64_ladder(
                 seg_out,
@@ -354,12 +349,7 @@ fn compress_range16_on<const OUT: usize>(input: &[u8], start_counter: u64, key: 
                             o[s..].as_mut_ptr().cast(),
                         )
                     };
-                    if svl == 16 {
-                        crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_range16 as *const ());
-                        true
-                    } else {
-                        false
-                    }
+                    crate::sme2::accept(ffi_sme2::blake3_servil_sme2_tweak_range16 as *const (), svl)
                 },
                 |s, g, o| {
                     crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_tweak_range16 as *const ());
@@ -429,19 +419,12 @@ fn x86_tweak_chain16_strided_tail<const W: usize>(
     flags_steps_stride: u64,
     out: &mut [[u8; 16]],
 ) {
-    let rem = out.len();
-    assert!(rem > 0 && rem < W, "strided chain tail count must be in 1..{W}");
-    use core::mem::MaybeUninit;
-    let mut pad_in = [MaybeUninit::<[u8; 16]>::uninit(); W];
-    pad_in[..rem].write_copy_of_slice(init);
-    pad_in[rem..].fill(MaybeUninit::new([0; 16]));
-    let mut pad_out = MaybeUninit::<[[u8; 16]; W]>::uninit();
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified the target ISA; `pad_in` holds `W` initialized
-    // lanes and `pad_out` holds `W` writable slots wholly written by 1 group.
+    // Sound: caller verified the target ISA; 1 group writes all `W` slots from `W` padded lanes.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), flags_steps_stride, pad_out.as_mut_ptr().cast(), start_counter);
-        out.copy_from_slice(&pad_out.assume_init_ref()[..rem]);
+        crate::ffi_packed::padded_one_group::<16, 16, W>(init, out, |in_ptr, out_ptr| {
+            kernel(in_ptr, 1, key.as_ptr(), flags_steps_stride, out_ptr, start_counter);
+        });
     }
 }
 
@@ -560,12 +543,7 @@ pub(crate) fn compress_chains_16_strided_on(
                     let svl = unsafe {
                         kernel(seg_in[start..].as_ptr().cast(), g as u64, key.as_ptr(), flags_steps_stride, out[start..].as_mut_ptr().cast(), ctr_at(start))
                     };
-                    if svl == 16 {
-                        crate::ran_kernel(kernel as *const ());
-                        true
-                    } else {
-                        false
-                    }
+                    crate::sme2::accept(kernel as *const (), svl)
                 };
             let ov = if steps >= 2 { SME2_CHAIN_OVERLAP_MIN } else { SME2_SEQ_OVERLAP_MIN };
             done += run_seq_aarch64_ladder(
@@ -689,12 +667,7 @@ pub(crate) fn compress_many_32_seq_on<const OUT: usize>(
                             out[start..].as_mut_ptr().cast(),
                         )
                     };
-                    if svl == 16 {
-                        crate::ran_kernel(kernel as *const ());
-                        true
-                    } else {
-                        false
-                    }
+                    crate::sme2::accept(kernel as *const (), svl)
                 };
             done += run_seq_aarch64_ladder(
                 seg_out,
@@ -770,25 +743,13 @@ type Chain16Fn = unsafe extern "C" fn(*const u8, u64, *const u32, u64, *mut u8, 
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 #[cfg_attr(target_arch = "aarch64", inline(never))]
 fn chain16_tail<const W: usize>(kernel: Chain16Fn, init: &[[u8; 16]], counters: &[u64], key: &CVWords, flags_and_steps: u64, out: &mut [[u8; 16]]) {
-    let rem = out.len();
-    assert!(rem > 0 && rem < W, "chain tail count must be in 1..{W}");
-    use core::mem::MaybeUninit;
-    // Write each lane once: copying over an already zeroed group adds work
-    // to exactly the small batches this path is meant to accelerate.
-    let mut pad_in = [MaybeUninit::uninit(); W];
-    let mut pad_ctrs = [MaybeUninit::uninit(); W];
-    pad_in[..rem].write_copy_of_slice(init);
-    pad_in[rem..].fill(MaybeUninit::new([0; 16]));
-    pad_ctrs[..rem].write_copy_of_slice(counters);
-    pad_ctrs[rem..].fill(MaybeUninit::new(0));
-    let mut pad_out = MaybeUninit::<[[u8; 16]; W]>::uninit();
     crate::ran_kernel(kernel as *const ());
-    // Sound: callers select a verified W-lane kernel and nonzero steps.
-    // Both inputs contain W initialized lanes. One group writes all W
-    // digests, including the padded lanes, before we take the real prefix.
+    // Sound: callers select a verified W-lane kernel and nonzero steps;
+    // 1 group writes all `W` digests from `W` padded lanes & counters.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), flags_and_steps, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr().cast());
-        out.copy_from_slice(&pad_out.assume_init_ref()[..rem]);
+        crate::ffi_packed::padded_one_group_with_counters::<16, 16, W>(init, counters, out, |in_ptr, ctr_ptr, out_ptr| {
+            kernel(in_ptr, 1, key.as_ptr(), flags_and_steps, out_ptr, ctr_ptr);
+        });
     }
 }
 
@@ -866,12 +827,7 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
                         base_counters[start..].as_ptr(),
                     )
                 };
-                if svl == 16 {
-                    crate::ran_kernel(ksme2 as *const ());
-                    true
-                } else {
-                    false
-                }
+                crate::sme2::accept(ksme2 as *const (), svl)
             },
             |out, start, g| {
                 crate::ran_kernel(kneon as *const ());
@@ -1289,12 +1245,7 @@ pub(crate) fn compress_merkle_paths_on(
                     // TPIDR2_EL0 before entering streaming mode; slices cover `16 * g` lanes
                     // and `merkle_batch_no_u32_wrap` verified no `u32` counter wrap across `height`.
                     let svl = unsafe { ffi_sme2::blake3_servil_sme2_tweak_merkle16(args, g) };
-                    if svl == 16 {
-                        crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_merkle16 as *const ());
-                        true
-                    } else {
-                        false
-                    }
+                    crate::sme2::accept(ffi_sme2::blake3_servil_sme2_tweak_merkle16 as *const (), svl)
                 },
             );
         }
@@ -1488,7 +1439,7 @@ mod tests {
             // Test t = 2^58 - 1 boundary for compress_at against fixed golden vectors.
             let boundary_t = (1u64 << 58) - 1;
             let got = th.compress_at(&input, boundary_t);
-            let mut xof = crate::Hasher::new(Mode::Keyed(&key), None);
+            let mut xof = crate::Hasher::new(Mode::Keyed(&key));
             xof.update(&input);
             let mut reader = xof.finalize_xof();
             reader.set_position(boundary_t * 64);
@@ -1839,7 +1790,8 @@ mod tests {
         let mut out16 = [[0u8; 16]; 16];
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let before_b = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
-        th.compress_merkle_paths_16(&records, 12, 11, &indices, Some(&leaf_ctrs), &node_bases, 1u64 << 11, &mut out16);
+        let paths = crate::throughput::MerklePaths::from_leaves(&records, 12, 11, &indices, &leaf_ctrs, &node_bases, 1u64 << 11);
+        th.compress_merkle_paths_16(paths, &mut out16);
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let after_b = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
@@ -1887,7 +1839,7 @@ mod tests {
         g_pub.check(0x9f88bf09f9df58c4);
         let th_bulk = crate::throughput::Compressor::new(Mode::Keyed(&key));
         let mut out16_bulk = [[0u8; 16]; 16];
-        th_bulk.compress_merkle_paths_16(&records, 12, 11, &indices, Some(&leaf_ctrs), &node_bases, 1u64 << 11, &mut out16_bulk);
+        th_bulk.compress_merkle_paths_16(paths, &mut out16_bulk);
         assert_eq!(out16_bulk, out16, "bulk SME2 FORS 16x11 mismatch vs on_this_core");
     }
 
@@ -1899,11 +1851,11 @@ mod tests {
         let mut out = [[0u8; 16]];
         // Single lane (n == 1, height == 0) satisfies the documented contract even with
         // record_stride == usize::MAX; byte stride is only used by >= 8-lane SIMD batches.
-        th.compress_merkle_paths_16(&[leaf], usize::MAX, 0, &[0], None, &[0], 0, &mut out);
+        th.compress_merkle_paths_16(crate::throughput::MerklePaths::from_nodes(&[leaf], usize::MAX, 0, &[0], &[0], 0), &mut out);
         assert_eq!(out, [leaf]);
 
         let mut out_hashed = [[0u8; 16]];
-        th.compress_merkle_paths_16(&[leaf], usize::MAX, 0, &[0], Some(&[7]), &[0], 0, &mut out_hashed);
+        th.compress_merkle_paths_16(crate::throughput::MerklePaths::from_leaves(&[leaf], usize::MAX, 0, &[0], &[7], &[0], 0), &mut out_hashed);
         assert_eq!(out_hashed[0], th.compress_at(&leaf, 7).as_bytes()[..16]);
     }
 

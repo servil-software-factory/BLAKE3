@@ -30,7 +30,7 @@ RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
 LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
 AENEAS = 'nightly-2026.12.12-b89ab1e'
 ROOTS = block.ROOTS + ['tree::wide', 'tree::root_children', 'tree::hash', 'throughput::Cv::at',
-                       'throughput::LastCv::at', 'throughput::Cv::unset', 'throughput::TreeHasher::root_hash',
+                       'throughput::LastCv::at', 'throughput::TreeHasher::root_hash',
                        'hash_serial_on', 'ffi_packed::run_packed_aarch64', 'throughput::TreeHasher::hash',
                        'initialize'] + block.ENTRY
 MODELS = block.MODELS | {'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
@@ -51,19 +51,19 @@ for name in ('wide','finish','children','root_children','hash'):
 CLAIMS.update({'Walk.realized': [], 'Walk.five': []})
 CLAIMS.update(block.CLAIMS)
 CLAIMS.update({'Tweak.realized': [], 'Tweak.finish': ['C1','OneBlock.Short'], 'Tweak.bad_width': [],
-               'Tweak.mismatch': ['Ready','HashAll.Available'], 'Tweak.many': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
-               'Tweak.xof': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
-               'Tweak.mismatch32': ['Ready','HashAll.Available'], 'Tweak.many32': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
-               'Tweak.xof32': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups']})
+               'Tweak.mismatch': ['HashAll.Available'], 'Tweak.many': ['HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
+               'Tweak.xof': ['HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
+               'Tweak.mismatch32': ['HashAll.Available'], 'Tweak.many32': ['HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
+               'Tweak.xof32': ['HashAll.Available','C1','OneBlock.Short','Tweak.Groups']})
 CLAIMS.update({'Dispatch.realized': [], 'Dispatch.coverage': ['Dispatch.Laws'], 'Dispatch.sme2_overlap': []})
-CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': [], 'Top.unset': [],
-               'Top.compatible': [], 'Top.parent': ['C1u'], 'Top.join': ['Ready','C1u'],
-               'Top.rebuild': ['Ready','C1u'], 'Top.configured': ['Ready','C1u','DomainOf']})
+CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': [],
+               'Top.compatible': [], 'Top.parent': ['C1u'], 'Top.join': ['C1u'],
+               'Top.rebuild': ['C1u'], 'Top.configured': ['Ready','C1u','DomainOf']})
 FEWER_AXIOMS = {'ChunkProgram.checked': 'propext', 'Dispatch.realized': 'propext, Quot.sound',
-                'ChunkInput.range': 'propext, Quot.sound', 'Launch.owner_value': 'propext, Quot.sound'}
+                'ChunkInput.range': 'propext, Quot.sound'}
 CLAIMS.update({'Hot.realized': [], 'Hot.arguments': [], 'Hot.too_long': [], 'Hot.route': [],
-               'Hot.single': ['C1out'], 'Hot.hash': ['Ready','C1out'], 'Hot.same': ['Ready','C1out','C1','OneBlock.Short'],
-               'Hot.receiver': ['DomainOf'], 'Hot.configured': ['Ready','C1out','DomainOf']})
+               'Hot.single': ['C1out'], 'Hot.hash': ['C1out'], 'Hot.same': ['C1out','C1','OneBlock.Short'],
+               'Hot.receiver': ['Ready','DomainOf'], 'Hot.configured': ['Ready','C1out','DomainOf']})
 CLAIMS.update({'ChunkInput.'+name: [] for name in ('cover','range','used_val','arguments','refused')})
 CLAIMS.update({'ChunkProgram.checked': [], 'ChunkKernel.agreement': [], 'ChunkKernel.calls_iff': []})
 ORDINARY, UNROLLED = 'ChunkKernel.Calls false', 'ChunkKernel.Calls true'
@@ -71,11 +71,11 @@ CLAIMS.update({'ChunkKernel.one': [UNROLLED], 'ChunkKernel.value': [], 'ChunkKer
                'ChunkKernel.ordinary': [ORDINARY], 'ChunkKernel.unrolled': [UNROLLED]})
 CLAIMS.update({'Backend.degree': [], 'Backend.parent': ['C1'], 'Backend.chunkArgs': [], 'Backend.chunk': [ORDINARY],
                'Backend.serial': ['C1',ORDINARY+' if length <= 1024','Walk.Batches'], 'Backend.witness': []})
-CLAIMS.update({'HashRoute.medium': [], 'HashRoute.children': ['pair result'], 'HashRoute.serial': ['Ready']})
-CLAIMS.update({'HashAll.one': ['Ready',UNROLLED], 'HashAll.one_plain': ['Ready',UNROLLED],
-               'HashAll.same': ['Ready',UNROLLED,ORDINARY],
-               'HashAll.two': ['Ready','HashAll.Pairs','C1u'],
-               'HashAll.many': ['Ready','HashAll.Available','C1','Walk.Batches'], 'HashAll.realized': [],
+CLAIMS.update({'HashRoute.medium': [], 'HashRoute.children': ['pair result'], 'HashRoute.serial': []})
+CLAIMS.update({'HashAll.one': [UNROLLED], 'HashAll.one_plain': ['Ready',UNROLLED],
+               'HashAll.same': [UNROLLED,ORDINARY],
+               'HashAll.two': ['HashAll.Pairs','C1u'],
+               'HashAll.many': ['HashAll.Available','C1','Walk.Batches'], 'HashAll.realized': [],
                'HashAll.available': ['HashAll.Flag'],
                'HashAll.hash': ['HashAll.Inputs'], 'HashAll.configured': ['HashAll.Inputs','DomainOf'],
                'HashAll.plain': ['HashAll.Inputs'], 'HashAll.keyed': ['HashAll.Inputs'],
@@ -84,7 +84,7 @@ CLAIMS['Serial.local_turn'] = []
 for name in ('short', 'plain_short', 'keyed_short', 'derive_short'):
     CLAIMS['Serial.'+name] = ['Ready', ORDINARY]
 CLAIMS.update({'Launch.'+name: [] for name in ('initial', 'tags', 'replace', 'inspected', 'published', 'premature',
-              'owner_value', 'slow', 'record_step', 'first', 'reused', 'deliver', 'deliver_at', 'too_early')})
+              'begin_step', 'record_step', 'first', 'concurrent', 'reused', 'deliver', 'deliver_at', 'too_early')})
 CLAIMS['Launch.short'] = [ORDINARY]
 # The `ready` field of the bundle is supplied by the observed startup.
 CLAIMS['Launch.long'] = ['Serial.Lower after startup', 'Serial.Prefetch']
@@ -97,7 +97,7 @@ REQUIRED += ['Hot.C1out', 'Hot.padded', 'Hot.token', 'Hot.call',
              'ChunkInput.length', 'ChunkInput.whole', 'ChunkInput.suffix', 'ChunkInput.last', 'ChunkInput.used',
              'ChunkProgram.programs', 'ChunkProgram.step', 'ChunkProgram.run', 'ChunkKernel.target',
              'ChunkKernel.compress', 'ChunkKernel.Calls', 'ChunkKernel.finish', 'HashAll.Pairs', 'HashAll.Available']
-LOWERINGS = Counter({'U64.sub': 2, 'U32.sub': 3, 'U64.shl': 7, 'U64.mul': 2, 'U64.shr': 2, 'U16.add': 1,
+LOWERINGS = Counter({'U64.sub': 2, 'U32.sub': 3, 'U64.shl': 6, 'U64.mul': 2, 'U64.shr': 2, 'U16.add': 1,
                      'Usize.mul': 7, 'Usize.add': 5, 'Usize.sub': 6, 'U64.add': 4, 'U32.add': 1})
 
 

@@ -111,17 +111,17 @@ CASES = [
      'return crate::hash_one_chunk_root(input, self.key, 0).0;', 'dev', 'Backend'),
     ('route-counter', 'throughput.rs', 'hash_chunk_slice_unrolled(input, self.domain.key(), 0,',
      'hash_chunk_slice_unrolled(input, self.domain.key(), 1,', 'dev', 'HashRoute'),
-    ('route-chunk', 'throughput.rs', 'if input.len() <= CHUNK_LEN {\n            let _ =',
-     'if input.len() < CHUNK_LEN {\n            let _ =', 'dev', 'HashRoute'),
-    ('route-pair', 'throughput.rs', 'if input.len() <= 2 * CHUNK_LEN {\n            let _ =',
-     'if input.len() < 2 * CHUNK_LEN {\n            let _ =', 'dev', 'HashRoute'),
+    ('route-chunk', 'throughput.rs', 'if input.len() <= CHUNK_LEN {\n            let mut out =',
+     'if input.len() < CHUNK_LEN {\n            let mut out =', 'dev', 'HashRoute'),
+    ('route-pair', 'throughput.rs', 'if input.len() <= 2 * CHUNK_LEN {\n            let children =',
+     'if input.len() < 2 * CHUNK_LEN {\n            let children =', 'dev', 'HashRoute'),
     ('route-order', 'throughput.rs', '&children[0], &children[1]));',
      '&children[1], &children[0]));', 'dev', 'HashRoute'),
     ('route-threshold', 'throughput.rs', 'self.turn_if(len >= crate::SME2_SIZED_LEN)',
      'self.turn_if(if cfg!(debug_assertions) { len >= crate::SME2_SIZED_LEN } else { len > crate::SME2_SIZED_LEN })',
      'release', 'HashRoute'),
-    ('route-platform', 'throughput.rs', 'Sme2Turn::take(self.platform(), sme2_sized)',
-     'Sme2Turn::take(crate::platform::Platform::detect(), sme2_sized)', 'dev', 'HashRoute'),
+    ('route-platform', 'throughput.rs', '    /// The kernels for a call that may take the shared accelerator\'s turn\n    /// when `sme2_sized` says its work is the accelerator\'s size.\n    #[inline]\n    fn turn_if(&self, sme2_sized: bool) -> crate::platform::Sme2Turn {\n        crate::platform::Sme2Turn::take(self.platform, sme2_sized)',
+     '    /// The kernels for a call that may take the shared accelerator\'s turn\n    /// when `sme2_sized` says its work is the accelerator\'s size.\n    #[inline]\n    fn turn_if(&self, sme2_sized: bool) -> crate::platform::Sme2Turn {\n        crate::platform::Sme2Turn::take(crate::platform::Platform::detect(), sme2_sized)', 'dev', 'HashRoute'),
 ] + entry_faults.cases(arm=True)
 
 
@@ -142,7 +142,7 @@ def handoff_failure(name, profile, proof_error, errors):
     # Every failed goal must show the mutant on the left of the equality
     # and the expected call on the right. A wrong cutoff affects the arm at
     # the boundary *and* every subsequent proof that the arm was skipped.
-    parent = 'platform.Platform.detect aarch64_parent_compress s.domain.key'
+    parent = 'aarch64_parent_compress s.domain.key'
     serial = 'hash_serial_on x s.domain.key s.domain.flags turn.platform'
     expected, left, *right = {
         'hot-pad': ('dev', 'Array.repeat 64#usize 1#u8', 'token (padded x h)'),
@@ -161,12 +161,12 @@ def handoff_failure(name, profile, proof_error, errors):
         'chunk-bounds': ('release', 'Usize.div_ceil (Slice.len x) BLOCK_LEN', 'fail Error.assertionFailure'),
         'chunk-adapter': ('dev', 'hash_one_chunk_root x k.key 0#u8', 'hash_one_chunk_root x k.key k.flags'),
         'route-counter': ('dev', 's.domain.key 1#u64 s.domain.flags', 's.domain.key 0#u64 s.domain.flags'),
-        'route-chunk': ('dev', 'Slice.len x < CHUNK_LEN', 'platform.Platform.detect RootCalls.chunk true', parent, serial),
+        'route-chunk': ('dev', 'Slice.len x < CHUNK_LEN', 'RootCalls.chunk true', parent, serial),
         'route-pair': ('dev', 'Slice.len x < 2048#usize', parent, serial),
         'route-order': ('dev', '4#u8 ||| 8#u8) r l', '4#u8 ||| 8#u8) l r'),
         'route-threshold': ('release', 'Slice.len x > 16384#usize', '16384 ≤ (↑x).length'),
-        'route-platform': ('dev', 'platform.Platform.detect platform.Sme2Turn.take p',
-                           'platform.Sme2Turn.take (if s.on_this_core = true then platform.Platform.NEON else p)'),
+        'route-platform': ('dev', 'platform.Platform.detect platform.Sme2Turn.take',
+                           'platform.Sme2Turn.take s.platform'),
     }[name]
     assert profile == expected, (name, profile)
     goals = equalities(name, proof_error, errors)

@@ -14,7 +14,7 @@ namespace threads_std
     separate core proofs to the wrappers. -/
 class StdioRuntime where
   hasher_new :
-    blake3_servil_core.Mode → Option U64 → Result blake3_servil_core.incremental.Hasher
+    blake3_servil_core.Mode → Result blake3_servil_core.incremental.Hasher
   hasher_update :
     blake3_servil_core.incremental.Hasher → Slice U8 →
       Result (blake3_servil_core.incremental.Hasher ×
@@ -23,8 +23,6 @@ class StdioRuntime where
     blake3_servil_core.incremental.Hasher → Result blake3_servil_core.Hash
   hasher_finalize_xof :
     blake3_servil_core.incremental.Hasher → Result blake3_servil_core.OutputReader
-  hasher_length_hint :
-    blake3_servil_core.incremental.Hasher → Result (Option U64)
   xof_fill :
     blake3_servil_core.OutputReader → Slice U8 →
       Result (blake3_servil_core.OutputReader × Slice U8)
@@ -142,7 +140,6 @@ def blake3_servil_core.incremental.Hasher.new [rt : StdioRuntime] := rt.hasher_n
 def blake3_servil_core.incremental.Hasher.update [rt : StdioRuntime] := rt.hasher_update
 def blake3_servil_core.incremental.Hasher.finalize [rt : StdioRuntime] := rt.hasher_finalize
 def blake3_servil_core.incremental.Hasher.finalize_xof [rt : StdioRuntime] := rt.hasher_finalize_xof
-def blake3_servil_core.__private.hasher_length_hint [rt : StdioRuntime] := rt.hasher_length_hint
 def blake3_servil_core.OutputReader.fill [rt : StdioRuntime] := rt.xof_fill
 def blake3_servil_core.OutputReader.position [rt : StdioRuntime] := rt.xof_position
 def blake3_servil_core.OutputReader.set_position [rt : StdioRuntime] := rt.xof_set_position

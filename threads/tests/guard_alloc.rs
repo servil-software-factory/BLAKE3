@@ -37,7 +37,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
     let mut g = golden::Golden::new("threads_guard_alloc");
     let big_len: usize = 2 * 1024 * 1024 + 137;
     let big: Vec<u8> = (0..big_len).map(|i| low_byte(i.wrapping_mul(41) ^ (i >> 6))).collect();
-    let mut h = Hasher::new(Mode::Plain, Some(big.len() as u64));
+    let mut h = Hasher::new(Mode::Plain);
     update_multithreaded(&mut h, &big);
     g.add(h.finalize().as_bytes());
 

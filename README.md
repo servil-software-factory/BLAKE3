@@ -114,11 +114,13 @@ include the commit, and builds with local changes also include the Git tree
 ID: `X.Y.Z+dev.<commit>.dirty.<tree>`.
 
 ```rust
-blake3_servil::initialize(); // once, before any other call
+blake3_servil::initialize(); // once during startup, before any other call
 let hash = blake3_servil::convenience::hash(b"foobarbaz");
 ```
 
-### Crash-only contract (no `catch_unwind`)
+### Initialization and crash-only contract (no `catch_unwind`)
+
+**Startup coordination:** call `blake3_servil_core::initialize()` once during single-threaded process startup (or under caller-side synchronization) before constructing `Hasher`/`TreeHasher`/`Compressor`, hashing, spawning hashing threads, or calling `fork()`. Once `initialize()` has completed, later calls from any thread are idempotent no-ops; calling `initialize()` concurrently while the initial self-test is still running violates this contract and fails-stop immediately. Multithreaded applications that prefer library-managed concurrent startup coordination can call `blake3_servil::initialize_multithreaded(...)` (which synchronizes via `std::sync::OnceLock`).
 
 In order to make `blake3-servil-core` as secure as possible, we support *only* abort/crash on fault or panic, and disallow any recovery or catch functionality. The benefits include preventing cryptographically-dangerous re-use or disclosure of data after a fault, supporting our goal of achieving full formal verification of `blake3-servil-core`'s public API, and simplifying the code base so that our security and correctness auditing can focus on remaining risks.
 

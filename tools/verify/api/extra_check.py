@@ -213,7 +213,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     df = (dev_dir / 'gen' / 'Api' / 'Funs.lean').read_text()
     rf = (rel_dir / 'gen' / 'Api' / 'Funs.lean').read_text()
     dm, rm = df.count('massert '), rf.count('massert ')
-    assert dm == 6 and rm == 6, (dm, rm)
+    assert dm == 7 and rm == 7, (dm, rm)
     ops = ('wrapping_add', 'wrapping_sub', 'wrapping_mul', 'wrapping_shl', 'wrapping_shr')
     dw = sum(df.count(w) for w in ops)
     rw = sum(rf.count(w) for w in ops)
@@ -253,11 +253,14 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
         '-dest', str(w / 'raw'), str(w / 'api.llbc'),
     ], cwd=staged_src, env=c_env, out=w / 'aeneas.log', timeout=120)
 
+    shutil.copy2(EXTRA_DIR / 'Api' / 'TypesExternal.lean', w / 'gen' / 'Api' / 'TypesExternal.lean')
     shutil.copy2(EXTRA_DIR / 'Api' / 'FunsExternal.lean', w / 'gen' / 'Api' / 'FunsExternal.lean')
-    shutil.copy2(w / 'raw' / 'Types.lean', w / 'gen' / 'Api' / 'Types.lean')
+    types = (w / 'raw' / 'Types.lean').read_text().replace('public import TypesExternal', 'public import Api.TypesExternal')
     funs = (w / 'raw' / 'Funs.lean').read_text()
     funs = funs.replace('public import Types', 'public import Api.Types')
     funs = funs.replace('public import FunsExternal', 'public import Api.FunsExternal')
+    types, funs = certificate.fix_nonzero_trait(types, funs)
+    (w / 'gen' / 'Api' / 'Types.lean').write_text(types)
     marker = f'namespace {NS}\n'
     assert marker in funs
     funs = funs.replace(marker, marker + 'variable [rt : ExtraRuntime]\n', 1)
@@ -279,7 +282,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
 
     compile_lean(ROOT / 'c2sp' / 'BLAKE3' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', w / 'Blake3.log', root=ROOT / 'c2sp' / 'BLAKE3')
     compile_lean(API / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', root=API)
-    for m in ('Types', 'FunsExternal', 'Funs'):
+    for m in ('TypesExternal', 'Types', 'FunsExternal', 'Funs'):
         compile_lean(w / 'gen' / 'Api' / f'{m}.lean', w / 'obj' / 'Api' / f'{m}.olean', w / f'Api.{m}.log', root=w / 'gen')
 
     axioms = None

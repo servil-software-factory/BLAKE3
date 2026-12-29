@@ -21,12 +21,10 @@ unsafe extern "C" {
     ) -> u64;
 }
 
-#[cfg(test)]
-pub(crate) fn lanes(platform: Platform) -> usize {
-    match platform {
-        Platform::SME2 => 16,
-        Platform::NEON => 8,
-    }
+/// Number of independent-output lanes per AArch64 NEON `output8` call.
+#[inline(always)]
+pub(crate) fn lanes(_platform: Platform) -> usize {
+    8
 }
 
 /// Hash all full 8-lane NEON groups of independent counter-zero compressions
@@ -47,95 +45,30 @@ pub(crate) fn hash_groups_arm(inputs: &[Input<'_>], out: &mut [[u8; OUT_LEN]]) -
     groups * 8
 }
 
-/// Hash `count` independent single-block (`0..=64` B) messages, each under its
-/// own prepared [`crate::throughput::TreeHasher`] (`key` and `flags` may differ
-/// per lane without ever comparing keys), using the AArch64 NEON 8-lane
-/// `neon_output8` kernel. Returns how many digests were written (leaving `0..4`
-/// trailing items for serial fallback).
-pub(crate) fn hash_independent_one_block<'a>(
-    count: usize,
-    tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
-    input: impl Fn(usize) -> &'a [u8],
-    mut output: impl FnMut(usize, [u8; OUT_LEN]),
-    _platform: Platform,
-) -> usize {
-    const PAD8_MIN: usize = 4;
-    let base_flags = crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
-    let mut done = 0usize;
-    let mut run_tile = |start: usize, n: usize| {
-        let mut out = [[0u8; OUT_LEN]; 8];
-        let all_full = (0..n).all(|j| input(start + j).len() == crate::BLOCK_LEN);
-        if all_full {
-            let descs: [Input<'_>; 8] = core::array::from_fn(|j| {
-                let idx = start + j.min(n - 1);
-                let d = tree(idx).domain();
-                let block: &[u8; crate::BLOCK_LEN] = input(idx).try_into().unwrap();
-                Input::new(block, d.key(), crate::BLOCK_LEN as u8, d.flags() | base_flags)
-            });
-            hash_groups_arm(&descs, &mut out);
-        } else {
-            let mut pad = [[0u8; crate::BLOCK_LEN]; 8];
-            let mut lens = [0u8; 8];
-            for j in 0..n {
-                let msg = input(start + j);
-                assert!(msg.len() <= crate::BLOCK_LEN, "an independent short message fits in one block");
-                pad[j][..msg.len()].copy_from_slice(msg);
-                lens[j] = msg.len() as u8;
-            }
-            let descs: [Input<'_>; 8] = core::array::from_fn(|j| {
-                let lane = j.min(n - 1);
-                let d = tree(start + lane).domain();
-                Input::new(&pad[lane], d.key(), lens[lane], d.flags() | base_flags)
-            });
-            hash_groups_arm(&descs, &mut out);
-        }
-        for (j, digest) in out[..n].iter().enumerate() {
-            output(start + j, *digest);
-        }
-    };
-    while count - done >= 8 {
-        run_tile(done, 8);
-        done += 8;
-    }
-    let rem = count - done;
-    if rem >= PAD8_MIN {
-        run_tile(done, rem);
-        done += rem;
-    }
-    done
+/// Compress `1..=W` independent descriptors into `out` on AArch64 NEON `output8`
+/// (`W == 8`), repeating the last descriptor for padding lanes.
+#[inline]
+pub(crate) fn hash_padded_group_into<'a, const W: usize>(_platform: Platform, count: usize, make: impl Fn(usize) -> Input<'a>, out: &mut [[u8; OUT_LEN]; W]) {
+    assert!(W == 8, "AArch64 independent output kernel runs 8-lane NEON");
+    assert!(count > 0 && count <= W, "padded output group holds 1..=W messages");
+    let inputs: [Input<'_>; W] = core::array::from_fn(|j| make(j.min(count - 1)));
+    hash_groups_arm(&inputs, out);
 }
 
-/// Hash one single-block (`0..=64` B) message under `keys.len()` independent
-/// 32-byte keys (`KEYED_HASH | CHUNK_START | CHUNK_END | ROOT`, counter `0`)
-/// using the AArch64 NEON 8-lane `neon_output8` kernel, returning how many
-/// digests were written (leaving `0..4` trailing keys for serial fallback).
-pub(crate) fn hash_many_keyed_one_block(
-    keys: &[[u8; crate::KEY_LEN]],
-    block: &[u8; crate::BLOCK_LEN],
-    len: u8,
-    out: &mut [[u8; OUT_LEN]],
-    _platform: Platform,
-) -> usize {
-    assert_eq!(keys.len(), out.len(), "one digest per key");
-    const PAD8_MIN: usize = 4;
-    let flags = crate::KEYED_HASH | crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
-    let mut done = 0usize;
-    while out.len() - done >= 8 {
-        let cvs: [[u32; 8]; 8] = core::array::from_fn(|j| crate::platform::words_from_le_bytes_32(&keys[done + j]));
-        let descs: [Input<'_>; 8] = core::array::from_fn(|j| Input::new(block, &cvs[j], len, flags));
-        hash_groups_arm(&descs, &mut out[done..done + 8]);
-        done += 8;
+/// Compress `1..=W` independent descriptors into an exact-length `out` slice
+/// on AArch64 NEON `output8` (`W == 8`).
+#[inline]
+pub(crate) fn hash_padded_group<'a, const W: usize>(platform: Platform, count: usize, make: impl Fn(usize) -> Input<'a>, out: &mut [[u8; OUT_LEN]]) {
+    assert!(out.len() >= count, "output slice holds at least count digests");
+    if count == W {
+        assert!(W == 8, "AArch64 independent output kernel runs 8-lane NEON");
+        let inputs: [Input<'_>; W] = core::array::from_fn(|j| make(j));
+        hash_groups_arm(&inputs, &mut out[..W]);
+    } else {
+        let mut scratch = [[0u8; OUT_LEN]; W];
+        hash_padded_group_into::<W>(platform, count, make, &mut scratch);
+        out[..count].copy_from_slice(&scratch[..count]);
     }
-    let rem = out.len() - done;
-    if rem >= PAD8_MIN {
-        let cvs: [[u32; 8]; 8] = core::array::from_fn(|j| crate::platform::words_from_le_bytes_32(&keys[done + j.min(rem - 1)]));
-        let descs: [Input<'_>; 8] = core::array::from_fn(|j| Input::new(block, &cvs[j], len, flags));
-        let mut scratch = [[0u8; OUT_LEN]; 8];
-        hash_groups_arm(&descs, &mut scratch);
-        out[done..done + rem].copy_from_slice(&scratch[..rem]);
-        done += rem;
-    }
-    done
 }
 
 /// Hash complete held stages without grouping by their keys.
@@ -196,12 +129,7 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
                     n as u64,
                 )
             };
-            if svl == 16 {
-                crate::ran_kernel(blake3_servil_sme2_chunks_keyed as *const ());
-                true
-            } else {
-                false
-            }
+            crate::sme2::accept(blake3_servil_sme2_chunks_keyed as *const (), svl)
         } else {
             false
         }
@@ -224,51 +152,49 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
 /// multi-hasher calls, keeping empty and singleton calls free of the 128-slot
 /// batch stack frame.
 #[inline(never)]
-pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
+pub(crate) fn finalize_each_window(h_chunk: &mut [&mut Hasher], o_chunk: &mut [[u8; OUT_LEN]]) {
     use crate::output_common::FINALIZE_BATCH;
-    for (w_chunk, o_chunk) in which.chunks(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
-        let mut plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
-        let mut keyed = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
-        let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
-        let mut plain_allows_sme2 = matches!(Platform::detect(), Platform::SME2);
-        for (k, &i) in w_chunk.iter().enumerate() {
-            let k = u8::try_from(k).expect("window index < TABLE (128)");
-            if hashers[i].is_plain_single_chunk_staged() {
-                if !matches!(hashers[i].platform(), Platform::SME2) {
-                    plain_allows_sme2 = false;
-                }
-                plain.push(k);
-            } else if input(&hashers[i]).is_some() {
-                keyed.push(k);
-            } else {
-                rest.push(k);
+    let mut plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+    let mut keyed = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+    let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+    let mut plain_allows_sme2 = matches!(Platform::detect(), Platform::SME2);
+    for (k, hasher) in h_chunk.iter().enumerate() {
+        let k = u8::try_from(k).expect("window index < TABLE (128)");
+        if hasher.is_plain_single_chunk_staged() {
+            if !matches!(hasher.platform(), Platform::SME2) {
+                plain_allows_sme2 = false;
             }
-        }
-        let plain_platform = if plain_allows_sme2 { Platform::SME2 } else { Platform::NEON };
-        if plain.len() >= 2 {
-            crate::output_common::finalize_staged_plain_by_blocks(hashers, w_chunk, plain.as_slice(), o_chunk, plain_platform);
+            plain.push(k);
+        } else if input(hasher).is_some() {
+            keyed.push(k);
         } else {
-            crate::each::finalize_indices_serial(hashers, w_chunk, plain.as_slice(), o_chunk);
+            rest.push(k);
         }
-        let done = if keyed.len() >= 8 {
-            let mut inputs = crate::stack_vec::StackVec::<Input<'_>, FINALIZE_BATCH>::new();
-            for &k in keyed.as_slice() {
-                inputs.push(input(&hashers[w_chunk[usize::from(k)]]).unwrap());
-            }
-            let mut digests = [[0u8; OUT_LEN]; FINALIZE_BATCH];
-            let done = hash_groups_arm(inputs.as_slice(), &mut digests[..keyed.len()]);
-            for (&k, digest) in keyed.as_slice()[..done].iter().zip(&digests[..done]) {
-                o_chunk[usize::from(k)] = *digest;
-            }
-            done
-        } else {
-            0
-        };
-        crate::each::finalize_indices_serial(hashers, w_chunk, &keyed.as_slice()[done..], o_chunk);
-        crate::each::finalize_indices_serial(hashers, w_chunk, rest.as_slice(), o_chunk);
-        for &i in w_chunk {
-            hashers[i].reset();
+    }
+    let plain_platform = if plain_allows_sme2 { Platform::SME2 } else { Platform::NEON };
+    if plain.len() >= 2 {
+        crate::output_common::finalize_staged_plain_by_blocks(h_chunk, plain.as_slice(), o_chunk, plain_platform);
+    } else {
+        crate::each::finalize_slots_serial(h_chunk, plain.as_slice(), o_chunk);
+    }
+    let done = if keyed.len() >= 8 {
+        let mut inputs = crate::stack_vec::StackVec::<Input<'_>, FINALIZE_BATCH>::new();
+        for &k in keyed.as_slice() {
+            inputs.push(input(&h_chunk[usize::from(k)]).unwrap());
         }
+        let mut digests = [[0u8; OUT_LEN]; FINALIZE_BATCH];
+        let done = hash_groups_arm(inputs.as_slice(), &mut digests[..keyed.len()]);
+        for (&k, digest) in keyed.as_slice()[..done].iter().zip(&digests[..done]) {
+            o_chunk[usize::from(k)] = *digest;
+        }
+        done
+    } else {
+        0
+    };
+    crate::each::finalize_slots_serial(h_chunk, &keyed.as_slice()[done..], o_chunk);
+    crate::each::finalize_slots_serial(h_chunk, rest.as_slice(), o_chunk);
+    for hasher in h_chunk.iter_mut() {
+        hasher.reset();
     }
 }
 
@@ -431,7 +357,7 @@ mod tests {
                     1 => crate::Mode::Keyed(&key),
                     _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
                 };
-                let mut h = Hasher::new(mode, None);
+                let mut h = Hasher::new(mode);
                 if len <= BLOCK_LEN && i % 2 == 0 {
                     for part in data.chunks(17) {
                         h.update(part);
@@ -444,23 +370,24 @@ mod tests {
                     }
                 }
             }
-            let which: Vec<usize> = (0..count).rev().collect();
             let mut out = vec![[0u8; 32]; count];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
+            crate::each::finalize_each(&mut refs, &mut out);
             golden.add(out.as_flattened());
             let keyed_short = (0..count).filter(|&i| i % 3 != 0 && [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11] <= BLOCK_LEN).count();
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
             assert_eq!(ran.contains(&(entry8() as usize)), keyed_short >= 8, "NEON output8 for {keyed_short} short keyed hashers");
             assert!(hashers.iter().all(|h| h.count() == 0), "selected hashers reset");
-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
+            crate::each::finalize_each(&mut refs, &mut out);
             golden.add(out.as_flattened());
             for h in &mut hashers {
                 h.update(b"next");
             }
-            let selected: Vec<_> = (0..count).step_by(2).collect();
-            let mut out = vec![[0u8; 32]; selected.len()];
-            crate::each::finalize_each(&mut hashers, &selected, &mut out);
+            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().step_by(2).collect();
+            let mut out = vec![[0u8; 32]; refs.len()];
+            crate::each::finalize_each(&mut refs, &mut out);
             golden.add(out.as_flattened());
             for (i, h) in hashers.iter().enumerate() {
                 assert_eq!(h.count(), if i % 2 == 0 { 0 } else { 4 }, "only selected states reset");
@@ -468,15 +395,15 @@ mod tests {
         }
         // Exact boundary of the 8-lane NEON threshold: 7 stays scalar, 8 runs output8.
         for n in [7usize, 8] {
-            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(crate::Mode::Keyed(&[i as u8; 32]), None)).collect();
+            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(crate::Mode::Keyed(&[i as u8; 32]))).collect();
             let data: Vec<[u8; 32]> = (0..n).map(|i| [i as u8; 32]).collect();
             for (i, h) in hashers.iter_mut().enumerate() {
                 h.update(&data[i]);
             }
-            let which: Vec<usize> = (0..n).collect();
             let mut out = vec![[0u8; 32]; n];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+            crate::each::finalize_each(&mut refs, &mut out);
             for got in &out {
                 golden.add(got);
             }
@@ -494,14 +421,14 @@ mod tests {
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
             for (in_turn, updated) in [(100usize, 10usize), (10, 30), (64, 64), (0, 40)] {
                 let data: Vec<Vec<u8>> = (0..32).map(|i| (0..in_turn + updated).map(|j| (i * 29 + j * 7) as u8).collect()).collect();
-                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode, None)).collect();
+                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode)).collect();
                 for (i, d) in data.iter().enumerate() {
                     crate::each::update_each(&mut hashers, &[(i, &d[..in_turn])]);
                     hashers[i].update(&d[in_turn..]);
                 }
-                let which: Vec<usize> = (0..32).collect();
                 let mut out = vec![[0u8; 32]; 32];
-                crate::each::finalize_each(&mut hashers, &which, &mut out);
+                let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+                crate::each::finalize_each(&mut refs, &mut out);
                 for got in &out {
                     golden.add(got);
                 }
@@ -516,16 +443,16 @@ mod tests {
         let mut hashers = Vec::new();
         for i in 0..32 {
             let data = vec![i as u8; if i == 3 || i == 20 { 4097 } else { 129 }];
-            let mut h = Hasher::new(crate::Mode::Plain, None);
+            let mut h = Hasher::new(crate::Mode::Plain);
             for piece in data.chunks(23) {
                 h.update(piece);
             }
             hashers.push(h);
         }
-        let which: Vec<usize> = (0..32).collect();
         let mut out = vec![[0u8; 32]; 32];
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-        crate::each::finalize_each(&mut hashers, &which, &mut out);
+        let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+        crate::each::finalize_each(&mut refs, &mut out);
         let mut golden = crate::test::Golden::new("ffi_output_aarch64_staged_long_roots");
         golden.add(out.as_flattened());
         golden.check(0x450df6f2c062c52f);
@@ -548,7 +475,7 @@ mod tests {
             let mut hashers: Vec<_> = keys
                 .iter()
                 .map(|k| {
-                    let mut h = Hasher::new(crate::Mode::Keyed(k), None);
+                    let mut h = Hasher::new(crate::Mode::Keyed(k));
                     h.update(&payload[..half]);
                     h
                 })
@@ -564,9 +491,9 @@ mod tests {
                         crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(entry() as usize))),
                         "n={n} half-staged keyed turn must reach held_groups_in::<4, 32> and invoke the independent output kernel"
                     );
-                    let which: Vec<usize> = (0..n).collect();
                     let mut out = vec![[0u8; OUT_LEN]; n];
-                    crate::each::finalize_each(&mut hashers, &which, &mut out);
+                    let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
+                    crate::each::finalize_each(&mut refs, &mut out);
                     out
                 })
                 .expect("spawn 24 KiB stack thread");

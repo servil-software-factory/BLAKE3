@@ -425,12 +425,16 @@ class ApiRunnerTests(unittest.TestCase):
         from stdio_check import check_profile_delta
         common = 'massert a\nmassert b\n'
         checked = common + ('i1 - filled\ni3 - filled\nfilled + n\nstart + filled\n'
-                            'i3 * 4#usize\ncore.num.U64.MAX - i\ni1 + i2\n')
+                            'i3 * 4#usize\ni4 - 1#usize\ni8 + 1#usize\ni9 * 4096#usize\n'
+                            'core.num.U64.MAX - i\ni1 + i2\n')
         wrapping = common + ('lift (Std.Usize.wrapping_sub i1 filled)\n'
                              'lift (Std.Usize.wrapping_sub i3 filled)\n'
                              'lift (Std.Usize.wrapping_add filled n)\n'
                              'lift (Std.Usize.wrapping_add start filled)\n'
                              'lift (Std.Usize.wrapping_mul i3 4#usize)\n'
+                             'lift (Std.Usize.wrapping_sub i4 1#usize)\n'
+                             'lift (Std.Usize.wrapping_add i8 1#usize)\n'
+                             'lift (Std.Usize.wrapping_mul i9 4096#usize)\n'
                              'ok (Std.U64.wrapping_sub core.num.U64.MAX i)\n'
                              'lift (Std.I128.wrapping_add i1 i2)\n')
         with tempfile.TemporaryDirectory() as td:
@@ -440,7 +444,7 @@ class ApiRunnerTests(unittest.TestCase):
                 folder.mkdir(parents=True)
                 (folder / 'Types.lean').write_text('same')
                 (folder / 'Funs.lean').write_text(body)
-            self.assertEqual(check_profile_delta(dev, rel)['release_wrapping_ops'], 7)
+            self.assertEqual(check_profile_delta(dev, rel)['release_wrapping_ops'], 10)
             for stage, old, new in ((rel, 'massert a', ''), (dev, 'massert a', ''),
                                     (rel, 'wrapping_add', 'wrapping_sub'), (dev, 'i2', 'i1'),
                                     (rel, 'I128', 'U128'), (rel, 'i1 i2', 'i2 i1'),
@@ -614,7 +618,7 @@ class ApiRunnerTests(unittest.TestCase):
         self.assertIn("variable [MerkleHost]\n", bound_dev)
         sample_rel = (
             sample_dev
-            + "\ndef throughput.parent_place (place : Std.U64) : Result Std.U64 := do\n"
+            + "\ndef throughput.parent_place\n  (place : Std.U64) : Result Std.U64 := do\n"
             + "  let i6 ← lift (Std.U64.wrapping_shr i5 1#i32)\n"
             + "  ok i6\n\n"
         )
@@ -622,11 +626,11 @@ class ApiRunnerTests(unittest.TestCase):
         self.assertIn("IScalar.hcast .U32 1#i32", bound_rel)
         # Release cast must reject shifts outside `throughput.parent_place`
         # (including an immediately adjacent top-level def with no blank line).
-        rel_wrong_fn = sample_rel.replace("def throughput.parent_place ", "def throughput.other_fn ", 1)
+        rel_wrong_fn = sample_rel.replace("def throughput.parent_place\n", "def throughput.other_fn\n", 1)
         rel_dup_outside = sample_rel + "def throughput.other_fn := do\n  let i6 ← lift (Std.U64.wrapping_shr i5 1#i32)\n"
         rel_adjacent_fn = (
             sample_dev
-            + "\ndef throughput.parent_place (place : Std.U64) : Result Std.U64 := do\n"
+            + "\ndef throughput.parent_place\n  (place : Std.U64) : Result Std.U64 := do\n"
             + "  let i6 ← i5 >>> 1#i32\n"
             + "  ok i6\n"
             + "def throughput.other_fn (place : Std.U64) : Result Std.U64 := do\n"

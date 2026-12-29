@@ -32,6 +32,26 @@ def core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt
     Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) :=
   fail .panic
 
+def core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone
+    (x : core.num.niche_types.NonZeroU64Inner) : Result core.num.niche_types.NonZeroU64Inner := ok x
+
+def core.num.nonzero.NonZero.new
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) (x : T) :
+    Result (Option (core.num.nonzero.NonZero T Clause0_NonZeroInner)) := ok (some x)
+
+def core.num.nonzero.NonZero.get
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner)
+    (x : core.num.nonzero.NonZero T Clause0_NonZeroInner) : Result T := ok x
+
+def core.num.nonzero.NonZero.Insts.CoreCmpPartialEqNonZero.eq
+    {T : Type _} {Clause0_NonZeroInner : Type _}
+    (_ : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner)
+    (cmpPartialEqInst : core.cmp.PartialEq T T)
+    (a b : core.num.nonzero.NonZero T Clause0_NonZeroInner) : Result Bool :=
+  cmpPartialEqInst.eq a b
+
 /-- Standard Rust `Option::and_then`. -/
 def core.option.Option.and_then
     {T : Type _} {U : Type _} {F : Type _}

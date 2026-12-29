@@ -98,11 +98,10 @@ theorem parent (native : C1u host) (k : CV) (f : U8) (l r : Words) :
 
 def domainOf (s : TreeHasher) : Walk.Domain := ⟨words s.domain.key,s.domain.flags.val.toUInt32⟩
 
-theorem bare (startup : Ready host) (native : C1u host) (s : TreeHasher) (l r : Words) :
+theorem bare (native : C1u host) (s : TreeHasher) (l r : Words) :
     s.bare_root_hash (pack l) (pack r) =
       ok (digest (Blake3.parentNode (domainOf s).key (domainOf s).mode l r)) := by
-  obtain ⟨p,hp⟩ := startup
-  simp only [TreeHasher.bare_root_hash,selected s p hp,domain.Domain.impl.key,domain.Domain.impl.flags,
+  simp only [TreeHasher.bare_root_hash,domain.Domain.impl.key,domain.Domain.impl.flags,
     show PARENT = ok 4#u8 by rw [PARENT]; rfl,show ROOT = ok 8#u8 by rw [ROOT]; rfl,
     Std.lift,bind_ok,parent native,domainOf]
 end Top

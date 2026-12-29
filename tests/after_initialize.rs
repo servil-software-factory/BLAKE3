@@ -44,7 +44,7 @@ fn after_initialize_each_kind_of_call_hashes() {
         let message = &input[..len];
         let got = *convenience::hash(message).as_bytes();
         golden.add(&got);
-        let mut hasher = convenience::Hasher::new(Mode::Plain, None);
+        let mut hasher = convenience::Hasher::new(Mode::Plain);
         hasher.update(&message[..len / 2]).update(&message[len / 2..]);
         assert_eq!(*hasher.finalize().as_bytes(), got, "the Hasher, {len} bytes");
     }

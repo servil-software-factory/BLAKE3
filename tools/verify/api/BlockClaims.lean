@@ -11,16 +11,16 @@ theorem complete (startup : Ready host) (native : C1 host) (short : Short host) 
     (own : Bool) (x : S U8) (t : U64) :
     call m own x t = if x.val.length ≤ 64 then ok (root32 k f (bytes x.val) t.val.toUInt64)
       else fail .panic := by
-  obtain ⟨d,init,keys,flags⟩ := setup_compressor mode
-  have useCore : (if own then throughput.Compressor.impl.on_this_core ⟨d,false⟩ else ok ⟨d,false⟩) = ok ⟨d,own⟩ := by
-    cases own <;> rfl
+  obtain ⟨p,hp⟩ := startup
+  obtain ⟨d,init,keys,flags⟩ := setup_compressor hp mode
+  have useCore : (if own then throughput.Compressor.on_this_core ⟨d,p⟩ else ok ⟨d,p⟩) =
+      ok ⟨d, if own then platform.Platform.NEON else p⟩ := by
+    cases own <;> simp [throughput.Compressor.on_this_core, selected]
   simp only [call,init,bind_ok,useCore]
-  split
-  · rename_i h
-    obtain ⟨y,run,post⟩ := compress_at startup native short ⟨d,own⟩ x t h
-    simp only [run,bind_ok,Hash.as_bytes,post,keys,flags]
-  · rename_i h
-    rw [too_long startup _ _ _ (by omega),bind_fail]
+  by_cases h : x.val.length ≤ 64
+  · obtain ⟨y,run,post⟩ := compress_at native short ⟨d, if own then platform.Platform.NEON else p⟩ x t h
+    simp only [h,↓reduceIte,run,bind_ok,Hash.as_bytes,post,keys,flags]
+  · rw [ite_eq_right h, too_long _ _ _ (by omega), bind_fail]
 
 /-- C2SP section 4.4, including the standard's length bound. -/
 theorem xof (startup : Ready host) (native : C1 host) (short : Short host) (mode : DomainOf host m k f)
@@ -34,16 +34,16 @@ theorem complete_trunc16 (startup : Ready host) (native : C1 host) (short : Shor
     (own : Bool) (x : S U8) (t : U64) :
     call_trunc16 m own x t = if x.val.length ≤ 64 then ok ((root32 k f (bytes x.val) t.val.toUInt64).take 16)
       else fail .panic := by
-  obtain ⟨d,init,keys,flags⟩ := setup_compressor mode
-  have useCore : (if own then throughput.Compressor.impl.on_this_core ⟨d,false⟩ else ok ⟨d,false⟩) = ok ⟨d,own⟩ := by
-    cases own <;> rfl
+  obtain ⟨p,hp⟩ := startup
+  obtain ⟨d,init,keys,flags⟩ := setup_compressor hp mode
+  have useCore : (if own then throughput.Compressor.on_this_core ⟨d,p⟩ else ok ⟨d,p⟩) =
+      ok ⟨d, if own then platform.Platform.NEON else p⟩ := by
+    cases own <;> simp [throughput.Compressor.on_this_core, selected]
   simp only [call_trunc16,init,bind_ok,useCore]
-  split
-  · rename_i h
-    obtain ⟨y,run,post⟩ := compress_at_16 startup native short ⟨d,own⟩ x t h
-    simp only [run,bind_ok,post,keys,flags]
-  · rename_i h
-    rw [trunc16_too_long startup _ _ _ (by omega),bind_fail]
+  by_cases h : x.val.length ≤ 64
+  · obtain ⟨y,run,post⟩ := compress_at_16 native short ⟨d, if own then platform.Platform.NEON else p⟩ x t h
+    simp only [h,↓reduceIte,run,bind_ok,post,keys,flags]
+  · rw [ite_eq_right h, trunc16_too_long _ _ _ (by omega), bind_fail]
 
 /-- For counters below 2^58, `Compressor::compress_at_16` equals the first 16 bytes
     of C2SP `Blake3.blake3` XOF output at byte offset `64 * t`. -/

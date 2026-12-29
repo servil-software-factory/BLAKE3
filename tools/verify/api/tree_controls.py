@@ -57,28 +57,31 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'tree_hasher_new_sets_on_this_core',
         'src/throughput.rs',
-        '    /// a process (a hash before initialization panics).\n'
+        '    /// `TreeHasher` or hashing in a process (a call before initialization panics).\n'
         '    #[inline]\n'
         '    pub fn new(mode: Mode) -> Self {\n'
-        '        Self { domain: crate::Domain::from_mode(mode), on_this_core: false }',
-        '    /// a process (a hash before initialization panics).\n'
+        '        let platform = crate::platform::Platform::detect();\n'
+        '        Self { domain: crate::Domain::from_mode(mode), platform }',
+        '    /// `TreeHasher` or hashing in a process (a call before initialization panics).\n'
         '    #[inline]\n'
         '    pub fn new(mode: Mode) -> Self {\n'
-        '        Self { domain: crate::Domain::from_mode(mode), on_this_core: true }',
+        '        let platform = crate::platform::Platform::detect().to_own_core();\n'
+        '        Self { domain: crate::Domain::from_mode(mode), platform }',
         'RootAndApi',
         'dev',
     ),
     (
-        'tree_hasher_platform_inverted',
+        'tree_hasher_on_this_core_noop',
         'src/throughput.rs',
-        "    /// `on_this_core` is set, otherwise the detected platform's.\n"
-        '    #[inline]\n'
-        '    fn platform(&self) -> crate::platform::Platform {\n'
-        '        if self.on_this_core { crate::platform::Platform::own_core() } else { crate::platform::Platform::detect() }',
-        "    /// `on_this_core` is set, otherwise the detected platform's.\n"
-        '    #[inline]\n'
-        '    fn platform(&self) -> crate::platform::Platform {\n'
-        '        if self.on_this_core { crate::platform::Platform::detect() } else { crate::platform::Platform::own_core() }',
+        '    /// On builds or CPUs that do not select SME2, this changes nothing.\n'
+        '    pub fn on_this_core(mut self) -> Self {\n'
+        '        self.platform = self.platform.to_own_core();\n'
+        '        self\n'
+        '    }',
+        '    /// On builds or CPUs that do not select SME2, this changes nothing.\n'
+        '    pub fn on_this_core(self) -> Self {\n'
+        '        self\n'
+        '    }',
         'RootAndApi',
         'dev',
     ),
@@ -101,15 +104,15 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'tree_hasher_bare_root_hash_drop_parent',
         'src/throughput.rs',
-        '            return Hash(aarch64_parent_compress(self.domain.key(), self.domain.flags() | crate::PARENT | crate::ROOT, left, right));',
-        '            return Hash(aarch64_parent_compress(self.domain.key(), self.domain.flags() | crate::ROOT, left, right));',
+        '        return Hash(aarch64_parent_compress(self.domain.key(), self.domain.flags() | crate::PARENT | crate::ROOT, left, right));',
+        '        return Hash(aarch64_parent_compress(self.domain.key(), self.domain.flags() | crate::ROOT, left, right));',
         'RootAndApi',
         'release',
     ),
     (
         'subtree_cv_under_ignore_on_this_core',
         'src/throughput.rs',
-        '        let platform = if self.on_this_core { crate::platform::Platform::own_core() } else { turn.platform() };',
+        '        let platform = if self.platform.is_sme2() { turn.platform() } else { self.platform };',
         '        let platform = turn.platform();',
         'RootAndApi',
         'release',
@@ -157,16 +160,16 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'tree_hasher_hasher_ignore_on_this_core',
         'src/throughput.rs',
-        '        crate::convenience::Hasher::new_with_domain(self.domain, self.platform(), length_hint)',
-        '        crate::convenience::Hasher::new_with_domain(self.domain, crate::platform::Platform::detect(), length_hint)',
+        '        crate::convenience::Hasher::new_with_domain(self.domain, self.platform)',
+        '        crate::convenience::Hasher::new_with_domain(self.domain, crate::platform::Platform::detect())',
         'RootAndApi',
         'release',
     ),
     (
         'tree_hasher_compressor_drop_on_this_core',
         'src/throughput.rs',
-        '        Compressor { domain: self.domain, on_this_core: self.on_this_core }',
-        '        Compressor { domain: self.domain, on_this_core: false }',
+        '        Compressor { domain: self.domain, platform: self.platform }',
+        '        Compressor { domain: self.domain, platform: crate::platform::Platform::detect() }',
         'RootAndApi',
         'dev',
     ),

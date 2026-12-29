@@ -94,12 +94,11 @@ theorem u8ToWord_modeFlagsU8 (m : blake3_servil_core.Mode) :
 
 /-- Explicit semantic contract for the `blake3-servil-core` runtime boundary. -/
 structure StdioContract (rt : StdioRuntime) : Prop where
-  hasher_new_exact : ∀ (m : blake3_servil_core.Mode) (hint : Option U64),
+  hasher_new_exact : ∀ (m : blake3_servil_core.Mode),
     ∃ h : blake3_servil_core.incremental.Hasher,
-      rt.hasher_new m hint = ok h ∧
+      rt.hasher_new m = ok h ∧
       cvWords h.key = modeKey m ∧ u8ToWord h.flags = modeFlags m ∧
-      -- The core may discard a small hint or round it to a page capacity.
-      h.absorbed = [] ∧ (∀ cap : U64, h.hint = some cap → 0 < cap.val) ∧ h.poisoned = false
+      h.absorbed = [] ∧ h.poisoned = false
   hasher_update_ok : ∀ (h : blake3_servil_core.incremental.Hasher) (inp : Slice U8),
     h.poisoned = false → (h.absorbed ++ inp.val).length < 2 ^ 64 →
     ∃ (h' : blake3_servil_core.incremental.Hasher)
@@ -118,8 +117,6 @@ structure StdioContract (rt : StdioRuntime) : Prop where
       r.pos = 0#u64 ∧
       ∀ i : Nat, r.stream i =
         (Blake3.blake3 (cvWords h.key) (u8ToWord h.flags) (bytes h.absorbed) (i + 1)).get! i
-  hasher_length_hint_exact : ∀ h : blake3_servil_core.incremental.Hasher,
-    rt.hasher_length_hint h = ok h.hint
   xof_fill_exact : ∀ (r : blake3_servil_core.OutputReader) (buf : Slice U8),
     r.pos.val + buf.val.length < 2 ^ 64 →
     ∃ (r' : blake3_servil_core.OutputReader) (buf' : Slice U8),
@@ -133,10 +130,9 @@ structure StdioContract (rt : StdioRuntime) : Prop where
 /-- Constructive runtime witnessing `StdioContract`. -/
 @[instance_reducible]
 def exampleRuntime : StdioRuntime where
-  -- A runtime that ignores scheduling hints suffices to witness consistency.
-  hasher_new m _ :=
+  hasher_new m :=
     ok { key := cvFromWords (modeKey m), flags := modeFlagsU8 m,
-         absorbed := [], hint := none, poisoned := false }
+         absorbed := [], poisoned := false }
   hasher_update h inp :=
     if h.poisoned then fail .panic
     else ok ({ h with absorbed := h.absorbed ++ inp.val }, fun h' => h')
@@ -151,7 +147,6 @@ def exampleRuntime : StdioRuntime where
       ok { stream := fun i =>
              (Blake3.blake3 (cvWords h.key) (u8ToWord h.flags) (bytes h.absorbed) (i + 1)).get! i
            pos := 0#u64 }
-  hasher_length_hint h := ok h.hint
   xof_fill r buf :=
     if h : r.pos.val + buf.val.length < 2 ^ 64 then
       let out := (List.range buf.val.length).map (fun i => u8of (r.stream (r.pos.val + i)))
@@ -163,10 +158,9 @@ def exampleRuntime : StdioRuntime where
   io_error _ _ := ⟨false,0⟩
 
 theorem example_contract : StdioContract exampleRuntime := by
-  refine ⟨?_, ?_, ?_, ?_, fun _ => rfl, ?_, fun _ => rfl⟩
-  · intro m hint
-    refine ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m, rfl, ?_, rfl⟩
-    intro cap h; cases h
+  refine ⟨?_, ?_, ?_, ?_, ?_, fun _ => rfl⟩
+  · intro m
+    exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m, rfl, rfl⟩
   · intro h inp hp _hroom
     refine ⟨{ h with absorbed := h.absorbed ++ inp.val }, fun h' => h', ?_, rfl⟩
     change (if h.poisoned then fail .panic else ok _) = _

@@ -89,8 +89,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'merge_pieces_swapped_children',
         'threads/src/pipeline.rs',
-        '        stack[used - 2] = tree.parent_cv(&stack[used - 2], &stack[used - 1]);',
-        '        stack[used - 2] = tree.parent_cv(&stack[used - 1], &stack[used - 2]);',
+        '        stack[used - 2] = Some(tree.parent_cv(&left, &right));',
+        '        stack[used - 2] = Some(tree.parent_cv(&right, &left));',
         'Fold',
         'dev',
     ),
@@ -105,8 +105,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'fold_multi_cvs_wrong_preceding',
         'threads/src/pipeline.rs',
-        '        push_piece(tree, &mut stack, &mut used, i as u64, value);',
-        '        push_piece(tree, &mut stack, &mut used, (i + 1) as u64, value);',
+        '        push_piece(tree, &mut stack, &mut used, i as u64, value.expect("every piece supplied its value"));',
+        '        push_piece(tree, &mut stack, &mut used, (i + 1) as u64, value.expect("every piece supplied its value"));',
         'Fold',
         'dev',
     ),

@@ -20,7 +20,7 @@
 //! let hash1 = blake3_servil::convenience::hash(b"foobarbaz");
 //!
 //! // Hash an input incrementally.
-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
+//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
 //! hasher.update(b"foo");
 //! hasher.update(b"bar");
 //! hasher.update(b"baz");
@@ -30,7 +30,7 @@
 //!
 //! // Extended output. OutputReader also implements Read and Seek.
 //! let mut output = [0; 1000];
-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
+//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
 //! hasher.update(b"foobarbaz");
 //! let mut output_reader = hasher.finalize_xof();
 //! output_reader.fill(&mut output);
@@ -154,10 +154,11 @@
 //!   and [`Hasher::finalize`](convenience::Hasher::finalize), and
 //!   [`OutputReader`].
 //!   [`Hasher::update_reader`](convenience::Hasher::update_reader) uses an 8 KiB
-//!   stack buffer for the first read (even on immediate EOF), and promotes to a
-//!   heap buffer once 8,192 bytes or more are read before EOF (up to 64 KiB
-//!   unhinted / 256 KiB hinted on non-AArch64, and up to 1 MiB on AArch64 for
-//!   SME2), freed when it returns.
+//!   stack buffer when unhinted or hinted at `< 8,192` bytes (promoting to a
+//!   heap buffer once 8,192 bytes or more are read before EOF), or allocates a
+//!   page-rounded heap buffer upfront when hinted at `>= 8,192` bytes (up to
+//!   64 KiB unhinted / 256 KiB hinted on non-AArch64, and up to 1 MiB on
+//!   AArch64 for SME2), freed when it returns.
 //! - **Grouped incremental calls** use bounded stack tables and tree buffers.
 //!   [`throughput::update_each`] allocates and frees nothing.
 //! - **[`throughput::Pipeline`]** allocates its [`Limits`](throughput::Limits) rooms and message slots at construction, allocates nothing during steady-state message submission, hashing, and reaping on the calling thread or the workers, and frees its per-pipeline storage once the `Pipeline` and any surviving [`Room`](throughput::Room)s drop (returning only its worker-facing action ring, waker slot, and monotonic completion lines to the process free list).
@@ -218,15 +219,22 @@
 //!   workers hold that call's job: a fault of the crate's, which no
 //!   input is known to cause.
 //!
-//! # Startup self-test
+//! # Startup self-test and initialization contract
 //!
 //! **Every program calls [`initialize`] (or [`initialize_multithreaded`])
-//! once before hashing**: any call that loads the detected platform before
-//! initialization completes panics, in every build, saying so (pure
-//! constructors such as `TreeHasher::new(Mode::Plain)` and `const` coordinate
-//! helpers do not load the platform). **A program that makes multithreaded
-//! calls calls [`initialize_multithreaded`]**: a multithreaded call
-//! before it panics (one load per call).
+//! once before hashing or constructing prepared hashers**: any call that loads
+//! the detected platform before initialization completes (including
+//! [`convenience::Hasher::new`], [`throughput::TreeHasher::new`], and
+//! [`throughput::Compressor::new`]) panics, in every build, saying so.
+//! **A program that makes multithreaded calls calls
+//! [`initialize_multithreaded`]**: a multithreaded call before it panics (one
+//! load per call).
+//!
+//! Call [`initialize`] once during single-threaded process startup (or under
+//! caller-side synchronization); post-initialization calls are idempotent
+//! no-ops, while concurrent uninitialized calls to `initialize` fail-stop
+//! immediately. [`initialize_multithreaded`] coordinates concurrent startup
+//! via `std::sync::OnceLock`.
 //!
 //! `initialize` runs a minimal "outside-the-box" self-test before the process
 //! first hashes, well under a millisecond: one unified six-case chained pass
@@ -241,9 +249,7 @@
 //! panic unwinding: the fail-stop path performs no diagnostic I/O, starts no
 //! threads, installs no signal handlers, and arms or disarms no timers —
 //! terminating via `abort()` (`SIGABRT`) on Unix or
-//! `TerminateProcess(..., 0xC000_0409)` on Windows. Other threads that call
-//! `initialize` meanwhile wait on a lock-free atomic barrier until verification
-//! completes.
+//! `TerminateProcess(..., 0xC000_0409)` on Windows.
 //!
 //! # Build requirements
 //!
@@ -557,7 +563,7 @@ pub mod throughput {
     pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, Part, PipelineBatch, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
     pub use blake3_servil_core::throughput::{
-        Compressor, Cv, LastCv, TreeHasher, context_key, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
+        Compressor, Cv, LastCv, MerklePaths, TreeHasher, context_key, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
@@ -568,10 +574,25 @@ pub mod throughput {
         blake3_servil_core::throughput::update_each(Hasher::as_core_slice_mut(hashers), pieces);
     }
 
-    /// The hash of each message `which` names, resetting each finished [`Hasher`].
+    /// The hash of each hasher in `hashers`, resetting each finished [`Hasher`].
+    ///
+    /// Accepts `&mut [Hasher]`, `&mut [&mut Hasher]`, or `&mut [Box<Hasher>]`.
     #[inline]
-    pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
-        blake3_servil_core::throughput::finalize_each(Hasher::as_core_slice_mut(hashers), which, out);
+    pub fn finalize_each<H: core::borrow::BorrowMut<Hasher>>(hashers: &mut [H], out: &mut [[u8; OUT_LEN]]) {
+        assert_eq!(hashers.len(), out.len(), "one digest per message named");
+        const WINDOW: usize = 128;
+        use core::mem::MaybeUninit;
+        for (h_chunk, o_chunk) in hashers.chunks_mut(WINDOW).zip(out.chunks_mut(WINDOW)) {
+            let n = h_chunk.len();
+            let mut refs: [MaybeUninit<&mut blake3_servil_core::convenience::Hasher>; WINDOW] = [const { MaybeUninit::uninit() }; WINDOW];
+            for (slot, item) in refs[..n].iter_mut().zip(h_chunk.iter_mut()) {
+                slot.write(item.borrow_mut().as_mut());
+            }
+            // Sound: every slot in `refs[..n]` was initialized above with a unique
+            // `&mut blake3_servil_core::convenience::Hasher` borrowed from `h_chunk`.
+            let refs_slice = unsafe { core::slice::from_raw_parts_mut(refs.as_mut_ptr().cast::<&mut blake3_servil_core::convenience::Hasher>(), n) };
+            blake3_servil_core::throughput::finalize_each(refs_slice, o_chunk);
+        }
     }
 
     /// [`Hasher::update`](crate::convenience::Hasher::update), eligible to use
@@ -591,7 +612,7 @@ pub mod throughput {
     /// # blake3_servil::initialize_multithreaded(None);
     /// use blake3_servil::{Mode, convenience::Hasher, throughput};
     /// let input = vec![7u8; 3 << 20];
-    /// let mut hasher = Hasher::new(Mode::Plain, Some(input.len() as u64));
+    /// let mut hasher = Hasher::new(Mode::Plain);
     /// for piece in input.chunks(64 * 1024) {
     ///     throughput::update_multithreaded(&mut hasher, piece);
     /// }

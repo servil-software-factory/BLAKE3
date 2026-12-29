@@ -40,20 +40,19 @@ section
 variable [host : Runtime] [pending : Pending] [hot : RootCalls]
 
 /-- Empty through 1024 inclusive. Up to and including 64 bytes we take
-    the one-block path. Both paths need only detection and the separate-
-    output unrolled chunk contract. -/
-theorem one (ready : Ready host) (native : ChunkKernel.Calls hot true) (s : TreeHasher) (x : Input)
+    the one-block path. Both paths need only the separate-output unrolled
+    chunk contract on an already-constructed `TreeHasher`. -/
+theorem one (native : ChunkKernel.Calls hot true) (s : TreeHasher) (x : Input)
     (short : x.val.length ≤ 1024) :
     ∃ out, s.hash x = ok out ∧ out.val.map byte =
       (Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) 32).data.toList := by
   by_cases small : x.val.length ≤ 64
-  · exact Hot.hash ready (ChunkKernel.one native) s x small
-  obtain ⟨p,hp⟩ := ready
+  · exact Hot.hash (ChunkKernel.one native) s x small
   refine ⟨_,?_,shortOutput (Top.domainOf s) x short⟩
   let out := Std.Array.repeat 32#usize 0#u8
   have run := ChunkKernel.unrolled native x s.domain.key s.domain.flags out short
   rw [(ChunkInput.arguments x _ _ _ _ _ short).2] at run
-  rw [HashRoute.medium s x (by omega) short,hp,bind_ok]
+  rw [HashRoute.medium s x (by omega) short]
   exact run
 
 /-- From the plain public constructor to the 32 output bytes, with just
@@ -62,16 +61,16 @@ theorem one (ready : Ready host) (native : ChunkKernel.Calls hot true) (s : Tree
 theorem one_plain (ready : Ready host) (native : ChunkKernel.Calls hot true)
     (own : Bool) (x : Input) (short : x.val.length ≤ 1024) :
     Hot.call .Plain own x = ok (Blake3.hash (bytes x.val) 32).data.toList := by
-  obtain ⟨s,_,key,flags,use⟩ := Hot.receiver (host := host) (pending := pending) (hot := hot) .plain own x
-  obtain ⟨out,run,value⟩ := one ready native s x short
+  obtain ⟨s,_,key,flags,use⟩ := Hot.receiver (host := host) (pending := pending) (hot := hot) ready .plain own x
+  obtain ⟨out,run,value⟩ := one native s x short
   rw [use,run,bind_ok,value,key,flags]; rfl
 
 /-- Same complete hash under the two different shims, even when the
     short-message worker passes a padded block as the prefix pointer. -/
-theorem same (ready : Ready host) (unrolled : ChunkKernel.Calls hot true)
+theorem same (unrolled : ChunkKernel.Calls hot true)
     (ordinary : ChunkKernel.Calls hot false) (s : TreeHasher) (x : Input) (short : x.val.length ≤ 1024) :
     s.hash x = hash_one_chunk_root x s.domain.key s.domain.flags := by
-  obtain ⟨out,run,post⟩ := one ready unrolled s x short
+  obtain ⟨out,run,post⟩ := one unrolled s x short
   rw [run,ChunkKernel.ordinary ordinary x _ _ short]
   apply congrArg ok; apply Std.Array.ext
   apply (List.map_injective_iff.mpr (show Function.Injective byte from
@@ -80,16 +79,15 @@ theorem same (ready : Ready host) (unrolled : ChunkKernel.Calls hot true)
 
 /-- Two chunks get one parent, with ROOT. No batch, scalar chunk-root
     or turn-acquisition premise. -/
-theorem two (ready : Ready host) (pairs : Pairs hot) (parent : Top.C1u host) (s : TreeHasher) (x : Input)
+theorem two (pairs : Pairs hot) (parent : Top.C1u host) (s : TreeHasher) (x : Input)
     (over : 1024 < x.val.length) (le : x.val.length ≤ 2048) :
     ∃ out, s.hash x = ok out ∧ out.val.map byte =
       (Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) 32).data.toList := by
-  obtain ⟨p,hp⟩ := ready
   let d := Top.domainOf s
   let l := (chunk d x 0 0).cv
   let r := (chunk d x 0 1).cv
   refine ⟨digest (Blake3.parentNode d.key d.mode l r),?_,?_⟩
-  · rw [HashRoute.children s x over le (pack l) (pack r) (pairs x _ _ over le),hp,bind_ok]
+  · rw [HashRoute.children s x over le (pack l) (pack r) (pairs x _ _ over le)]
     exact Top.parent parent _ _ l r
   · have n : count x = 2 := by unfold count; omega
     change _ = (Blake3.blake3 d.key d.mode _ _).data.toList
@@ -99,15 +97,14 @@ theorem two (ready : Ready host) (pairs : Pairs hot) (parent : Top.C1u host) (s 
 /-- The large arm needs the ordinary *in-place* parent law and the
     four batch laws for whichever platform is returned. No separate-output
     scalar-chunk law, pair service or unrolled parent premise. -/
-theorem many (ready : Ready host) (turns : Available hot) (native : C1 host) (s : TreeHasher) (x : Input)
+theorem many (turns : Available hot) (native : C1 host) (s : TreeHasher) (x : Input)
     (over : 2048 < x.val.length)
     (batch : ∀ p, Batches Blake3_servil_coreTreeKernels ⟨s.domain.key,s.domain.flags,p⟩
       (Backend.width p) (Top.domainOf s) x.val.length) :
     ∃ out, s.hash x = ok out ∧ out.val.map byte =
       (Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) 32).data.toList := by
-  obtain ⟨p,hp⟩ := ready
-  obtain ⟨turn,taken⟩ := turns (if s.on_this_core then .NEON else p) (decide (16384 ≤ x.val.length))
-  rw [HashRoute.serial s x over p hp,taken,bind_ok]
+  obtain ⟨turn,taken⟩ := turns s.platform (decide (16384 ≤ x.val.length))
+  rw [HashRoute.serial s x over,taken,bind_ok]
   exact Backend.serial native x _ _ turn.platform (fun _ => by omega) (batch _)
 end
 
@@ -152,17 +149,17 @@ theorem hash (laws : Inputs host pending hot) (s : TreeHasher) (x : Input) :
     ∃ out, s.hash x = ok out ∧ out.val.map byte =
       (Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) 32).data.toList := by
   by_cases short : x.val.length ≤ 1024
-  · exact one laws.ready laws.unrolled s x short
+  · exact one laws.unrolled s x short
   by_cases pair : x.val.length ≤ 2048
-  · exact two laws.ready laws.pairs laws.parent s x (by omega) pair
-  exact many laws.ready laws.turns laws.ordinary s x (by omega) (fun _ => laws.batch _ _)
+  · exact two laws.pairs laws.parent s x (by omega) pair
+  exact many laws.turns laws.ordinary s x (by omega) (fun _ => laws.batch _ _)
 
 /-- Actual constructor through byte accessor, with either pinning choice.
     As in `compress_at`, raw context strings require `context_key`'s result. -/
 theorem configured (laws : Inputs host pending hot) {m : Mode} {k : KeyWords} {f : UInt32}
     (mode : DomainOf host m k f) (own : Bool) (x : Input) :
     Hot.call m own x = ok (Blake3.blake3 k f (bytes x.val) 32).data.toList := by
-  obtain ⟨s,_,keys,flags,use⟩ := Hot.receiver mode own x
+  obtain ⟨s,_,keys,flags,use⟩ := Hot.receiver laws.ready mode own x
   obtain ⟨v,run,post⟩ := hash laws s x
   rw [use,run,bind_ok,post,keys,flags]
 

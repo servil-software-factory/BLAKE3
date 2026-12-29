@@ -286,9 +286,8 @@ fn grouped_cycles_reuse_storage_for_every_key_prefix() {
                         Mode::DeriveKey("held key-prefix regression")
                     }
                 };
-                let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i), None)).collect();
+                let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i))).collect();
                 let mut pieces = Vec::with_capacity(n);
-                let which: Vec<_> = (0..n).collect();
                 let mut outputs = vec![[0u8; 32]; n * inputs.len()];
                 let work = counts(|| {
                     for (input, outputs) in inputs.iter().zip(outputs.chunks_mut(n)) {
@@ -297,7 +296,7 @@ fn grouped_cycles_reuse_storage_for_every_key_prefix() {
                             pieces.extend((0..n).map(|i| (i, piece)));
                             throughput::update_each(&mut hashers, &pieces);
                         }
-                        throughput::finalize_each(&mut hashers, &which, outputs);
+                        throughput::finalize_each(&mut hashers, outputs);
                     }
                 });
                 assert_eq!(work, Counts::default(), "prepared grouped cycles: n={n} flavor={flavor} prefix={prefix}");
@@ -328,15 +327,14 @@ fn prepared_multithreaded_cycles_include_the_workers() {
             2 => Mode::DeriveKey("prepared worker allocation cycles"),
             _ => Mode::Keyed(&keys[usize::from(!shared && i == 3)]),
         };
-        let mut hashers: Vec<_> = (0..4).map(|i| Hasher::new(mode(i), None)).collect();
-        let which = [0usize, 1, 2, 3];
+        let mut hashers: Vec<_> = (0..4).map(|i| Hasher::new(mode(i))).collect();
         let mut outputs = vec![[0u8; 32]; 3 * 4];
         let work = counts_with_workers(|| {
             for (input, out) in inputs.iter().zip(outputs.chunks_mut(4)) {
                 for hasher in hashers.iter_mut() {
                     throughput::update_multithreaded(hasher, input);
                 }
-                throughput::finalize_each(&mut hashers, &which, out);
+                throughput::finalize_each(&mut hashers, out);
                 let consumed = out.as_flattened().iter().fold(0usize, |sum, &b| sum.wrapping_add(b as usize));
                 std::hint::black_box(consumed);
             }
@@ -370,7 +368,7 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
                 for piece_len in [4093, 4096] {
                     let mut hashers: Vec<_> = (0..n)
                         .map(|i| {
-                            let mut h = Hasher::new(mode(i), None);
+                            let mut h = Hasher::new(mode(i));
                             h.update(&input[..i % 3 * 511]);
                             h
                         })
@@ -383,11 +381,10 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
                     if interleaved {
                         pieces.sort_by_key(|(i, p)| (p.as_ptr() as usize - input.as_ptr() as usize, *i));
                     }
-                    let which: Vec<_> = (0..n).collect();
                     let mut outputs = vec![[0; 32]; n];
                     let work = counts(|| {
                         throughput::update_each(&mut hashers, &pieces);
-                        throughput::finalize_each(&mut hashers, &which, &mut outputs);
+                        throughput::finalize_each(&mut hashers, &mut outputs);
                     });
                     assert_eq!(work, Counts::default(), "n={n} interleaved={interleaved} piece_len={piece_len}");
                     for output in &outputs {
@@ -413,8 +410,7 @@ fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
         for n in [2usize, 16, 100, 128, 300] {
             for len in [1usize, 64, 256, 1000, 1024] {
                 let data: Vec<Vec<u8>> = (0..n).map(|i| (0..len).map(|j| (i * 31 + j * 17) as u8).collect()).collect();
-                let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode, None)).collect();
-                let which: Vec<usize> = (0..n).collect();
+                let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode)).collect();
                 let mut pieces: Vec<(usize, &[u8])> = Vec::with_capacity(n);
                 let mut out = vec![[0u8; 32]; n];
                 let work = counts(|| {
@@ -424,7 +420,7 @@ fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
                             pieces.extend(data.iter().enumerate().map(|(i, d)| (i, &d[from..(from + 256).min(len)])));
                             throughput::update_each(&mut hashers, &pieces);
                         }
-                        throughput::finalize_each(&mut hashers, &which, &mut out);
+                        throughput::finalize_each(&mut hashers, &mut out);
                         std::hint::black_box(&out);
                     }
                 });
@@ -551,7 +547,7 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
             0,
             "throughput::hash_blocks of {len} B"
         );
-        let mut hasher = Hasher::new(Mode::Plain, None);
+        let mut hasher = Hasher::new(Mode::Plain);
         assert_eq!(
             allocated(|| {
                 hasher.update(&bytes[..len]);

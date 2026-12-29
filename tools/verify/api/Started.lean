@@ -6,21 +6,22 @@ namespace Launch
 open Walk
 variable [pending : Pending] [hot : RootCalls]
 
-/-- Before publication, even a nonzero high byte cannot license hashing.
-    No assumption on any native worker. -/
-theorem too_early (r : Runtime) (hi : U8) (x : Input)
-    (read : r.startup.read ⟨0#u16⟩ .Relaxed = ok (slot hi 0#u8)) :
+/-- Before publication (either `0` uninit or `1` initializing), even a
+    nonzero high byte cannot license hashing. No assumption on any native worker. -/
+theorem too_early (r : Runtime) (hi lo : U8) (x : Input)
+    (unpub : lo = 0#u8 ∨ lo = 1#u8)
+    (read : r.startup.read ⟨0#u16⟩ .Relaxed = ok (slot hi lo)) :
     @convenience.hash r pending hot x = fail .panic := by
-  rw [convenience.hash,hash_serial_cold,premature r hi read,bind_fail]
+  rw [convenience.hash,hash_serial_cold,premature r hi lo unpub read,bind_fail]
 
 /-- The first call after initialization, without a Ready premise.
     The raw context and the message may each fill one chunk. -/
-theorem short (r : Runtime) (pid : I32) (before now : U8) (checks : Result (Platform × Usize))
+theorem short (r : Runtime) (before now : U8) (checks : Result (Platform × Usize))
     (seen : U16) (native : ChunkKernel.Calls hot false) (x : Input) (small : x.val.length ≤ 1024) :
-    invoke r pid before now checks seen (fun h => @convenience.hash h pending hot x) =
+    invoke r before now checks seen (fun h => @convenience.hash h pending hot x) =
       expected now checks seen (Blake3.hash (bytes x.val) 32).data.toList ∧
     ∀ m : Mode, (match m with | .DeriveKey c => c.val.length ≤ 1024 | _ => True) →
-      invoke r pid before now checks seen (fun h => @convenience.hash_with h pending hot m x) =
+      invoke r before now checks seen (fun h => @convenience.hash_with h pending hot m x) =
         expected now checks seen (Entry.output m x) := by
   constructor
   · apply deliver; intro h ready

@@ -30,7 +30,7 @@ fn probe_core_batch_prepare(buf: &[u8]) -> OwnedBatch {
 
 #[inline(never)]
 fn probe_core_hasher_update(buf: &[u8]) -> convenience::Hasher {
-    let mut h = convenience::Hasher::new(Mode::Plain, None);
+    let mut h = convenience::Hasher::new(Mode::Plain);
     h.update(buf);
     h
 }

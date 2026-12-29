@@ -1,7 +1,7 @@
 import LeftAndLast
 
 /-! End-to-end Rust-to-C2SP proofs for the public `TreeHasher` API
-    (`new`, `on_this_core`, `platform`, `turn`, `turn_if`, `hash`,
+    (`new`, `on_this_core`, `turn`, `turn_if`, `hash`,
     `subtree_cv`, `subtree_cv_under`, `subtree_halves`, `last_cv`,
     `root_children`, `root_hash`) and `convenience::hash_xof`. -/
 open Aeneas Aeneas.Std Result tree_api Checked
@@ -51,53 +51,46 @@ private theorem u8_or_2_8 : (2#u8 ||| 8#u8 : U8) = 10#u8 := rfl
 
 /-- **Theorem (`TreeVerify.tree_hasher_new_c2sp`):** `TreeHasher::new mode`
     constructs a `TreeHasher` with exact C2SP `(modeKey mode, modeFlags mode)`
-    and `on_this_core = false`. -/
+    and `platform = .detected`. -/
 theorem tree_hasher_new_c2sp [rt : TreeRuntime] (hc : TreeContract rt) (mode : Mode) :
     ∃ th : throughput.TreeHasher,
       throughput.TreeHasher.new mode = ok th ∧
       cvWords th.domain.key = modeKey mode ∧
       u8ToWord th.domain.flags = modeFlags mode ∧
-      th.on_this_core = false := by
+      th.platform = .detected := by
   obtain ⟨d, hd, hdk, hdf⟩ := hc.domain_from_mode_exact mode
-  refine ⟨{ domain := d, on_this_core := false }, ?_, hdk, hdf, rfl⟩
-  unfold throughput.TreeHasher.new domain.Domain.from_mode
-  simp only [hd, bind_ok]
+  refine ⟨{ domain := d, platform := .detected }, ?_, hdk, hdf, rfl⟩
+  unfold throughput.TreeHasher.new platform.Platform.detect domain.Domain.from_mode
+  simp only [hc.platform_detect_exact, hd, bind_ok]
 
 /-- **Theorem (`TreeVerify.tree_hasher_on_this_core_exact`):**
-    `TreeHasher::on_this_core` pins execution to the calling core while
-    preserving the validated domain. -/
-theorem tree_hasher_on_this_core_exact [TreeRuntime] (th : throughput.TreeHasher) :
-    ∃ out : throughput.TreeHasher,
-      throughput.TreeHasher.impl.on_this_core th = ok out ∧
-      out.domain = th.domain ∧ out.on_this_core = true :=
-  ⟨{ th with on_this_core := true }, rfl, rfl, rfl⟩
-
-/-- **Theorem (`TreeVerify.tree_hasher_platform_dispatch`):**
-    `TreeHasher::platform` returns `ownCore` when `on_this_core = true` and
-    `detected` when `on_this_core = false`. -/
-theorem tree_hasher_platform_dispatch [rt : TreeRuntime] (hc : TreeContract rt)
+    `TreeHasher::on_this_core` pins execution to `ownCore` via
+    `Platform::to_own_core` while preserving the validated domain. -/
+theorem tree_hasher_on_this_core_exact [rt : TreeRuntime] (hc : TreeContract rt)
     (th : throughput.TreeHasher) :
-    throughput.TreeHasher.platform th =
-      ok (if th.on_this_core then .ownCore else .detected) := by
-  unfold throughput.TreeHasher.platform platform.Platform.own_core platform.Platform.detect
-  cases h : th.on_this_core <;> simp [hc.platform_own_core_exact, hc.platform_detect_exact]
+    ∃ out : throughput.TreeHasher,
+      throughput.TreeHasher.on_this_core th = ok out ∧
+      out.domain = th.domain ∧ out.platform = .ownCore := by
+  refine ⟨{ th with platform := .ownCore }, ?_, rfl, rfl⟩
+  unfold throughput.TreeHasher.on_this_core platform.Platform.to_own_core
+  simp only [hc.platform_to_own_core_exact, bind_ok]
 
 /-- **Theorem (`TreeVerify.tree_hasher_turn_threshold`):**
-    `TreeHasher::turn` grants SME2 iff `¬ th.on_this_core ∧ 16384 ≤ len.val`,
-    and stays on `ownCore` whenever `th.on_this_core = true`. -/
+    `TreeHasher::turn` grants SME2 iff `th.platform ≠ .ownCore ∧ 16384 ≤ len.val`,
+    and stays on `ownCore` whenever `th.platform = .ownCore`. -/
 theorem tree_hasher_turn_threshold [rt : TreeRuntime] (hc : TreeContract rt)
     (th : throughput.TreeHasher) (len : Usize) :
     ∃ t : platform.Sme2Turn,
       throughput.TreeHasher.turn th len = ok t ∧
-      t.granted_sme2 = (!th.on_this_core && decide (16384 ≤ len.val)) ∧
-      (th.on_this_core = true → t.plat = .ownCore) := by
+      t.granted_sme2 = ((th.platform != .ownCore) && decide (16384 ≤ len.val)) ∧
+      (th.platform = .ownCore → t.plat = .ownCore) := by
   have hge : (len >= 16384#usize) ↔ 16384 ≤ len.val := by
     change (16384#usize).val ≤ len.val ↔ 16384 ≤ len.val; rfl
   unfold throughput.TreeHasher.turn throughput.TreeHasher.turn_if
-  rw [sme2_sized_len_const, bind_ok, tree_hasher_platform_dispatch hc th, bind_ok]
+  rw [sme2_sized_len_const, bind_ok]
   unfold platform.Sme2Turn.take
   rw [hc.sme2_turn_take_exact]
-  cases h : th.on_this_core <;> simp [hge]
+  cases h : th.platform <;> simp [hge]
 
 /-- **Theorem (`TreeVerify.tree_hasher_hash_c2sp`):** Unconditional C2SP
     equivalence of `TreeHasher::hash` across all four AArch64 fast-path tiers
@@ -114,9 +107,9 @@ theorem tree_hasher_hash_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
       simpa [Slice.len_val, BLOCK_LEN] using h64
     obtain ⟨out, hout, hbytes⟩ := hc.hash_one_block_root_exact input th.domain.key th.domain.flags hle64
     refine ⟨out, ?_, hbytes⟩
-    unfold throughput.TreeHasher.hash platform.Platform.detect domain.Domain.impl.key
+    unfold throughput.TreeHasher.hash domain.Domain.impl.key
            domain.Domain.impl.flags hash_one_block_root
-    simp only [h64, ↓reduceIte, hc.platform_detect_exact, bind_ok, hout]
+    simp only [h64, ↓reduceIte, bind_ok, hout]
   · by_cases h1024 : Slice.len input <= CHUNK_LEN
     · have hle1024 : input.val.length ≤ 1024 := by
         change (Slice.len input).val ≤ (CHUNK_LEN).val at h1024
@@ -125,9 +118,9 @@ theorem tree_hasher_hash_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
         th.domain.flags 10#u8 (Std.Array.repeat 32#usize 0#u8) hle1024 rfl
       refine ⟨out, ?_, ?_⟩
       · unfold throughput.TreeHasher.hash throughput.TreeHasher.hash_long
-               platform.Platform.detect domain.Domain.impl.key domain.Domain.impl.flags
+               domain.Domain.impl.key domain.Domain.impl.flags
                neon_hybrid.hash_chunk_slice_unrolled
-        simp only [h64, h1024, ↓reduceIte, hc.platform_detect_exact, bind_ok,
+        simp only [h64, h1024, ↓reduceIte, bind_ok,
                    chunk_end_const, root_const, u8_or_2_8, Std.lift, hout]
       · have h0 : (0#u64 : U64).val = 0 := rfl
         rw [hbytes, h0, ← blake3_one_chunk (cvWords th.domain.key) (u8ToWord th.domain.flags)
@@ -150,9 +143,9 @@ theorem tree_hasher_hash_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
           ((th.domain.flags ||| 4#u8) ||| 8#u8) c0 c1
         refine ⟨out, ?_, ?_⟩
         · unfold throughput.TreeHasher.hash throughput.TreeHasher.hash_long
-                 platform.Platform.detect domain.Domain.impl.key domain.Domain.impl.flags
+                 domain.Domain.impl.key domain.Domain.impl.flags
                  neon_hybrid.hash_two_chunks_unrolled throughput.aarch64_parent_compress
-          simp only [h64, h1024, ↓reduceIte, hc2k, bind_ok, h2048, hc.platform_detect_exact,
+          simp only [h64, h1024, ↓reduceIte, hc2k, bind_ok, h2048,
                      hch, parent_const, root_const, Std.lift, hc0, hc1, hout]
         · have h0 : (0#u64 : U64).val = 0 := rfl
           rw [hbytes, u8ToWord_or, u8ToWord_or, u8ToWord_4, u8ToWord_8,
@@ -222,9 +215,9 @@ theorem subtree_cv_refuses_bad_len [rt : TreeRuntime] (hc : TreeContract rt)
   simp only [ht, bind_ok, hc.sme2_turn_platform_exact, hfail, bind_fail]
 
 /-- **Theorem (`TreeVerify.subtree_cv_under_pins_core`):**
-    `TreeHasher::subtree_cv_under` passes `ownCore` to `cv_on` whenever
-    `th.on_this_core = true` (even if `turn` grants SME2), and passes
-    `turn.plat` when `th.on_this_core = false`. -/
+    `TreeHasher::subtree_cv_under` passes `th.platform` (`ownCore`) to `cv_on`
+    whenever `th.platform = .ownCore` (even if `turn` grants SME2), and passes
+    `turn.plat` when `th.platform.is_sme2` is true. -/
 theorem subtree_cv_under_pins_core [rt : TreeRuntime] (hc : TreeContract rt)
     (th : throughput.TreeHasher) (turn : platform.Sme2Turn)
     (level : U32) (index : U64) (input : Slice U8)
@@ -234,7 +227,7 @@ theorem subtree_cv_under_pins_core [rt : TreeRuntime] (hc : TreeContract rt)
       pl.val = placeNat level.val index.val ∧
       fc.val = index.val * 2 ^ level.val ∧
       throughput.TreeHasher.subtree_cv_under th turn level index input =
-        (do let v ← rt.cv_on th (if th.on_this_core then .ownCore else turn.plat) fc input
+        (do let v ← rt.cv_on th (if th.platform != .ownCore then turn.plat else th.platform) fc input
             ok { value := v, place := pl }) := by
   obtain ⟨pl, hpl, hplv⟩ := subtree_place_exact level index (Slice.len input) hv
     (by rw [Slice.len_val]; exact hlen)
@@ -243,9 +236,9 @@ theorem subtree_cv_under_pins_core [rt : TreeRuntime] (hc : TreeContract rt)
     rw [hfcv, Nat.mod_eq_of_lt (validPlace_shift_no_wrap _ _ hv)]
   refine ⟨pl, fc, hplv, hfc_eq, ?_⟩
   unfold throughput.TreeHasher.subtree_cv_under throughput.TreeHasher.subtree_cv_on_platform
-         platform.Platform.own_core platform.Sme2Turn.platform throughput.TreeHasher.cv_on
-  cases hpin : th.on_this_core <;>
-    simp [hc.platform_own_core_exact, hc.sme2_turn_platform_exact, hpl, hfc]
+         platform.Platform.is_sme2 platform.Sme2Turn.platform throughput.TreeHasher.cv_on
+  cases hpin : th.platform <;>
+    simp [hc.platform_is_sme2_exact, hc.sme2_turn_platform_exact, hpl, hfc]
 
 /-- **Theorem (`TreeVerify.subtree_cv_under_c2sp`):**
     `TreeHasher::subtree_cv_under` returns the exact C2SP subtree chaining value
@@ -262,7 +255,7 @@ theorem subtree_cv_under_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
         c2spSubtreeCv (cvWords th.domain.key) (u8ToWord th.domain.flags)
           (index.val * 2 ^ level.val) (bytes input.val) := by
   obtain ⟨pl, fc, hplv, hfcv, heq⟩ := subtree_cv_under_pins_core hc th turn level index input hv hlen
-  obtain ⟨cv, hcv, hcvb⟩ := hc.cv_on_exact th (if th.on_this_core then .ownCore else turn.plat) fc input
+  obtain ⟨cv, hcv, hcvb⟩ := hc.cv_on_exact th (if th.platform != .ownCore then turn.plat else th.platform) fc input
   refine ⟨{ value := cv, place := pl }, ?_, hplv, by rw [← hfcv]; exact hcvb⟩
   rw [heq, hcv, bind_ok]
 
@@ -429,14 +422,6 @@ theorem root_children_valid [TreeRuntime] (left : throughput.Cv)
   unfold throughput.TreeHasher.root_children
   simp only [hlv, bind_ok, hix, hix0, ↓reduceIte, hp2, hfc_eq, chunk_const, hlb, hh]
 
-/-- **Theorem (`TreeVerify.root_children_refuses_unset`):** An unset left CV
-    (`place = 0`) is rejected with `assertionFailure`. -/
-theorem root_children_refuses_unset [TreeRuntime] (left : throughput.Cv)
-    (right : throughput.LastCv) (len : U64) (hunset : left.place = throughput.UNSET) :
-    throughput.TreeHasher.root_children left right len = fail .assertionFailure := by
-  unfold throughput.TreeHasher.root_children throughput.Cv.level throughput.Cv.set
-  simp [hunset, massert]
-
 /-- **Theorem (`TreeVerify.root_children_refuses_nonzero_index`):** A left CV
     not starting at chunk 0 (`index ≠ 0`) is rejected with `panic`. -/
 theorem root_children_refuses_nonzero_index [TreeRuntime] (left : throughput.Cv)
@@ -524,7 +509,7 @@ theorem root_hash_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
   refine ⟨out, ?_, ?_⟩
   · unfold throughput.TreeHasher.root_hash throughput.TreeHasher.bare_root_hash
            domain.Domain.impl.key domain.Domain.impl.flags throughput.aarch64_parent_compress
-    rw [hrc, bind_ok, tree_hasher_platform_dispatch hc th, bind_ok]
+    rw [hrc, bind_ok]
     simp only [bind_ok, parent_const, root_const, Std.lift, hout]
   · rw [hbytes, u8ToWord_or, u8ToWord_or, u8ToWord_4, u8ToWord_8, c2spCompressFirst8_parent_root]
 
@@ -595,12 +580,38 @@ theorem hash_xof_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
   obtain ⟨o, ho, ho_ctr, hoxof⟩ := hc.subtree_output_exact input k 0#u64 f
     (if decide (16384 ≤ input.val.length) then .sme2 else .detected)
   have ho_ctr0 : o.counter = 0#u64 := ho_ctr rfl
+  have hle1025 : CHUNK_LEN.val + (1#usize).val ≤ UScalar.max .Usize := by
+    rw [UScalar.max, CHUNK_LEN]
+    rcases System.Platform.numBits_eq with e | e <;> rw [UScalarTy.Usize_numBits_eq, e] <;> decide
+  obtain ⟨c1025, hc1025_ok, hc1025_v⟩ := Checked.succeeds (UScalar.add_spec (x := CHUNK_LEN) (y := 1#usize) hle1025)
+  have hc1025_w : Std.Usize.wrapping_add CHUNK_LEN 1#usize = c1025 := wrapAdd CHUNK_LEN 1#usize c1025 hc1025_v
+  have h1025_eq : c1025 = 1025#usize := UScalar.eq_of_val_eq (by rw [hc1025_v, CHUNK_LEN]; rfl)
+  subst h1025_eq
+  have hc1025 : CHUNK_LEN + 1#usize = ok 1025#usize ∧
+      Std.Usize.wrapping_add CHUNK_LEN 1#usize = 1025#usize ∧
+      Std.lift 1025#usize = ok 1025#usize := ⟨hc1025_ok, hc1025_w, rfl⟩
+  have hpref_noop :
+      (do
+        let b ← core.ops.range.Range.contains core.cmp.PartialOrdUsize core.cmp.PartialOrdUsize
+          core.cmp.PartialOrdUsize { start := 1025#usize, «end» := 65536#usize } (Slice.len input)
+        if b = true then
+          prefetch_cold (Slice.len input)
+            (if decide (16384 ≤ input.val.length) then .sme2 else .detected) false
+        else ok ()) = ok () := by
+    unfold core.ops.range.Range.contains prefetch_cold
+    by_cases h1 : 1025 ≤ input.val.length
+    · by_cases h2 : input.val.length < 65536
+      · simp [core.cmp.impls.PartialOrdUsize.le, core.cmp.impls.PartialOrdUsize.lt,
+              h1, h2, hc.prefetch_cold_total]
+      · simp [core.cmp.impls.PartialOrdUsize.le, core.cmp.impls.PartialOrdUsize.lt, h1, h2]
+    · simp [core.cmp.impls.PartialOrdUsize.le, h1]
   refine ⟨{ inner := { o with platform := .detected }, position_within_block := 0#u8, cached_block := Std.Array.repeat 64#usize 0#u8, cache_valid := false }, ?_, ho_ctr0, rfl, rfl, rfl, ?_⟩
   · unfold convenience.hash_xof core.mem.maybe_uninit.MaybeUninit.uninit
            platform.Platform.detect platform.Sme2Turn.take platform.Sme2Turn.platform
-           prefetch_cold subtree_output OutputReader.new
+           subtree_output OutputReader.new
     simp only [bind_ok, hkey, uncurry_apply_pair, hc.platform_detect_exact, sme2_sized_len_const,
-               prefetch_below_const, hdec, hturn, hplat, hc.prefetch_cold_total, ho, ite_self]
+               prefetch_below_const, hc1025, hdec, hturn, hplat, ho]
+    rw [← Std.bind_assoc, hpref_noop, bind_ok]
   · intro outLen
     have hzero : (0#u64).val = 0 := rfl
     have hnode : outputToNode { o with platform := .detected } = outputToNode o := rfl
@@ -610,29 +621,26 @@ theorem hash_xof_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
 
 /-- **Theorem (`TreeVerify.tree_hasher_hasher_exact`):** `TreeHasher::hasher`
     constructs an `incremental::Hasher` directly from `th.domain` (no `DeriveKey`
-    re-derivation), propagating `th.on_this_core` via `th.platform()` and the
-    caller's `length_hint` verbatim. -/
+    re-derivation), propagating `th.platform` verbatim. -/
 theorem tree_hasher_hasher_exact [rt : TreeRuntime] (hc : TreeContract rt)
-    (th : throughput.TreeHasher) (hint : Option U64) :
+    (th : throughput.TreeHasher) :
     ∃ h : incremental.Hasher,
-      throughput.TreeHasher.hasher th hint = ok h ∧
+      throughput.TreeHasher.hasher th = ok h ∧
       h.key = th.domain.key ∧
       h.flags = th.domain.flags ∧
-      h.platform = (if th.on_this_core then .ownCore else .detected) ∧
-      h.length_hint = hint ∧
+      h.platform = th.platform ∧
       h.absorbed = [] := by
-  obtain ⟨h, hh, hk, hf, hp, hhint, hab⟩ :=
-    hc.hasher_new_with_domain_exact th.domain (if th.on_this_core then .ownCore else .detected) hint
-  refine ⟨h, ?_, hk, hf, hp, hhint, hab⟩
+  obtain ⟨h, hh, hk, hf, hp, hab⟩ :=
+    hc.hasher_new_with_domain_exact th.domain th.platform
+  refine ⟨h, ?_, hk, hf, hp, hab⟩
   unfold throughput.TreeHasher.hasher incremental.Hasher.new_with_domain
-  rw [tree_hasher_platform_dispatch hc th, bind_ok]
   exact hh
 
 /-- **Theorem (`TreeVerify.tree_hasher_compressor_exact`):** `TreeHasher::compressor`
-    preserves `th.domain` and `th.on_this_core` verbatim. -/
+    preserves `th.domain` and `th.platform` verbatim. -/
 theorem tree_hasher_compressor_exact [TreeRuntime] (th : throughput.TreeHasher) :
     throughput.TreeHasher.compressor th =
-      ok { domain := th.domain, on_this_core := th.on_this_core } := by
+      ok { domain := th.domain, platform := th.platform } := by
   rfl
 
 end TreeVerify

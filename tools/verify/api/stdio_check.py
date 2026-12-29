@@ -194,20 +194,19 @@ open Aeneas Aeneas.Std Result threads_std StdioVerify
           last.pos = (Seek.plan h 0#u64 requests).2 ∧ Seek.Matches h last)
 #check (hasher_update_reader_precheck :
     ∀ [rt : StdioRuntime] {R : Type _} (inst : alloc.io.read.Read R)
-      (h : wrappers.Hasher) (r : R) (e : Aeneas.Std.Error),
+      (h : wrappers.Hasher) (r : R) (length_hint : Option U64) (e : Aeneas.Std.Error),
       rt.hasher_update h (Std.Array.to_slice (Std.Array.empty U8)) = fail e →
-      wrappers.Hasher.update_reader inst h r = fail e)
+      wrappers.Hasher.update_reader inst h r length_hint = fail e)
 #check (hasher_update_reader_c2sp :
     ∀ [rt : StdioRuntime], StdioContract rt → ∀ {R : Type _} (inst : alloc.io.read.Read R)
-      (h : wrappers.Hasher) (r : R) (steps : List ReadStep),
+      (h : wrappers.Hasher) (r : R) (length_hint : Option U64) (steps : List ReadStep),
       ReadModel inst r steps → h.poisoned = false →
-      (∀ c : U64, h.hint = some c → 0 < c.val) →
       (h.absorbed ++ streamBytes steps).length < 2 ^ 64 →
       let saved := { h with absorbed := h.absorbed ++ streamBytes steps }
       ∃ (res : core.result.Result wrappers.Hasher core.io.error.Error)
         (back : core.result.Result wrappers.Hasher core.io.error.Error → wrappers.Hasher)
         (out : blake3_servil_core.Hash),
-        wrappers.Hasher.update_reader inst h r = ok (res, back) ∧
+        wrappers.Hasher.update_reader inst h r length_hint = ok (res, back) ∧
         (match streamOutcome steps with
          | .Ok _ => res = .Ok saved ∧ ∀ changed, back (.Ok changed) = changed
          | .Err e => res = .Err e) ∧
@@ -216,12 +215,11 @@ open Aeneas Aeneas.Std Result threads_std StdioVerify
           (bytes (h.absorbed ++ streamBytes steps)) 32)
 #check (io_copy_wide_c2sp_compose :
     ∀ [rt : StdioRuntime], StdioContract rt → ∀ {R : Type _} (inst : alloc.io.read.Read R)
-      (h : wrappers.Hasher) (r : R) (steps : List ReadStep),
+      (h : wrappers.Hasher) (r : R) (length_hint : Option U64) (steps : List ReadStep),
       ReadModel inst r steps → h.poisoned = false →
-      (∀ c : U64, h.hint = some c → 0 < c.val) →
       (h.absorbed ++ streamBytes steps).length < 2 ^ 64 → streamOutcome steps = .Ok () →
       ∃ (h' : wrappers.Hasher) (out : blake3_servil_core.Hash),
-        io.copy_wide inst r h = ok (.Ok (), h') ∧
+        io.copy_wide inst r h length_hint = ok (.Ok (), h') ∧
         wrappers.Hasher.finalize h' = ok out ∧
         bytes out.val = Blake3.blake3 (cvWords h.key) (u8ToWord h.flags)
           (bytes (h.absorbed ++ streamBytes steps)) 32)
@@ -282,7 +280,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     dm, rm = df.count('massert '), rf.count('massert ')
     assert dm == 2 and rm == 2, (dm, rm)
     dw, rw = df.count('wrapping_'), rf.count('wrapping_')
-    assert dw == 0 and rw == 7, (dw, rw)
+    assert dw == 0 and rw == 10, (dw, rw)
     # Compare operands and widths, not only counts. This comparison is
     # never fed to Lean: both lowered forms have to pass their own proofs.
     for wrapped, checked in (
@@ -291,6 +289,9 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
         ('lift (Std.Usize.wrapping_add filled n)', 'filled + n'),
         ('lift (Std.Usize.wrapping_add start filled)', 'start + filled'),
         ('lift (Std.Usize.wrapping_mul i3 4#usize)', 'i3 * 4#usize'),
+        ('lift (Std.Usize.wrapping_sub i4 1#usize)', 'i4 - 1#usize'),
+        ('lift (Std.Usize.wrapping_add i8 1#usize)', 'i8 + 1#usize'),
+        ('lift (Std.Usize.wrapping_mul i9 4096#usize)', 'i9 * 4096#usize'),
         ('ok (Std.U64.wrapping_sub core.num.U64.MAX i)', 'core.num.U64.MAX - i'),
         ('lift (Std.I128.wrapping_add i1 i2)', 'i1 + i2'),
     ):
@@ -355,7 +356,7 @@ def template_digests(raw: Path) -> dict:
     # Templates are reviewed, never imported. Ignore source locations.
     expected = {
         'TypesExternal_Template.lean': 'ecef6cc3764f244591c8d50170c4fb959d760a4590263ec88b6c262979b06a66',
-        'FunsExternal_Template.lean': 'edafa6742d5eb036e038fc1bc144a9027d794894ff6e33d2c2d0546f14c0dfd3',
+        'FunsExternal_Template.lean': '8f391bb23f95046d22710afa223424a6c0f3bbe420648c6d45aff7f1a96684fd',
     }
     assert {p.name for p in raw.glob('*_Template.lean')} == expected.keys()
     for file, digest in expected.items():
