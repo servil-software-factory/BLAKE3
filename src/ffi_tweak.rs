@@ -227,10 +227,10 @@ fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags
                 seg_out,
                 platform,
                 true,
-                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_tweak_range0_x32, s, g, o),
-                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_tweak_range0, s, g, o),
+                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_xof0_x32, s, g, o),
+                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_xof0, s, g, o),
                 Some(|s, g, o: &mut [[u8; OUT]]| call_x86(ffi_x86::blake3_servil_avx2_tweak_range0_p9, s, g, o)),
-                |s, g, o| call_x86(ffi_x86::blake3_servil_avx2_tweak_range0, s, g, o),
+                |s, g, o| call_x86(ffi_x86::blake3_servil_avx2_xof0, s, g, o),
             );
         }
 
@@ -1330,10 +1330,10 @@ mod ffi_x86 {
         );
         pub fn blake3_servil_avx2_tweak_chain16_strided(input: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64);
 
-        pub fn blake3_servil_avx512_tweak_range0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_xof0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_tweak_range0_p9(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
         pub fn blake3_servil_avx512_tweak_range16_x32(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);

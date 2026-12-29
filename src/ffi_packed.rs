@@ -1154,8 +1154,8 @@ pub(crate) fn xof_many_zero_on(cv: &CVWords, start_counter: u64, flags: u8, out:
                         let ctr = cur_ctr.wrapping_add(done as u64);
                         crate::ran_kernel(kernel as *const ());
                         // Sound: `Platform::AVX512` verified AVX-512F+VL; `seg_out[done*64..]` covers
-                        // `w * g` 64-byte slots without `u32` counter wrap.
-                        unsafe { kernel(ctr, g as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr()) };
+                        // `w * g` 64-byte slots without `u32` counter wrap (bit 9 = 0x200 selects 64 B XOF).
+                        unsafe { kernel(ctr, g as u64, cv.as_ptr(), flags32 | 0x200, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr()) };
                         done += g * w;
                     }
                 }
@@ -1166,9 +1166,9 @@ pub(crate) fn xof_many_zero_on(cv: &CVWords, start_counter: u64, flags: u8, out:
                     let ctr = cur_ctr.wrapping_add(done as u64);
                     crate::ran_kernel(ffi_x86::blake3_servil_avx2_xof0 as *const ());
                     // Sound: `Platform::AVX2`/`AVX512` verified AVX2; `seg_out[done*64..]` covers
-                    // `8 * g8` 64-byte slots without `u32` wrap.
+                    // `8 * g8` 64-byte slots without `u32` wrap (bit 9 = 0x200 selects 64 B XOF).
                     unsafe {
-                        ffi_x86::blake3_servil_avx2_xof0(ctr, g8 as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr());
+                        ffi_x86::blake3_servil_avx2_xof0(ctr, g8 as u64, cv.as_ptr(), flags32 | 0x200, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr());
                     }
                     done += g8 * 8;
                 }

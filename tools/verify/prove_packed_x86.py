@@ -167,7 +167,8 @@ def prove_xof0(so, name, lanes_per_group, groups, range0=False, trunc16=False):
     t_hi = BitVec("t_hi", 32)
     start_ctr = Concat(t_hi, base_lo)
     flags = BitVec("flags", 8)
-    flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if (range0 and trunc16) else 0, 64)
+    mode_bit = (0x100 if trunc16 else 0) if range0 else (0x200 if name != "blake3_servil_avx2_tweak_range0_p9" else 0)
+    flags_arg = ZeroExt(56, flags) | BitVecVal(mode_bit, 64)
     args = [
         start_ctr,
         BitVecVal(groups, 64),
@@ -698,10 +699,10 @@ def main():
         for groups in (0, 1, 2):
             jobs.append(("xof0", so, name, lpg, groups, False, False))
     for name, lpg in (
-        ("blake3_servil_avx512_tweak_range0_x32", 32),
-        ("blake3_servil_avx512_tweak_range0", 16),
+        ("blake3_servil_avx512_xof0_x32", 32),
+        ("blake3_servil_avx512_xof0", 16),
         ("blake3_servil_avx2_tweak_range0_p9", 9),
-        ("blake3_servil_avx2_tweak_range0", 8),
+        ("blake3_servil_avx2_xof0", 8),
     ):
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
