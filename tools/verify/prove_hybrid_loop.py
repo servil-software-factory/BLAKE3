@@ -163,9 +163,9 @@ def half_a(obj, groups=1):
 
 
 def half_b(obj, gen_a, s1_a, groups=1):
-    """Passes 8 to 14: pass 8 run from half A's invariant at pass 8 (every
-    position it leaves unknown fresh), switching to chunk 17; 9 to 14 by
-    induction, out of the loop after 14."""
+    """Passes 8 to 15: pass 8 run from half A's invariant at pass 8 (every
+    position it leaves unknown fresh), switching to chunk 17; 9 to 15 by
+    induction, out of the loop after 15 (storing chunk 17's chaining value)."""
     from z3 import BitVec as BV
     s, m, lanes, key, (counter, flags, start, end) = setup(obj, groups)
     s8 = gen_a.machine(s1_a, BitVecVal(7, 64))   # K = 1 + 7
@@ -186,7 +186,7 @@ def half_b(obj, gen_a, s1_a, groups=1):
     while True:
         passes += 1
         mk = gen.machine(s9, k)
-        mk.assumptions = [ULE(k, 5)]   # pass K = 9 + k, 9 to 14
+        mk.assumptions = [ULE(k, 6)]   # pass K = 9 + k, 9 to 15
         mk.lengths = {"len_k"}
         h = [[mk.v[i][l] for i in range(8)] for l in range(16)]
         hi = integer_state(mk)
@@ -194,6 +194,8 @@ def half_b(obj, gen_a, s1_a, groups=1):
         forget = set()
         import canon
         for e, _ in ends:
+            if e.stopped_at != HEAD:
+                continue
             canon.set_context(e.assumptions, e.lengths)
             forget.update(b for b in induction.mismatches(e, gen, k + 1)
                           if not (b[0] == "v" and b[1] < 8) and not (b[0] == "x" and b[1] in INT))
@@ -204,15 +206,28 @@ def half_b(obj, gen_a, s1_a, groups=1):
         for pos in forget:
             gen.forget(pos)
     for e, _ in ends:
-        if len(e.regions["out"].bytes) != len(mk.regions["out"].bytes):
-            raise Unproved("a pass of half B writes the output")
-        if e.stopped_at == EXIT and not aarch64.holds(e, K == 14):
-            raise Unproved("the loop exits before pass 14")
+        last = aarch64.holds(e, K == 15)
+        if not last and not aarch64.holds(e, K != 15):
+            raise Unproved("a path in half B leaves open whether its pass is the last")
+        if last and e.stopped_at != EXIT:
+            raise Unproved("pass 15 did not exit the block loop")
+        if not last and e.stopped_at != HEAD:
+            raise Unproved("the loop exits before pass 15")
         for l in range(16):
-            pbl.compare(e, [e.v[i][l] for i in range(8)], comp(h[l], lanes[l], 64 * K, counter + l, flags), f"lane {l} after pass K")
-        c = comp(comp(hi, lanes[17], 128 * (K - 8), counter + 17, flags), lanes[17], 128 * (K - 8) + 64, counter + 17, flags)
+            f_lane = flags | end if last else flags
+            pbl.compare(e, [e.v[i][l] for i in range(8)], comp(h[l], lanes[l], 64 * K, counter + l, f_lane), f"lane {l} after pass K")
+        c = comp(comp(hi, lanes[17], 128 * (K - 8), counter + 17, flags), lanes[17], 128 * (K - 8) + 64, counter + 17, flags | end if last else flags)
         pbl.compare(e, integer_state(e), c, "chunk 17 after pass K (its blocks 2K - 16 and 2K - 15)")
-    return gen, s9, f"half B: {len(ends)} paths of passes 9 to 14, each the standard's compressions, out of the loop after 14"
+        if not last and len(e.regions["out"].bytes) != len(mk.regions["out"].bytes):
+            raise Unproved("a pass of half B before pass 15 writes the output")
+        if last:
+            if len(e.regions["out"].bytes) != 32 + len(mk.regions["out"].bytes):
+                raise Unproved("pass 15 writes the output beyond chunk 17's chaining value")
+            got = stored(e, 32 * 17)
+            if got is None:
+                raise Unproved("pass 15 leaves chunk 17's chaining value unstored")
+            pbl.compare(e, got, c, "chunk 17's chaining value, stored at pass 15")
+    return gen, s9, f"half B: {len(ends)} paths of passes 9 to 15, each the standard's compressions (chunk 17 stored at pass 15, out of the loop)"
 
 
 def changes(gen_a, gen_b):
@@ -282,34 +297,26 @@ def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lam
         # Chunk 17's pointer and counter as pass 8 sets them (table entry
         # 17, the counter saved at sp + 0xa8, plus 17), the pointer two
         # blocks a pass on to pass 15's blocks 14 and 15.
-        table17 = m.load(m.x[0] + 8 * 17, 8)
-        if not isinstance(table17, Ptr):
-            raise Unproved("table entry 17 is no pointer entering the loop")
-        saved = m.load(sp + 0xa8, 8)
         out = m.load(sp + 0xb8, 8)
         for r in xs:
             m.x[r] = unknown(64)
-        m.x[7] = BitVecVal(15, 64)
-        m.x[9] = BitVecVal(64 * 16, 64)
-        m.x[27] = Ptr(table17.region, aarch64.as_bv(table17.offset) + 128 * 7)
-        m.x[28] = aarch64.as_bv(saved) + 17
-        for w, r in enumerate(INT):
-            m.x[r] = ZeroExt(32, chain17(base)[w])
+        m.x[7] = BitVecVal(16, 64)
+        m.x[9] = BitVecVal(64, 64)
         for r in range(32):
             m.v[r] = [chains(l, base)[r] for l in range(16)] if r < 8 else [unknown(32) for _ in range(16)]
-        for row, cells in enumerate(m.za[0]):
-            for col, cell in enumerate(cells):
-                w = pbl.lane_word(cell)
-                o = aarch64.as_bv(w[1]) + 64 * 15
-                m.za[0][row][col] = Concat(*[Select(w[0], o + j) for j in reversed(range(4))])
+        for row in range(len(m.za[0])):
+            for col in range(len(m.za[0][row])):
+                m.za[0][row][col] = unknown(32)
         for q in preds:
             m.p[q] = None
         st = m.regions["stack"]
         for o in stack:
             st.bytes[o] = unknown(8)
         c16 = chain16(base)
+        c17 = chain17(base)
         for w in range(8):
             m.store(out + 32 * 16 + 4 * w, c16[w], 4)
+            m.store(out + 32 * 17 + 4 * w, c17[w], 4)
         return EXIT
     return run
 
@@ -350,13 +357,9 @@ def prove_one_group(obj, gen_a, gen_b):
             got = stored(e, 32 * l)
             if got is None:
                 raise Unproved(f"output {l} is not wholly written")
-            pbl.compare(e, got, comp(tab[l], lanes[l], 64 * 15, counter + l, flags | end), f"output {l}")
+            pbl.compare(e, got, tab[l], f"output {l}")
         pbl.compare(e, stored(e, 32 * 16), c16, "output 16 (chunk 16's chaining value)")
-        want17 = comp(comp(c17, lanes[17], 64 * 14, counter + 17, flags), lanes[17], 64 * 15, counter + 17, flags | end)
-        got17 = stored(e, 32 * 17)
-        if got17 is None:
-            raise Unproved("output 17 is not wholly written")
-        pbl.compare(e, got17, want17, "output 17 (chunk 17's last two blocks)")
+        pbl.compare(e, stored(e, 32 * 17), c17, "output 17 (chunk 17's chaining value)")
     return f"one group: {len(ends)} paths, every output its chunk's chaining value"
 
 
@@ -414,13 +417,7 @@ def prove_every(obj, gen_a, gen_b):
         kv = aarch64.as_bv(kval) if not isinstance(kval, int) else BitVecVal(kval, 64)
         base = kv * 1024
         for l in range(18):
-            c = counter + 18 * kv + l
-            if l == 16:
-                want = chains(16, base)
-            elif l == 17:
-                want = comp(comp(chains(17, base), lanes[17], base + 64 * 14, c, flags), lanes[17], base + 64 * 15, c, flags | end)
-            else:
-                want = comp(chains(l, base), lanes[l], base + 64 * 15, c, flags | end)
+            want = chains(l, base)
             offs = [aarch64.key(kv * 576 + 32 * l + j) for j in range(32)]
             keys.update(offs)
             if any(o not in out.bytes for o in offs):

@@ -276,12 +276,12 @@ def kernel(k):
     e("mov x7, #0")
     e("mov x9, #64")
 
-    def iteration(last):
+    def iteration():
         body = []
         b = body.append
         # Integer chunk start at iterations b % per_chunk == 0: key into
         # the a/b rows, the chunk's pointer and counter.
-        lbl = f"{name}_{'l' if last else 'p'}_nostart"
+        lbl = f"{name}_nostart"
         if per_chunk > 1:
             b(f"tst x7, #{per_chunk - 1}")
             b(f"b.ne {lbl}")
@@ -294,22 +294,23 @@ def kernel(k):
         for n in range(0, 8, 2):
             b(f"ldp {STATE[n]}, {STATE[n + 1]}, [x8, #{4 * n}]")
         b(f"{lbl}:")
-        # SME2 block flags into w10: first block, last block, else mid.
-        if last:
-            b(f"ldr w10, [sp, #{F_FLAST}]")
-        else:
-            b(f"ldr w10, [sp, #{F_FMID}]")
-            b(f"ldr w8, [sp, #{F_FFIRST}]")
-            b("cmp x7, #0")
-            b("csel w10, w8, w10, eq")
+        # SME2 block flags into w10: first block (b == 0), last block (b == 15), else mid.
+        b(f"ldr w10, [sp, #{F_FMID}]")
+        b(f"ldr w8, [sp, #{F_FFIRST}]")
+        b("cmp x7, #0")
+        b("csel w10, w8, w10, eq")
+        b(f"ldr w8, [sp, #{F_FLAST}]")
+        b("cmp x7, #15")
+        b("csel w10, w8, w10, eq")
+        # On the final block (b == 15), clamp the pipelined next-block load offset
+        # `x9` (which is 1024) back to 0 so `LOAD_ROW` stays strictly within each
+        # valid 1024-byte input chunk; `ZA0` is overwritten by `LOAD_BLOCK` on the
+        # next group.
+        b("csel x9, xzr, x9, eq")
         body.extend(expand("INITIALIZE_UPPER_STATE w10"))
         body.extend(expand("READ_MESSAGES"))
         sme = []
-        if not last:
-            # Prefetch the next group's SME2 chunks at this offset (as the
-            # plain kernel), when there is a next group.
-            pass
-        sme += expand("SEVEN_ROUNDS" if last else "SEVEN_ROUNDS_PIPELINED")
+        sme += expand("SEVEN_ROUNDS_PIPELINED")
         sme += expand("FEED_FORWARD")
         ints = []
         for i in range(k):
@@ -317,8 +318,8 @@ def kernel(k):
         body.extend(interleave(sme, ints))
         # Integer chunk end at iterations (b + 1) % per_chunk == 0: its CV
         # to out + 32 * (16 + q).
-        lbl2 = f"{name}_{'l' if last else 'p'}_noend"
-        b(f"add x8, x7, #1")
+        lbl2 = f"{name}_noend"
+        b("add x8, x7, #1")
         if per_chunk > 1:
             b(f"tst x8, #{per_chunk - 1}")
             b(f"b.ne {lbl2}")
@@ -332,12 +333,11 @@ def kernel(k):
         return body
 
     e(f"{name}_block:")
-    L.extend(iteration(False))
+    L.extend(iteration())
     e("add x7, x7, #1")
     e("add x9, x9, #64")
-    e("cmp x7, #15")
+    e("cmp x7, #16")
     e(f"b.lo {name}_block")
-    L.extend(iteration(True))
     # SME2 outputs: mirror z0..z7 into both halves of ZA1 (cols 0..7 and
     # 8..15), pack adjacent 32-byte lanes with `ext #32`, and emit 8 full-line
     # 64-byte unmasked `st1w p0` stores.
