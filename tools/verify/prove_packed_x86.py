@@ -53,9 +53,8 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False, tweak
         Ptr("key", 0),
         flags_arg,
         Ptr("out", 0),
+        Ptr("counters", 0) if tweak else BitVecVal(0, 64),
     ]
-    if tweak:
-        args.append(Ptr("counters", 0))
     s = prove_x86.Setup(so, name, regions, args)
     m = s.run()
 
@@ -669,9 +668,9 @@ def main():
     jobs = []
     if not only_new and not r2_only and not r3_only:
         specs = [
-            ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 64), False),
-            ("blake3_servil_avx512_packed", 16, "", (16, 32, 64), False),
-            ("blake3_servil_avx2_packed", 8, "", (16, 32), False),
+            ("blake3_servil_avx512_packed_tweak", 32, "_x32", (16, 32, 64), False),
+            ("blake3_servil_avx512_packed_tweak", 16, "", (16, 32, 64), False),
+            ("blake3_servil_avx2_packed_tweak", 8, "", (16, 32, 64), False),
             ("blake3_servil_avx512_packed_tweak", 32, "_x32", (16, 32, 64), True),
             ("blake3_servil_avx512_packed_tweak", 16, "", (16, 32, 64), True),
             ("blake3_servil_avx2_packed_tweak", 9, "_p9", (16, 32, 64), True),

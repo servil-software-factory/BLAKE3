@@ -74,7 +74,7 @@ fn test_x86_macho_asm_preprocessing_and_symbol_invariants() {
         }
         assert_eq!(out.lines().last(), Some(".text"), "{rel}: preprocessed Mach-O asm must restore .text");
     }
-    assert_eq!(total_globals, 68, "expected all 68 x86-64 Mach-O assembly entry points");
+    assert_eq!(total_globals, 60, "expected all 60 x86-64 Mach-O assembly entry points");
 
     // Controls: AArch64 Mach-O keeps `.alt_entry` atom gluing and `brk #0`
     // sentinel, ELF keeps `.section .text.blake3_servil_asm` + bare symbols,

@@ -157,7 +157,7 @@ def emit_avx512_load_counters(L, lo_reg, hi_reg, t0, t1, off):
     e(f"vshufi32x4 {hi_reg}, {t1}, {t1}, 0xd8")
 
 
-def emit_avx512(name, nbytes, tweak=False):
+def emit_avx512(name, nbytes):
     nwords = nbytes // 4
     L = [
         ".p2align 6",
@@ -196,11 +196,13 @@ def emit_avx512(name, nbytes, tweak=False):
     for i in range(4):
         e(f"mov eax, {IV[i]}")
         e(f"vpbroadcastd zmm{8 + i}, eax")
-    if tweak:
-        emit_avx512_load_counters(L, "zmm12", "zmm13", "zmm14", "zmm15", 0)
-    else:
-        e("vpxord zmm12, zmm12, zmm12")
-        e("vpxord zmm13, zmm13, zmm13")
+    tctr_lbl = f".L_{name}_tctr"
+    actr_lbl = f".L_{name}_actr"
+    e("test r9, r9")
+    e(f"jnz {tctr_lbl}")
+    e("vpxord zmm12, zmm12, zmm12")
+    e("vpxord zmm13, zmm13, zmm13")
+    L.append(f"{actr_lbl}:")
     e(f"mov eax, {nbytes}")
     e("vpbroadcastd zmm14, eax")
     e("mov eax, ecx")
@@ -290,8 +292,6 @@ def emit_avx512(name, nbytes, tweak=False):
     L.append(f"{nxt_lbl}:")
     if nbytes > 0:
         e(f"add rdi, {16 * nbytes}")
-    if tweak:
-        e("add r9, 128")
     e("dec rsi")
     e(f"jnz {loop_lbl}")
     e("vzeroupper")
@@ -301,6 +301,10 @@ def emit_avx512(name, nbytes, tweak=False):
     L.append(".cfi_def_cfa_offset 8")
     L.append(".cfi_restore rbp")
     e("ret")
+    L.append(f"{tctr_lbl}:")
+    emit_avx512_load_counters(L, "zmm12", "zmm13", "zmm14", "zmm15", 0)
+    e("add r9, 128")
+    e(f"jmp {actr_lbl}")
     L.append(f"{done_lbl}:")
     e("ret")
     L.append(".cfi_endproc")
@@ -308,17 +312,18 @@ def emit_avx512(name, nbytes, tweak=False):
     return "\n".join(L)
 
 
-def emit_avx512_x32(name, nbytes, tweak=False):
+def emit_avx512_x32(name, nbytes):
     """32-lane double-pumped (2x16 interleaved) AVX-512 Packed<16/32/64> kernel:
     Group A state in zmm0..15, Group B state in zmm16..31 (zero state spills),
-    messages on 64-byte aligned L1 stack memory-folded into vpaddd."""
+    messages on 64-byte aligned L1 stack memory-folded into vpaddd.
+    When `counters` (`r9`) is NULL, every lane uses counter 0."""
     nwords = nbytes // 4
     slots = nwords if nbytes == 64 else nwords + 1
     F_MA = 0
     F_MB = 64 * slots
     F_IV = 2 * 64 * slots
     F_R9 = F_IV + 384
-    FRAME = F_IV + (448 if tweak else 384)
+    FRAME = F_IV + 448
     assert FRAME % 64 == 0 and FRAME < 4096
 
     L = [
@@ -361,6 +366,7 @@ def emit_avx512_x32(name, nbytes, tweak=False):
         e("vpxord zmm0, zmm0, zmm0")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 64 * nwords}], zmm0")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * nwords}], zmm0")
+    e(f"mov qword ptr [rsp + {F_R9}], r9")
 
     L.append(".p2align 5")
     L.append(f"{loop_lbl}:")
@@ -376,22 +382,22 @@ def emit_avx512_x32(name, nbytes, tweak=False):
     for i in range(4):
         e(f"vmovdqa32 zmm{8 + i}, zmmword ptr [rsp + {F_IV + 64 * i}]")
         e(f"vmovdqa32 zmm{24 + i}, zmm{8 + i}")
-    if tweak:
-        emit_avx512_load_counters(L, "zmm12", "zmm13", "zmm14", "zmm15", 0)
-        emit_avx512_load_counters(L, "zmm28", "zmm29", "zmm30", "zmm31", 128)
-    else:
-        e("vpxord zmm12, zmm12, zmm12")
-        e("vpxord zmm28, zmm28, zmm28")
-        e("vpxord zmm13, zmm13, zmm13")
-        e("vpxord zmm29, zmm29, zmm29")
+    tctr_lbl = f".L_{name}_tctr"
+    actr_lbl = f".L_{name}_actr"
+    e(f"mov r9, qword ptr [rsp + {F_R9}]")
+    e("test r9, r9")
+    e(f"jnz {tctr_lbl}")
+    e("vpxord zmm12, zmm12, zmm12")
+    e("vpxord zmm28, zmm28, zmm28")
+    e("vpxord zmm13, zmm13, zmm13")
+    e("vpxord zmm29, zmm29, zmm29")
+    L.append(f"{actr_lbl}:")
     e(f"vmovdqa32 zmm14, zmmword ptr [rsp + {F_IV + 256}]")
     e("vmovdqa32 zmm30, zmm14")
     e(f"vmovdqa32 zmm15, zmmword ptr [rsp + {F_IV + 320}]")
     e("vmovdqa32 zmm31, zmm15")
 
     rnd_lbl = f".L_{name}_rnd"
-    if tweak:
-        e(f"mov qword ptr [rsp + {F_R9}], r9")
     e(f"lea r10, [rip + .Lsched_packed{nbytes}]")
     e("mov r11d, 7")
     L.append(".p2align 5")
@@ -458,8 +464,6 @@ def emit_avx512_x32(name, nbytes, tweak=False):
     e("add r10, 64")
     e("dec r11d")
     e(f"jnz {rnd_lbl}")
-    if tweak:
-        e(f"mov r9, qword ptr [rsp + {F_R9}]")
 
     t16_lbl = f".L_{name}_t16"
     nxt_lbl = f".L_{name}_next"
@@ -514,8 +518,6 @@ def emit_avx512_x32(name, nbytes, tweak=False):
     L.append(f"{nxt_lbl}:")
     if nbytes > 0:
         e(f"add rdi, {32 * nbytes}")
-    if tweak:
-        e("add r9, 256")
     e("dec rsi")
     e(f"jnz {loop_lbl}")
 
@@ -526,6 +528,12 @@ def emit_avx512_x32(name, nbytes, tweak=False):
     L.append(".cfi_def_cfa_offset 8")
     L.append(".cfi_restore rbp")
     e("ret")
+    L.append(f"{tctr_lbl}:")
+    emit_avx512_load_counters(L, "zmm12", "zmm13", "zmm14", "zmm15", 0)
+    emit_avx512_load_counters(L, "zmm28", "zmm29", "zmm30", "zmm31", 128)
+    e("add r9, 256")
+    e(f"mov qword ptr [rsp + {F_R9}], r9")
+    e(f"jmp {actr_lbl}")
     L.append(f"{done_lbl}:")
     e("ret")
     L.append(".cfi_endproc")
@@ -608,7 +616,7 @@ def emit_avx2_rolled_7rounds(L, name, f_d, sched_sym=".Lsched_avx2_64", start_of
     e(f"jne {rnd_lbl}")
 
 
-def emit_avx2(name, nbytes, tweak=False):
+def emit_avx2(name, nbytes):
     nwords = nbytes // 4
     slots = nwords if nbytes == 64 else nwords + 1
     f_d = 32 * slots
@@ -693,22 +701,14 @@ def emit_avx2(name, nbytes, tweak=False):
     else:
         raise ValueError(nbytes)
 
-    if tweak:
-        # Load 8 u64 counters from [r9] into AVX2 lane order [0,2,4,6 | 1,3,5,7].
-        e("vmovdqu ymm0, ymmword ptr [r9]")
-        e("vmovdqu ymm1, ymmword ptr [r9 + 32]")
-        e("vshufps ymm2, ymm0, ymm1, 0x88")
-        e("vshufps ymm3, ymm0, ymm1, 0xdd")
-        e("vperm2i128 ymm0, ymm2, ymm3, 0x20")
-        e("vperm2i128 ymm1, ymm2, ymm3, 0x31")
-        e("vpunpckldq ymm2, ymm0, ymm1")
-        e("vpunpckhdq ymm3, ymm0, ymm1")
-        e("vpunpcklqdq ymm0, ymm2, ymm3")
-        e("vpunpckhqdq ymm1, ymm2, ymm3")
-        e("vperm2i128 ymm2, ymm0, ymm1, 0x20")
-        e("vperm2i128 ymm3, ymm0, ymm1, 0x31")
-        e(f"vmovdqa ymmword ptr [rsp + {f_d}], ymm2")
-        e(f"vmovdqa ymmword ptr [rsp + {f_d + 32}], ymm3")
+    tctr_lbl = f".L_{name}_tctr"
+    actr_lbl = f".L_{name}_actr"
+    e("test r9, r9")
+    e(f"jnz {tctr_lbl}")
+    e("vpxor ymm12, ymm12, ymm12")
+    e(f"vmovdqa ymmword ptr [rsp + {f_d}], ymm12")
+    e(f"vmovdqa ymmword ptr [rsp + {f_d + 32}], ymm12")
+    L.append(f"{actr_lbl}:")
 
     for i in range(8):
         e(f"vpbroadcastd ymm{i}, dword ptr [rdx + {4 * i}]")
@@ -716,10 +716,6 @@ def emit_avx2(name, nbytes, tweak=False):
         e(f"mov eax, {IV[i]}")
         e("vmovd xmm12, eax")
         e(f"vpbroadcastd ymm{8 + i}, xmm12")
-    if not tweak:
-        e("vpxor ymm12, ymm12, ymm12")
-        e(f"vmovdqa ymmword ptr [rsp + {f_d}], ymm12")
-        e(f"vmovdqa ymmword ptr [rsp + {f_d + 32}], ymm12")
     e(f"mov eax, {nbytes}")
     e("vmovd xmm12, eax")
     e("vpbroadcastd ymm12, xmm12")
@@ -763,8 +759,6 @@ def emit_avx2(name, nbytes, tweak=False):
     L.append(f"{nxt_lbl}:")
     if nbytes > 0:
         e(f"add rdi, {8 * nbytes}")
-    if tweak:
-        e("add r9, 64")
     e("dec rsi")
     e(f"jnz {loop_lbl}")
 
@@ -775,6 +769,24 @@ def emit_avx2(name, nbytes, tweak=False):
     L.append(".cfi_def_cfa_offset 8")
     L.append(".cfi_restore rbp")
     e("ret")
+    L.append(f"{tctr_lbl}:")
+    # Load 8 u64 counters from [r9] into AVX2 lane order [0,2,4,6 | 1,3,5,7].
+    e("vmovdqu ymm0, ymmword ptr [r9]")
+    e("vmovdqu ymm1, ymmword ptr [r9 + 32]")
+    e("vshufps ymm2, ymm0, ymm1, 0x88")
+    e("vshufps ymm3, ymm0, ymm1, 0xdd")
+    e("vperm2i128 ymm0, ymm2, ymm3, 0x20")
+    e("vperm2i128 ymm1, ymm2, ymm3, 0x31")
+    e("vpunpckldq ymm2, ymm0, ymm1")
+    e("vpunpckhdq ymm3, ymm0, ymm1")
+    e("vpunpcklqdq ymm0, ymm2, ymm3")
+    e("vpunpckhqdq ymm1, ymm2, ymm3")
+    e("vperm2i128 ymm2, ymm0, ymm1, 0x20")
+    e("vperm2i128 ymm3, ymm0, ymm1, 0x31")
+    e(f"vmovdqa ymmword ptr [rsp + {f_d}], ymm2")
+    e(f"vmovdqa ymmword ptr [rsp + {f_d + 32}], ymm3")
+    e("add r9, 64")
+    e(f"jmp {actr_lbl}")
     L.append(f"{done_lbl}:")
     e("ret")
     L.append(".cfi_endproc")
@@ -5632,17 +5644,11 @@ def main():
         ".intel_syntax noprefix\n.text",
     ]
     for n in (16, 32, 64):
-        parts.append(emit_avx512_x32(f"blake3_servil_avx512_packed{n}_x32", n))
+        parts.append(emit_avx512_x32(f"blake3_servil_avx512_packed_tweak{n}_x32", n))
     for n in (16, 32, 64):
-        parts.append(emit_avx512(f"blake3_servil_avx512_packed{n}", n))
-    for n in (16, 32):
-        parts.append(emit_avx2(f"blake3_servil_avx2_packed{n}", n))
+        parts.append(emit_avx512(f"blake3_servil_avx512_packed_tweak{n}", n))
     for n in (16, 32, 64):
-        parts.append(emit_avx512_x32(f"blake3_servil_avx512_packed_tweak{n}_x32", n, tweak=True))
-    for n in (16, 32, 64):
-        parts.append(emit_avx512(f"blake3_servil_avx512_packed_tweak{n}", n, tweak=True))
-    for n in (16, 32, 64):
-        parts.append(emit_avx2(f"blake3_servil_avx2_packed_tweak{n}", n, tweak=True))
+        parts.append(emit_avx2(f"blake3_servil_avx2_packed_tweak{n}", n))
         parts.append(emit_avx2_packed_tweak_p9(f"blake3_servil_avx2_packed_tweak{n}_p9", n))
     parts.append(emit_avx512_tweak_chain16_x32("blake3_servil_avx512_tweak_chain16_x32"))
     parts.append(emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16"))

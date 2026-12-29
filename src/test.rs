@@ -215,9 +215,9 @@ fn test_win64_seh_unwind_metadata_registered_for_non_leaf_kernels() {
         ("partial_avx512_4", partials_512[0].1 as usize, 0x20, 0),
         ("partial_avx512_8", partials_512[1].1 as usize, 0x20, 0),
         ("partial_avx512_16", partials_512[2].1 as usize, 0x20, 0),
-        ("avx2_packed16", crate::ffi_packed::entries_avx2()[0].1 as usize, 0x20, 5),
-        ("avx512_packed16", crate::ffi_packed::entries_avx512()[0].1 as usize, 0x20, 5),
-        ("avx512_packed16_x32", crate::ffi_packed::entries_avx512()[3].1 as usize, 0x20, 5),
+        ("avx2_packed_tweak16", crate::ffi_packed::entries_avx2()[0].1 as usize, 0x20, 5),
+        ("avx512_packed_tweak16", crate::ffi_packed::entries_avx512()[0].1 as usize, 0x20, 5),
+        ("avx512_packed_tweak16_x32", crate::ffi_packed::entries_avx512()[3].1 as usize, 0x20, 5),
     ];
     for &(name, base_addr, off, expected_frame_reg) in non_leaf {
         let pc = (base_addr + off) as u64;

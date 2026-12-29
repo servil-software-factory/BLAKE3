@@ -78,9 +78,6 @@ pub(crate) const X86_PACKED_PAD_MIN: usize = 3;
 pub(crate) const X86_PACKED_OVERLAP_MIN: usize = 2;
 
 #[cfg(target_arch = "x86_64")]
-type PackedFn = unsafe extern "sysv64" fn(*const u8, u64, *const u32, u32, *mut u8);
-
-#[cfg(target_arch = "x86_64")]
 type PackedTweakFn = unsafe extern "sysv64" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64);
 #[cfg(target_arch = "aarch64")]
 type PackedTweakFn = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64);
@@ -174,38 +171,6 @@ fn avx2_packed_tweak_kernel(len: usize) -> PackedTweakFn {
         32 => ffi_x86::blake3_servil_avx2_packed_tweak32,
         64 => ffi_x86::blake3_servil_avx2_packed_tweak64,
         _ => unreachable!("asserted tweak len in {{16, 32, 64}}"),
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn avx512_packed_x32_kernel(len: usize) -> PackedFn {
-    match len {
-        16 => ffi_x86::blake3_servil_avx512_packed16_x32,
-        32 => ffi_x86::blake3_servil_avx512_packed32_x32,
-        64 => ffi_x86::blake3_servil_avx512_packed64_x32,
-        _ => unreachable!("asserted len in {{16, 32, 64}}"),
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn avx512_packed_kernel(len: usize) -> PackedFn {
-    match len {
-        16 => ffi_x86::blake3_servil_avx512_packed16,
-        32 => ffi_x86::blake3_servil_avx512_packed32,
-        64 => ffi_x86::blake3_servil_avx512_packed64,
-        _ => unreachable!("asserted len in {{16, 32, 64}}"),
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn avx2_packed_kernel(len: usize) -> PackedFn {
-    match len {
-        16 => ffi_x86::blake3_servil_avx2_packed16,
-        32 => ffi_x86::blake3_servil_avx2_packed32,
-        _ => unreachable!("asserted len in {{16, 32}}"),
     }
 }
 
@@ -304,17 +269,17 @@ fn packed_tail<const N: usize, const W: usize>(kernel: PackedTweakFn, input: &[u
 
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
-fn packed_tail<const N: usize, const W: usize>(kernel: PackedFn, input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT_LEN]]) {
+fn packed_tail<const N: usize, const W: usize>(kernel: PackedTweakFn, input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT_LEN]]) {
     const { assert!(N == 16 || N == 32 || N == 64, "packed messages are 16, 32, or 64 bytes") };
     const { assert!(W == 8 || W == 16, "x86-64 packed tail width is 8 or 16") };
     let (chunks, tail) = input.as_chunks::<N>();
     assert!(tail.is_empty(), "packed tail input size mismatch");
     // Sound: caller verified the target ISA for `kernel` matching `(N, W)`;
-    // 1 group writes all `W` full digests from `W` padded lanes.
+    // null `counters` selects counter 0 on every lane, writing all `W` digests.
     unsafe {
         padded_one_group::<N, OUT_LEN, W>(chunks, outputs, |in_ptr, out_ptr| {
             crate::ran_kernel(kernel as *const ());
-            kernel(in_ptr, 1, key.as_ptr(), root_flags, out_ptr);
+            kernel(in_ptr, 1, key.as_ptr(), root_flags, out_ptr, core::ptr::null());
         });
     }
 }
@@ -533,20 +498,20 @@ fn hash_packed_groups_x86(input: &[u8], len: usize, key: &CVWords, root_flags: u
         wide,
         len != crate::BLOCK_LEN,
         |outputs, start, groups| {
-            let kernel = avx512_packed_x32_kernel(len);
+            let kernel = avx512_packed_tweak_x32_kernel(len);
             crate::ran_kernel_width(kernel as *const (), groups * 32);
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`.
-            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`; null `counters` selects counter 0.
+            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), core::ptr::null()) };
         },
         None::<fn(&mut [[u8; OUT_LEN]])>,
         |outputs, start, groups| {
-            let kernel = avx512_packed_kernel(len);
+            let kernel = avx512_packed_tweak_kernel(len);
             crate::ran_kernel_width(kernel as *const (), groups * 16);
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `16 * groups` lanes from `start`.
-            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `16 * groups` lanes from `start`; null `counters` selects counter 0.
+            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), core::ptr::null()) };
         },
         |outputs| {
-            let kernel = avx512_packed_kernel(len);
+            let kernel = avx512_packed_tweak_kernel(len);
             match len {
                 16 => packed_tail::<16, 16>(kernel, input, key, root_flags, outputs),
                 32 => packed_tail::<32, 16>(kernel, input, key, root_flags, outputs),
@@ -555,13 +520,13 @@ fn hash_packed_groups_x86(input: &[u8], len: usize, key: &CVWords, root_flags: u
             }
         },
         |outputs, start, groups| {
-            let kernel = avx2_packed_kernel(len);
+            let kernel = avx2_packed_tweak_kernel(len);
             crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; slices cover `8 * groups` lanes from `start`.
-            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
+            // Sound: `Platform::AVX2`/`AVX512` guarantees AVX2; slices cover `8 * groups` lanes from `start`; null `counters` selects counter 0.
+            unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), core::ptr::null()) };
         },
         |outputs| {
-            let kernel = avx2_packed_kernel(len);
+            let kernel = avx2_packed_tweak_kernel(len);
             match len {
                 16 => packed_tail::<16, 8>(kernel, input, key, root_flags, outputs),
                 32 => packed_tail::<32, 8>(kernel, input, key, root_flags, outputs),
@@ -1225,35 +1190,27 @@ pub(crate) fn xof_many_zero_on(cv: &CVWords, start_counter: u64, flags: u8, out:
 
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 2] {
-    [("avx2_packed16", ffi_x86::blake3_servil_avx2_packed16 as *const ()), ("avx2_packed32", ffi_x86::blake3_servil_avx2_packed32 as *const ())]
+    [
+        ("avx2_packed_tweak16", ffi_x86::blake3_servil_avx2_packed_tweak16 as *const ()),
+        ("avx2_packed_tweak32", ffi_x86::blake3_servil_avx2_packed_tweak32 as *const ()),
+    ]
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 6] {
     [
-        ("avx512_packed16", ffi_x86::blake3_servil_avx512_packed16 as *const ()),
-        ("avx512_packed32", ffi_x86::blake3_servil_avx512_packed32 as *const ()),
-        ("avx512_packed64", ffi_x86::blake3_servil_avx512_packed64 as *const ()),
-        ("avx512_packed16_x32", ffi_x86::blake3_servil_avx512_packed16_x32 as *const ()),
-        ("avx512_packed32_x32", ffi_x86::blake3_servil_avx512_packed32_x32 as *const ()),
-        ("avx512_packed64_x32", ffi_x86::blake3_servil_avx512_packed64_x32 as *const ()),
+        ("avx512_packed_tweak16", ffi_x86::blake3_servil_avx512_packed_tweak16 as *const ()),
+        ("avx512_packed_tweak32", ffi_x86::blake3_servil_avx512_packed_tweak32 as *const ()),
+        ("avx512_packed_tweak64", ffi_x86::blake3_servil_avx512_packed_tweak64 as *const ()),
+        ("avx512_packed_tweak16_x32", ffi_x86::blake3_servil_avx512_packed_tweak16_x32 as *const ()),
+        ("avx512_packed_tweak32_x32", ffi_x86::blake3_servil_avx512_packed_tweak32_x32 as *const ()),
+        ("avx512_packed_tweak64_x32", ffi_x86::blake3_servil_avx512_packed_tweak64_x32 as *const ()),
     ]
 }
 
 #[cfg(target_arch = "x86_64")]
 mod ffi_x86 {
     unsafe extern "sysv64" {
-        pub fn blake3_servil_avx512_packed16_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_packed32_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_packed64_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-
-        pub fn blake3_servil_avx512_packed16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_packed64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-
-        pub fn blake3_servil_avx2_packed16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx2_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-
         pub fn blake3_servil_avx512_packed_tweak16_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak32_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak64_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
@@ -1375,10 +1332,12 @@ pub(crate) mod tests {
             ),
             #[cfg(target_arch = "x86_64")]
             Platform::AVX512 => {
-                (16, [ffi_x86::blake3_servil_avx512_packed16 as *const () as usize, ffi_x86::blake3_servil_avx512_packed32 as *const () as usize])
+                (16, [ffi_x86::blake3_servil_avx512_packed_tweak16 as *const () as usize, ffi_x86::blake3_servil_avx512_packed_tweak32 as *const () as usize])
             }
             #[cfg(target_arch = "x86_64")]
-            Platform::AVX2 => (8, [ffi_x86::blake3_servil_avx2_packed16 as *const () as usize, ffi_x86::blake3_servil_avx2_packed32 as *const () as usize]),
+            Platform::AVX2 => {
+                (8, [ffi_x86::blake3_servil_avx2_packed_tweak16 as *const () as usize, ffi_x86::blake3_servil_avx2_packed_tweak32 as *const () as usize])
+            }
             #[cfg(target_arch = "x86_64")]
             Platform::SSE41 => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
             #[cfg(target_arch = "riscv64")]
@@ -1395,8 +1354,10 @@ pub(crate) mod tests {
             #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
             let below_group = group_len - 1;
             #[cfg(target_arch = "x86_64")]
-            let x32_entry =
-                [ffi_x86::blake3_servil_avx512_packed16_x32 as *const () as usize, ffi_x86::blake3_servil_avx512_packed32_x32 as *const () as usize][idx];
+            let x32_entry = [
+                ffi_x86::blake3_servil_avx512_packed_tweak16_x32 as *const () as usize,
+                ffi_x86::blake3_servil_avx512_packed_tweak32_x32 as *const () as usize,
+            ][idx];
             for (count, reached) in [(group_len, true), (2 * group_len, true), (below_group, false)] {
                 let mut input = std::vec![0u8; count * len];
                 for (i, b) in input.iter_mut().enumerate() {
@@ -1422,8 +1383,8 @@ pub(crate) mod tests {
         #[cfg(target_arch = "x86_64")]
         if matches!(platform, Platform::AVX512) {
             for (count, expected) in [
-                (16usize, ffi_x86::blake3_servil_avx512_packed64 as *const () as usize),
-                (32usize, ffi_x86::blake3_servil_avx512_packed64_x32 as *const () as usize),
+                (16usize, ffi_x86::blake3_servil_avx512_packed_tweak64 as *const () as usize),
+                (32usize, ffi_x86::blake3_servil_avx512_packed_tweak64_x32 as *const () as usize),
             ] {
                 let input = std::vec![0x5Au8; count * 64];
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
