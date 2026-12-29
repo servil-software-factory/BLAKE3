@@ -84,7 +84,10 @@ def emit_load_cv_quad(lane_base, dst_base):
     return L
 
 
-def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
+SCHED_REGS = (5, 6, 7, 8, 11, 12, 13, 14)
+
+
+def neon_quad_g_rolled(base_reg, ai, bi, ci, di, msg_reg, rx, ry):
     a = f"v{base_reg + ai}"
     b = f"v{base_reg + bi}"
     c = f"v{base_reg + ci}"
@@ -93,7 +96,7 @@ def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
     e = lambda inst: L.append(f"    {inst}")
     doff = F_DSPILL + 16 * (di - 12)
     e(f"ldr q29, [sp, #{doff}]")
-    e(f"ldr q28, [sp, #{msg_base + 16 * mx}]")
+    e(f"ldr q28, [{msg_reg}, x{rx}]")
     e(f"add {a}.4s, {a}.4s, v28.4s")
     e(f"add {a}.4s, {a}.4s, {b}.4s")
     e(f"eor v29.16b, v29.16b, {a}.16b")
@@ -102,7 +105,7 @@ def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
     e(f"eor {b}.16b, {b}.16b, {c}.16b")
     e(f"shl {t}.4s, {b}.4s, #20")
     e(f"sri {t}.4s, {b}.4s, #12")
-    e(f"ldr q28, [sp, #{msg_base + 16 * my}]")
+    e(f"ldr q28, [{msg_reg}, x{ry}]")
     e(f"add {a}.4s, {a}.4s, v28.4s")
     e(f"add {a}.4s, {a}.4s, {t}.4s")
     e(f"eor v29.16b, v29.16b, {a}.16b")
@@ -115,20 +118,20 @@ def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
     return L
 
 
-def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base):
+def neon_quad_half_step_rolled(base_reg, spill_d, quads, msg_reg):
     if spill_d:
         out = []
         for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
-            out.extend(neon_quad_g(base_reg, ai, bi, ci, di, msg_base, sched[base + k], sched[base + k + 1]))
+            out.extend(neon_quad_g_rolled(base_reg, ai, bi, ci, di, msg_reg, SCHED_REGS[k], SCHED_REGS[k + 1]))
         return out
-    cols = [(f"v{base_reg + ai}", f"v{base_reg + bi}", f"v{base_reg + ci}", f"v{base_reg + di}", sched[base + k], sched[base + k + 1])
+    cols = [(f"v{base_reg + ai}", f"v{base_reg + bi}", f"v{base_reg + ci}", f"v{base_reg + di}", SCHED_REGS[k], SCHED_REGS[k + 1])
             for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
     home = [b for _, b, _, _, _, _ in cols]
     at, spare = list(home), "v30"
     out = []
     e = lambda inst: out.append(f"    {inst}")
-    for a, _, _, _, mx, _ in cols:
-        e(f"ldr q28, [sp, #{msg_base + 16 * mx}]")
+    for a, _, _, _, rx, _ in cols:
+        e(f"ldr q28, [{msg_reg}, x{rx}]")
         e(f"add {a}.4s, {a}.4s, v28.4s")
     for a, b, _, _, _, _ in cols:
         e(f"add {a}.4s, {a}.4s, {b}.4s")
@@ -144,8 +147,8 @@ def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base):
         e(f"shl {spare}.4s, {at[j]}.4s, #20")
         e(f"sri {spare}.4s, {at[j]}.4s, #12")
         at[j], spare = spare, at[j]
-    for a, _, _, _, _, my in cols:
-        e(f"ldr q28, [sp, #{msg_base + 16 * my}]")
+    for a, _, _, _, _, ry in cols:
+        e(f"ldr q28, [{msg_reg}, x{ry}]")
         e(f"add {a}.4s, {a}.4s, v28.4s")
     for j in range(4):
         e(f"add {cols[j][0]}.4s, {cols[j][0]}.4s, {at[j]}.4s")
@@ -214,6 +217,8 @@ def emit_kernel(name):
         e(f"movk w6, #{w >> 16}, lsl #16")
         e(f"str w6, [sp, #{F_ROT8 + i}]")
     e(f"ldr q31, [sp, #{F_ROT8}]")
+    e(f"add x9, sp, #{F_MSG0}")
+    e(f"add x10, sp, #{F_MSG1}")
 
     L.append(f"{loop_lbl}:")
 
@@ -248,12 +253,22 @@ def emit_kernel(name):
         e(f"ldrb w6, [x0, #{24 * (4 + i) + 17}]")
         e(f"str w6, [sp, #{F_DSPILL + 48 + 4 * i}]")
 
-    # 4. 7 dual-quad NEON rounds.
-    for r in range(7):
-        sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
-            L.extend(neon_quad_half_step(0, False, quads, sched, base, F_MSG0))
-            L.extend(neon_quad_half_step(16, True, quads, sched, base, F_MSG1))
+    # 4. Rolled 7 dual-quad NEON rounds (-1,730 lines / -7 KiB L1i).
+    # Load the 8 byte offsets for each half-step once into caller-saved GPRs
+    # and reuse them across both units via register-indexed `ldr q28, [x9/x10, xR]`.
+    rnd_lbl = f"L_{name}_rnd"
+    sched_lbl = f"L_{name}_sched"
+    e(f"adr x4, {sched_lbl}")
+    e("mov w3, #7")
+    L.append(f"{rnd_lbl}:")
+    for quads, base in ((COLS, 0), (DIAGS, 8)):
+        for k, r in enumerate(SCHED_REGS):
+            e(f"ldrb w{r}, [x4, #{base + k}]")
+        L.extend(neon_quad_half_step_rolled(0, False, quads, "x9"))
+        L.extend(neon_quad_half_step_rolled(16, True, quads, "x10"))
+    e("add x4, x4, #16")
+    e("subs w3, w3, #1")
+    e(f"b.ne {rnd_lbl}")
 
     # 5. Feed-forward & store 8 contiguous 32-byte digests.
     for i in range(8):
@@ -276,6 +291,10 @@ def emit_kernel(name):
     e(f"add sp, sp, #{FRAME}")
     L.append(f"{done_lbl}:")
     e("ret")
+    L.append(".p2align 4")
+    L.append(f"{sched_lbl}:")
+    for row in SCHEDULE:
+        L.append("    .byte " + ", ".join(str(16 * w) for w in row))
     L.append(f".globl _{name}_end")
     L.append(f".globl {name}_end")
     L.append(f"_{name}_end:")
