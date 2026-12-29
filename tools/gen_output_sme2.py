@@ -137,7 +137,6 @@ def emit_chunks_keyed(name):
 
     group_lbl = f"L_{name}_group"
     block_lbl = f"L_{name}_block"
-    not_first_lbl = f"L_{name}_not_first"
     L.append(f"{group_lbl}:")
 
     # Load this group's key[0..7] into z0..z7.
@@ -175,14 +174,16 @@ def emit_chunks_keyed(name):
     for row in range(16):
         L.extend(preload_row(row))
 
-    # Blocks 0..14 with pipelined preload of next block (x9 = 64, 128, ..., 960).
+    # Blocks 0..15 with pipelined preload of next block (x9 = 64..960; clamped to 0
+    # on block 15 so `preload_row` stays strictly inside each valid 1024-byte chunk).
     e("mov x7, #0")
     e("mov x9, #64")
     L.append(f"{block_lbl}:")
-    e("mov w6, w10")
-    e(f"cbnz x7, {not_first_lbl}")
-    e("mov w6, w11")
-    L.append(f"{not_first_lbl}:")
+    e("cmp x7, #0")
+    e("csel w6, w11, w10, eq")
+    e("cmp x7, #15")
+    e("csel w6, w16, w6, eq")
+    e("csel x9, xzr, x9, eq")
     e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
     e("mov { z12.s - z13.s }, za3h.s[w12, 0:1]")
     e("mov z14.s, #64")
@@ -203,25 +204,8 @@ def emit_chunks_keyed(name):
 
     e("add x9, x9, #64")
     e("add x7, x7, #1")
-    e("cmp x7, #15")
+    e("cmp x7, #16")
     e(f"b.lo {block_lbl}")
-
-    # Last block (block 15, already loaded in ZA0): flags = base | CHUNK_END.
-    e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
-    e("mov { z12.s - z13.s }, za3h.s[w12, 0:1]")
-    e("mov z14.s, #64")
-    e("dup z15.s, w16")
-    for q in range(4):
-        lo = 16 + 4 * q
-        e(f"mov {{ z{lo}.s - z{lo + 3}.s }}, za0v.s[{ZA_SELS[q]}, 0:3]")
-
-    for r in range(7):
-        sched = SCHEDULE[r]
-        L.extend(emit_half_round(COLS, sched, 0))
-        L.extend(emit_half_round(DIAGS, sched, 8))
-
-    for i in range(8):
-        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
 
     # Mirror z0..z7 into both halves of ZA1 (cols 0..7 and 8..15), pack
     # adjacent 32-byte lanes with `ext #32`, and emit 8 full-line 64-byte
