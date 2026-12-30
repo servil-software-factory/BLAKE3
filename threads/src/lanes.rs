@@ -773,6 +773,58 @@ fn prefix_for(turn: &Sme2Turn, len: usize, threads: usize) -> usize {
 /// subtree, which it hashes on SME2 alone.
 const MAX_PREFIX_PIECE_LEN: usize = 1 << 20;
 
+/// Cached macOS heterogeneous core-tier counts `(p0, p1)` queried once via
+/// `sysctlbyname` (`hw.perflevel0.physicalcpu`, `hw.perflevel1.physicalcpu`).
+/// Used by `sme2_prefix` to weight the SME2 thread's share against the pool's
+/// remaining NEON cores on multi-tier Apple Silicon (e.g., Apple M6's 2 Super +
+/// 4 Mid + 6 E cores vs M4 Max's 12 P + 4 E cores).
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn macos_perflevels() -> (usize, usize) {
+    static LEVELS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *LEVELS.get_or_init(|| {
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const core::ffi::c_char,
+                oldp: *mut core::ffi::c_void,
+                oldlenp: *mut usize,
+                newp: *const core::ffi::c_void,
+                newlen: usize,
+            ) -> core::ffi::c_int;
+        }
+        let read_u32 = |name: &core::ffi::CStr| -> usize {
+            let mut val: u32 = 0;
+            let mut len = core::mem::size_of::<u32>();
+            // Sound: `name` is NUL-terminated; `val` is writable for `len` bytes; `newp` is null.
+            let rc = unsafe { sysctlbyname(name.as_ptr(), (&raw mut val).cast(), &raw mut len, core::ptr::null(), 0) };
+            if rc == 0 && len == core::mem::size_of::<u32>() { val as usize } else { 0 }
+        };
+        (read_u32(c"hw.perflevel0.physicalcpu"), read_u32(c"hw.perflevel1.physicalcpu"))
+    })
+}
+
+/// Pure share computation for `sme2_prefix`, parameterized by detected macOS
+/// core-tier counts `(p0, p1)` (`(0, 0)` on non-macOS targets).
+/// On heterogeneous 3-tier Apple Silicon (e.g., Apple M6: 2 Super + 4 Mid +
+/// 6 E = 12 cores, where `p0 * 2 < threads`), the non-SME2 workers average
+/// below a Super core, so weighting each remaining tier (`100` Super / `85`
+/// Mid / `60` E against `185` for SME2, ~18.8% share on M6) balances SME2
+/// against the 11 NEON workers while leaving P-core-majority machines
+/// (M4 Max: 12 P + 4 E = 16 cores) unchanged.
+#[cfg_attr(not(any(target_arch = "aarch64", test)), allow(dead_code))]
+fn sme2_prefix_for_levels(len: usize, threads: usize, p0: usize, p1: usize) -> usize {
+    let share = if p0 > 0 && p0 * 2 < threads {
+        let p0_rest = p0.saturating_sub(1).min(threads - 1);
+        let mid = p1.min(threads - 1 - p0_rest);
+        let eff = threads - 1 - p0_rest - mid;
+        let other_x100 = p0_rest * 100 + mid * 85 + eff * 60;
+        let sme2_x100 = 185usize;
+        (len / (sme2_x100 + other_x100)) * sme2_x100
+    } else {
+        len / (100 + (threads - 1) * 10000 / 165) * 100
+    };
+    if share >= MAX_PIECE_LEN { share } else { 0 }
+}
+
 /// The SME2 thread's share of an input that `threads` threads hash,
 /// itself included: its speed over theirs, about 1.65 NEON threads' worth
 /// (M4 Max and the VM on it: the best split of 1 to 64 MiB put 62% on SME2
@@ -783,8 +835,11 @@ const MAX_PREFIX_PIECE_LEN: usize = 1 << 20;
 /// sixteen threads, a 24 KiB prefix: +18-20%).
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn sme2_prefix(len: usize, threads: usize) -> usize {
-    let share = len / (100 + (threads - 1) * 10000 / 165) * 100;
-    if share >= MAX_PIECE_LEN { share } else { 0 }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    let (p0, p1) = macos_perflevels();
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    let (p0, p1) = (0, 0);
+    sme2_prefix_for_levels(len, threads, p0, p1)
 }
 
 /// The hash of the message of `len` bytes that `pieces` tile from zero,
@@ -4840,7 +4895,7 @@ mod test {
         // them, to 384 KiB left), then 64 KiB x3 (to 192 KiB), 32 KiB x3
         // (to 96 KiB), 16 KiB x3 (to 48 KiB), 8 KiB x5 (to 8 KiB), and
         // the 8 KiB left.
-        let prefix = sme2_prefix(4 << 20, 4);
+        let prefix = sme2_prefix_for_levels(4 << 20, 4, 0, 0);
         assert_eq!(prefix, 1_492_600);
         assert_eq!(
             cut_with_prefix_vec(4 << 20, 4, prefix),
@@ -4852,7 +4907,7 @@ mod test {
         // (own = 2). Then 1900544 B over 16: 64 KiB pieces while a share is
         // 64 KiB or more (14, to 960 KiB left), 32 KiB x15 (to 480 KiB),
         // 16 KiB x15 (to 240 KiB), 8 KiB x29 (to 8 KiB), and the 8 KiB left.
-        let prefix = sme2_prefix(2 << 20, 16);
+        let prefix = sme2_prefix_for_levels(2 << 20, 16, 0, 0);
         assert_eq!(prefix, 207_800);
         assert_eq!(cut_with_prefix_vec(2 << 20, 16, prefix), (tiling(&[(1, 128 * K), (1, 64 * K), (14, 64 * K), (15, 32 * K), (15, 16 * K), (30, 8 * K)]), 2));
     }
@@ -4862,15 +4917,15 @@ mod test {
     #[test]
     fn test_sme2_prefix_exactly() {
         // 64 MiB over 2 threads: 67108864 / 160 = 419430, x100.
-        assert_eq!(sme2_prefix(64 << 20, 2), 41_943_000);
+        assert_eq!(sme2_prefix_for_levels(64 << 20, 2, 0, 0), 41_943_000);
         // 4 MiB over 4: 4194304 / 281 = 14926, x100 (test_cut_with_prefix_exactly).
-        assert_eq!(sme2_prefix(4 << 20, 4), 1_492_600);
+        assert_eq!(sme2_prefix_for_levels(4 << 20, 4, 0, 0), 1_492_600);
         // 1 MiB over 16: 1048576 / 1009 = 1039, x100 = 103900, under 128 KiB: none.
-        assert_eq!(sme2_prefix(1 << 20, 16), 0);
+        assert_eq!(sme2_prefix_for_levels(1 << 20, 16, 0, 0), 0);
         // 2 MiB over 16: 2097152 / 1009 = 2078, x100 = 207800, over 128 KiB.
-        assert_eq!(sme2_prefix(2 << 20, 16), 207_800);
+        assert_eq!(sme2_prefix_for_levels(2 << 20, 16, 0, 0), 207_800);
         // 256 KiB over 2: 262144 / 160 = 1638, x100 = 163800, over 128 KiB.
-        assert_eq!(sme2_prefix(256 * 1024, 2), 163_800);
+        assert_eq!(sme2_prefix_for_levels(256 * 1024, 2, 0, 0), 163_800);
     }
 
     /// The exact cut of a collection's items: each range takes items until
@@ -5536,9 +5591,20 @@ mod test {
     #[test]
     fn the_prefix_cut_keeps_a_prefix_that_already_fits() {
         let len = 2176 * 1024;
-        let (pieces, own) = cut_with_prefix_vec(len, 16, sme2_prefix(len, 16));
+        let (pieces, own) = cut_with_prefix_vec(len, 16, sme2_prefix_for_levels(len, 16, 12, 4));
         assert_eq!(own, 2);
         assert_eq!((pieces[0].len, pieces[1].len), (128 * 1024, 64 * 1024));
+    }
+
+    #[test]
+    fn sme2_prefix_for_levels_weights_heterogeneous_m6_and_preserves_m4_max() {
+        let m4_32m = sme2_prefix_for_levels(32 << 20, 16, 12, 4);
+        assert_eq!(m4_32m, sme2_prefix_for_levels(32 << 20, 16, 0, 0), "M4 Max (12 P + 4 E) unchanged");
+        let m6_32m = sme2_prefix_for_levels(32 << 20, 12, 2, 4);
+        let pct = m6_32m * 1000 / (32 << 20);
+        assert!((185..=190).contains(&pct), "M6 (2 Super + 4 Mid + 6 E) share should be ~18.8%, got {pct}/1000");
+        assert_eq!(sme2_prefix_for_levels(512 << 10, 12, 2, 4), 0, "512 KiB stays below MAX_PIECE_LEN");
+        assert!(sme2_prefix_for_levels(2 << 20, 12, 2, 4) >= 384 << 10, "2 MiB scales SME2 prefix on M6");
     }
 
     /// The first share rounds down to leave a larger piece. Rounding to
