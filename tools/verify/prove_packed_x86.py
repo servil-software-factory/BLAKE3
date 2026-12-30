@@ -99,7 +99,7 @@ def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
         "counters": Region("counters", max(8 * n, 1), False, lambda o: ctr_raw[o]),
     }
     flags = BitVec("flags", 8)
-    flags_and_steps = ZeroExt(56, flags) | BitVecVal(steps << 32, 64)
+    flags_and_steps = ZeroExt(56, flags) | BitVecVal(0x80000000 | (steps << 32), 64)
     args = [
         Ptr("input", 0),
         BitVecVal(groups, 64),
@@ -708,10 +708,10 @@ def main():
                 jobs.append(("xof0", so, name, lpg, groups, True, trunc16))
     if not r3_only:
         for name, lpg in (
-            ("blake3_servil_avx512_tweak_chain16_strided_x32", 32),
-            ("blake3_servil_avx512_tweak_chain16_strided", 16),
+            ("blake3_servil_avx512_tweak_chain16_x32", 32),
+            ("blake3_servil_avx512_tweak_chain16", 16),
             ("blake3_servil_avx2_tweak_chain16_strided_p9", 9),
-            ("blake3_servil_avx2_tweak_chain16_strided", 8),
+            ("blake3_servil_avx2_tweak_chain16", 8),
         ):
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
                 jobs.append(("strided", so, name, lpg, groups, st))

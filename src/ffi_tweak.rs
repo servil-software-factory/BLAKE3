@@ -412,7 +412,7 @@ fn compress_range16_on<const OUT: usize>(input: &[u8], start_counter: u64, key: 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn x86_tweak_chain16_strided_tail<const W: usize>(
-    kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, u64),
+    kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, *const u64),
     init: &[[u8; 16]],
     start_counter: u64,
     key: &CVWords,
@@ -420,10 +420,11 @@ fn x86_tweak_chain16_strided_tail<const W: usize>(
     out: &mut [[u8; 16]],
 ) {
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified the target ISA; 1 group writes all `W` slots from `W` padded lanes.
+    // Sound: caller verified the target ISA; 1 group writes all `W` slots from `W` padded lanes;
+    // bit 31 of `flags_steps_stride` is 0 so the kernel treats `start_counter` as a raw u64, never dereferenced.
     unsafe {
         crate::ffi_packed::padded_one_group::<16, 16, W>(init, out, |in_ptr, out_ptr| {
-            kernel(in_ptr, 1, key.as_ptr(), flags_steps_stride, out_ptr, start_counter);
+            kernel(in_ptr, 1, key.as_ptr(), flags_steps_stride, out_ptr, core::ptr::without_provenance(start_counter as usize));
         });
     }
 }
@@ -453,9 +454,9 @@ pub(crate) fn compress_chains_16_strided_on(
     #[allow(unused_variables)]
     let root_flags = flags | CHUNK_START | CHUNK_END | ROOT;
     #[allow(unused_variables)]
-    let can_strided_kernel = steps < (1u32 << 24);
+    let can_strided_kernel = steps < (1u32 << 23);
     #[allow(unused_variables)]
-    let flags_steps_stride = u64::from(root_flags) | (u64::from(steps & 0x00FF_FFFF) << 8) | (u64::from(lane_stride) << 32);
+    let flags_steps_stride = u64::from(root_flags) | (u64::from(steps & 0x007F_FFFF) << 8) | (u64::from(lane_stride) << 32);
 
     let mut offset = 0usize;
     while offset < out.len() {
@@ -485,18 +486,26 @@ pub(crate) fn compress_chains_16_strided_on(
         #[cfg(target_arch = "x86_64")]
         {
             let ctr_at = |i: usize| cur_ctr.wrapping_add((i as u64).wrapping_mul(u64::from(lane_stride)));
-            let call_strided = |kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, u64),
-                                start: usize,
-                                g: usize,
-                                out: &mut [[u8; 16]]| {
-                crate::ran_kernel(kernel as *const ());
-                // Sound: caller verified CPU ISA; `seg_in[start..]` and `out[start..]` cover `w * g` non-wrapping lanes.
-                unsafe { kernel(seg_in[start..].as_ptr().cast(), g as u64, key.as_ptr(), flags_steps_stride, out[start..].as_mut_ptr().cast(), ctr_at(start)) };
-            };
+            let call_strided =
+                |kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, *const u64), start: usize, g: usize, out: &mut [[u8; 16]]| {
+                    crate::ran_kernel(kernel as *const ());
+                    // Sound: caller verified CPU ISA; `seg_in[start..]` and `out[start..]` cover `w * g` non-wrapping lanes;
+                    // bit 31 of `flags_steps_stride` is 0 so the unified kernel interprets arg5 as raw `start_ctr` (never dereferenced).
+                    unsafe {
+                        kernel(
+                            seg_in[start..].as_ptr().cast(),
+                            g as u64,
+                            key.as_ptr(),
+                            flags_steps_stride,
+                            out[start..].as_mut_ptr().cast(),
+                            core::ptr::without_provenance(ctr_at(start) as usize),
+                        )
+                    };
+                };
             if matches!(platform, Platform::AVX512) {
-                let k32 = ffi_x86::blake3_servil_avx512_tweak_chain16_strided_x32;
-                let k16 = ffi_x86::blake3_servil_avx512_tweak_chain16_strided;
-                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16_strided;
+                let k32 = ffi_x86::blake3_servil_avx512_tweak_chain16_x32;
+                let k16 = ffi_x86::blake3_servil_avx512_tweak_chain16;
+                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16;
                 done = run_packed_x86(
                     seg_out,
                     platform,
@@ -512,10 +521,21 @@ pub(crate) fn compress_chains_16_strided_on(
             } else if matches!(platform, Platform::AVX2) {
                 let g9 = (seg_len - done) / 9;
                 if g9 >= 2 {
-                    call_strided(ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9, done, g9, seg_out);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9 as *const ());
+                    // Sound: caller verified AVX2; slices cover `9 * g9` non-wrapping lanes.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9(
+                            seg_in[done..].as_ptr().cast(),
+                            g9 as u64,
+                            key.as_ptr(),
+                            flags_steps_stride,
+                            seg_out[done..].as_mut_ptr().cast(),
+                            ctr_at(done),
+                        )
+                    };
                     done += g9 * 9;
                 }
-                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16_strided;
+                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16;
                 let g8 = (seg_len - done) / 8;
                 if g8 > 0 {
                     call_strided(k8, done, g8, seg_out);
@@ -774,6 +794,8 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
 
     #[cfg(target_arch = "x86_64")]
     {
+        // Bit 31 (0x8000_0000) selects arbitrary-counter chain16 mode in the unified x86-64 kernels.
+        let x86_flags_and_steps = flags_and_steps | 0x8000_0000;
         let k512_x32: Chain16Fn = ffi_x86::blake3_servil_avx512_tweak_chain16_x32;
         let k512: Chain16Fn = ffi_x86::blake3_servil_avx512_tweak_chain16;
         let kavx2: Chain16Fn = ffi_x86::blake3_servil_avx2_tweak_chain16;
@@ -785,7 +807,7 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
                     init[start..].as_ptr().cast(),
                     g as u64,
                     key.as_ptr(),
-                    flags_and_steps,
+                    x86_flags_and_steps,
                     out[start..].as_mut_ptr().cast(),
                     base_counters[start..].as_ptr(),
                 )
@@ -797,11 +819,11 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
             crate::platform::wide_avx512(),
             true,
             |o, s, g| call_c16(k512_x32, o, s, g),
-            Some(|o: &mut [[u8; 16]]| chain16_tail::<32>(k512_x32, init, base_counters, key, flags_and_steps, o)),
+            Some(|o: &mut [[u8; 16]]| chain16_tail::<32>(k512_x32, init, base_counters, key, x86_flags_and_steps, o)),
             |o, s, g| call_c16(k512, o, s, g),
-            |o| chain16_tail::<16>(k512, init, base_counters, key, flags_and_steps, o),
+            |o| chain16_tail::<16>(k512, init, base_counters, key, x86_flags_and_steps, o),
             |o, s, g| call_c16(kavx2, o, s, g),
-            |o| chain16_tail::<8>(kavx2, init, base_counters, key, flags_and_steps, o),
+            |o| chain16_tail::<8>(kavx2, init, base_counters, key, x86_flags_and_steps, o),
         );
     }
 
@@ -1304,22 +1326,6 @@ mod ffi_x86 {
         pub fn blake3_servil_avx512_tweak_chain16(input: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx2_tweak_chain16(input: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64);
 
-        pub fn blake3_servil_avx512_tweak_chain16_strided_x32(
-            input: *const u8,
-            groups: u64,
-            key: *const u32,
-            flags_steps_stride: u64,
-            out: *mut u8,
-            start_ctr: u64,
-        );
-        pub fn blake3_servil_avx512_tweak_chain16_strided(
-            input: *const u8,
-            groups: u64,
-            key: *const u32,
-            flags_steps_stride: u64,
-            out: *mut u8,
-            start_ctr: u64,
-        );
         pub fn blake3_servil_avx2_tweak_chain16_strided_p9(
             input: *const u8,
             groups: u64,
@@ -1328,7 +1334,6 @@ mod ffi_x86 {
             out: *mut u8,
             start_ctr: u64,
         );
-        pub fn blake3_servil_avx2_tweak_chain16_strided(input: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64);
 
         pub fn blake3_servil_avx512_xof0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);

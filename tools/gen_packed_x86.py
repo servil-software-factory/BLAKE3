@@ -852,142 +852,6 @@ def emit_hoist_r0_col_ymm(L, col, key_reg, d_init_insn, stack_offs, mx_expr=None
         e(f"vmovdqa ymmword ptr [rsp + {off}], ymm0")
 
 
-def emit_avx512_tweak_chain16(name):
-    """16-lane AVX-512 fused multi-step chain kernel (trunc16):
-    16 B counter-tweak chain (t increments +1/step, blen=16, R0 Cols 2&3 hoisted).
-    Zero stack spills inside step loop: m0..3 in zmm16..19, ctr in zmm20..21."""
-    L = [
-        ".p2align 6",
-        f".global {name}",
-        f".hidden {name}",
-        f".type {name}, @function",
-        f"{name}:",
-        ".cfi_startproc",
-    ]
-    e = lambda s: L.append(f"    {s}")
-    done_lbl = f".L_{name}_done"
-    g_lbl = f".L_{name}_grp"
-    s_lbl = f".L_{name}_step"
-    nwords = 4
-
-    e("endbr64")
-    e("test rsi, rsi")
-    e(f"jz {done_lbl}")
-    e("mov rax, rcx")
-    e("shr rax, 32")
-    e("test eax, eax")
-    e(f"jz {done_lbl}")
-
-    e("push r12")
-    L.append(".cfi_def_cfa_offset 16")
-    L.append(".cfi_offset r12, -16")
-    e("push r13")
-    L.append(".cfi_def_cfa_offset 24")
-    L.append(".cfi_offset r13, -24")
-    e("mov r13d, eax")  # r13d = steps
-
-    emit_hoist_r0_col_zmm(L, 2, "rdx", "mov r12d, 16", ("zmm22", "zmm23", "zmm24", "zmm25"))
-    emit_hoist_r0_col_zmm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", ("zmm26", "zmm27", "zmm28", "zmm29"))
-    e("mov eax, 1")
-    e("vpbroadcastd zmm30, eax")
-    e("vpxord zmm31, zmm31, zmm31")
-
-    L.append(".p2align 5")
-    L.append(f"{g_lbl}:")
-    for p in range(4):
-        e(f"vmovdqu32 zmm{16 + p}, zmmword ptr [rdi + {64 * p}]")
-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm0", "zmm1", "zmm2", "zmm3"))
-    emit_avx512_load_counters(L, "zmm20", "zmm21", "zmm0", "zmm1", 0)
-
-    e("mov r10d, r13d")  # step counter
-    L.append(".p2align 5")
-    L.append(f"{s_lbl}:")
-    for i in (0, 1, 4, 5):
-        e(f"vpbroadcastd zmm{i}, dword ptr [rdx + {4 * i}]")
-    for i in (0, 1):
-        e(f"mov eax, {IV[i]}")
-        e(f"vpbroadcastd zmm{8 + i}, eax")
-    e("vmovdqa32 zmm12, zmm20")
-    e("vmovdqa32 zmm13, zmm21")
-    e("vmovdqa32 zmm2, zmm22")
-    e("vmovdqa32 zmm6, zmm23")
-    e("vmovdqa32 zmm10, zmm24")
-    e("vmovdqa32 zmm14, zmm25")
-    e("vmovdqa32 zmm3, zmm26")
-    e("vmovdqa32 zmm7, zmm27")
-    e("vmovdqa32 zmm11, zmm28")
-    e("vmovdqa32 zmm15, zmm29")
-
-    for r in range(7):
-        sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:2] if (r == 0 and base == 0) else quads
-            cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
-                    for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2))]
-            for a, _, _, _, mx, _ in cols:
-                if mx < nwords:
-                    e(f"vpaddd {a}, {a}, zmm{16 + mx}")
-            for a, b, _, _, _, _ in cols:
-                e(f"vpaddd {a}, {a}, {b}")
-            for a, _, _, d, _, _ in cols:
-                e(f"vpxord {d}, {d}, {a}")
-            for _, _, _, d, _, _ in cols:
-                e(f"vprord {d}, {d}, 16")
-            for _, _, c, d, _, _ in cols:
-                e(f"vpaddd {c}, {c}, {d}")
-            for _, b, c, _, _, _ in cols:
-                e(f"vpxord {b}, {b}, {c}")
-            for _, b, _, _, _, _ in cols:
-                e(f"vprord {b}, {b}, 12")
-            for a, _, _, _, _, my in cols:
-                if my < nwords:
-                    e(f"vpaddd {a}, {a}, zmm{16 + my}")
-            for a, b, _, _, _, _ in cols:
-                e(f"vpaddd {a}, {a}, {b}")
-            for a, _, _, d, _, _ in cols:
-                e(f"vpxord {d}, {d}, {a}")
-            for _, _, _, d, _, _ in cols:
-                e(f"vprord {d}, {d}, 8")
-            for _, _, c, d, _, _ in cols:
-                e(f"vpaddd {c}, {c}, {d}")
-            for _, b, c, _, _, _ in cols:
-                e(f"vpxord {b}, {b}, {c}")
-            for _, b, _, _, _, _ in cols:
-                e(f"vprord {b}, {b}, 7")
-
-    for i in range(4):
-        e(f"vpxord zmm{16 + i}, zmm{i}, zmm{8 + i}")
-    e("dec r10d")
-    e(f"jz .L_{name}_store")
-    e("vpaddd zmm20, zmm20, zmm30")
-    e("vpcmpeqd k1, zmm20, zmm31")
-    e("vpaddd zmm21{k1}, zmm21, zmm30")
-    e(f"jmp {s_lbl}")
-
-    L.append(f".L_{name}_store:")
-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm0", "zmm1", "zmm2", "zmm3"))
-    for p in range(4):
-        e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{16 + p}")
-    e("add rdi, 256")
-    e("add r8, 256")
-    e("add r9, 128")
-    e("dec rsi")
-    e(f"jnz {g_lbl}")
-
-    e("vzeroupper")
-    e("pop r13")
-    L.append(".cfi_def_cfa_offset 16")
-    L.append(".cfi_restore r13")
-    e("pop r12")
-    L.append(".cfi_def_cfa_offset 8")
-    L.append(".cfi_restore r12")
-    L.append(f"{done_lbl}:")
-    e("ret")
-    L.append(".cfi_endproc")
-    L.append(f".size {name}, .-{name}")
-    return "\n".join(L)
-
-
 def emit_avx512_mem_rolled_rounds(L, name, x32, sched_sym, rounds, f_mb, ptr_reg, cnt_reg, idx0_reg, idx1_reg, bcast_off=None):
     """Emit rolled AVX-512 rounds (6 for rounds 1..6 after hoisted Round 0, or 7 for
     all rounds 0..6) reading clamped message offsets from `sched_sym`."""
@@ -1062,395 +926,6 @@ def emit_avx512_mem_rolled_rounds(L, name, x32, sched_sym, rounds, f_mb, ptr_reg
     e(f"add {ptr_reg}, 64")
     e(f"dec {cnt_reg}")
     e(f"jnz {rnd_lbl}")
-
-
-def emit_avx512_tweak_chain16_x32(name):
-    """32-lane double-pumped (2x16 interleaved) AVX-512 fused multi-step chain kernel (trunc16):
-    Group A in zmm0..15, Group B in zmm16..31 (zero state spills)."""
-    nwords = 4
-    F_MA = 0       # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +256
-    F_MB = 320     # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +576
-    F_TA = 640     # 2 x 64 = 128 B
-    F_TB = 768     # 2 x 64 = 128 B
-    F_C23 = 896    # 8 x 64 = 512 B (Col 2 & Col 3)
-    F_K01 = 1408   # 6 x 64 = 384 B (k0, k1, k4, k5, iv0, iv1)
-    F_ONE = 1792   # 64 B
-    F_ZER = 1856   # 64 B
-    FRAME = 1920
-    L = [
-        ".p2align 6",
-        f".global {name}",
-        f".hidden {name}",
-        f".type {name}, @function",
-        f"{name}:",
-        ".cfi_startproc",
-    ]
-    e = lambda s: L.append(f"    {s}")
-    done_lbl = f".L_{name}_done"
-    g_lbl = f".L_{name}_grp"
-    s_lbl = f".L_{name}_step"
-
-    e("endbr64")
-    e("test rsi, rsi")
-    e(f"jz {done_lbl}")
-    e("mov rax, rcx")
-    e("shr rax, 32")
-    e("test eax, eax")
-    e(f"jz {done_lbl}")
-
-    e("push rbp")
-    L.append(".cfi_def_cfa_offset 16")
-    L.append(".cfi_offset rbp, -16")
-    e("push r12")
-    L.append(".cfi_def_cfa_offset 24")
-    L.append(".cfi_offset r12, -24")
-    e("push r13")
-    L.append(".cfi_def_cfa_offset 32")
-    L.append(".cfi_offset r13, -32")
-    e("mov rbp, rsp")
-    L.append(".cfi_def_cfa_register rbp")
-    e("mov r13d, eax")
-    e("and rsp, -64")
-    e(f"sub rsp, {FRAME}")
-
-    emit_hoist_r0_col_zmm(L, 2, "rdx", "mov r12d, 16", [F_C23 + 64 * i for i in range(4)], use_stack=True)
-    emit_hoist_r0_col_zmm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", [F_C23 + 256 + 64 * i for i in range(4)], use_stack=True)
-    for idx, ki in enumerate((0, 1, 4, 5)):
-        e(f"vpbroadcastd zmm0, dword ptr [rdx + {4 * ki}]")
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 64 * idx}], zmm0")
-    for idx in (0, 1):
-        e(f"mov eax, {IV[idx]}")
-        e("vpbroadcastd zmm0, eax")
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 256 + 64 * idx}], zmm0")
-    e("mov eax, 1")
-    e("vpbroadcastd zmm0, eax")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_ONE}], zmm0")
-    e("vpxord zmm0, zmm0, zmm0")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_ZER}], zmm0")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 256}], zmm0")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 256}], zmm0")
-
-    L.append(".p2align 5")
-    L.append(f"{g_lbl}:")
-    for in_off, dst_off in ((0, F_MA), (256, F_MB)):
-        emit_avx512_load(L, 16, in_off=in_off)
-        for i in range(4):
-            e(f"vmovdqa32 zmmword ptr [rsp + {dst_off + 64 * i}], zmm{16 + i}")
-    emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 0)
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TA}], zmm0")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TA + 64}], zmm1")
-    emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 128)
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TB}], zmm0")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TB + 64}], zmm1")
-
-    e("mov r10d, r13d")
-    L.append(".p2align 5")
-    L.append(f"{s_lbl}:")
-    for idx, zi in enumerate((0, 1, 4, 5)):
-        e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_K01 + 64 * idx}]")
-        e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
-    for idx, zi in enumerate((8, 9)):
-        e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_K01 + 256 + 64 * idx}]")
-        e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
-    e(f"vmovdqa32 zmm12, zmmword ptr [rsp + {F_TA}]")
-    e(f"vmovdqa32 zmm13, zmmword ptr [rsp + {F_TA + 64}]")
-    e(f"vmovdqa32 zmm28, zmmword ptr [rsp + {F_TB}]")
-    e(f"vmovdqa32 zmm29, zmmword ptr [rsp + {F_TB + 64}]")
-    for idx, zi in enumerate((2, 6, 10, 14, 3, 7, 11, 15)):
-        e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_C23 + 64 * idx}]")
-        e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
-
-    # Round 0 (Columns 2 & 3 hoisted), then rolled Rounds 1..6 via .Lsched_packed16.
-    sched = SCHEDULE[0]
-    for quads, base in ((COLS, 0), (DIAGS, 8)):
-        active = quads[:2] if base == 0 else quads
-        colsA = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
-                 for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2))]
-        colsB = [(f"zmm{16 + ai}", f"zmm{16 + bi}", f"zmm{16 + ci}", f"zmm{16 + di}", sched[base + k], sched[base + k + 1])
-                 for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2))]
-        for (aA, _, _, _, mx, _), (aB, _, _, _, _, _) in zip(colsA, colsB):
-            if mx < nwords:
-                e(f"vpaddd {aA}, {aA}, zmmword ptr [rsp + {F_MA + 64 * mx}]")
-                e(f"vpaddd {aB}, {aB}, zmmword ptr [rsp + {F_MB + 64 * mx}]")
-        for (aA, bA, _, _, _, _), (aB, bB, _, _, _, _) in zip(colsA, colsB):
-            e(f"vpaddd {aA}, {aA}, {bA}")
-            e(f"vpaddd {aB}, {aB}, {bB}")
-        for (aA, _, _, dA, _, _), (aB, _, _, dB, _, _) in zip(colsA, colsB):
-            e(f"vpxord {dA}, {dA}, {aA}")
-            e(f"vpxord {dB}, {dB}, {aB}")
-        for (_, _, _, dA, _, _), (_, _, _, dB, _, _) in zip(colsA, colsB):
-            e(f"vprord {dA}, {dA}, 16")
-            e(f"vprord {dB}, {dB}, 16")
-        for (_, _, cA, dA, _, _), (_, _, cB, dB, _, _) in zip(colsA, colsB):
-            e(f"vpaddd {cA}, {cA}, {dA}")
-            e(f"vpaddd {cB}, {cB}, {dB}")
-        for (_, bA, cA, _, _, _), (_, bB, cB, _, _, _) in zip(colsA, colsB):
-            e(f"vpxord {bA}, {bA}, {cA}")
-            e(f"vpxord {bB}, {bB}, {cB}")
-        for (_, bA, _, _, _, _), (_, bB, _, _, _, _) in zip(colsA, colsB):
-            e(f"vprord {bA}, {bA}, 12")
-            e(f"vprord {bB}, {bB}, 12")
-        for (aA, _, _, _, _, my), (aB, _, _, _, _, _) in zip(colsA, colsB):
-            if my < nwords:
-                e(f"vpaddd {aA}, {aA}, zmmword ptr [rsp + {F_MA + 64 * my}]")
-                e(f"vpaddd {aB}, {aB}, zmmword ptr [rsp + {F_MB + 64 * my}]")
-        for (aA, bA, _, _, _, _), (aB, bB, _, _, _, _) in zip(colsA, colsB):
-            e(f"vpaddd {aA}, {aA}, {bA}")
-            e(f"vpaddd {aB}, {aB}, {bB}")
-        for (aA, _, _, dA, _, _), (aB, _, _, dB, _, _) in zip(colsA, colsB):
-            e(f"vpxord {dA}, {dA}, {aA}")
-            e(f"vpxord {dB}, {dB}, {aB}")
-        for (_, _, _, dA, _, _), (_, _, _, dB, _, _) in zip(colsA, colsB):
-            e(f"vprord {dA}, {dA}, 8")
-            e(f"vprord {dB}, {dB}, 8")
-        for (_, _, cA, dA, _, _), (_, _, cB, dB, _, _) in zip(colsA, colsB):
-            e(f"vpaddd {cA}, {cA}, {dA}")
-            e(f"vpaddd {cB}, {cB}, {dB}")
-        for (_, bA, cA, _, _, _), (_, bB, cB, _, _, _) in zip(colsA, colsB):
-            e(f"vpxord {bA}, {bA}, {cA}")
-            e(f"vpxord {bB}, {bB}, {cB}")
-        for (_, bA, _, _, _, _), (_, bB, _, _, _, _) in zip(colsA, colsB):
-            e(f"vprord {bA}, {bA}, 7")
-            e(f"vprord {bB}, {bB}, 7")
-    emit_avx512_mem_rolled_rounds(L, name, True, ".Lsched_packed16", 6, F_MB, "r11", "r12d", "rax", "rcx")
-
-    for i in range(4):
-        e(f"vpxord zmm{i}, zmm{i}, zmm{8 + i}")
-        e(f"vpxord zmm{16 + i}, zmm{16 + i}, zmm{24 + i}")
-    e("dec r10d")
-    e(f"jz .L_{name}_store")
-    for i in range(4):
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 64 * i}], zmm{i}")
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * i}], zmm{16 + i}")
-    e(f"vmovdqa32 zmm4, zmmword ptr [rsp + {F_ONE}]")
-    e(f"vmovdqa32 zmm5, zmmword ptr [rsp + {F_ZER}]")
-    for ft in (F_TA, F_TB):
-        e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {ft}]")
-        e("vpaddd zmm0, zmm0, zmm4")
-        e("vpcmpeqd k1, zmm0, zmm5")
-        e(f"vmovdqa32 zmm1, zmmword ptr [rsp + {ft + 64}]")
-        e("vpaddd zmm1{k1}, zmm1, zmm4")
-        e(f"vmovdqa32 zmmword ptr [rsp + {ft}], zmm0")
-        e(f"vmovdqa32 zmmword ptr [rsp + {ft + 64}], zmm1")
-    e(f"jmp {s_lbl}")
-
-    L.append(f".L_{name}_store:")
-    L.extend(transpose4x4("zmm0", "zmm1", "zmm2", "zmm3", "zmm8", "zmm9", "zmm10", "zmm11"))
-    for p in range(4):
-        e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{p}")
-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm0", "zmm1", "zmm2", "zmm3"))
-    for p in range(4):
-        e(f"vmovdqu32 zmmword ptr [r8 + {256 + 64 * p}], zmm{16 + p}")
-    e("add rdi, 512")
-    e("add r8, 512")
-    e("add r9, 256")
-    e("dec rsi")
-    e(f"jnz {g_lbl}")
-
-    e("vzeroupper")
-    e("mov rsp, rbp")
-    L.append(".cfi_def_cfa_register rsp")
-    e("pop r13")
-    L.append(".cfi_def_cfa_offset 24")
-    L.append(".cfi_restore r13")
-    e("pop r12")
-    L.append(".cfi_def_cfa_offset 16")
-    L.append(".cfi_restore r12")
-    e("pop rbp")
-    L.append(".cfi_def_cfa_offset 8")
-    L.append(".cfi_restore rbp")
-    e("ret")
-    L.append(f"{done_lbl}:")
-    e("ret")
-    L.append(".cfi_endproc")
-    L.append(f".size {name}, .-{name}")
-    return "\n".join(L)
-
-
-def emit_avx2_tweak_chain16(name):
-    """8-lane AVX2 fused multi-step chain kernel (trunc16)."""
-    nwords = 4
-    F_M = 0       # 4 x 32 = 128 B + 32 B prologue-zeroed slot at +128
-    F_TD = 160    # 4 x 32 = 128 B
-    F_T = 288     # 2 x 32 = 64 B
-    F_C23 = 352   # 8 x 32 = 256 B
-    F_K01 = 608   # 6 x 32 = 192 B
-    F_ONE = 800   # 32 B
-    F_ZER = 832   # 32 B
-    F_SCR = 864   # 32 B
-    FRAME = 896
-    L = [
-        ".p2align 6",
-        f".global {name}",
-        f".hidden {name}",
-        f".type {name}, @function",
-        f"{name}:",
-        ".cfi_startproc",
-    ]
-    e = lambda s: L.append(f"    {s}")
-    done_lbl = f".L_{name}_done"
-    g_lbl = f".L_{name}_grp"
-    s_lbl = f".L_{name}_step"
-
-    e("endbr64")
-    e("test rsi, rsi")
-    e(f"jz {done_lbl}")
-    e("mov rax, rcx")
-    e("shr rax, 32")
-    e("test eax, eax")
-    e(f"jz {done_lbl}")
-
-    e("push rbp")
-    L.append(".cfi_def_cfa_offset 16")
-    L.append(".cfi_offset rbp, -16")
-    e("push r12")
-    L.append(".cfi_def_cfa_offset 24")
-    L.append(".cfi_offset r12, -24")
-    e("push r13")
-    L.append(".cfi_def_cfa_offset 32")
-    L.append(".cfi_offset r13, -32")
-    e("mov rbp, rsp")
-    L.append(".cfi_def_cfa_register rbp")
-    e("mov r13d, eax")
-    e("and rsp, -32")
-    e(f"sub rsp, {FRAME}")
-
-    emit_hoist_r0_col_ymm(L, 2, "rdx", "mov r12d, 16", [F_C23 + 32 * i for i in range(4)])
-    emit_hoist_r0_col_ymm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", [F_C23 + 128 + 32 * i for i in range(4)])
-    for idx, ki in enumerate((0, 1, 4, 5)):
-        e(f"vpbroadcastd ymm0, dword ptr [rdx + {4 * ki}]")
-        e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 32 * idx}], ymm0")
-    for idx in (0, 1):
-        e(f"mov eax, {IV[idx]}")
-        e("vmovd xmm0, eax")
-        e("vpbroadcastd ymm0, xmm0")
-        e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 128 + 32 * idx}], ymm0")
-    e("mov eax, 1")
-    e("vmovd xmm0, eax")
-    e("vpbroadcastd ymm0, xmm0")
-    e(f"vmovdqa ymmword ptr [rsp + {F_ONE}], ymm0")
-    e("vpxor ymm0, ymm0, ymm0")
-    e(f"vmovdqa ymmword ptr [rsp + {F_ZER}], ymm0")
-    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
-
-    e(f"mov rax, {ROT16_LO}")
-    e(f"mov qword ptr [rsp + {F_SCR}], rax")
-    e(f"mov rax, {ROT16_HI}")
-    e(f"mov qword ptr [rsp + {F_SCR + 8}], rax")
-    e(f"vbroadcasti128 ymm13, xmmword ptr [rsp + {F_SCR}]")
-    e(f"mov rax, {ROT8_LO}")
-    e(f"mov qword ptr [rsp + {F_SCR}], rax")
-    e(f"mov rax, {ROT8_HI}")
-    e(f"mov qword ptr [rsp + {F_SCR + 8}], rax")
-    e(f"vbroadcasti128 ymm14, xmmword ptr [rsp + {F_SCR}]")
-
-    L.append(".p2align 5")
-    L.append(f"{g_lbl}:")
-    for p in range(4):
-        e(f"vmovdqu xmm{p}, xmmword ptr [rdi + {32 * p}]")
-        e(f"vinserti128 ymm{p}, ymm{p}, xmmword ptr [rdi + {32 * p + 16}], 1")
-    L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
-    for i in range(4):
-        e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
-
-    e("vmovdqu ymm0, ymmword ptr [r9]")
-    e("vmovdqu ymm1, ymmword ptr [r9 + 32]")
-    emit_avx2_deinterleave_u64_to_msg(L, F_T)
-
-    e("mov r10d, r13d")
-    L.append(".p2align 5")
-    L.append(f"{s_lbl}:")
-    for idx, yi in enumerate((0, 1, 4, 5)):
-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_K01 + 32 * idx}]")
-    for idx, yi in enumerate((8, 9)):
-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_K01 + 128 + 32 * idx}]")
-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_T}]")
-    e(f"vmovdqa ymmword ptr [rsp + {F_TD}], ymm12")
-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_T + 32}]")
-    e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32}], ymm12")
-    for idx, yi in enumerate((2, 6, 10)):
-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_C23 + 32 * idx}]")
-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_C23 + 96}]")
-    e(f"vmovdqa ymmword ptr [rsp + {F_TD + 64}], ymm12")
-    for idx, yi in enumerate((3, 7, 11)):
-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_C23 + 128 + 32 * idx}]")
-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_C23 + 224}]")
-    e(f"vmovdqa ymmword ptr [rsp + {F_TD + 96}], ymm12")
-
-    sched = SCHEDULE[0]
-    for quads, base in ((COLS, 0), (DIAGS, 8)):
-        active = quads[:2] if base == 0 else quads
-        for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
-            a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
-            doff = F_TD + 32 * (di - 12)
-            mx, my = sched[base + k], sched[base + k + 1]
-            e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-            if mx < nwords:
-                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
-            e(f"vpaddd {a}, {a}, {b}")
-            e(f"vpxor ymm12, ymm12, {a}")
-            e("vpshufb ymm12, ymm12, ymm13")
-            e(f"vpaddd {c}, {c}, ymm12")
-            e(f"vpxor {b}, {b}, {c}")
-            e(f"vpsrld ymm15, {b}, 12")
-            e(f"vpslld {b}, {b}, 20")
-            e(f"vpor {b}, {b}, ymm15")
-            if my < nwords:
-                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
-            e(f"vpaddd {a}, {a}, {b}")
-            e(f"vpxor ymm12, ymm12, {a}")
-            e("vpshufb ymm12, ymm12, ymm14")
-            e(f"vpaddd {c}, {c}, ymm12")
-            e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-            e(f"vpxor {b}, {b}, {c}")
-            e(f"vpsrld ymm15, {b}, 7")
-            e(f"vpslld {b}, {b}, 25")
-            e(f"vpor {b}, {b}, ymm15")
-    emit_avx2_rolled_7rounds(L, name, F_TD, sched_sym=".Lsched_avx2_16", start_off=16, ptr_reg="r11")
-
-    for i in range(4):
-        e(f"vpxor ymm{i}, ymm{i}, ymm{8 + i}")
-    e("dec r10d")
-    e(f"jz .L_{name}_store")
-    for i in range(4):
-        e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
-    e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_T}]")
-    e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_ONE}]")
-    e(f"vpcmpeqd ymm1, ymm0, ymmword ptr [rsp + {F_ZER}]")
-    e(f"vmovdqa ymm2, ymmword ptr [rsp + {F_T + 32}]")
-    e("vpsubd ymm2, ymm2, ymm1")
-    e(f"vmovdqa ymmword ptr [rsp + {F_T}], ymm0")
-    e(f"vmovdqa ymmword ptr [rsp + {F_T + 32}], ymm2")
-    e(f"jmp {s_lbl}")
-
-    L.append(f".L_{name}_store:")
-    L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
-    for p in range(4):
-        e(f"vmovdqu ymmword ptr [r8 + {32 * p}], ymm{p}")
-    e("add rdi, 128")
-    e("add r8, 128")
-    e("add r9, 64")
-    e("dec rsi")
-    e(f"jnz {g_lbl}")
-
-    e("vzeroupper")
-    e("mov rsp, rbp")
-    L.append(".cfi_def_cfa_register rsp")
-    e("pop r13")
-    L.append(".cfi_def_cfa_offset 24")
-    L.append(".cfi_restore r13")
-    e("pop r12")
-    L.append(".cfi_def_cfa_offset 16")
-    L.append(".cfi_restore r12")
-    e("pop rbp")
-    L.append(".cfi_def_cfa_offset 8")
-    L.append(".cfi_restore rbp")
-    e("ret")
-    L.append(f"{done_lbl}:")
-    e("ret")
-    L.append(".cfi_endproc")
-    L.append(f".size {name}, .-{name}")
-    return "\n".join(L)
 
 
 def emit_avx512_xof0(name, x32=False):
@@ -2768,13 +2243,14 @@ def emit_avx512_store_f32_half(L, base, tmp, out_off=0):
         e(f"vmovdqu32 zmmword ptr [r8 + {out_off + 128 * p + 64}], zmm{tmp + 1}")
 
 
-def emit_avx512_tweak_chain16_strided(name, x32=False):
-    """Strided 16-lane or 32-lane double-pumped AVX-512 fused multi-step 16 B counter-tweak chain
-    kernel (trunc16): initial counters are `start_ctr + lane * stride` (constant `t_hi`, zero counter
-    array loads, zero 64-bit carry!).
-    ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64)
-            rdi                rsi          rdx              rcx                      r8            r9
-    flags_steps_stride = flags_u8 | (steps_u24 << 8) | (stride_u32 << 32)."""
+def emit_avx512_tweak_chain16(name, x32=False):
+    """Unified 16-lane or 32-lane double-pumped AVX-512 fused multi-step 16 B counter-tweak chain
+    kernel (trunc16): bit 31 of `ecx` selects mode:
+      - bit 31 == 0 (strided, hot straight-line path): `rcx = flags_u8 | (steps_u23 << 8) | (stride_u32 << 32)`,
+        `r9 = start_ctr` (constant `t_hi`, zero counter array loads, zero 64-bit carry).
+      - bit 31 == 1 (arbitrary per-lane counters, out-of-line blocks after `ret`):
+        `rcx = flags_u8 | 0x80000000 | (steps_u32 << 32)`, `r9 = counters: *const u64` (full 64-bit carry).
+    ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps: u64, out: *mut u8, ctr_or_start: *const u64)"""
     W = 32 if x32 else 16
     lane_perm = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
     L = [
@@ -2788,27 +2264,42 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
     e = lambda s: L.append(f"    {s}")
     done_lbl = f".L_{name}_done"
     g_lbl = f".L_{name}_grp"
+    s_init_lbl = f".L_{name}_sinit"
     s_lbl = f".L_{name}_step"
+    steps_ok_lbl = f".L_{name}_steps_ok"
+    strided_tag_lbl = f".L_{name}_stag"
+    c_init_lbl = f".L_{name}_cinit"
+    c_grp_lbl = f".L_{name}_cgrp"
+    c_step_lbl = f".L_{name}_cstep"
 
     e("endbr64")
     e("test rsi, rsi")
     e(f"jz {done_lbl}")
     e("mov eax, ecx")
     e("shr eax, 8")
+    e("test ecx, 0x80000000")
+    e(f"jz {steps_ok_lbl}")
+    e("mov rax, rcx")
+    e("shr rax, 32")
+    L.append(f"{steps_ok_lbl}:")
     e("test eax, eax")
     e(f"jz {done_lbl}")
 
     F_MA = 0        # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +256
     F_MB = 320      # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +576 (x32)
-    F_TLO_A = 640   # 64 B (group base A)
-    F_TLO_B = 704   # 64 B (group base B)
-    F_CUR_A = 768   # 64 B (step cur A)
-    F_CUR_B = 832   # 64 B (step cur B)
+    F_TLO_A = 640   # 64 B (strided group base A)
+    F_TLO_B = 704   # 64 B (strided group base B)
+    F_CUR_A = 768   # 64 B (step cur t_lo A)
+    F_CUR_B = 832   # 64 B (step cur t_lo B)
     F_GSTEP = 896   # 64 B (W * stride)
     F_ONE = 960     # 64 B (1)
     F_C23 = 1024    # 8 x 64 = 512 B (hoisted R0 Col 2 & Col 3)
-    F_K01 = 1536    # 7 x 64 = 448 B (k0, k1, k4, k5, iv0, iv1, t_hi)
-    FRAME = 1984
+    F_K01 = 1536    # 6 x 64 = 384 B (k0, k1, k4, k5, iv0, iv1)
+    F_THI_A = 1920  # 64 B (t_hi A: constant in strided, carried in chain16)
+    F_THI_B = 1984  # 64 B (t_hi B: constant in strided, carried in chain16)
+    F_ZER = 2048    # 64 B (0, for chain16 carry check)
+    F_CTRPTR = 2112 # 8 B (saved r9 counters ptr for chain16)
+    FRAME = 2176
 
     e("push rbp")
     L.append(".cfi_def_cfa_offset 16")
@@ -2821,9 +2312,16 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
     L.append(".cfi_offset r13, -32")
     e("mov rbp, rsp")
     L.append(".cfi_def_cfa_register rbp")
-    e("mov r13d, eax")  # steps_u24
+    e("mov r13d, eax")  # steps (bit 63 == 0 for strided)
     e("and rsp, -64")
     e(f"sub rsp, {FRAME}")
+
+    e("test ecx, 0x80000000")
+    e(f"jz {strided_tag_lbl}")
+    e("mov rax, 1")
+    e("shl rax, 63")
+    e("or r13, rax")    # bit 63 of r13 = 1 for arbitrary-counter chain16
+    L.append(f"{strided_tag_lbl}:")
 
     emit_hoist_r0_col_zmm(L, 2, "rdx", "mov r12d, 16", [F_C23 + 64 * i for i in range(4)], use_stack=True)
     emit_hoist_r0_col_zmm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", [F_C23 + 256 + 64 * i for i in range(4)], use_stack=True)
@@ -2834,10 +2332,22 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
         e(f"mov eax, {IV[idx]}")
         e("vpbroadcastd zmm0, eax")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 256 + 64 * idx}], zmm0")
+    e("mov eax, 1")
+    e("vpbroadcastd zmm0, eax")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_ONE}], zmm0")
+    e("vpxord zmm0, zmm0, zmm0")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 256}], zmm0")
+    if x32:
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 256}], zmm0")
+
+    e("test r13, r13")
+    e(f"js {c_init_lbl}")
     e("mov rax, r9")
     e("shr rax, 32")
     e("vpbroadcastd zmm0, eax")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 384}], zmm0")  # constant t_hi
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_A}], zmm0")  # constant t_hi
+    if x32:
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_B}], zmm0")
 
     # Build initial per-lane t_lo vectors in exact AVX-512 lane_perm order.
     e("mov r10d, r9d")      # running base_lo + lane * stride
@@ -2853,13 +2363,6 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
     e(f"shl r11d, {sh}")    # W * stride
     e("vpbroadcastd zmm0, r11d")
     e(f"vmovdqa32 zmmword ptr [rsp + {F_GSTEP}], zmm0")
-    e("mov eax, 1")
-    e("vpbroadcastd zmm0, eax")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_ONE}], zmm0")
-    e("vpxord zmm0, zmm0, zmm0")
-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 256}], zmm0")
-    if x32:
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 256}], zmm0")
 
     L.append(".p2align 5")
     L.append(f"{g_lbl}:")
@@ -2870,6 +2373,8 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
         emit_avx512_load(L, 16, in_off=256)
         for i in range(4):
             e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * i}], zmm{16 + i}")
+    e("test r13, r13")
+    e(f"js {c_grp_lbl}")
     e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_TLO_A}]")
     e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
     e(f"vpaddd zmm0, zmm0, zmmword ptr [rsp + {F_GSTEP}]")
@@ -2880,6 +2385,7 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
         e(f"vpaddd zmm0, zmm0, zmmword ptr [rsp + {F_GSTEP}]")
         e(f"vmovdqa32 zmmword ptr [rsp + {F_TLO_B}], zmm0")
 
+    L.append(f"{s_init_lbl}:")
     e("mov r10d, r13d")
     L.append(".p2align 5")
     L.append(f"{s_lbl}:")
@@ -2892,10 +2398,10 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
         if x32:
             e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
     e(f"vmovdqa32 zmm12, zmmword ptr [rsp + {F_CUR_A}]")
-    e(f"vmovdqa32 zmm13, zmmword ptr [rsp + {F_K01 + 384}]")
+    e(f"vmovdqa32 zmm13, zmmword ptr [rsp + {F_THI_A}]")
     if x32:
         e(f"vmovdqa32 zmm28, zmmword ptr [rsp + {F_CUR_B}]")
-        e("vmovdqa32 zmm29, zmm13")
+        e(f"vmovdqa32 zmm29, zmmword ptr [rsp + {F_THI_B}]")
     for idx, zi in enumerate((2, 6, 10, 14, 3, 7, 11, 15)):
         e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_C23 + 64 * idx}]")
         if x32:
@@ -2999,6 +2505,8 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
         e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 64 * i}], zmm{i}")
         if x32:
             e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * i}], zmm{16 + i}")
+    e("test r13, r13")
+    e(f"js {c_step_lbl}")
     e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_CUR_A}]")
     e(f"vpaddd zmm0, zmm0, zmmword ptr [rsp + {F_ONE}]")
     e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
@@ -3018,6 +2526,7 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
     e(f"jnz {g_lbl}")
 
     e("vzeroupper")
+    L.append(".cfi_remember_state")
     e("mov rsp, rbp")
     L.append(".cfi_def_cfa_register rsp")
     e("pop r13")
@@ -3032,25 +2541,63 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
     e("ret")
     L.append(f"{done_lbl}:")
     e("ret")
+    L.append(".cfi_restore_state")
+    L.append(f"{c_init_lbl}:")
+    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
+    e("vpxord zmm0, zmm0, zmm0")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_ZER}], zmm0")
+    e(f"jmp {g_lbl}")
+    L.append(f"{c_grp_lbl}:")
+    e(f"mov r9, qword ptr [rsp + {F_CTRPTR}]")
+    emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 0)
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_A}], zmm1")
+    if x32:
+        emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 128)
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_B}], zmm0")
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_B}], zmm1")
+    e(f"add r9, {8 * W}")
+    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
+    e(f"jmp {s_init_lbl}")
+    L.append(f"{c_step_lbl}:")
+    e(f"vmovdqa32 zmm2, zmmword ptr [rsp + {F_ONE}]")
+    e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_CUR_A}]")
+    e("vpaddd zmm0, zmm0, zmm2")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
+    e(f"vpcmpeqd k1, zmm0, zmmword ptr [rsp + {F_ZER}]")
+    e(f"vmovdqa32 zmm1, zmmword ptr [rsp + {F_THI_A}]")
+    e("vpaddd zmm1{k1}, zmm1, zmm2")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_A}], zmm1")
+    if x32:
+        e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_CUR_B}]")
+        e("vpaddd zmm0, zmm0, zmm2")
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_B}], zmm0")
+        e(f"vpcmpeqd k1, zmm0, zmmword ptr [rsp + {F_ZER}]")
+        e(f"vmovdqa32 zmm1, zmmword ptr [rsp + {F_THI_B}]")
+        e("vpaddd zmm1{k1}, zmm1, zmm2")
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_B}], zmm1")
+    e(f"jmp {s_lbl}")
     L.append(".cfi_endproc")
     L.append(f".size {name}, .-{name}")
     return "\n".join(L)
 
 
-def emit_avx2_tweak_chain16_strided(name):
-    """8-lane AVX2 strided fused multi-step 16 B counter-tweak chain (trunc16):
-    fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64)
-    flags_steps_stride = flags_u8 | (steps_u24 << 8) | (stride_u32 << 32)."""
+def emit_avx2_tweak_chain16(name):
+    """Unified 8-lane AVX2 fused multi-step 16 B counter-tweak chain (trunc16):
+    bit 31 of `ecx` selects strided (0, hot straight-line) vs arbitrary per-lane counters (1, out-of-line)."""
     lane_perm = [0, 2, 4, 6, 1, 3, 5, 7]
     F_M = 0        # 4 x 32 = 128 B + 32 B prologue-zeroed slot at +128
     F_TD = 160     # 4 x 32 = 128 B
-    F_TLO = 288    # 32 B (group base)
-    F_CUR = 320    # 32 B (step cur)
-    F_GSTEP = 352  # 32 B (8 * stride)
-    F_ONE = 384    # 32 B (1)
-    F_C23 = 416    # 8 x 32 = 256 B
-    F_K01 = 672    # 7 x 32 = 224 B (k0, k1, k4, k5, iv0, iv1, t_hi)
-    FRAME = 896
+    F_TLO = 288    # 32 B (strided group base)
+    F_CUR = 320    # 32 B (step cur t_lo)
+    F_THI = 352    # 32 B (t_hi: right after F_CUR so emit_avx2_deinterleave_u64_to_msg(F_CUR) writes both!)
+    F_GSTEP = 384  # 32 B (8 * stride)
+    F_ONE = 416    # 32 B (1)
+    F_C23 = 448    # 8 x 32 = 256 B
+    F_K01 = 704    # 6 x 32 = 192 B (k0, k1, k4, k5, iv0, iv1)
+    F_ZER = 896    # 32 B (0, for chain16 carry check)
+    F_CTRPTR = 928 # 8 B (saved r9 counters ptr for chain16)
+    FRAME = 960
     L = [
         ".p2align 5",
         f".global {name}",
@@ -3062,13 +2609,24 @@ def emit_avx2_tweak_chain16_strided(name):
     e = lambda s: L.append(f"    {s}")
     done_lbl = f".L_{name}_done"
     g_lbl = f".L_{name}_grp"
+    s_init_lbl = f".L_{name}_sinit"
     s_lbl = f".L_{name}_step"
+    steps_ok_lbl = f".L_{name}_steps_ok"
+    strided_tag_lbl = f".L_{name}_stag"
+    c_init_lbl = f".L_{name}_cinit"
+    c_grp_lbl = f".L_{name}_cgrp"
+    c_step_lbl = f".L_{name}_cstep"
 
     e("endbr64")
     e("test rsi, rsi")
     e(f"jz {done_lbl}")
     e("mov eax, ecx")
     e("shr eax, 8")
+    e("test ecx, 0x80000000")
+    e(f"jz {steps_ok_lbl}")
+    e("mov rax, rcx")
+    e("shr rax, 32")
+    L.append(f"{steps_ok_lbl}:")
     e("test eax, eax")
     e(f"jz {done_lbl}")
 
@@ -3086,6 +2644,13 @@ def emit_avx2_tweak_chain16_strided(name):
     e("mov r13d, eax")
     e("and rsp, -32")
     e(f"sub rsp, {FRAME}")
+
+    e("test ecx, 0x80000000")
+    e(f"jz {strided_tag_lbl}")
+    e("mov rax, 1")
+    e("shl rax, 63")
+    e("or r13, rax")
+    L.append(f"{strided_tag_lbl}:")
 
     e(f"mov rax, {ROT16_LO}")
     e(f"mov qword ptr [rsp + {F_TD}], rax")
@@ -3107,11 +2672,20 @@ def emit_avx2_tweak_chain16_strided(name):
         e("vmovd xmm0, eax")
         e("vpbroadcastd ymm0, xmm0")
         e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 128 + 32 * idx}], ymm0")
+    e("vpxor ymm0, ymm0, ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
+    e("mov eax, 1")
+    e("vmovd xmm0, eax")
+    e("vpbroadcastd ymm0, xmm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_ONE}], ymm0")
+
+    e("test r13, r13")
+    e(f"js {c_init_lbl}")
     e("mov rax, r9")
     e("shr rax, 32")
     e("vmovd xmm0, eax")
     e("vpbroadcastd ymm0, xmm0")
-    e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 192}], ymm0")  # constant t_hi
+    e(f"vmovdqa ymmword ptr [rsp + {F_THI}], ymm0")  # constant t_hi
 
     e("mov r10d, r9d")
     e("mov r11, rcx")
@@ -3125,12 +2699,6 @@ def emit_avx2_tweak_chain16_strided(name):
     e("vmovd xmm0, r11d")
     e("vpbroadcastd ymm0, xmm0")
     e(f"vmovdqa ymmword ptr [rsp + {F_GSTEP}], ymm0")
-    e("vpxor ymm0, ymm0, ymm0")
-    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
-    e("mov eax, 1")
-    e("vmovd xmm0, eax")
-    e("vpbroadcastd ymm0, xmm0")
-    e(f"vmovdqa ymmword ptr [rsp + {F_ONE}], ymm0")
 
     L.append(".p2align 5")
     L.append(f"{g_lbl}:")
@@ -3141,11 +2709,14 @@ def emit_avx2_tweak_chain16_strided(name):
     L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
     for i in range(4):
         e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
+    e("test r13, r13")
+    e(f"js {c_grp_lbl}")
     e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_TLO}]")
     e(f"vmovdqa ymmword ptr [rsp + {F_CUR}], ymm0")
     e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_GSTEP}]")
     e(f"vmovdqa ymmword ptr [rsp + {F_TLO}], ymm0")
 
+    L.append(f"{s_init_lbl}:")
     e("mov r10d, r13d")
     L.append(".p2align 5")
     L.append(f"{s_lbl}:")
@@ -3155,7 +2726,7 @@ def emit_avx2_tweak_chain16_strided(name):
     e(f"vmovdqa ymm9, ymmword ptr [rsp + {F_K01 + 160}]")
     e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_CUR}]")
     e(f"vmovdqa ymmword ptr [rsp + {F_TD}], ymm12")
-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_K01 + 192}]")
+    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_THI}]")
     e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32}], ymm12")
     for ci, (r0, r1, r2, d_idx) in enumerate(((2, 6, 10, 2), (3, 7, 11, 3))):
         base_c = F_C23 + 128 * ci
@@ -3202,6 +2773,8 @@ def emit_avx2_tweak_chain16_strided(name):
     e(f"jz .L_{name}_store")
     for i in range(4):
         e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
+    e("test r13, r13")
+    e(f"js {c_step_lbl}")
     e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_CUR}]")
     e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_ONE}]")
     e(f"vmovdqa ymmword ptr [rsp + {F_CUR}], ymm0")
@@ -3219,6 +2792,7 @@ def emit_avx2_tweak_chain16_strided(name):
     e(f"jnz {g_lbl}")
 
     e("vzeroupper")
+    L.append(".cfi_remember_state")
     e("mov rsp, rbp")
     L.append(".cfi_def_cfa_register rsp")
     e("pop r13")
@@ -3233,6 +2807,29 @@ def emit_avx2_tweak_chain16_strided(name):
     e("ret")
     L.append(f"{done_lbl}:")
     e("ret")
+    L.append(".cfi_restore_state")
+    L.append(f"{c_init_lbl}:")
+    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
+    e("vpxor ymm0, ymm0, ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_ZER}], ymm0")
+    e(f"jmp {g_lbl}")
+    L.append(f"{c_grp_lbl}:")
+    e(f"mov r9, qword ptr [rsp + {F_CTRPTR}]")
+    e("vmovdqu ymm0, ymmword ptr [r9]")
+    e("vmovdqu ymm1, ymmword ptr [r9 + 32]")
+    emit_avx2_deinterleave_u64_to_msg(L, F_CUR)
+    e("add r9, 64")
+    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
+    e(f"jmp {s_init_lbl}")
+    L.append(f"{c_step_lbl}:")
+    e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_CUR}]")
+    e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_ONE}]")
+    e(f"vpcmpeqd ymm1, ymm0, ymmword ptr [rsp + {F_ZER}]")
+    e(f"vmovdqa ymm2, ymmword ptr [rsp + {F_THI}]")
+    e("vpsubd ymm2, ymm2, ymm1")
+    e(f"vmovdqa ymmword ptr [rsp + {F_CUR}], ymm0")
+    e(f"vmovdqa ymmword ptr [rsp + {F_THI}], ymm2")
+    e(f"jmp {s_lbl}")
     L.append(".cfi_endproc")
     L.append(f".size {name}, .-{name}")
     return "\n".join(L)
@@ -5656,13 +5253,10 @@ def main():
     for n in (16, 32, 64):
         parts.append(emit_avx2(f"blake3_servil_avx2_packed_tweak{n}", n))
         parts.append(emit_avx2_packed_tweak_p9(f"blake3_servil_avx2_packed_tweak{n}_p9", n))
-    parts.append(emit_avx512_tweak_chain16_x32("blake3_servil_avx512_tweak_chain16_x32"))
-    parts.append(emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16"))
-    parts.append(emit_avx2_tweak_chain16("blake3_servil_avx2_tweak_chain16"))
-    parts.append(emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided_x32", x32=True))
-    parts.append(emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided", x32=False))
+    parts.append(emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16_x32", x32=True))
+    parts.append(emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16", x32=False))
     parts.append(emit_avx2_tweak_chain16_strided_p9("blake3_servil_avx2_tweak_chain16_strided_p9"))
-    parts.append(emit_avx2_tweak_chain16_strided("blake3_servil_avx2_tweak_chain16_strided"))
+    parts.append(emit_avx2_tweak_chain16("blake3_servil_avx2_tweak_chain16"))
     parts.append(emit_avx512_xof0("blake3_servil_avx512_xof0_x32", x32=True))
     parts.append(emit_avx512_xof0("blake3_servil_avx512_xof0", x32=False))
     parts.append(emit_avx2_tweak_range0_p9("blake3_servil_avx2_tweak_range0_p9"))

@@ -30,7 +30,6 @@ class TestGenPackedX86(unittest.TestCase):
             (lambda: gen.emit_avx2("blake3_servil_avx2_packed_tweak32", 32), "avx2_packed_tweak32", ".Lsched_avx2_32", 450),
             (lambda: gen.emit_avx2("blake3_servil_avx2_packed_tweak64", 64), "avx2_packed_tweak64", ".Lsched_avx2_64", 450),
             (lambda: gen.emit_avx2_tweak_chain16("blake3_servil_avx2_tweak_chain16"), "avx2_tweak_chain16", ".Lsched_avx2_16 + 16", 650),
-            (lambda: gen.emit_avx2_tweak_chain16_strided("blake3_servil_avx2_tweak_chain16_strided"), "avx2_tweak_chain16_strided", ".Lsched_avx2_16 + 16", 650),
             (lambda: gen.emit_avx2_tweak_range16("blake3_servil_avx2_tweak_range16"), "avx2_tweak_range16", ".Lsched_avx2_16 + 16", 650),
             (lambda: gen.emit_avx2_tweak_seq32("blake3_servil_avx2_tweak_seq32"), "avx2_tweak_seq32", ".Lsched_avx2_32", 500),
             (lambda: gen.emit_avx2_tweak_merkle8("blake3_servil_avx2_tweak_merkle8"), "avx2_tweak_merkle8", ".Lsched_avx2_32", 800),
@@ -57,9 +56,8 @@ class TestGenPackedX86(unittest.TestCase):
 
     def test_avx512_tweak_chain_range_seq_use_rolled_loops(self):
         for fn, name, sched_sym, counter, limit in (
-            (lambda: gen.emit_avx512_tweak_chain16_x32("blake3_servil_avx512_tweak_chain16_x32"), "tweak_chain16_x32", ".Lsched_packed16 + 64", "mov r12d, 6", 800),
-            (lambda: gen.emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided", x32=False), "tweak_chain16_strided", ".Lsched_packed16 + 64", "mov r12d, 6", 500),
-            (lambda: gen.emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided_x32", x32=True), "tweak_chain16_strided_x32", ".Lsched_packed16 + 64", "mov r12d, 6", 800),
+            (lambda: gen.emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16", x32=False), "tweak_chain16", ".Lsched_packed16 + 64", "mov r12d, 6", 600),
+            (lambda: gen.emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16_x32", x32=True), "tweak_chain16_x32", ".Lsched_packed16 + 64", "mov r12d, 6", 850),
             (lambda: gen.emit_avx512_tweak_range16("blake3_servil_avx512_tweak_range16", x32=False), "tweak_range16", ".Lsched_bcast16 + 64", "mov r11d, 6", 500),
             (lambda: gen.emit_avx512_tweak_range16("blake3_servil_avx512_tweak_range16_x32", x32=True), "tweak_range16_x32", ".Lsched_bcast16 + 64", "mov r11d, 6", 800),
             (lambda: gen.emit_avx512_tweak_seq32("blake3_servil_avx512_tweak_seq32", x32=False), "tweak_seq32", ".Lsched_packed32", "mov r11d, 7", 500),
