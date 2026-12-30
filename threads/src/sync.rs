@@ -58,7 +58,7 @@ impl SeqAtomicU64 {
     pub(crate) fn store(&self, v: u64) {
         self.0.store(v, Ordering::SeqCst);
     }
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     #[inline(always)]
     pub(crate) fn swap(&self, v: u64) -> u64 {
         self.0.swap(v, Ordering::SeqCst)

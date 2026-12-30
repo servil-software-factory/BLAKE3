@@ -105,7 +105,7 @@ impl Park {
     /// Wake every worker that is parked now, each once: how many. (A
     /// loop of `wake_one` would wake the first ones again as they park
     /// again, and never reach the last.)
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     pub(crate) fn wake_all(&self) -> usize {
         let mut woken = 0;
         for (word, handles) in self.parked.iter().zip(self.handles.chunks(64)) {
@@ -146,6 +146,14 @@ impl Park {
         self.wake_one_of_filtered(Some(mine), &mut accept) || self.wake_one_of(Some(mine))
     }
 
+    /// Wake one parked worker of any place (used on 64-bit Windows when a
+    /// `Pipeline` working set exceeds one L3 CCX so waking a worker does not
+    /// evict the caller's hot CCX cache lines).
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    pub(crate) fn wake_one_any(&self) -> bool {
+        self.wake_one_of(None)
+    }
+
     /// Wake one parked worker of the waker's own place, if any (any
     /// worker, where the workers have no places): whether one was.
     pub(crate) fn wake_one_near(&self) -> bool {
@@ -157,7 +165,7 @@ impl Park {
 
     /// The workers' places, once: `places[p]` the workers of place p,
     /// `beside[p]` those of p's socket, `here` the asking thread's place.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     pub(crate) fn set_places(&self, places: Box<[Box<[u64]>]>, beside: Box<[Box<[u64]>]>, here: fn() -> usize) {
         assert!(self.near.set((places, beside, here)).is_ok(), "the workers' places are set once");
     }

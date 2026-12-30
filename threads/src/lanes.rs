@@ -1090,12 +1090,12 @@ pub(crate) use self::places::test::TempDir;
 /// woken in any order.
 ///
 /// With one such cache, or where the system does not say (any system but
-/// Linux), nothing is set and the workers run where the system puts
-/// them. The workers' CPUs are among those the process may run on, and the
-/// calling threads are left alone.
+/// Linux and 64-bit Windows), nothing is set and the workers run where the
+/// system puts them. The workers' CPUs are among those the process may run
+/// on, and the calling threads are left alone.
 pub(crate) mod places {
     use super::*;
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     use std::vec::Vec;
 
     /// Which workers a job uses: its caller's place's alone, or all.
@@ -1408,7 +1408,7 @@ pub(crate) mod places {
     // Linux reads the machine's caches and places its workers; elsewhere
     // only the tests call this (BLAKE3 #428: unused, it failed the Apple
     // build under -D warnings).
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Cpu {
         pub(crate) cpu: usize,
@@ -1425,6 +1425,17 @@ pub(crate) mod places {
         cpus: Box<[Set]>,
         /// Each worker's place.
         of_worker: Box<[u8]>,
+        /// Each worker's assigned logical CPU (`group * 64 + number`) on
+        /// 64-bit Windows, set once via `SetThreadIdealProcessorEx`.
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        worker_cpu: Box<[u16]>,
+        /// Precomputed `SetThreadSelectedCpuSets` IDs for each L3 CCX place on
+        /// 64-bit Windows (avoids per-transition heap allocation).
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        place_cpu_sets: Box<[Box<[u32]>]>,
+        /// Minimum L3 cache size across detected places on 64-bit Windows (bytes).
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        min_l3_bytes: usize,
         /// Each place's workers, as bits (crate::park's `parked`).
         near: Box<[Box<[u64]>]>,
         /// Each place's socket's workers, as bits.
@@ -1495,7 +1506,7 @@ pub(crate) mod places {
     /// leaving room for both source and destination buffers inside half of one
     /// CCX L3) when the place has at least 7 workers (`>= 8` threads with the
     /// caller). Returns `0` for smaller places or undersized/unknown caches.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     pub(super) const fn near_tree_cap_for(near_workers: usize, l3_bytes: usize) -> usize {
         if near_workers >= 7 && l3_bytes >= 4 * MIN_SPLIT_LEN { l3_bytes / 4 } else { 0 }
     }
@@ -1542,7 +1553,7 @@ pub(crate) mod places {
     /// socket's first; worker k is of the place of CPU k + 1 in that
     /// order (one CPU of the starter's place is left for the starter),
     /// around again where there are more workers than CPUs.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     pub(crate) fn assign(cpus: &[Cpu], starter: usize, workers: usize) -> Option<Places> {
         let mut caches: Vec<usize> = cpus.iter().map(|c| c.cache).collect();
         caches.sort_unstable();
@@ -1564,6 +1575,12 @@ pub(crate) mod places {
             of_cpu: std::vec![u16::MAX; CPUS].into(),
             cpus: std::vec![[0u64; CPUS / 64]; caches.len()].into(),
             of_worker: (0..workers).map(|k| u8::try_from(order[(k + 1) % order.len()].0).expect("place fits u8")).collect(),
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            worker_cpu: (0..workers).map(|k| u16::try_from(order[(k + 1) % order.len()].1.cpu).expect("cpu fits u16")).collect(),
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            place_cpu_sets: std::vec![Box::new([]) as Box<[u32]>; caches.len()].into(),
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            min_l3_bytes: 0,
             near: std::vec![std::vec![0u64; words].into_boxed_slice(); caches.len()].into(),
             beside: std::vec![std::vec![0u64; words].into_boxed_slice(); caches.len()].into(),
             count: std::vec![0usize; caches.len()].into(),
@@ -1849,6 +1866,385 @@ pub(crate) mod places {
         }
     }
 
+    /// Pure Win64 `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` L3 cache & socket
+    /// topology parser (shared between 64-bit Windows production builds and
+    /// cross-platform unit tests).
+    #[cfg(any(all(target_os = "windows", target_pointer_width = "64"), test))]
+    pub(super) mod windows_topology {
+        use super::{CPUS, Cpu, Vec};
+
+        pub(super) const RELATION_CACHE: u32 = 2;
+        pub(super) const RELATION_PROCESSOR_PACKAGE: u32 = 3;
+        const CACHE_UNIFIED: u32 = 0;
+        const CACHE_DATA: u32 = 2;
+
+        #[inline]
+        fn le_u16(b: &[u8], off: usize) -> Option<u16> {
+            Some(u16::from_le_bytes(b.get(off..off + 2)?.try_into().ok()?))
+        }
+
+        #[inline]
+        fn le_u32(b: &[u8], off: usize) -> Option<u32> {
+            Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
+        }
+
+        #[inline]
+        fn le_u64(b: &[u8], off: usize) -> Option<u64> {
+            Some(u64::from_le_bytes(b.get(off..off + 8)?.try_into().ok()?))
+        }
+
+        /// Parse raw Win64 `SYSTEM_CPU_SET_INFORMATION` records into
+        /// `(flat_cpu_id, cpu_set_id, flat_core_id)` triples, rejecting
+        /// malformed records fail-closed (`None`).
+        pub(super) fn parse_cpu_sets(buf: &[u8]) -> Option<Vec<(usize, u32, u16)>> {
+            const CPU_SET_INFO_TYPE: u32 = 0;
+            const MIN_CPU_SET_SIZE: usize = 32;
+            let mut out = Vec::new();
+            let mut off = 0usize;
+            while off < buf.len() {
+                let sz = usize::try_from(le_u32(buf, off)?).ok()?;
+                if sz < MIN_CPU_SET_SIZE || off.checked_add(sz)? > buf.len() {
+                    return None;
+                }
+                if le_u32(buf, off + 4)? == CPU_SET_INFO_TYPE {
+                    let id = le_u32(buf, off + 8)?;
+                    let group = usize::from(le_u16(buf, off + 12)?);
+                    let lp = usize::from(*buf.get(off + 14)?);
+                    let core = usize::from(*buf.get(off + 15)?);
+                    if lp >= 64 || core >= 64 || group >= CPUS / 64 {
+                        return None;
+                    }
+                    let flat_core = u16::try_from(group * 64 + core).ok()?;
+                    out.push((group * 64 + lp, id, flat_core));
+                }
+                off += sz;
+            }
+            Some(out)
+        }
+
+        /// Order a place's logical CPUs physical-cores-first (all primary SMT
+        /// threads before secondary siblings, placing `starter` first and
+        /// `starter`'s SMT sibling last so the lowest-indexed woken workers
+        /// land on distinct physical cores rather than the caller's sibling).
+        pub(super) fn order_place_cpus_physical_first(place_cpus: &[usize], starter: usize, cpu_sets: &[(usize, u32, u16)]) -> Vec<usize> {
+            let core_of = |cpu: usize| cpu_sets.iter().find(|&&(c, _, _)| c == cpu).map_or(cpu, |&(_, _, core)| usize::from(core));
+            let starter_core = core_of(starter);
+            let mut seen_cores = Vec::new();
+            let mut keyed: Vec<(u8, usize, usize)> = place_cpus
+                .iter()
+                .copied()
+                .map(|cpu| {
+                    let core = core_of(cpu);
+                    let smt_rank = seen_cores.iter().filter(|&&c| c == core).count();
+                    seen_cores.push(core);
+                    let bucket = if cpu == starter {
+                        0
+                    } else if smt_rank == 0 && core != starter_core {
+                        1
+                    } else if core != starter_core {
+                        2
+                    } else {
+                        3
+                    };
+                    (bucket, smt_rank, cpu)
+                })
+                .collect();
+            keyed.sort_unstable();
+            keyed.into_iter().map(|(_, _, cpu)| cpu).collect()
+        }
+
+        /// Parse raw Win64 `RelationCache` and `RelationProcessorPackage`
+        /// buffers into `(cpus, l3_size_by_cache_id)`.
+        /// Flat CPU id is `group * 64 + bit` (`< CPUS = 1024`), matching `Set`'s
+        /// 64-bit words 1-to-1. Respects `allowed_group0` (process affinity mask
+        /// on single-group machines) and `allowed_groups` (allowed groups on
+        /// multi-group machines). Rejects malformed or overlapping records
+        /// fail-closed (`None`).
+        pub(super) fn parse_topology(
+            cache_buf: &[u8],
+            pkg_buf: &[u8],
+            allowed_group0: Option<u64>,
+            allowed_groups: Option<&[u16]>,
+        ) -> Option<(Vec<Cpu>, Vec<usize>)> {
+            // 1. Map each logical CPU to its physical socket (package) id.
+            let mut socket_of_cpu = std::vec![usize::MAX; CPUS];
+            let mut off = 0usize;
+            let mut pkg_id = 0usize;
+            while off < pkg_buf.len() {
+                let rel = le_u32(pkg_buf, off)?;
+                let size = usize::try_from(le_u32(pkg_buf, off + 4)?).ok()?;
+                if size < 32 || off.checked_add(size)? > pkg_buf.len() {
+                    return None;
+                }
+                if rel == RELATION_PROCESSOR_PACKAGE {
+                    let gcount = usize::from(le_u16(pkg_buf, off + 30)?);
+                    if gcount == 0 || 32usize.checked_add(gcount.checked_mul(16)?)? > size {
+                        return None;
+                    }
+                    for g in 0..gcount {
+                        let goff = off + 32 + g * 16;
+                        let mask = le_u64(pkg_buf, goff)?;
+                        let group = usize::from(le_u16(pkg_buf, goff + 8)?);
+                        if group >= CPUS / 64 {
+                            return None;
+                        }
+                        let mut bits = mask;
+                        while bits != 0 {
+                            let bit = bits.trailing_zeros() as usize;
+                            let cpu = group * 64 + bit;
+                            if socket_of_cpu[cpu] != usize::MAX {
+                                return None;
+                            }
+                            socket_of_cpu[cpu] = pkg_id;
+                            bits &= bits - 1;
+                        }
+                    }
+                    pkg_id += 1;
+                }
+                off += size;
+            }
+
+            // 2. Walk L3 unified/data cache records and collect allowed CPUs.
+            let mut cpus = Vec::new();
+            let mut l3_sizes = Vec::new();
+            let mut seen = [0u64; CPUS / 64];
+            let mut off = 0usize;
+            while off < cache_buf.len() {
+                let rel = le_u32(cache_buf, off)?;
+                let size = usize::try_from(le_u32(cache_buf, off + 4)?).ok()?;
+                if size < 56 || off.checked_add(size)? > cache_buf.len() {
+                    return None;
+                }
+                if rel == RELATION_CACHE {
+                    let level = *cache_buf.get(off + 8)?;
+                    let cache_size = usize::try_from(le_u32(cache_buf, off + 12)?).ok()?;
+                    let cache_type = le_u32(cache_buf, off + 16)?;
+                    if level == 3 && (cache_type == CACHE_UNIFIED || cache_type == CACHE_DATA) {
+                        // Win10/11: GroupCount == 0 encodes a single GROUP_AFFINITY at offset 40.
+                        let raw_gc = usize::from(le_u16(cache_buf, off + 38)?);
+                        let gcount = raw_gc.max(1);
+                        if 40usize.checked_add(gcount.checked_mul(16)?)? > size {
+                            return None;
+                        }
+                        let cache_id = l3_sizes.len();
+                        let mut any_in_cache = false;
+                        for g in 0..gcount {
+                            let goff = off + 40 + g * 16;
+                            let mut mask = le_u64(cache_buf, goff)?;
+                            let group = le_u16(cache_buf, goff + 8)?;
+                            let group_idx = usize::from(group);
+                            if group_idx >= CPUS / 64 {
+                                return None;
+                            }
+                            if let Some(groups) = allowed_groups
+                                && !groups.contains(&group)
+                            {
+                                continue;
+                            }
+                            if group == 0
+                                && let Some(amask) = allowed_group0
+                            {
+                                mask &= amask;
+                            }
+                            let mut bits = mask;
+                            while bits != 0 {
+                                let bit = bits.trailing_zeros() as usize;
+                                let cpu = group_idx * 64 + bit;
+                                if (seen[group_idx] >> bit) & 1 != 0 {
+                                    return None;
+                                }
+                                seen[group_idx] |= 1u64 << bit;
+                                let socket = if socket_of_cpu[cpu] == usize::MAX { 0 } else { socket_of_cpu[cpu] };
+                                cpus.push(Cpu { cpu, cache: cache_id, socket });
+                                any_in_cache = true;
+                                bits &= bits - 1;
+                            }
+                        }
+                        if any_in_cache {
+                            l3_sizes.push(cache_size);
+                        }
+                    }
+                }
+                off += size;
+            }
+            if l3_sizes.len() < 2 {
+                return None;
+            }
+            Some((cpus, l3_sizes))
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    mod windows {
+        use super::windows_topology::{RELATION_CACHE, RELATION_PROCESSOR_PACKAGE, order_place_cpus_physical_first, parse_cpu_sets, parse_topology};
+        use super::{Cpu, Vec};
+
+        #[repr(C)]
+        struct ProcessorNumber {
+            group: u16,
+            number: u8,
+            reserved: u8,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLogicalProcessorInformationEx(relationship: u32, buffer: *mut u8, returned_length: *mut u32) -> i32;
+            fn GetCurrentProcessorNumberEx(proc_number: *mut ProcessorNumber);
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn GetCurrentThread() -> *mut core::ffi::c_void;
+            fn GetProcessAffinityMask(process: *mut core::ffi::c_void, proc_mask: *mut usize, sys_mask: *mut usize) -> i32;
+            fn GetActiveProcessorGroupCount() -> u16;
+            fn GetProcessGroupAffinity(process: *mut core::ffi::c_void, group_count: *mut u16, group_array: *mut u16) -> i32;
+            fn GetSystemCpuSetInformation(info: *mut u8, buf_len: u32, ret_len: *mut u32, process: *mut core::ffi::c_void, flags: u32) -> i32;
+            fn SetThreadIdealProcessorEx(thread: *mut core::ffi::c_void, ideal: *const ProcessorNumber, prev: *mut ProcessorNumber) -> i32;
+            fn SetThreadSelectedCpuSets(thread: *mut core::ffi::c_void, cpu_set_ids: *const u32, count: u32) -> i32;
+        }
+
+        pub(super) fn set_ideal_cpu(cpu: usize) {
+            if let (Ok(group), Ok(number)) = (u16::try_from(cpu / 64), u8::try_from(cpu % 64)) {
+                let ideal = ProcessorNumber { group, number, reserved: 0 };
+                // Sound: `GetCurrentThread` returns a valid pseudo-handle, `ideal` is initialized, and `prev` may be null.
+                unsafe { SetThreadIdealProcessorEx(GetCurrentThread(), &ideal, core::ptr::null_mut()) };
+            }
+        }
+
+        pub(super) fn clear_cpu_set() -> bool {
+            // Sound: `GetCurrentThread` returns a valid pseudo-handle; null with `count = 0` clears the thread's selected CPU sets.
+            unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), core::ptr::null(), 0) != 0 }
+        }
+
+        pub(super) fn query_cpu_sets() -> Vec<(usize, u32, u16)> {
+            let mut len: u32 = 0;
+            // Sound: null buffer with `len = 0` queries the required byte length.
+            let _ = unsafe { GetSystemCpuSetInformation(core::ptr::null_mut(), 0, &mut len, core::ptr::null_mut(), 0) };
+            for _ in 0..4 {
+                if len == 0 || len > 16 * 1024 * 1024 {
+                    return Vec::new();
+                }
+                let words = (len as usize).div_ceil(8);
+                let mut aligned = std::vec![0u64; words];
+                let Ok(out_len) = u32::try_from(words * 8) else {
+                    return Vec::new();
+                };
+                let mut written = out_len;
+                // Sound: `aligned` is 8-byte aligned and writable for `out_len` bytes, and `written` is a valid out-pointer.
+                let ok = unsafe { GetSystemCpuSetInformation(aligned.as_mut_ptr().cast(), out_len, &mut written, core::ptr::null_mut(), 0) };
+                if ok != 0 {
+                    if written > out_len {
+                        return Vec::new();
+                    }
+                    // Sound: `aligned` holds `written` initialized bytes written by Windows.
+                    let bytes = unsafe { core::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), written as usize) };
+                    return parse_cpu_sets(bytes).unwrap_or_default();
+                }
+                if written <= out_len {
+                    return Vec::new();
+                }
+                len = written;
+            }
+            Vec::new()
+        }
+
+        pub(super) fn assign_physical_first_worker_cpus(places: &mut super::Places, starter: usize, cpu_sets: &[(usize, u32, u16)]) {
+            let mut per_place: Vec<Vec<usize>> = (0..places.cpus.len())
+                .map(|p| {
+                    let mut list = Vec::new();
+                    for (w, &bits) in places.cpus[p].iter().enumerate() {
+                        let mut b = bits;
+                        while b != 0 {
+                            let bit = b.trailing_zeros() as usize;
+                            list.push(w * 64 + bit);
+                            b &= b - 1;
+                        }
+                    }
+                    order_place_cpus_physical_first(&list, starter, cpu_sets)
+                })
+                .collect();
+            // Place 0 skips index 0 (left for the starter thread); other places start at index 0.
+            let mut cursor = std::vec![0usize; places.cpus.len()];
+            if !per_place.is_empty() && per_place[0].len() > 1 {
+                cursor[0] = 1;
+            }
+            for (k, slot) in places.worker_cpu.iter_mut().enumerate() {
+                let p = places.of_worker[k] as usize;
+                let list = &mut per_place[p];
+                if !list.is_empty() {
+                    let cpu = list[cursor[p] % list.len()];
+                    cursor[p] += 1;
+                    *slot = u16::try_from(cpu).expect("cpu fits u16");
+                }
+            }
+        }
+
+        pub(super) fn select_cpu_set_ids(ids: &[u32]) -> bool {
+            let Ok(count) = u32::try_from(ids.len()) else {
+                return false;
+            };
+            if count == 0 {
+                return false;
+            }
+            // Sound: `GetCurrentThread` returns a valid pseudo-handle and `ids` holds `count` valid `u32` CPU set IDs.
+            unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), ids.as_ptr(), count) != 0 }
+        }
+
+        pub(super) fn current_cpu() -> usize {
+            let mut pn = ProcessorNumber { group: 0, number: 0, reserved: 0 };
+            // Sound: `pn` is a valid writable 4-byte `PROCESSOR_NUMBER`.
+            unsafe { GetCurrentProcessorNumberEx(&mut pn) };
+            usize::from(pn.group) * 64 + usize::from(pn.number)
+        }
+
+        fn query_ex(relationship: u32) -> Option<Vec<u8>> {
+            let mut len: u32 = 0;
+            // Sound: null buffer with `len = 0` queries the required buffer size per Win32 contract.
+            let ok = unsafe { GetLogicalProcessorInformationEx(relationship, core::ptr::null_mut(), &mut len) };
+            if ok != 0 || len == 0 || len > 16 * 1024 * 1024 {
+                return None;
+            }
+            let words = (len as usize).div_ceil(8);
+            let mut aligned = std::vec![0u64; words];
+            let mut out_len = u32::try_from(words * 8).ok()?;
+            // Sound: `aligned` is 8-byte aligned and writable for `out_len` bytes.
+            let ok = unsafe { GetLogicalProcessorInformationEx(relationship, aligned.as_mut_ptr().cast(), &mut out_len) };
+            if ok == 0 || (out_len as usize) > words * 8 {
+                return None;
+            }
+            let n = out_len as usize;
+            let mut bytes = std::vec![0u8; n];
+            // Sound: `aligned` holds `n` initialized bytes written by Windows; `bytes` is disjoint.
+            unsafe { core::ptr::copy_nonoverlapping(aligned.as_ptr().cast::<u8>(), bytes.as_mut_ptr(), n) };
+            Some(bytes)
+        }
+
+        pub(super) fn read_with_l3() -> Option<(Vec<Cpu>, Vec<usize>)> {
+            let cache_buf = query_ex(RELATION_CACHE)?;
+            let pkg_buf = query_ex(RELATION_PROCESSOR_PACKAGE)?;
+            // Sound: `GetActiveProcessorGroupCount` takes no arguments and accesses no caller memory.
+            let active_groups = unsafe { GetActiveProcessorGroupCount() };
+            let mut allowed_group0 = None;
+            let mut allowed_groups_vec = Vec::new();
+            if active_groups <= 1 {
+                let mut proc_mask: usize = 0;
+                let mut sys_mask: usize = 0;
+                // Sound: `GetCurrentProcess` returns a valid pseudo-handle; both masks are writable `usize`s.
+                if unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut proc_mask, &mut sys_mask) } == 0 || proc_mask == 0 {
+                    return None;
+                }
+                allowed_group0 = Some(proc_mask as u64);
+            } else {
+                let mut count: u16 = active_groups;
+                allowed_groups_vec.resize(usize::from(count), 0u16);
+                // Sound: `allowed_groups_vec` has `count` writable `u16` elements.
+                if unsafe { GetProcessGroupAffinity(GetCurrentProcess(), &mut count, allowed_groups_vec.as_mut_ptr()) } == 0 || count == 0 {
+                    return None;
+                }
+                allowed_groups_vec.truncate(usize::from(count));
+            }
+            let allowed_groups = (!allowed_groups_vec.is_empty()).then_some(allowed_groups_vec.as_slice());
+            parse_topology(&cache_buf, &pkg_buf, allowed_group0, allowed_groups)
+        }
+    }
+
     /// The calling thread's place, or an out-of-range index when it has none.
     fn here() -> usize {
         #[cfg(target_os = "linux")]
@@ -1856,6 +2252,11 @@ pub(crate) mod places {
             // Sound: no arguments, no memory.
             let cpu = unsafe { sched_getcpu() };
             return usize::try_from(cpu).ok().and_then(|c| places.of_cpu.get(c)).map_or(usize::MAX, |&p| p as usize);
+        }
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        if let Some(places) = PLACES.get() {
+            let cpu = windows::current_cpu();
+            return places.of_cpu.get(cpu).map_or(usize::MAX, |&p| p as usize);
         }
         0
     }
@@ -1940,6 +2341,41 @@ pub(crate) mod places {
                 park.wake_all();
             }
         }
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        {
+            let starter = windows::current_cpu();
+            if let Some((cpus, l3_sizes)) = windows::read_with_l3()
+                && let Some(mut places) = assign(&cpus, starter, workers)
+            {
+                let cpu_sets = windows::query_cpu_sets();
+                if !cpu_sets.is_empty() {
+                    windows::assign_physical_first_worker_cpus(&mut places, starter, &cpu_sets);
+                }
+                places.min_l3_bytes = l3_sizes.iter().copied().min().unwrap_or(0);
+                for (place, cap) in places.near_tree_cap.iter_mut().enumerate() {
+                    if let Some(cpu) = places.cpus[place].iter().enumerate().find_map(|(w, &bits)| (bits != 0).then(|| w * 64 + bits.trailing_zeros() as usize))
+                        && let Some(entry) = cpus.iter().find(|c| c.cpu == cpu)
+                        && let Some(&l3_bytes) = l3_sizes.get(entry.cache)
+                    {
+                        *cap = near_tree_cap_for(places.count[place], l3_bytes);
+                    }
+                    places.place_cpu_sets[place] = cpu_sets
+                        .iter()
+                        .filter_map(|&(cpu, id, _)| {
+                            let word = places.cpus[place].get(cpu / 64).copied().unwrap_or(0);
+                            ((word & (1u64 << (cpu % 64))) != 0).then_some(id)
+                        })
+                        .collect();
+                }
+                if PLACES.set(places).is_ok() {
+                    let places = PLACES.get().expect("just set");
+                    let park = &pool().park;
+                    park.set_places(places.near.clone(), places.beside.clone(), here);
+                    SETTLED.store(true, Ordering::SeqCst);
+                    park.wake_all();
+                }
+            }
+        }
         let _ = workers;
         SETTLED.store(true, Ordering::SeqCst);
     }
@@ -1974,8 +2410,43 @@ pub(crate) mod places {
             // the worker where the system puts it.
             unsafe { sched_setaffinity(0, core::mem::size_of::<Set>(), set) };
         }
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        if let Some(places) = PLACES.get() {
+            windows::set_ideal_cpu(usize::from(places.worker_cpu[me]));
+        }
         let _ = me;
         true
+    }
+
+    /// Whether a `Pipeline`'s room pool (`room_bytes`) fits within one L3 CCX
+    /// on 64-bit Windows (`false` until `PLACES` has published; otherwise
+    /// `true` when `min_l3_bytes == 0` or `room_bytes <= min_l3_bytes`).
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    #[inline(always)]
+    pub(crate) fn rooms_fit_l3(room_bytes: usize) -> bool {
+        PLACES.get().is_some_and(|p| p.min_l3_bytes == 0 || room_bytes <= p.min_l3_bytes)
+    }
+
+    /// Whether a `Pipeline`'s room pool (`room_bytes`) exceeds one L3 CCX on
+    /// 64-bit Windows (`false` on single-L3 hosts and before `PLACES` settles,
+    /// so oversized-pool routing never triggers without multi-L3 topology).
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    #[inline(always)]
+    pub(crate) fn rooms_exceed_l3(room_bytes: usize) -> bool {
+        PLACES.get().is_some_and(|p| p.min_l3_bytes > 0 && room_bytes > p.min_l3_bytes)
+    }
+
+    /// Confine (`true`) or release (`false`) a 64-bit Windows worker's CCX
+    /// CPU-Set selection, returning whether the OS call succeeded. Active while
+    /// L3-fitting `Pipeline` streams are open so streaming/batching tasks stay
+    /// inside their L3 CCX across short parks, and cleared before parking once
+    /// no stream remains open (or when running non-confining work).
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    pub(crate) fn set_ccx_confined(me: usize, confine: bool) -> bool {
+        let Some(places) = PLACES.get() else {
+            return false;
+        };
+        if confine { windows::select_cpu_set_ids(&places.place_cpu_sets[places.of_worker[me] as usize]) } else { windows::clear_cpu_set() }
     }
 
     #[cfg(test)]
@@ -2600,6 +3071,137 @@ pub(crate) mod places {
             }
             assert_eq!(seen, workers);
             assert!(seen > 0, "expected at least one bound worker");
+        }
+
+        /// Synthetic Win64 `RelationCache` record builder for unit tests.
+        fn win_cache_rec(level: u8, cache_size: u32, cache_type: u32, raw_group_count: u16, groups: &[(u16, u64)]) -> Vec<u8> {
+            let size = 40 + groups.len() * 16;
+            let mut rec = std::vec![0u8; size];
+            rec[0..4].copy_from_slice(&windows_topology::RELATION_CACHE.to_le_bytes());
+            rec[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+            rec[8] = level;
+            rec[12..16].copy_from_slice(&cache_size.to_le_bytes());
+            rec[16..20].copy_from_slice(&cache_type.to_le_bytes());
+            rec[38..40].copy_from_slice(&raw_group_count.to_le_bytes());
+            for (i, &(group, mask)) in groups.iter().enumerate() {
+                let off = 40 + i * 16;
+                rec[off..off + 8].copy_from_slice(&mask.to_le_bytes());
+                rec[off + 8..off + 10].copy_from_slice(&group.to_le_bytes());
+            }
+            rec
+        }
+
+        /// Synthetic Win64 `RelationProcessorPackage` record builder for unit tests.
+        fn win_pkg_rec(groups: &[(u16, u64)]) -> Vec<u8> {
+            let size = 32 + groups.len() * 16;
+            let mut rec = std::vec![0u8; size];
+            rec[0..4].copy_from_slice(&windows_topology::RELATION_PROCESSOR_PACKAGE.to_le_bytes());
+            rec[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+            rec[30..32].copy_from_slice(&(groups.len() as u16).to_le_bytes());
+            for (i, &(group, mask)) in groups.iter().enumerate() {
+                let off = 32 + i * 16;
+                rec[off..off + 8].copy_from_slice(&mask.to_le_bytes());
+                rec[off + 8..off + 10].copy_from_slice(&group.to_le_bytes());
+            }
+            rec
+        }
+
+        #[test]
+        fn windows_topology_parses_ryzen_3900x_multi_group_and_rejects_malformed() {
+            // 1. Ryzen 9 3900X shape: 4 CCXs x 6 threads, 16 MiB L3 each, 1 socket, GroupCount=0 legacy format.
+            let mut caches = Vec::new();
+            caches.extend(win_cache_rec(1, 32 * 1024, 2, 0, &[(0, 0x3)])); // L1 data ignored
+            caches.extend(win_cache_rec(3, 16 << 20, 1, 0, &[(0, 0x3f)])); // L3 instruction ignored
+            for ccx in 0..4u32 {
+                caches.extend(win_cache_rec(3, 16 << 20, 0, 0, &[(0, 0x3fu64 << (ccx * 6))]));
+            }
+            let pkgs = win_pkg_rec(&[(0, (1u64 << 24) - 1)]);
+            let (cpus, l3) = windows_topology::parse_topology(&caches, &pkgs, Some((1u64 << 24) - 1), None).expect("4 CCXs");
+            assert_eq!(cpus.len(), 24);
+            assert_eq!(l3, std::vec![16 << 20; 4]);
+            let p = assign(&cpus, 0, 23).expect("assign 4 places");
+            assert_eq!(p.count.as_ref(), &[5, 6, 6, 6]);
+            assert_eq!(p.of_cpu[0], 0);
+            assert_eq!(p.of_cpu[6], 1);
+            assert_eq!(p.of_cpu[12], 2);
+            assert_eq!(p.of_cpu[18], 3);
+
+            // 2. Process affinity mask restricted to 1 CCX collapses to single cache -> None.
+            assert!(windows_topology::parse_topology(&caches, &pkgs, Some(0x3f), None).is_none());
+
+            // 3. Multi-group dual-socket EPYC: Group 0 socket 0 (2x 32 MiB L3) + Group 1 socket 1 (2x 32 MiB L3).
+            let mut mg_caches = Vec::new();
+            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(0, 0x00ff)]));
+            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(0, 0xff00)]));
+            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(1, 0x00ff)]));
+            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(1, 0xff00)]));
+            let mut mg_pkgs = Vec::new();
+            mg_pkgs.extend(win_pkg_rec(&[(0, 0xffff)]));
+            mg_pkgs.extend(win_pkg_rec(&[(1, 0xffff)]));
+            let (mg_cpus, mg_l3) = windows_topology::parse_topology(&mg_caches, &mg_pkgs, None, Some(&[0, 1])).expect("2-socket multi-group");
+            assert_eq!(mg_cpus.len(), 32);
+            assert_eq!(mg_l3, std::vec![32 << 20; 4]);
+            assert_eq!(mg_cpus.iter().find(|c| c.cpu == 0).unwrap().socket, 0);
+            assert_eq!(mg_cpus.iter().find(|c| c.cpu == 64).unwrap().socket, 1);
+
+            // 4. Truncated / overlapping buffers fail closed.
+            assert!(windows_topology::parse_topology(&caches[..caches.len() - 4], &pkgs, None, None).is_none());
+            let mut overlap = win_cache_rec(3, 16 << 20, 0, 1, &[(0, 0x0f)]);
+            overlap.extend(win_cache_rec(3, 16 << 20, 0, 1, &[(0, 0x3c)]));
+            assert!(windows_topology::parse_topology(&overlap, &pkgs, None, None).is_none());
+
+            // 5. SYSTEM_CPU_SET_INFORMATION parser & physical-cores-first ordering.
+            let mut csets = Vec::new();
+            for &(grp, lp, core, id) in
+                &[(0u16, 0u8, 0u8, 256u32), (0, 1, 0, 257), (0, 2, 2, 258), (0, 3, 2, 259), (0, 4, 4, 260), (0, 5, 4, 261), (1, 2, 2, 322)]
+            {
+                let mut rec = std::vec![0u8; 32];
+                rec[0..4].copy_from_slice(&32u32.to_le_bytes());
+                rec[4..8].copy_from_slice(&0u32.to_le_bytes());
+                rec[8..12].copy_from_slice(&id.to_le_bytes());
+                rec[12..14].copy_from_slice(&grp.to_le_bytes());
+                rec[14] = lp;
+                rec[15] = core;
+                csets.extend(rec);
+            }
+            let parsed = windows_topology::parse_cpu_sets(&csets).expect("valid cpu sets");
+            assert_eq!(parsed.last(), Some(&(66, 322, 66)));
+            assert!(windows_topology::parse_cpu_sets(&csets[..csets.len() - 4]).is_none());
+            // Reject undersized (< 32-byte) SYSTEM_CPU_SET_INFORMATION records.
+            let mut short_rec = std::vec![0u8; 20];
+            short_rec[0..4].copy_from_slice(&20u32.to_le_bytes());
+            assert!(windows_topology::parse_cpu_sets(&short_rec).is_none());
+            // Reject RelationProcessorPackage with GroupCount == 0 or overlapping CPUs
+            // against a valid 2-CCX L3 cache buffer so the failure is causally from package checks.
+            let mut empty_pkg = std::vec![0u8; 32];
+            empty_pkg[0..4].copy_from_slice(&3u32.to_le_bytes());
+            empty_pkg[4..8].copy_from_slice(&32u32.to_le_bytes());
+            assert!(windows_topology::parse_topology(&caches, &empty_pkg, None, None).is_none());
+            let mut dup_pkg = std::vec![0u8; 96];
+            for off in [0usize, 48] {
+                dup_pkg[off..off + 4].copy_from_slice(&3u32.to_le_bytes());
+                dup_pkg[off + 4..off + 8].copy_from_slice(&48u32.to_le_bytes());
+                dup_pkg[off + 30..off + 32].copy_from_slice(&1u16.to_le_bytes());
+                dup_pkg[off + 32..off + 40].copy_from_slice(&1u64.to_le_bytes());
+            }
+            assert!(windows_topology::parse_topology(&caches, &dup_pkg, None, None).is_none());
+            // Physical cores [2, 4] before SMT siblings [3, 5], with starter's sibling [1] last!
+            assert_eq!(windows_topology::order_place_cpus_physical_first(&[0, 1, 2, 3, 4, 5], 0, &parsed), std::vec![0, 2, 4, 3, 5, 1]);
+        }
+
+        /// Live 64-bit Windows verification: `windows::read_with_l3` agrees with
+        /// `current_cpu` and populates `PLACES` on multi-CCX Windows hosts.
+        #[test]
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        fn windows_machine_topology_assigns_cleanly() {
+            let cur = windows::current_cpu();
+            assert!(cur < CPUS, "current CPU {cur} fits CPUS");
+            if let Some((cpus, l3)) = windows::read_with_l3() {
+                assert!(l3.len() >= 2);
+                assert!(cpus.iter().any(|c| c.cpu == cur), "current CPU {cur} present in L3 topology");
+                let places = assign(&cpus, cur, cpus.len().saturating_sub(1).max(1)).expect("multi-L3 assigns");
+                assert_eq!(places.count.len(), l3.len());
+            }
         }
 
         /// The machine as the system describes it, read by `read` and read
@@ -3481,6 +4083,8 @@ impl Pool {
     /// finds nothing.
     fn serve(&self, me: usize) -> ! {
         let mut placed = false;
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        let mut ccx_confined = false;
         let mut turn = sources::Turn::default();
         loop {
             #[cfg(target_os = "linux")]
@@ -3510,7 +4114,11 @@ impl Pool {
                 }
                 sources::Step::Empty => {}
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            if sources::run_one_win(&mut turn, me, &mut ccx_confined) {
+                continue;
+            }
+            #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
             if sources::run_one(&mut turn) {
                 continue;
             }
@@ -3521,6 +4129,13 @@ impl Pool {
             // if the first worker has settled the places by now.
             if !placed {
                 placed = places::take(me);
+            }
+            // On 64-bit Windows, release CCX confinement before parking once no
+            // stream remains open (while staying confined across short parks
+            // while a stream is open).
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            if ccx_confined && !sources::open() && places::set_ccx_confined(me, false) {
+                ccx_confined = false;
             }
             // Park unless work shows (crate::park's handshake); woken, pay
             // the wakes owed before working.
@@ -3627,6 +4242,11 @@ pub(crate) mod sources {
         /// Whether the current job stays with the workers of its caller's
         /// place (a job under FAR_LEN, where workers have places).
         near: core::sync::atomic::AtomicBool,
+        /// On 64-bit Windows, byte footprint of this `Pipeline`'s room pool
+        /// (`limits.rooms * ROOM_LEN`), set once at registration so wakes
+        /// avoid pinning oversized room pools (`> min_l3_bytes`) onto one CCX.
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        room_bytes: AtomicUsize,
         /// Physical core of the active pipeline publisher on Linux SMT hosts
         /// (`places::NO_CORE` when inactive; BLAKE3 #237), isolated on its own
         /// 128-byte line to prevent false sharing with `finish.published`.
@@ -3654,7 +4274,13 @@ pub(crate) mod sources {
     /// What a claim takes: a stream's task, a pipeline's action, or a run
     /// of a job's pieces (`n` from `index`, consecutive).
     pub(crate) enum Item {
-        Action { run: unsafe fn(*const (), u64, bool), context: *const (), arg: u64 },
+        Action {
+            run: unsafe fn(*const (), u64, bool),
+            context: *const (),
+            arg: u64,
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            confine_ccx: bool,
+        },
         Pieces(*const Job<'static>, usize, usize),
     }
 
@@ -3668,6 +4294,8 @@ pub(crate) mod sources {
                 job: AtomicPtr::new(core::ptr::null_mut()),
                 base: AtomicUsize::new(0),
                 near: core::sync::atomic::AtomicBool::new(false),
+                #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+                room_bytes: AtomicUsize::new(0),
                 #[cfg(target_os = "linux")]
                 producer_core: Aligned128(core::sync::atomic::AtomicU16::new(places::NO_CORE)),
                 #[cfg(target_os = "linux")]
@@ -3723,17 +4351,48 @@ pub(crate) mod sources {
             let _ = copying;
         }
 
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        #[inline(always)]
+        pub(crate) fn set_room_bytes(&self, bytes: usize) {
+            self.room_bytes.store(bytes, Ordering::Relaxed);
+        }
+
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        #[inline(always)]
+        fn rooms_fit_l3(&self) -> bool {
+            places::rooms_fit_l3(self.room_bytes.load(Ordering::Relaxed))
+        }
+
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        #[inline(always)]
+        fn rooms_exceed_l3(&self) -> bool {
+            places::rooms_exceed_l3(self.room_bytes.load(Ordering::Relaxed))
+        }
+
+        /// Test convenience wrapper around [`Self::publish_actions_with_confine`]
+        /// with `confine_ccx = false`.
+        ///
+        /// # Safety
+        ///
+        /// Same as [`Self::publish_actions_with_confine`].
+        #[cfg(test)]
+        pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], near: bool) {
+            // Sound: caller upholds `publish_actions_with_confine`'s identical safety contract.
+            unsafe { self.publish_actions_with_confine(context, args, near, false) };
+        }
+
         /// Publish one or more pipeline actions in order with one Release
-        /// store and one fence, then wake parked workers only where awake
-        /// workers fall short of the items waiting.
+        /// store and one fence, recording each ticket's 64-bit Windows CCX
+        /// confinement policy (`confine_ccx`), then wake parked workers only
+        /// where awake workers fall short of the items waiting.
         ///
         /// # Safety
         ///
         /// This source must be an action source with a single publisher at a
         /// time, and every `(context, arg)` pair published must be safe for the
         /// source's bound runner to invoke once with its `use_sme2` flag.
-        pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], near: bool) {
-            crate::action_ring::publish_slice(&self.actions, &self.finish.published, &self.claimed, context, args, near);
+        pub(crate) unsafe fn publish_actions_with_confine(&self, context: *const (), args: &[u64], near: bool, confine_ccx: bool) {
+            crate::action_ring::publish_slice_with_confine(&self.actions, &self.finish.published, &self.claimed, context, args, near, confine_ccx);
             core::sync::atomic::fence(Ordering::SeqCst);
             let pool = pool();
             if pool.sme2 {
@@ -3771,7 +4430,7 @@ pub(crate) mod sources {
         /// if any remains.
         pub(crate) fn run_waiting_action(&self) -> bool {
             match self.take() {
-                Some(Item::Action { run, context, arg }) => {
+                Some(Item::Action { run, context, arg, .. }) => {
                     // Sound: `publish_actions` published live `(context, arg)` valid until completion for `self.action_run`.
                     unsafe { run(context, arg & !ACTION_SME2, false) };
                     true
@@ -3814,8 +4473,16 @@ pub(crate) mod sources {
         /// Claim the next published item, if any.
         pub(crate) fn take(&self) -> Option<Item> {
             if let Some(run) = self.action_run {
-                let (_, context, arg) = crate::action_ring::take_one(&self.actions, &self.finish.published, &self.claimed)?;
-                return Some(Item::Action { run, context, arg });
+                #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+                {
+                    let (_, context, arg, confine_ccx) = crate::action_ring::take_one_win(&self.actions, &self.finish.published, &self.claimed)?;
+                    return Some(Item::Action { run, context, arg, confine_ccx });
+                }
+                #[cfg(not(all(target_os = "windows", target_pointer_width = "64")))]
+                {
+                    let (_, context, arg) = crate::action_ring::take_one(&self.actions, &self.finish.published, &self.claimed)?;
+                    return Some(Item::Action { run, context, arg });
+                }
             }
             let mut c = self.claimed.load(Ordering::Acquire);
             loop {
@@ -3874,6 +4541,11 @@ pub(crate) mod sources {
                         }
                         return;
                     }
+                }
+                #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+                if self.rooms_exceed_l3() {
+                    pool.park.wake_one_any();
+                    return;
                 }
                 pool.park.wake_one();
             }
@@ -4106,9 +4778,20 @@ pub(crate) mod sources {
         Step::Ran
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
     pub(crate) fn run_one(turn: &mut Turn) -> bool {
         run_one_from(turn, serve)
+    }
+
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    pub(crate) fn run_one_win(turn: &mut Turn, me: usize, ccx_confined: &mut bool) -> bool {
+        run_one_from(turn, |source, item| {
+            let want = matches!(item, Item::Action { confine_ccx: true, .. }) && source.rooms_fit_l3();
+            if want != *ccx_confined && places::set_ccx_confined(me, want) {
+                *ccx_confined = want;
+            }
+            serve(source, item);
+        })
     }
 
     /// [`run_one`]'s walk, with `serve` what is done with the item taken
@@ -4152,7 +4835,20 @@ pub(crate) mod sources {
                 park.wake_if_place_asleep();
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        {
+            if source.rooms_exceed_l3() {
+                if waiting >= 2 {
+                    noted(Noted::WakeTry);
+                    park.wake_one_any();
+                }
+            } else if waiting >= 2 {
+                wake_speculative(park, source.front_action_near());
+            } else if waiting == 1 {
+                park.wake_if_place_asleep();
+            }
+        }
+        #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
         if waiting >= 2 {
             wake_speculative(park, source.front_action_near());
         } else if waiting == 1 {
@@ -4202,7 +4898,18 @@ pub(crate) mod sources {
                 };
                 wake_speculative_avoiding(&pool().park, near, waiting >= 12, avoid_core);
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            {
+                match item {
+                    Item::Action { .. } if source.rooms_exceed_l3() => {
+                        noted(Noted::WakeTry);
+                        pool().park.wake_one_any();
+                    }
+                    Item::Action { .. } => wake_speculative(&pool().park, source.front_action_near()),
+                    Item::Pieces(..) => wake_speculative(&pool().park, source.near.load(Ordering::Relaxed)),
+                }
+            }
+            #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
             {
                 let near = match item {
                     Item::Action { .. } => source.front_action_near(),
@@ -4212,7 +4919,7 @@ pub(crate) mod sources {
             }
         }
         match item {
-            Item::Action { run, context, arg } => {
+            Item::Action { run, context, arg, .. } => {
                 // Sound: `publish_actions` published live `(context, arg)` valid until completion for this source's runner.
                 unsafe { run(context, arg & !ACTION_SME2, false) };
             }
@@ -4840,7 +5547,7 @@ fn sme2_serve() -> ! {
     loop {
         if let Some(item) = sources::take_stream_item() {
             match item {
-                sources::Item::Action { run, context, arg } => {
+                sources::Item::Action { run, context, arg, .. } => {
                     let sme2 = arg & sources::ACTION_SME2 != 0;
                     // Sound: `publish_actions` published live `(context, arg)` valid until completion for this source's runner.
                     unsafe { run(context, arg & !sources::ACTION_SME2, sme2) };

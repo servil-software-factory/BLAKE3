@@ -1458,7 +1458,7 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
             } else {
                 false
             };
-            self.dispatch_many(pieces, near);
+            self.dispatch_many(pieces, near, true);
         }
         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
     }
@@ -1555,6 +1555,8 @@ impl<T, B, P> Pipeline<T, B, P> {
         // dispatched, as when no slot is free.
         let source_slot = if crate::lanes::pool_has_workers() { pipe_slot.source.register() } else { None };
         if source_slot.is_some() {
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            pipe_slot.source.set_room_bytes(limits.rooms.saturating_mul(ROOM_LEN));
             crate::lanes::sources::opened();
         }
 
@@ -1911,7 +1913,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         rs.tail_piece = pnode;
 
         let arg = ActionArg::RoomPiece { pnode, exec: ActionExec::from_flags(self.slots[s].mode != SlotMode::Default, written >= SME2_MIN_LEN) }.encode();
-        self.dispatch_one(arg, true);
+        self.dispatch_one(arg, true, true);
     }
 
     fn alloc_piece_node(&mut self, current_slot: usize) -> u32 {
@@ -2172,7 +2174,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         };
         self.slots[s].kind = SlotKind::WaitMulti { has_owner };
         self.fill_multi_actions(s, pieces, |_| true);
-        self.dispatch_many(pieces, false);
+        self.dispatch_many(pieces, false, false);
     }
 
     fn flush_sealed_short_rooms(&mut self) {
@@ -2329,16 +2331,16 @@ impl<T, B, P> Pipeline<T, B, P> {
         let producer_copying = self.bufs.local_rooms[0] != NONE && self.local_bytes >= ROOM_LEN;
         #[cfg(not(target_os = "linux"))]
         let producer_copying = false;
-        self.dispatch_one(arg, producer_copying);
+        self.dispatch_one(arg, producer_copying, self.bufs.local_rooms[0] != NONE);
     }
 
     #[inline]
-    fn dispatch_one(&mut self, arg: u64, producer_copying: bool) {
-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false, producer_copying);
+    fn dispatch_one(&mut self, arg: u64, producer_copying: bool, confine_ccx: bool) {
+        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false, producer_copying, confine_ccx);
     }
 
-    fn dispatch_many(&mut self, count: usize, near: bool) {
-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near, false);
+    fn dispatch_many(&mut self, count: usize, near: bool, confine_ccx: bool) {
+        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near, false, confine_ccx);
     }
 
     #[inline(always)]
@@ -2647,7 +2649,15 @@ impl OpenSlotMode for OverrideOpenMode {
 }
 
 #[inline]
-fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, storage: *const PipeStorage, args: &[u64], near: bool, producer_copying: bool) {
+fn dispatch_actions(
+    pipe_slot: &'static PipeSlot,
+    source_slot: Option<usize>,
+    storage: *const PipeStorage,
+    args: &[u64],
+    near: bool,
+    producer_copying: bool,
+    confine_ccx: bool,
+) {
     let ctx = storage as *const ();
     match source_slot {
         Some(_) => {
@@ -2655,7 +2665,7 @@ fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, st
             // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
             // source (whose runner is `PipeStorage::run_action`), and
             // `*storage` stays live until every published action finishes.
-            unsafe { pipe_slot.source.publish_actions(ctx, args, near) };
+            unsafe { pipe_slot.source.publish_actions_with_confine(ctx, args, near, confine_ccx) };
         }
         None => {
             for &arg in args {
