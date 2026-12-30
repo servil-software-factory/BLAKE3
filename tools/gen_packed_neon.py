@@ -34,6 +34,7 @@ F_MSG0 = 352    # unit 0 transposed msg words (up to 16*16 = 256 B)
 F_MSG1 = 608    # unit 1 transposed msg words (256 B)
 F_GROUPS = 864  # remaining groups counter (u64)
 F_SC_CTR = 880  # 3 scalar lane u64 counters (24 B; zeroed once for null-counters calls)
+F_SEQ_CTR = 904 # running (cur_lo, t_hi) for unified tweak_seq32 (8 B; fits inside 912 B frame!)
 FRAME = 912
 
 SC_REGS = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
@@ -241,7 +242,7 @@ def neon_store_quad(base_reg, slots, stride=32, base_off=0):
     return L
 
 
-def emit_kernel(name, nbytes):
+def emit_kernel(name, nbytes, seq32_name=None):
     nwords = nbytes // 4
     L = [
         f".globl _{name}",
@@ -254,8 +255,27 @@ def emit_kernel(name, nbytes):
 
     done_lbl = f"L_{name}_done"
     loop_lbl = f"L_{name}_loop"
+    entry_lbl = f"L_{name}_entry"
 
     e(f"cbz x1, {done_lbl}")
+    if seq32_name is not None:
+        e(f"b {entry_lbl}")
+        L.extend([
+            "",
+            f".globl _{seq32_name}",
+            f".globl {seq32_name}",
+            ".p2align 4",
+            f"_{seq32_name}:",
+            f"{seq32_name}:",
+            f"    cbz x2, {done_lbl}",
+            "    mov x6, x1",
+            "    mov x1, x2",
+            "    mov x2, x3",
+            "    orr w3, w4, #0x200",
+            "    mov x4, x5",
+            "    mov x5, #0",
+            f"{entry_lbl}:",
+        ])
 
     e(f"sub sp, sp, #{FRAME}")
     for i, r in enumerate(range(19, 31, 2)):
@@ -274,6 +294,11 @@ def emit_kernel(name, nbytes):
     e(f"str xzr, [sp, #{F_SC_CTR}]")
     e(f"str xzr, [sp, #{F_SC_CTR + 8}]")
     e(f"str xzr, [sp, #{F_SC_CTR + 16}]")
+    if seq32_name is not None:
+        no_seq_lbl = f"L_{name}_no_seq"
+        e(f"tbz w28, #9, {no_seq_lbl}")
+        e(f"str x6, [sp, #{F_SEQ_CTR}]")
+        L.append(f"{no_seq_lbl}:")
 
     for i in range(0, 4, 2):
         e(f"mov w6, #{IV[i] & 0xffff}")
@@ -332,6 +357,9 @@ def emit_kernel(name, nbytes):
     e("add x29, x29, #88")
     e(f"b {actr_lbl}")
     L.append(f"{zctr_lbl}:")
+    if seq32_name is not None:
+        seqctr_lbl = f"L_{name}_seqctr"
+        e(f"tbnz w28, #9, {seqctr_lbl}")
     e("movi v12.4s, #0")
     e("movi v13.4s, #0")
     e(f"stp q12, q13, [sp, #{F_DSPILL}]")
@@ -404,10 +432,38 @@ def emit_kernel(name, nbytes):
     e(f"add sp, sp, #{FRAME}")
     L.append(f"{done_lbl}:")
     e("ret")
+    if seq32_name is not None:
+        L.append(f"{seqctr_lbl}:")
+        e(f"ldr w6, [sp, #{F_SEQ_CTR}]")
+        e(f"ldr w7, [sp, #{F_SEQ_CTR + 4}]")
+        e(f"str w6, [sp, #{F_SC_CTR}]")
+        e(f"str w7, [sp, #{F_SC_CTR + 4}]")
+        for s in (1, 2):
+            e(f"add w8, w6, #{s}")
+            e(f"str w8, [sp, #{F_SC_CTR + 8 * s}]")
+            e(f"str w7, [sp, #{F_SC_CTR + 8 * s + 4}]")
+        for j in range(4):
+            e(f"add w8, w6, #{3 + j}")
+            e(f"str w8, [sp, #{F_DSPILL + 4 * j}]")
+        e(f"ldr q12, [sp, #{F_DSPILL}]")
+        for j in range(4):
+            e(f"add w8, w6, #{7 + j}")
+            e(f"str w8, [sp, #{F_DSPILL + 4 * j}]")
+        e("dup v13.4s, w7")
+        e(f"str q13, [sp, #{F_DSPILL + 16}]")
+        e("add w6, w6, #11")
+        e(f"str w6, [sp, #{F_SEQ_CTR}]")
+        e(f"b {actr_lbl}")
     L.append(f".globl _{name}_end")
     L.append(f".globl {name}_end")
+    if seq32_name is not None:
+        L.append(f".globl _{seq32_name}_end")
+        L.append(f".globl {seq32_name}_end")
     L.append(f"_{name}_end:")
     L.append(f"{name}_end:")
+    if seq32_name is not None:
+        L.append(f"_{seq32_name}_end:")
+        L.append(f"{seq32_name}_end:")
     return "\n".join(L)
 
 
@@ -1390,200 +1446,6 @@ def emit_neon_tweak_range16(name):
     L.append(f"_{name}_end:")
     L.append(f"{name}_end:")
     return "\n".join(L)
-
-
-def emit_neon_tweak_seq32(name):
-    """11-lane (8 NEON + 3 zero-spill scalar) sequential-counter 32-byte message kernel
-    (zero counter array, constant t_hi, bit 8 of flags selects 16-byte truncated output).
-    ABI: fn(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8)"""
-    S_SC = 0        # 3 * 32 B = 96 B scalar outputs
-    S_R0 = 96       # 64 B S0[0..15] (max off 156 <= 252)
-    S_ROT8 = 160    # 16 B
-    S_X19 = 176     # 96 B
-    S_D8 = 272      # 64 B
-    S_DSPILL = 336  # 64 B
-    S_MSG0 = 400    # 128 B (8 x 16 B)
-    S_MSG1 = 528    # 128 B (8 x 16 B)
-    S_U0LO = 656    # 16 B
-    S_U1LO = 672    # 16 B
-    S_R0V = 688     # 256 B (16 x 16 B)
-    S_GROUPS = 944  # 8 B
-    S_FRAME = 960
-
-    L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
-    e = lambda inst: L.append(f"    {inst}")
-    done_lbl = f"L_{name}_done"
-    loop_lbl = f"L_{name}_loop"
-
-    e(f"cbz x2, {done_lbl}")
-    e(f"sub sp, sp, #{S_FRAME}")
-    for i, r in enumerate(range(19, 31, 2)):
-        e(f"stp x{r}, x{r + 1}, [sp, #{S_X19 + 16 * i}]")
-    for i, r in enumerate(range(8, 16, 2)):
-        e(f"stp d{r}, d{r + 1}, [sp, #{S_D8 + 16 * i}]")
-
-    e("mov x30, x0")              # inputs ptr
-    e("mov w29, w1")              # scalar lane 0 running t_lo
-    e(f"str x2, [sp, #{S_GROUPS}]")
-    e("mov w28, w4")              # flags | (trunc16 << 8)
-    e("mov x25, x5")              # out ptr
-
-    for i in range(8):
-        e(f"ldr w6, [x3, #{4 * i}]")
-        e(f"str w6, [sp, #{S_R0 + 4 * i}]")
-    for i in range(4):
-        e(f"mov w6, #{IV[i] & 0xffff}")
-        e(f"movk w6, #{IV[i] >> 16}, lsl #16")
-        e(f"str w6, [sp, #{S_R0 + 4 * (8 + i)}]")
-    e(f"str wzr, [sp, #{S_R0 + 48}]")
-    e("lsr x6, x1, #32")
-    e(f"str w6, [sp, #{S_R0 + 52}]")
-    e("mov w6, #32")
-    e(f"str w6, [sp, #{S_R0 + 56}]")
-    e("and w6, w4, #0xff")
-    e(f"str w6, [sp, #{S_R0 + 60}]")
-
-    for i in range(16):
-        e(f"ldr w6, [sp, #{S_R0 + 4 * i}]")
-        e("dup v0.4s, w6")
-        e(f"str q0, [sp, #{S_R0V + 16 * i}]")
-
-    lo, hi = 0x0407060500030201, 0x0C0F0E0D080B0A09
-    for reg, val in (("x6", lo), ("x7", hi)):
-        e(f"mov {reg}, #{val & 0xffff}")
-        for sh in range(1, 4):
-            e(f"movk {reg}, #{(val >> (16 * sh)) & 0xffff}, lsl #{16 * sh}")
-    e(f"stp x6, x7, [sp, #{S_ROT8}]")
-    e(f"ldr q31, [sp, #{S_ROT8}]")
-
-    for off_mem, start in ((S_U0LO, 3), (S_U1LO, 7)):
-        for j in range(4):
-            e(f"add w6, w29, #{start + j}")
-            e(f"str w6, [sp, #{off_mem + 4 * j}]")
-
-    u0_slots = [3, 4, 5, 6]
-    u1_slots = [7, 8, 9, 10]
-
-    L.append(f"{loop_lbl}:")
-    L.extend(neon_transpose_quad(u0_slots, 32, S_MSG0, 8))
-    L.extend(neon_transpose_quad(u1_slots, 32, S_MSG1, 8))
-
-    for i in range(0, 12, 2):
-        e(f"ldp q{i}, q{i + 1}, [sp, #{S_R0V + 16 * i}]")
-        e(f"mov v{16 + i}.16b, v{i}.16b")
-        e(f"mov v{17 + i}.16b, v{i + 1}.16b")
-    e(f"ldr q12, [sp, #{S_U0LO}]")
-    e(f"ldr q13, [sp, #{S_R0V + 16 * 13}]")
-    e(f"ldp q14, q15, [sp, #{S_R0V + 16 * 14}]")
-    e(f"ldr q28, [sp, #{S_U1LO}]")
-    e(f"stp q28, q13, [sp, #{S_DSPILL}]")
-    e(f"stp q14, q15, [sp, #{S_DSPILL + 32}]")
-
-    neon_stream = []
-    for r in range(7):
-        sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
-            neon_stream.extend(neon_quad_half_step_subset(0, False, quads, sched, base, S_MSG0, 8, dspill_off=S_DSPILL))
-            neon_stream.extend(neon_quad_half_step_subset(16, True, quads, sched, base, S_MSG1, 8, dspill_off=S_DSPILL))
-
-    scalar_stream = []
-    st = SC_REGS
-    for slot in range(3):
-        for i in range(0, 16, 2):
-            scalar_stream.append(f"    ldp {st[i]}, {st[i + 1]}, [sp, #{S_R0 + 4 * i}]")
-        if slot == 0:
-            scalar_stream.append(f"    mov {st[12]}, w29")
-        else:
-            scalar_stream.append(f"    add {st[12]}, w29, #{slot}")
-        for r in range(7):
-            sched = SCHEDULE[r]
-            for quads, base in ((COLS, 0), (DIAGS, 8)):
-                for half, (r1, r2) in ((0, (16, 12)), (1, (8, 7))):
-                    for (ai, bi, ci, di), q in zip(quads, range(4)):
-                        a, b, c, d = st[ai], st[bi], st[ci], st[di]
-                        word = sched[base + 2 * q + half]
-                        if word < 8:
-                            scalar_stream.append(f"    ldr w23, [x30, #{32 * slot + 4 * word}]")
-                            scalar_stream.append(f"    add {a}, {a}, w23")
-                        scalar_stream.append(f"    add {a}, {a}, {b}")
-                        scalar_stream.append(f"    eor {d}, {d}, {a}")
-                        scalar_stream.append(f"    ror {d}, {d}, #{r1}")
-                        scalar_stream.append(f"    add {c}, {c}, {d}")
-                        scalar_stream.append(f"    eor {b}, {b}, {c}")
-                        scalar_stream.append(f"    ror {b}, {b}, #{r2}")
-        for i in range(8):
-            scalar_stream.append(f"    eor {st[i]}, {st[i]}, {st[i + 8]}")
-        off = S_SC + 32 * slot
-        for i in range(0, 8, 2):
-            scalar_stream.append(f"    stp {st[i]}, {st[i + 1]}, [sp, #{off + 4 * i}]")
-
-    L.extend(interleave(neon_stream, scalar_stream))
-
-    for i in range(4):
-        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
-        e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
-
-    e(f"tbnz w28, #8, L_{name}_t16")
-    for s in range(3):
-        e(f"ldp q28, q29, [sp, #{S_SC + 32 * s}]")
-        e(f"stp q28, q29, [x25, #{32 * s}]")
-    for i in range(4, 8):
-        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
-    L.extend(neon_store_quad(0, u0_slots))
-    for i in range(4):
-        e(f"ldr q28, [sp, #{S_DSPILL + 16 * i}]")
-        e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
-    L.extend(neon_store_quad(16, u1_slots))
-    e("add x25, x25, #352")
-    e(f"b L_{name}_next")
-
-    L.append(f"L_{name}_t16:")
-    for s in range(3):
-        e(f"ldr q28, [sp, #{S_SC + 32 * s}]")
-        e(f"str q28, [x25, #{16 * s}]")
-    for base_reg, slots in ((0, u0_slots), (16, u1_slots)):
-        h = [base_reg + i for i in range(4)]
-        t = [8, 9, 10, 11, 12, 13, 14, 15] if base_reg == 0 else [0, 1, 2, 3, 4, 5, 6, 7]
-        e(f"trn1 v{t[0]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"trn2 v{t[1]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"trn1 v{t[2]}.4s, v{h[2]}.4s, v{h[3]}.4s")
-        e(f"trn2 v{t[3]}.4s, v{h[2]}.4s, v{h[3]}.4s")
-        e(f"trn1 v{t[4]}.2d, v{t[0]}.2d, v{t[2]}.2d")
-        e(f"trn1 v{t[5]}.2d, v{t[1]}.2d, v{t[3]}.2d")
-        e(f"trn2 v{t[6]}.2d, v{t[0]}.2d, v{t[2]}.2d")
-        e(f"trn2 v{t[7]}.2d, v{t[1]}.2d, v{t[3]}.2d")
-        for j in range(4):
-            e(f"str q{t[4 + j]}, [x25, #{16 * slots[j]}]")
-    e("add x25, x25, #176")
-
-    L.append(f"L_{name}_next:")
-    e("add x30, x30, #352")
-    e("add w29, w29, #11")
-    e("mov w6, #11")
-    e("dup v30.4s, w6")
-    e(f"ldp q28, q29, [sp, #{S_U0LO}]")
-    e("add v28.4s, v28.4s, v30.4s")
-    e("add v29.4s, v29.4s, v30.4s")
-    e(f"stp q28, q29, [sp, #{S_U0LO}]")
-    e(f"ldr x6, [sp, #{S_GROUPS}]")
-    e("subs x6, x6, #1")
-    e(f"str x6, [sp, #{S_GROUPS}]")
-    e(f"b.ne {loop_lbl}")
-
-    for i, r in enumerate(range(8, 16, 2)):
-        e(f"ldp d{r}, d{r + 1}, [sp, #{S_D8 + 16 * i}]")
-    for i, r in enumerate(range(19, 31, 2)):
-        e(f"ldp x{r}, x{r + 1}, [sp, #{S_X19 + 16 * i}]")
-    e(f"add sp, sp, #{S_FRAME}")
-    L.append(f"{done_lbl}:")
-    e("ret")
-    L.append(f".globl _{name}_end")
-    L.append(f".globl {name}_end")
-    L.append(f"_{name}_end:")
-    L.append(f"{name}_end:")
-    return "\n".join(L)
-
-
 
 
 def emit_aarch64_merkle_path(name):
@@ -2819,7 +2681,8 @@ def main():
         ".text",
     ]
     for n in (16, 32, 64):
-        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed_tweak{n}", n))
+        seq_name = "blake3_servil_neon_p11_tweak_seq32" if n == 32 else None
+        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed_tweak{n}", n, seq32_name=seq_name))
     parts.append(emit_compress_at("blake3_servil_aarch64_compress_at16", 16, reg_msg=True))
     parts.append(emit_compress_at("blake3_servil_aarch64_compress_at32", 32, reg_msg=False))
     parts.append(emit_neon_x4_unified())
@@ -2828,7 +2691,6 @@ def main():
     parts.append(emit_neon_xof0("blake3_servil_neon_p11_xof0"))
     parts.append(emit_neon_xof0("blake3_servil_neon_p11_tweak_range0", range0=True))
     parts.append(emit_neon_tweak_range16("blake3_servil_neon_p11_tweak_range16"))
-    parts.append(emit_neon_tweak_seq32("blake3_servil_neon_p11_tweak_seq32"))
     parts.append(emit_aarch64_merkle_path("blake3_servil_aarch64_merkle_path"))
     parts.append(emit_neon_tweak_merkle8("blake3_servil_neon_tweak_merkle8"))
     parts.append(emit_neon_x3_sha3_one_block())
