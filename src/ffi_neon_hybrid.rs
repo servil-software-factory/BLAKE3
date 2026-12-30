@@ -585,39 +585,105 @@ fn family() -> &'static Family {
     }
 }
 
+/// Collected code ranges for a single cold-call prefetch, deduplicated so no
+/// kernel range is prefetched twice (`BLAKE3 #223`). Every NEON hybrid
+/// `Family` has fewer than 32 distinct kernels, so capacity 32 never fills.
+pub struct Prefetch<'a> {
+    fam: &'a Family,
+    ranges: [(usize, usize); 32],
+    len: usize,
+}
+
+impl<'a> Prefetch<'a> {
+    pub fn new() -> Self {
+        Self::for_family(family())
+    }
+
+    fn for_family(fam: &'a Family) -> Self {
+        Self { fam, ranges: [(0, 0); 32], len: 0 }
+    }
+
+    fn add(&mut self, range: (usize, usize)) {
+        if !self.ranges[..self.len].contains(&range) && self.len < self.ranges.len() {
+            self.ranges[self.len] = range;
+            self.len += 1;
+        }
+    }
+
+    /// Chunk kernels for `whole` chunks (clamped to `GROUP`) and `partial` bytes.
+    pub fn chunks(&mut self, whole: usize, partial: usize) {
+        let whole = whole.min(GROUP);
+        if partial > 0 && self.fam.has_sha3 && partial_pays_for(whole, partial, self.fam.apple) {
+            if whole == 1 {
+                self.add(self.fam.chunk_kernels[2].expect("chunk kernel 2 exists").code_range());
+            } else {
+                let lead = whole.saturating_sub(9);
+                for &n in self.fam.chunk_plans[lead] {
+                    self.add(self.fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
+                }
+                self.add(PARTIAL_KERNELS[whole - lead].expect("q kernel exists").code_range());
+            }
+        } else {
+            for &n in self.fam.chunk_plans[whole] {
+                self.add(self.fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
+            }
+        }
+    }
+
+    /// One level of parent merges over `values` chaining values (clamped to `32`);
+    /// returns the remaining value count.
+    pub fn parents(&mut self, values: usize) -> usize {
+        let values = values.min(32);
+        for &n in self.fam.parent_plans[values / 2] {
+            self.add(self.fam.parent_kernels[n].expect("plan names an existing parent kernel").code_range());
+        }
+        values / 2 + values % 2
+    }
+
+    /// Every level merging `values` chaining values down to two, plus the root scalar kernel.
+    pub fn to_root(&mut self, values: usize) {
+        let mut values = values.min(32);
+        #[cfg(test)]
+        let mut levels = 0u32;
+        while values > 2 {
+            values = self.parents(values);
+            #[cfg(test)]
+            {
+                levels += 1;
+                assert!(levels < 8, "to_root without end");
+            }
+        }
+        self.add(self.fam.parent_kernels[1].expect("root scalar kernel exists").code_range());
+    }
+
+    /// Prefetch every collected range once.
+    pub fn issue(&self) {
+        for &range in &self.ranges[..self.len] {
+            crate::platform::prefetch_code(range);
+        }
+    }
+}
+
 /// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
 /// bytes (under a chunk) runs on `fam`: derived directly from `fam`'s chunk
 /// and parent kernel entries so prefetching can never drift from execution.
+#[cfg(test)]
 fn prefetch_tree_code_for(fam: &Family, whole: usize, partial: usize, parent_values: usize, mut sink: impl FnMut((usize, usize))) {
-    let whole = whole.min(GROUP);
-    if partial > 0 && fam.has_sha3 && partial_pays_for(whole, partial, fam.apple) {
-        if whole == 1 {
-            sink(fam.chunk_kernels[2].expect("chunk kernel 2 exists").code_range());
-        } else {
-            let lead = whole.saturating_sub(9);
-            for &n in fam.chunk_plans[lead] {
-                sink(fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
-            }
-            sink(PARTIAL_KERNELS[whole - lead].expect("q kernel exists").code_range());
-        }
-    } else {
-        for &n in fam.chunk_plans[whole] {
-            sink(fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
-        }
+    let mut p = Prefetch::for_family(fam);
+    p.chunks(whole, partial);
+    p.to_root(parent_values);
+    for &range in &p.ranges[..p.len] {
+        sink(range);
     }
-    prefetch_parent_code_for(fam, parent_values, sink);
 }
 
 /// Prefetch the code that merges `values` chaining values to the root on `fam`.
 fn prefetch_parent_code_for(fam: &Family, values: usize, mut sink: impl FnMut((usize, usize))) {
-    let mut values = values.min(32);
-    while values > 2 {
-        for &n in fam.parent_plans[values / 2] {
-            sink(fam.parent_kernels[n].expect("plan names an existing parent kernel").code_range());
-        }
-        values = values / 2 + values % 2;
+    let mut p = Prefetch::for_family(fam);
+    p.to_root(values);
+    for &range in &p.ranges[..p.len] {
+        sink(range);
     }
-    sink(fam.parent_kernels[1].expect("root scalar kernel exists").code_range());
 }
 
 /// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
@@ -625,6 +691,7 @@ fn prefetch_parent_code_for(fam: &Family, values: usize, mut sink: impl FnMut((u
 /// (`compress_chunks_parallel` and [`hash_chunks_with_partial`] choose
 /// them from the same plans), then [`prefetch_parent_code`] once for
 /// `parent_values` chaining values (clamped to `2..=32`).
+#[cfg(test)]
 pub fn prefetch_tree_code(whole: usize, partial: usize, parent_values: usize) {
     prefetch_tree_code_for(family(), whole, partial, parent_values, crate::platform::prefetch_code);
 }
@@ -1653,8 +1720,6 @@ mod test {
                 asm::blake3_servil_hybrid_pn6 as *const () as usize,
                 asm::blake3_servil_hybrid_pn2 as *const () as usize,
                 asm::blake3_servil_hybrid_k1 as *const () as usize,
-                asm::blake3_servil_hybrid_k1 as *const () as usize,
-                asm::blake3_servil_hybrid_k1 as *const () as usize,
             ]
         );
         let mut p8 = std::vec::Vec::new();
@@ -1669,12 +1734,17 @@ mod test {
         prefetch_tree_code_for(&OTHER, 2, 500, 3, |r| o2p.push(r.0));
         assert_eq!(o2p[0], asm::blake3_servil_hybrid_q2 as *const () as usize);
 
-        // 3. WITH_SHA3 (Apple): size 6 prefetches k6 + p3 + p3 for 12 CVs.
+        // 3. WITH_SHA3 (Apple): size 6 prefetches k6 + p3 (deduplicated) + k1 for 12 CVs.
         let mut a6 = std::vec::Vec::new();
         prefetch_tree_code_for(&WITH_SHA3, 6, 0, 12, |r| a6.push(r.0));
-        assert_eq!(a6[0], asm::blake3_servil_hybrid_k6 as *const () as usize);
-        assert_eq!(a6[1], asm::blake3_servil_hybrid_p3 as *const () as usize);
-        assert_eq!(a6[2], asm::blake3_servil_hybrid_p3 as *const () as usize);
+        assert_eq!(
+            a6,
+            std::vec![
+                asm::blake3_servil_hybrid_k6 as *const () as usize,
+                asm::blake3_servil_hybrid_p3 as *const () as usize,
+                asm::blake3_servil_hybrid_k1 as *const () as usize,
+            ]
+        );
     }
 
     /// The groups of four against fixed values (crate::test::xof_groups_sweep).

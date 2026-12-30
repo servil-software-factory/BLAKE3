@@ -1366,44 +1366,84 @@ fn prefetch_kernels(len: usize, platform: Platform) {
         }
         return;
     }
-    // Below 16 chunks the SME2 platform runs the hybrids too.
+    // Below 16 chunks the SME2 platform runs the hybrids too; above 16 chunks
+    // on non-SME2 NEON, mirror `tree::root_children`'s split walk (`BLAKE3 #223`).
     if matches!(platform, Platform::NEON | Platform::SME2) && neon_hybrid::sha3_detected() {
-        let total_chunks = len.div_ceil(CHUNK_LEN);
-        let whole = (len / CHUNK_LEN).min(16);
-        let partial = if whole == 16 { 0 } else { len % CHUNK_LEN };
-        neon_hybrid::prefetch_tree_code(whole, partial, total_chunks);
+        let mut p = neon_hybrid::Prefetch::new();
+        let values = prefetch_wide(&mut p, len);
+        p.to_root(values);
+        p.issue();
     }
+}
+
+/// Mirror `tree::root_children`'s 16-chunk split walk on NEON hybrids into `p`
+/// so 17–63 chunk cold calls prefetch the exact chunk and parent kernels they
+/// execute (`BLAKE3 #223`).
+#[cfg(target_arch = "aarch64")]
+fn prefetch_wide(p: &mut neon_hybrid::Prefetch<'_>, len: usize) -> usize {
+    let chunks = len.div_ceil(CHUNK_LEN);
+    if chunks <= 16 {
+        p.chunks(len / CHUNK_LEN, len % CHUNK_LEN);
+        return chunks;
+    }
+    let left = tree::left_len(len);
+    let values = prefetch_wide(p, left) + prefetch_wide(p, len - left);
+    p.parents(values)
 }
 
 /// Prefetch the code a fresh Hasher's update of `len` bytes runs: the
 /// subtrees its loop cuts (hasher::subtree_len from counter 0, up to the last
-/// chunk, which waits in the chunk state), each one's kernels.
+/// chunk, which waits in the chunk state), each one's kernels, deduplicated.
 #[cfg(target_arch = "aarch64")]
 fn prefetch_update_kernels(len: usize, platform: Platform) {
     if !neon_hybrid::sha3_detected() {
         return;
     }
+    let mut p = neon_hybrid::Prefetch::new();
+    let mut prefetched_sme2 = false;
     let tail = len % STAGE_LEN;
     let (mut counter, mut left) = (0u64, len - tail);
+    #[cfg(test)]
+    let mut subtrees = 0u32;
     while left > CHUNK_LEN {
+        #[cfg(test)]
+        {
+            subtrees += 1;
+            assert!(subtrees < 64, "prefetch_update_kernels without end");
+        }
         let subtree = hasher::subtree_len(counter, left);
         let chunks = subtree / CHUNK_LEN;
         if matches!(platform, Platform::SME2) && chunks >= 16 {
-            sme2::prefetch_code();
+            if !prefetched_sme2 {
+                sme2::prefetch_code();
+                prefetched_sme2 = true;
+            }
             if !sme2::flat_takes(subtree) {
-                neon_hybrid::prefetch_parent_code(16);
+                p.to_root(16);
             }
             counter += chunks as u64;
             left -= subtree;
             continue;
         }
-        neon_hybrid::prefetch_tree_code(chunks.min(16), 0, chunks);
+        let values = prefetch_wide(&mut p, subtree);
+        p.to_root(values);
         counter += chunks as u64;
         left -= subtree;
     }
     if tail > CHUNK_LEN {
-        prefetch_kernels(tail, platform);
+        if matches!(platform, Platform::SME2) && tail >= SME2_SIZED_LEN {
+            if !prefetched_sme2 {
+                sme2::prefetch_code();
+            }
+            if !sme2::flat_takes(tail) {
+                p.to_root(16);
+            }
+        } else {
+            let values = prefetch_wide(&mut p, tail);
+            p.to_root(values);
+        }
     }
+    p.issue();
 }
 
 /// The smallest input the SME2 kernels take part in: one group of sixteen
