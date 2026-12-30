@@ -878,6 +878,22 @@ impl TreeHasher {
         Cv { value: self.cv_on(platform, index << level, input), place }
     }
 
+    /// Checked subtree CV using 16-way AVX-512 on Zen 5 when running all-core
+    /// multi-CCX `Work::Tree` pieces (avoiding 12-way L1D SMT thrashing); falls
+    /// back to `subtree_cv` on every other platform.
+    #[inline]
+    pub(crate) fn subtree_cv_narrow(&self, level: u32, index: u64, input: &[u8]) -> Cv {
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.platform, crate::platform::Platform::AVX512) && crate::platform::wide_avx512() && input.len() > CHUNK_LEN {
+            let place = subtree_place(level, index, input.len());
+            let [left, right] =
+                crate::tree::root_children(&crate::tree::NarrowAvx512Kernels { key: self.domain.key(), flags: self.domain.flags() }, input, 0, index << level);
+            let value = crate::hasher::parent_output(&left, &right, self.domain.key(), self.domain.flags(), self.platform).chaining_value();
+            return Cv { value, place };
+        }
+        self.subtree_cv(level, index, input)
+    }
+
     /// [`subtree_cv`](TreeHasher::subtree_cv) using an already-acquired
     /// [`Sme2Turn`](crate::__private::Sme2Turn): for `blake3-servil`'s
     /// caller prefix, exposed cross-crate only through `crate::__private::tree_subtree_cv_under`.
@@ -2499,6 +2515,27 @@ mod tree_test {
             let expected = crate::convenience::hash_with(mode, &payload);
             assert_eq!(h1.finalize(), expected);
             assert_eq!(h2.finalize(), expected);
+        }
+    }
+
+    #[test]
+    fn subtree_cv_narrow_matches_subtree_cv_across_modes_and_levels() {
+        crate::initialize();
+        let key = [0x42u8; KEY_LEN];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil narrow avx512 subtree test")];
+        for level in [0u32, 1, 2, 4, 5, 6] {
+            let len = (1usize << level) * CHUNK_LEN;
+            let buf: Vec<u8> = (0..len).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+            for mode in modes {
+                let th = TreeHasher::new(mode);
+                for index in [0u64, 3, 17] {
+                    assert_eq!(
+                        th.subtree_cv_narrow(level, index, &buf).value,
+                        th.subtree_cv(level, index, &buf).value,
+                        "mismatch at level={level} index={index}"
+                    );
+                }
+            }
         }
     }
 }

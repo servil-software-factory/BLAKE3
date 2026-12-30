@@ -373,6 +373,12 @@ fn with_scratch<C, T>(cut: impl FnOnce(&mut Vec<Piece>) -> C, job: impl FnOnce(C
     })
 }
 
+/// Minimum message size for switching all-core non-`near` Zen 5 `Work::Tree`
+/// pieces from 32-way `k32` to 16-way AVX-512 (`BLAKE3 #185`): at 32 MiB+
+/// across all SMT siblings, two 32-way siblings contend for 16 ways of Zen 5's
+/// 12-way 48 KiB L1D (`2 * 8 > 12`), whereas 16-way uses `2 * 4 = 8 <= 12`.
+const NARROW_AVX512_MIN_LEN: usize = 32 * 1024 * 1024;
+
 /// The subtree pieces of `input` at chunk `counter` and their chaining
 /// values, hashed over the pool (the SME2 thread's prefix first, where it
 /// takes one), handed to `merge`: the whole pieces' values (every piece
@@ -400,6 +406,7 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
                 own_tree: tree.clone(),
                 own_turn: &turn,
                 counter,
+                narrow: !plan.near() && input.len() >= NARROW_AVX512_MIN_LEN,
             };
             pool.run_job(work, pieces.len(), own, threads, plan.near());
             plan.done();
@@ -621,6 +628,9 @@ enum Work<'a> {
         own_turn: &'a Sme2Turn,
         /// The chunk counter at `input`'s first byte.
         counter: u64,
+        /// Whether this job spans all places (non-`near`), where Zen 5 SMT
+        /// siblings share a 12-way L1D and prefer 16-way over 32-way AVX-512.
+        narrow: bool,
     },
     /// Ranges of a batch of messages of one length, each in its slot of
     /// whole blocks in `input` (`offset` and `len` count messages); one
@@ -639,7 +649,7 @@ impl Job<'_> {
     /// first (a tree's prefix), which run on the kernels its turn gave it.
     unsafe fn hash_piece(&self, index: usize, own: bool) {
         match &self.work {
-            Work::Tree { input, pieces, cvs, last, tree, own_tree, own_turn, counter } => {
+            Work::Tree { input, pieces, cvs, last, tree, own_tree, own_turn, counter, narrow } => {
                 let piece = pieces[index];
                 let bytes = &input[piece.offset..][..piece.len];
                 let chunk = counter + (piece.offset / CHUNK_LEN) as u64;
@@ -658,6 +668,8 @@ impl Job<'_> {
                 assert!(place << level == chunk, "a piece of {} bytes at chunk {chunk}", piece.len);
                 let cv = if own {
                     blake3_servil_core::__private::tree_subtree_cv_under(&own_tree, own_turn, level, place, bytes)
+                } else if *narrow {
+                    blake3_servil_core::__private::tree_subtree_cv_narrow(&tree, level, place, bytes)
                 } else {
                     tree.subtree_cv(level, place, bytes)
                 };
@@ -5421,6 +5433,7 @@ mod test {
             own_tree: TreeHasher::new(crate::Mode::Plain),
             own_turn: &own_turn,
             counter: 0,
+            narrow: false,
         };
         let budget = tree_threads(24 * 1024, pool.threads, degree) - 1;
         pool.run_job(work, 3, 0, budget + 1, false);

@@ -1023,6 +1023,13 @@ pub mod __private {
         tree.subtree_cv_under(turn, level, index, input)
     }
 
+    /// Checked subtree CV using 16-way AVX-512 on wide AVX-512 CPUs for
+    /// all-core multi-CCX `Work::Tree` pieces.
+    #[inline]
+    pub fn tree_subtree_cv_narrow(tree: &crate::throughput::TreeHasher, level: u32, index: u64, input: &[u8]) -> crate::throughput::Cv {
+        tree.subtree_cv_narrow(level, index, input)
+    }
+
     /// Internal subtree-halves helper for `blake3-servil` (`Pipeline` and
     /// `update_multithreaded`; not part of the public `TreeHasher` API).
     #[inline]

@@ -227,6 +227,94 @@ impl Kernels for PlatformKernels<'_> {
     }
 }
 
+/// 16-way AVX-512 tree kernels bypassing Zen 5's 32-way `k32` kernel for
+/// all-core multi-CCX `Work::Tree` pieces (avoiding 12-way L1D SMT thrashing).
+#[cfg(target_arch = "x86_64")]
+pub(crate) struct NarrowAvx512Kernels<'a> {
+    pub key: &'a CVWords,
+    pub flags: u8,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Kernels for NarrowAvx512Kernels<'_> {
+    #[inline(always)]
+    fn degree(&self) -> usize {
+        16
+    }
+
+    #[inline(always)]
+    fn chunks(&self, input: &[u8], counter: u64, out: &mut [Cv]) -> usize {
+        let (whole, partial) = input.as_chunks::<CHUNK_LEN>();
+        let mut chunks_array = crate::stack_vec::StackVec::<&[u8; CHUNK_LEN], 16>::new();
+        for chunk in whole {
+            chunks_array.push(chunk);
+        }
+        // Sound: `NarrowAvx512Kernels` is constructed only when `self.platform` is `Platform::AVX512`.
+        unsafe {
+            crate::avx512::hash_many_16(
+                &chunks_array,
+                self.key,
+                counter,
+                crate::IncrementCounter::Yes,
+                self.flags,
+                crate::CHUNK_START,
+                crate::CHUNK_END,
+                out.as_flattened_mut(),
+            );
+        }
+        let n = chunks_array.len();
+        if !partial.is_empty() {
+            let mut cs = crate::ChunkState::new(self.key, counter + n as u64, self.flags, Platform::AVX512);
+            cs.update(partial);
+            out[n] = cs.output().chaining_value();
+            n + 1
+        } else {
+            n
+        }
+    }
+
+    #[inline(always)]
+    fn parents(&self, children: &[Cv], out: &mut [Cv]) -> usize {
+        let bytes = children.as_flattened();
+        let (parent_blocks, remainder) = bytes.as_chunks::<{ crate::BLOCK_LEN }>();
+        let mut parents_array = crate::stack_vec::StackVec::<&[u8; crate::BLOCK_LEN], 16>::new();
+        for b in parent_blocks {
+            parents_array.push(b);
+        }
+        // Sound: `NarrowAvx512Kernels` is constructed only when `self.platform` is `Platform::AVX512`.
+        unsafe {
+            crate::avx512::hash_many_16(&parents_array, self.key, 0, crate::IncrementCounter::No, self.flags | crate::PARENT, 0, 0, out.as_flattened_mut());
+        }
+        let n = parents_array.len();
+        if !remainder.is_empty() {
+            out[n] = remainder.try_into().expect("odd CV is OUT_LEN bytes");
+            n + 1
+        } else {
+            n
+        }
+    }
+
+    #[inline(always)]
+    fn subtree(&self, _input: &[u8], _ahead: usize, _counter: u64, _out: &mut [Cv]) -> Option<usize> {
+        None
+    }
+
+    #[inline(always)]
+    fn children(&self, _input: &[u8], _ahead: usize, _counter: u64) -> Option<[Cv; 2]> {
+        None
+    }
+
+    #[inline(always)]
+    fn chunk_root(&self, input: &[u8]) -> Cv {
+        crate::chunk_root::chunk_root(Platform::AVX512, input, self.key, self.flags)
+    }
+
+    #[inline(always)]
+    fn parent_root(&self, children: &[Cv; 2]) -> Cv {
+        PlatformKernels { key: self.key, flags: self.flags, platform: Platform::AVX512 }.parent_root(children)
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

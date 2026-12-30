@@ -94,6 +94,43 @@ pub unsafe fn hash_many<const N: usize>(
     }
 }
 
+/// 16-way AVX-512 `hash_many` directly, bypassing Zen 5's 32-way `k32` kernel.
+/// Used by all-core multi-CCX `Work::Tree` pieces where both SMT siblings share
+/// a 12-way L1D cache (`2 * 4 = 8 <= 12` ways vs `2 * 8 = 16 > 12` on `k32`).
+///
+/// # Safety
+///
+/// Caller verified AVX-512F + AVX-512VL support.
+pub unsafe fn hash_many_16<const N: usize>(
+    inputs: &[&[u8; N]],
+    key: &CVWords,
+    counter: u64,
+    increment_counter: IncrementCounter,
+    flags: u8,
+    flags_start: u8,
+    flags_end: u8,
+    out: &mut [u8],
+) {
+    assert_eq!(0, N % BLOCK_LEN, "N must be a multiple of BLOCK_LEN");
+    assert!(inputs.len() <= out.len() / OUT_LEN);
+    // Sound: caller verified AVX-512F+VL; `inputs`, `key`, and `out` satisfy the assembly ABI.
+    unsafe {
+        crate::ran_kernel_width(ffi::blake3_servil_hash_many_avx512 as *const (), inputs.len());
+        ffi::blake3_servil_hash_many_avx512(
+            inputs.as_ptr() as *const *const u8,
+            inputs.len(),
+            N / BLOCK_LEN,
+            key.as_ptr(),
+            counter,
+            increment_counter.yes(),
+            flags,
+            flags_start,
+            flags_end,
+            out.as_mut_ptr(),
+        )
+    }
+}
+
 /// The most blocks one call of the AVX-512 extended-output kernel makes:
 /// its proof covers 1 to 32 (tools/verify/prove_x86.py, xof_many), so a
 /// longer output takes one call per 32 blocks and every call stays within
