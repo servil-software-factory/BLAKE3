@@ -87,6 +87,17 @@ fn hash_many_block_run_checked(input: &[u8], key: &CVWords, flags: u8, outputs: 
     if matches!(platform, Platform::NEON) && !crate::neon_hybrid::apple_cores() && outputs.len() >= 11 {
         return hash_run_packed64(input, key, flags, outputs, platform);
     }
+    // SME2's `hash_block_run` (`blake3_servil_sme2_packed64`) reads contiguous
+    // 64-byte blocks directly through one pointer with no pointer table; skip
+    // `TABLE = 128` chunking so large batches pay `smstart`/`smstop` and
+    // key/IV tile loads once instead of every 128 messages.
+    #[cfg(target_arch = "aarch64")]
+    if platform.is_sme2() && outputs.len() >= crate::sme2::GROUP {
+        let run = input.as_chunks::<BLOCK_LEN>().0[..outputs.len()].as_flattened();
+        // Sound: caller verified SME2 (`platform.is_sme2()`).
+        let _ = unsafe { crate::sme2::hash_block_run(run, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs.as_flattened_mut()) };
+        return;
+    }
     for (messages, digests) in input.chunks(BLOCK_LEN * TABLE).zip(outputs.chunks_mut(TABLE)) {
         let _ = hash_run(messages, key, flags, digests, platform);
     }
