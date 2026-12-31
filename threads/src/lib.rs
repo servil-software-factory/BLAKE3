@@ -82,7 +82,7 @@
 //! | Your data | Call |
 //! |---|---|
 //! | One message in memory (now and then) | [`convenience::hash`], or for large inputs across cores [`throughput::hash_multithreaded`] |
-//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] across cores (on any `&[u8]` slice), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) or [`throughput::hash_blocks`] |
+//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] (on `&[u8]`) or [`throughput::hash_blocks_multithreaded`] (on zero-padded [`throughput::Blocks`]) across cores, or on one thread [`throughput::TreeHasher`] (`.hash(..)`) or [`throughput::hash_blocks`] |
 //! | One message arriving in pieces | [`convenience::Hasher`], or for speed [`throughput::update_multithreaded`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many_multithreaded`] over a [`throughput::Batch`] |
 //! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX-512, AVX2 [16/32 B], NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::OwnedBatch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
@@ -784,6 +784,38 @@ pub mod throughput {
         }
         let (kind, key, ctx_key) = crate::lanes::parts(mode);
         crate::lanes::hash_in(kind, key, ctx_key, input)
+    }
+
+    /// [`hash_blocks`], using other CPU cores for inputs of 512 KiB or more
+    /// and returning the same digest.
+    ///
+    /// Use [`hash_multithreaded`] when you hold a plain `&[u8]`; use
+    /// `hash_blocks_multithreaded` when you already hold zero-padded
+    /// [`Blocks`] and want to skip copying a partial final block on short
+    /// (`<= 1 KiB`) inputs while still splitting large inputs across the pool.
+    ///
+    /// ```
+    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+    /// use blake3_servil_multithreaded::{Mode, throughput::{self, Block, Blocks}};
+    /// let mut buf = vec![Block([0x5a; 64]); 1];
+    /// let blocks = Blocks::from_mut(&mut buf, 32);
+    /// assert_eq!(
+    ///     throughput::hash_blocks_multithreaded(Mode::Plain, blocks),
+    ///     throughput::hash_blocks(Mode::Plain, blocks),
+    /// );
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if called before [`initialize_multithreaded`](crate::initialize_multithreaded).
+    #[inline]
+    pub fn hash_blocks_multithreaded(mode: Mode, input: Blocks<'_>) -> Hash {
+        crate::lanes::require();
+        if input.len() < crate::lanes::MIN_SPLIT_LEN {
+            return blake3_servil_core::throughput::hash_blocks(mode, input);
+        }
+        let (kind, key, ctx_key) = crate::lanes::parts(mode);
+        crate::lanes::hash_in(kind, key, ctx_key, input.as_bytes())
     }
 
     /// [`hash_each`], using other CPU cores for collections whose small items

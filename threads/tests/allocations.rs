@@ -467,18 +467,24 @@ fn prepared_pool_calls_allocate_nothing() {
         at += chunks * 16;
     }
     let mut out = vec![[0u8; 32]; items.len()];
+    let msg_blocks = throughput::Blocks::from_zero_padded(&message, Block::bytes(&message).len()).unwrap();
     for round in 0..3 {
         let whole = counts_with_workers(|| {
-            std::hint::black_box(throughput::hash_multithreaded(Mode::Plain, Block::bytes(&message)));
+            std::hint::black_box(throughput::hash_multithreaded(Mode::Plain, msg_blocks.as_bytes()));
         });
         assert_eq!(whole, Counts::default(), "a whole message over the pool, round {round}");
+        let whole_blocks = counts_with_workers(|| {
+            std::hint::black_box(throughput::hash_blocks_multithreaded(Mode::Plain, msg_blocks));
+        });
+        assert_eq!(whole_blocks, Counts::default(), "a whole Blocks message over the pool, round {round}");
         let many = counts_with_workers(|| throughput::hash_many_multithreaded(Mode::Plain, &batch, &mut digests));
         assert_eq!(many, Counts::default(), "a batch over the pool, round {round}");
         let each = counts_with_workers(|| throughput::hash_each_multithreaded(Mode::Plain, &items, &mut out));
         assert_eq!(each, Counts::default(), "a collection over the pool, round {round}");
     }
     let mut g = golden::Golden::new("alloc_prepared_pool_calls");
-    assert_eq!(throughput::hash_multithreaded(Mode::Plain, Block::bytes(&message)), convenience::hash(Block::bytes(&message)));
+    assert_eq!(throughput::hash_multithreaded(Mode::Plain, msg_blocks.as_bytes()), convenience::hash(msg_blocks.as_bytes()));
+    assert_eq!(throughput::hash_blocks_multithreaded(Mode::Plain, msg_blocks), convenience::hash(msg_blocks.as_bytes()));
     g.add(&digests[3]);
     for digest in out.iter().step_by(97) {
         g.add(digest);
