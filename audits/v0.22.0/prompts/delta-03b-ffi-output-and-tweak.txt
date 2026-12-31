@@ -1,0 +1,1286 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-03b-ffi-output-and-tweak`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/src/ffi_output.rs b/src/ffi_output.rs
+index 429a47f7..cb240907 100644
+--- a/src/ffi_output.rs
++++ b/src/ffi_output.rs
+@@ -48,36 +48,13 @@ pub(crate) fn item_last<'a>(block: &'a [u8; BLOCK_LEN], cv: &'a [u32; 8], len: u
+ 
+ /// Minimum remaining one-block or short-last-block messages to pad a 16-lane
+ /// AVX-512 `output16` call instead of `output8` + scalar.
+-pub(crate) const X86_PAD16_MIN: usize = 9;
++pub(crate) const X86_PAD16_MIN: usize = crate::output_common::PAD16_MIN;
+ /// Minimum remaining one-block or short-last-block messages to pad an 8-lane
+ /// AVX2 `output8` call instead of running serial compression (4 wins on every
+ /// tested x86 CPU including Xeon 6330, where 3 read +12% slower).
+-pub(crate) const X86_PAD8_MIN: usize = 4;
++pub(crate) const X86_PAD8_MIN: usize = crate::output_common::PAD8_MIN;
+ 
+-/// Partition `count` items across `width`-lane (`16` on AVX-512, `8` on AVX2)
+-/// full and padded output groups, calling `run(start, len, lane_width)` for
+-/// each group (`lane_width` in `{8, 16}`, `1 <= len <= lane_width`) and
+-/// returning the total number of items dispatched (leaving `0..4` trailing
+-/// items for the caller's serial tail when `width > 0`, or `count` when
+-/// `width == 0`).
+-#[inline]
+-pub(crate) fn for_each_output_group(count: usize, width: usize, mut run: impl FnMut(usize, usize, usize)) -> usize {
+-    if width == 0 {
+-        return 0;
+-    }
+-    let groups = count / width;
+-    for g in 0..groups {
+-        run(g * width, width, width);
+-    }
+-    let done = groups * width;
+-    let rem = count - done;
+-    if rem < X86_PAD8_MIN {
+-        return done;
+-    }
+-    // `rem >= 9` is reachable only when `width == 16` (`rem < width`).
+-    run(done, rem, if rem >= X86_PAD16_MIN { 16 } else { 8 });
+-    count
+-}
++pub(crate) use crate::output_common::for_each_output_group;
+ 
+ /// Compress `1..=W` independent descriptors on the `W`-lane (`8` or `16`)
+ /// output kernel directly into a caller-supplied `W`-digest buffer `out`,
+@@ -114,97 +91,6 @@ pub(crate) fn hash_padded_group<'a, const W: usize>(platform: Platform, count: u
+     }
+ }
+ 
+-/// Hash `count` independent single-block (`0..=64` B) messages, each under its
+-/// own prepared [`crate::throughput::TreeHasher`] (`key` and `flags` may differ
+-/// per lane without ever comparing keys), using the x86-64 `output16` (AVX-512)
+-/// / `output8` (AVX2) independent-CV kernels. Returns how many digests were
+-/// written (leaving `0..4` trailing items for serial fallback).
+-pub(crate) fn hash_independent_one_block<'a>(
+-    count: usize,
+-    tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
+-    input: impl Fn(usize) -> &'a [u8],
+-    mut output: impl FnMut(usize, [u8; OUT_LEN]),
+-    platform: Platform,
+-) -> usize {
+-    let width = lanes(platform);
+-    for_each_output_group(count, width, |start, n, lane_width| {
+-        let all_full = (0..n).all(|j| input(start + j).len() == BLOCK_LEN);
+-        if all_full {
+-            let make = |j: usize| {
+-                let d = tree(start + j).domain();
+-                let block: &[u8; BLOCK_LEN] = input(start + j).try_into().unwrap();
+-                packed(block, d.key(), BLOCK_LEN as u8, d.flags())
+-            };
+-            if lane_width == 16 {
+-                let mut buf = [[0u8; OUT_LEN]; 16];
+-                hash_padded_group_into::<16>(platform, n, make, &mut buf);
+-                for (j, digest) in buf[..n].iter().enumerate() {
+-                    output(start + j, *digest);
+-                }
+-            } else {
+-                let mut buf = [[0u8; OUT_LEN]; 8];
+-                hash_padded_group_into::<8>(platform, n, make, &mut buf);
+-                for (j, digest) in buf[..n].iter().enumerate() {
+-                    output(start + j, *digest);
+-                }
+-            }
+-        } else {
+-            let mut pad = [[0u8; BLOCK_LEN]; 16];
+-            let mut lens = [0u8; 16];
+-            for j in 0..n {
+-                let msg = input(start + j);
+-                assert!(msg.len() <= BLOCK_LEN, "an independent short message fits in one block");
+-                pad[j][..msg.len()].copy_from_slice(msg);
+-                lens[j] = msg.len() as u8;
+-            }
+-            let make = |j: usize| {
+-                let d = tree(start + j).domain();
+-                packed(&pad[j], d.key(), lens[j], d.flags())
+-            };
+-            if lane_width == 16 {
+-                let mut buf = [[0u8; OUT_LEN]; 16];
+-                hash_padded_group_into::<16>(platform, n, make, &mut buf);
+-                for (j, digest) in buf[..n].iter().enumerate() {
+-                    output(start + j, *digest);
+-                }
+-            } else {
+-                let mut buf = [[0u8; OUT_LEN]; 8];
+-                hash_padded_group_into::<8>(platform, n, make, &mut buf);
+-                for (j, digest) in buf[..n].iter().enumerate() {
+-                    output(start + j, *digest);
+-                }
+-            }
+-        }
+-    })
+-}
+-
+-/// Hash one single-block (`0..=64` B) message under `keys.len()` independent
+-/// 32-byte keys (`KEYED_HASH | CHUNK_START | CHUNK_END | ROOT`, counter `0`)
+-/// using the x86-64 `output16` (AVX-512) / `output8` (AVX2) independent-CV
+-/// kernels, returning how many digests were written.
+-pub(crate) fn hash_many_keyed_one_block(
+-    keys: &[[u8; crate::KEY_LEN]],
+-    block: &[u8; BLOCK_LEN],
+-    len: u8,
+-    out: &mut [[u8; OUT_LEN]],
+-    platform: Platform,
+-) -> usize {
+-    assert_eq!(keys.len(), out.len(), "one digest per key");
+-    let width = lanes(platform);
+-    for_each_output_group(out.len(), width, |start, count, lane_width| {
+-        let mut cvs = [[0u32; 8]; 16];
+-        for (j, key) in keys[start..start + count].iter().enumerate() {
+-            cvs[j] = crate::platform::words_from_le_bytes_32(key);
+-        }
+-        let make = |j: usize| packed(block, &cvs[j], len, crate::KEYED_HASH);
+-        if lane_width == 16 {
+-            hash_padded_group::<16>(platform, count, make, &mut out[start..start + count]);
+-        } else {
+-            hash_padded_group::<8>(platform, count, make, &mut out[start..start + count]);
+-        }
+-    })
+-}
+-
+ /// The whole and padded groups of `digests.len()` one-block messages (each
+ /// `len` bytes of a 64-byte slot in `bytes`, zero past them: a batch's
+ /// padding, or the remainder buffer `hash_packed` writes) that run on the
+@@ -414,11 +300,11 @@ fn finish_last_blocks_simd<const W: usize, I: crate::each::Item>(
+ /// using 16-lane `output16` (full 16s and padded 9..=15 tails on AVX-512) and
+ /// 8-lane `output8` (full 8s and padded 4..=7 tails on both AVX-512 and AVX2),
+ /// returning how many leading entries of `slots` were written into `o_chunk`.
+-pub(crate) fn finalize_output_slots(hashers: &[Hasher], w_chunk: &[usize], slots: &[u8], o_chunk: &mut [[u8; OUT_LEN]], platform: Platform) -> usize {
++pub(crate) fn finalize_output_slots(hashers: &[&mut Hasher], slots: &[u8], o_chunk: &mut [[u8; OUT_LEN]], platform: Platform) -> usize {
+     let width = lanes(platform);
+     for_each_output_group(slots.len(), width, |start, len, lane_width| {
+         let part = &slots[start..start + len];
+-        let make = |j: usize| input(&hashers[w_chunk[usize::from(part[j])]]).unwrap();
++        let make = |j: usize| input(&hashers[usize::from(part[j])]).unwrap();
+         if lane_width == 16 {
+             let mut digests = [[0u8; OUT_LEN]; 16];
+             hash_padded_group_into::<16>(platform, len, make, &mut digests);
+@@ -554,87 +440,83 @@ unsafe fn hash_on_platform(platform: Platform, inputs: &[Input<'_>; 16], out: &m
+ /// grouping or dispatch (#404). Kept out of line in this x86-64 module so
+ /// empty/singleton `each::finalize_each` keeps a small stack frame.
+ #[inline(never)]
+-pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
++pub(crate) fn finalize_each_window(h_chunk: &mut [&mut Hasher], o_chunk: &mut [[u8; OUT_LEN]], #[cfg(test)] counted_output_turn: &mut bool) {
+     use crate::output_common::FINALIZE_BATCH;
+     const FULL_CHUNK_BATCH: usize = 32;
+     const SHORT_PAIR_MIN_LEN: usize = 2 * BLOCK_LEN;
+-    let platform = Platform::detect();
++    let platform = h_chunk.first().map_or_else(Platform::detect, |h| h.platform());
+     let block_lanes = crate::pair::takes_platform(platform);
+     let output_width = lanes(platform);
+-    #[cfg(test)]
+-    let mut counted_output_turn = false;
+-    for (w_chunk, o_chunk) in which.chunks(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
+-        let mut full_chunks = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+-        let mut short_plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+-        let mut short_plain_max_len = 0usize;
+-        let mut output_slots = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+-        let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+-        for (k, &i) in w_chunk.iter().enumerate() {
+-            let k = u8::try_from(k).expect("window index < TABLE (128)");
+-            if hashers[i].is_plain_single_chunk_staged() {
+-                let len = hashers[i].staged_bytes().len();
+-                if len == crate::CHUNK_LEN {
+-                    full_chunks.push(k);
+-                    continue;
+-                }
+-                if block_lanes && len > BLOCK_LEN {
+-                    short_plain.push(k);
+-                    short_plain_max_len = short_plain_max_len.max(len);
+-                    continue;
+-                }
++    let mut full_chunks = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
++    let mut short_plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
++    let mut short_plain_max_len = 0usize;
++    let mut output_slots = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
++    let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
++    for (k, hasher) in h_chunk.iter().enumerate() {
++        let k = u8::try_from(k).expect("window index < TABLE (128)");
++        if hasher.is_plain_single_chunk_staged() {
++            let len = hasher.staged_bytes().len();
++            if len == crate::CHUNK_LEN {
++                full_chunks.push(k);
++                continue;
+             }
+-            if output_width != 0 && input(&hashers[i]).is_some() {
+-                output_slots.push(k);
++            if block_lanes && len > BLOCK_LEN {
++                short_plain.push(k);
++                short_plain_max_len = short_plain_max_len.max(len);
+                 continue;
+             }
+-            rest.push(k);
+         }
+-        if full_chunks.len() >= 2 {
+-            for part in full_chunks.as_slice().chunks(FULL_CHUNK_BATCH) {
+-                let refs: crate::stack_vec::StackVec<&[u8; crate::CHUNK_LEN], FULL_CHUNK_BATCH> =
+-                    part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes().try_into().unwrap()).collect();
+-                let mut digests = [[0u8; OUT_LEN]; FULL_CHUNK_BATCH];
+-                crate::hash_many_rounded(
+-                    platform,
+-                    &refs,
+-                    crate::IV,
+-                    0,
+-                    crate::IncrementCounter::No,
+-                    0,
+-                    crate::CHUNK_START,
+-                    crate::CHUNK_END | crate::ROOT,
+-                    digests[..part.len()].as_flattened_mut(),
+-                );
+-                for (&k, digest) in part.iter().zip(&digests) {
+-                    o_chunk[usize::from(k)] = *digest;
+-                }
+-            }
+-        } else {
+-            crate::each::finalize_indices_serial(hashers, w_chunk, full_chunks.as_slice(), o_chunk);
++        if output_width != 0 && input(hasher).is_some() {
++            output_slots.push(k);
++            continue;
+         }
+-        // Two 1-prefix-block messages (`65..=128 B`) cost less scalar than
+-        // sorting/scattering through `hash_by_blocks`; 4+ or any >= 2-block
+-        // prefix (`> 128 B`) pays for SIMD prefix batching.
+-        if short_plain.len() >= 4 || (short_plain.len() >= 2 && short_plain_max_len > SHORT_PAIR_MIN_LEN) {
+-            crate::output_common::finalize_staged_plain_by_blocks(hashers, w_chunk, short_plain.as_slice(), o_chunk, platform);
+-        } else {
+-            crate::each::finalize_indices_serial(hashers, w_chunk, short_plain.as_slice(), o_chunk);
+-        }
+-        let done = if output_slots.len() >= X86_PAD8_MIN {
+-            #[cfg(test)]
+-            if !counted_output_turn {
+-                crate::counted(crate::Counted::OutputGroupTurn);
+-                counted_output_turn = true;
++        rest.push(k);
++    }
++    if full_chunks.len() >= 2 {
++        for part in full_chunks.as_slice().chunks(FULL_CHUNK_BATCH) {
++            let refs: crate::stack_vec::StackVec<&[u8; crate::CHUNK_LEN], FULL_CHUNK_BATCH> =
++                part.iter().map(|&k| h_chunk[usize::from(k)].staged_bytes().try_into().unwrap()).collect();
++            let mut digests = [[0u8; OUT_LEN]; FULL_CHUNK_BATCH];
++            crate::hash_many_rounded(
++                platform,
++                &refs,
++                crate::IV,
++                0,
++                crate::IncrementCounter::No,
++                0,
++                crate::CHUNK_START,
++                crate::CHUNK_END | crate::ROOT,
++                digests[..part.len()].as_flattened_mut(),
++            );
++            for (&k, digest) in part.iter().zip(&digests) {
++                o_chunk[usize::from(k)] = *digest;
+             }
+-            finalize_output_slots(hashers, w_chunk, output_slots.as_slice(), o_chunk, platform)
+-        } else {
+-            0
+-        };
+-        crate::each::finalize_indices_serial(hashers, w_chunk, &output_slots.as_slice()[done..], o_chunk);
+-        crate::each::finalize_indices_serial(hashers, w_chunk, rest.as_slice(), o_chunk);
+-        for &i in w_chunk {
+-            hashers[i].reset();
+         }
++    } else {
++        crate::each::finalize_slots_serial(h_chunk, full_chunks.as_slice(), o_chunk);
++    }
++    // Two 1-prefix-block messages (`65..=128 B`) cost less scalar than
++    // sorting/scattering through `hash_by_blocks`; 4+ or any >= 2-block
++    // prefix (`> 128 B`) pays for SIMD prefix batching.
++    if short_plain.len() >= 4 || (short_plain.len() >= 2 && short_plain_max_len > SHORT_PAIR_MIN_LEN) {
++        crate::output_common::finalize_staged_plain_by_blocks(h_chunk, short_plain.as_slice(), o_chunk, platform);
++    } else {
++        crate::each::finalize_slots_serial(h_chunk, short_plain.as_slice(), o_chunk);
++    }
++    let done = if output_slots.len() >= X86_PAD8_MIN {
++        #[cfg(test)]
++        if !*counted_output_turn {
++            crate::counted(crate::Counted::OutputGroupTurn);
++            *counted_output_turn = true;
++        }
++        finalize_output_slots(h_chunk, output_slots.as_slice(), o_chunk, platform)
++    } else {
++        0
++    };
++    crate::each::finalize_slots_serial(h_chunk, &output_slots.as_slice()[done..], o_chunk);
++    crate::each::finalize_slots_serial(h_chunk, rest.as_slice(), o_chunk);
++    for hasher in h_chunk.iter_mut() {
++        hasher.reset();
+     }
+ }
+ 
+@@ -723,7 +605,7 @@ mod tests {
+     /// messages use the direct-load kernels instead.
+     #[test]
+     fn packed_groups_take_the_independent_kernel() {
+-        use crate::block::Prepared;
++        crate::initialize();
+         use crate::throughput::hash_many;
+         let platform = Platform::detect();
+         let width = lanes(platform);
+@@ -768,6 +650,7 @@ mod tests {
+         let avx2_packed = crate::ffi_packed::entries_avx2();
+         let avx512_packed = crate::ffi_packed::entries_avx512();
+         let wide512 = crate::platform::wide_avx512();
++        let mut g_packed = crate::test::Golden::new("ffi_output_packed_16_32");
+         for (idx, len) in [16usize, 32].into_iter().enumerate() {
+             let p2 = avx2_packed[idx].1 as usize;
+             let p512 = avx512_packed[idx].1 as usize;
+@@ -780,7 +663,7 @@ mod tests {
+                 }
+                 let mut out = std::vec![[0u8; OUT_LEN]; count];
+                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-                crate::many::hash_many_on(&bytes, len, len, crate::IV, 0, &mut out, platform);
++                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&bytes, len, len), crate::IV, 0, &mut out, platform);
+                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                 assert!(!ran.contains(&e16) && !ran.contains(&e8), "Packed<{len}> count={count} must not expand into output16/output8: {ran:?}");
+                 if width == 16 {
+@@ -793,10 +676,11 @@ mod tests {
+                     assert_eq!(ran.contains(&p2), count >= 3, "AVX2 Packed<{len}> count={count} avx2_packed");
+                 }
+                 for i in 0..count {
+-                    assert_eq!(out[i], *blake3::hash(&bytes[i * len..][..len]).as_bytes(), "Packed<{len}> count={count} msg {i}");
++                    g_packed.add(&out[i]);
+                 }
+             }
+         }
++        g_packed.check(0x27a00befccc776fa);
+         // Multi-block messages with a short last block (65..1023 B) tile by
+         // platform width across every supported platform, exercising tile-2
+         // `< 4` serial remainders (`17..19`, `129..132`) with distinct bytes
+@@ -804,6 +688,7 @@ mod tests {
+         let key = [0x42u8; crate::KEY_LEN];
+         for plat in crate::test::every_platform() {
+             let pw = lanes(plat);
++            let mut g_short = crate::test::Golden::new("ffi_output_short_last");
+             for len in [65usize, 100, 200, 500, 1000] {
+                 let per = len.div_ceil(crate::BLOCK_LEN);
+                 for count in [3, 4, 7, 8, 9, 15, 16, 17, 18, 19, 24, 33, 129, 130, 131, 132] {
+@@ -814,7 +699,7 @@ mod tests {
+                         }
+                     });
+                     let mut out = std::vec![[0u8; OUT_LEN]; count];
+-                    let slot = batch.slot();
++                    let part = batch.as_part();
+                     for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("x86-short-last")] {
+                         let (kw, fl) = match mode {
+                             crate::Mode::Plain => (*crate::IV, 0u8),
+@@ -826,7 +711,7 @@ mod tests {
+                             crate::Mode::DeriveKeyWith(_) => unreachable!(),
+                         };
+                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-                        crate::many::hash_many_on(batch.bytes(), len, slot, &kw, fl, &mut out, plat);
++                        crate::many::hash_many_on(part, &kw, fl, &mut out, plat);
+                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                         if pw == 0 || count < 4 {
+                             assert!(!ran.contains(&e16) && !ran.contains(&e8), "{plat:?} {count} x {len} B should stay serial");
+@@ -840,18 +725,12 @@ mod tests {
+                             assert!(!ran.contains(&e16), "{plat:?} {count} x {len} B should not reach output16");
+                         }
+                         for i in 0..count {
+-                            let msg = &batch.bytes()[i * slot..][..len];
+-                            let expected = match mode {
+-                                crate::Mode::Plain => *blake3::hash(msg).as_bytes(),
+-                                crate::Mode::Keyed(k) => *blake3::keyed_hash(k, msg).as_bytes(),
+-                                crate::Mode::DeriveKey(ctx) => blake3::derive_key(ctx, msg),
+-                                crate::Mode::DeriveKeyWith(_) => unreachable!(),
+-                            };
+-                            assert_eq!(out[i], expected, "{plat:?} {count} x {len} B, msg {i}");
++                            g_short.add(&out[i]);
+                         }
+                     }
+                 }
+             }
++            g_short.check(0xaa8a2c06834bd2aa);
+         }
+         // Pin prefix_padded_count boundaries for AVX2 (8) and AVX-512 (16).
+         for (count, w, want) in [
+@@ -900,11 +779,9 @@ mod tests {
+     #[test]
+     fn incremental_roots_batch_all_modes_and_selected_indices() {
+         crate::initialize();
++        let mut golden = crate::test::Golden::new("ffi_output_incremental_roots");
+         for count in [0usize, 1, 15, 16, 17, 31, 32, 65] {
+             let mut hashers = Vec::new();
+-            let mut expected = Vec::new();
+-            let mut empty = Vec::new();
+-            let mut next = Vec::new();
+             for i in 0..count {
+                 let len = [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11];
+                 let data: Vec<u8> = (0..len).map(|j| (i * 37 + j * 17) as u8).collect();
+@@ -914,10 +791,7 @@ mod tests {
+                     1 => crate::Mode::Keyed(&key),
+                     _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
+                 };
+-                // Keyed/derived turns wait in ChunkState; plain turns and
+-                // <= 64 B updates wait in the stage. Eligible descriptors pack
+-                // into `output16` when 16 remain in `rest`.
+-                let mut h = Hasher::new(mode, None);
++                let mut h = Hasher::new(mode);
+                 if len <= BLOCK_LEN && i % 2 == 0 {
+                     for part in data.chunks(17) {
+                         h.update(part);
+@@ -929,20 +803,12 @@ mod tests {
+                         crate::each::update_each(&mut hashers, &[(i, part)]);
+                     }
+                 }
+-                expected.push(crate::test::official::hash(mode, &data));
+-                empty.push(crate::test::official::hash(mode, b""));
+-                next.push(crate::test::official::hash(mode, b"next"));
+             }
+-            let which: Vec<usize> = (0..count).rev().collect();
+             let mut out = vec![[0u8; 32]; count];
+             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+-            let wanted: Vec<_> = which.iter().map(|&i| expected[i]).collect();
+-            assert_eq!(out, wanted);
+-            // Plain multi-block items (> 64 B) are routed to `hash_many_rounded` /
+-            // `hash_by_blocks` on AVX2/AVX-512; `hash_by_blocks` calls `output16`
+-            // for chunks of >= 9 (`output8` for 4..=8), and `output_slots` packs
+-            // remaining eligible counter-zero descriptors the same way.
++            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
++            crate::each::finalize_each(&mut refs, &mut out);
++            golden.add(out.as_flattened());
+             let rest_count = (0..count)
+                 .filter(|&i| {
+                     let len = [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11];
+@@ -958,103 +824,92 @@ mod tests {
+             let reached = crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(entry() as usize)));
+             assert_eq!(reached, (rest_count >= 9 || short_plain_count >= 9) && matches!(Platform::detect(), Platform::AVX512));
+             assert!(hashers.iter().all(|h| h.count() == 0), "selected hashers reset");
+-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+-            let wanted: Vec<_> = which.iter().map(|&i| empty[i]).collect();
+-            assert_eq!(out, wanted, "reset preserves every key and mode");
++            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
++            crate::each::finalize_each(&mut refs, &mut out);
++            golden.add(out.as_flattened());
+             for h in &mut hashers {
+                 h.update(b"next");
+             }
+-            let selected: Vec<_> = (0..count).step_by(2).collect();
+-            let mut out = vec![[0u8; 32]; selected.len()];
+-            crate::each::finalize_each(&mut hashers, &selected, &mut out);
+-            let wanted: Vec<_> = selected.iter().map(|&i| next[i]).collect();
+-            assert_eq!(out, wanted);
++            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().step_by(2).collect();
++            let mut out = vec![[0u8; 32]; refs.len()];
++            crate::each::finalize_each(&mut refs, &mut out);
++            golden.add(out.as_flattened());
+             for (i, h) in hashers.iter().enumerate() {
+                 assert_eq!(h.count(), if i % 2 == 0 { 0 } else { 4 }, "only selected states reset");
+             }
+         }
++        golden.check(0x1079064bd50f7153);
+     }
+ 
+-    /// A keyed message partly in its chunk state (a turn's bytes) and partly in
+-    /// the stage (an update's after them) is not eligible for `output16`, and a
+-    /// plain message follows its staged path: every digest matches official BLAKE3.
+     #[test]
+     fn a_turn_then_an_update_finishes_outside_the_group() {
+         crate::initialize();
+         let key = [0x19; 32];
++        let mut golden = crate::test::Golden::new("ffi_output_turn_then_update");
+         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
+             for (in_turn, updated) in [(100usize, 10usize), (10, 30), (64, 64), (0, 40)] {
+                 let data: Vec<Vec<u8>> = (0..32).map(|i| (0..in_turn + updated).map(|j| (i * 29 + j * 7) as u8).collect()).collect();
+-                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode, None)).collect();
++                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode)).collect();
+                 for (i, d) in data.iter().enumerate() {
+                     crate::each::update_each(&mut hashers, &[(i, &d[..in_turn])]);
+                     hashers[i].update(&d[in_turn..]);
+                 }
+-                let which: Vec<usize> = (0..32).collect();
+                 let mut out = vec![[0u8; 32]; 32];
+-                crate::each::finalize_each(&mut hashers, &which, &mut out);
+-                for (d, got) in data.iter().zip(&out) {
+-                    assert_eq!(*got, crate::test::official::hash(mode, d), "in_turn={in_turn} updated={updated}");
++                crate::each::finalize_each(&mut hashers, &mut out);
++                for got in &out {
++                    golden.add(got);
+                 }
+             }
+         }
++        golden.check(0x9dea2b8fc3078d19);
+     }
+ 
+     #[test]
+     fn staged_long_roots_keep_the_existing_path() {
+         crate::initialize();
+         let mut hashers = Vec::new();
+-        let mut expected = Vec::new();
+         for i in 0..32 {
+             let data = vec![i as u8; if i == 3 || i == 20 { 4097 } else { 129 }];
+-            let mut h = Hasher::new(crate::Mode::Plain, None);
++            let mut h = Hasher::new(crate::Mode::Plain);
+             for piece in data.chunks(23) {
+                 h.update(piece);
+             }
+-            expected.push(crate::test::official::hash(crate::Mode::Plain, &data));
+             hashers.push(h);
+         }
+-        let which: Vec<_> = (0..32).collect();
+         let mut out = vec![[0u8; 32]; 32];
+         crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].set(0));
+-        crate::each::finalize_each(&mut hashers, &which, &mut out);
+-        assert_eq!(out, expected);
+-        // None of the 32 hashers enters `output_slots`: 129 B plain takes
+-        // `short_plain -> hash_by_blocks`, and 4097 B takes `rest`.
++        crate::each::finalize_each(&mut hashers, &mut out);
++        let mut golden = crate::test::Golden::new("ffi_output_staged_long_roots");
++        golden.add(out.as_flattened());
++        golden.check(0x450df6f2c062c52f);
+         assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].get()), 0);
+     }
+ 
+-    /// Eligible `output_slots` descriptors pack independently around ineligible
+-    /// ones on both AVX-512 (`output16` + `output8`) and AVX2 (`output8`), and
+-    /// `OutputGroupTurn` counts once per `finalize_each` call even across
+-    /// multiple 128-slot windows.
+     #[test]
+     fn mixed_eligible_output_slots_pack_around_ineligible_messages() {
+         crate::initialize();
+         let key = [0x4Du8; 32];
+         let width = lanes(Platform::detect());
+         let mut hashers = Vec::new();
+-        let mut expected = Vec::new();
+         for i in 0..17 {
+             if i == 8 {
+                 let data = vec![0x77u8; 1025];
+-                let mut h = Hasher::new(crate::Mode::Plain, None);
++                let mut h = Hasher::new(crate::Mode::Plain);
+                 h.update(&data);
+                 hashers.push(h);
+-                expected.push(crate::test::official::hash(crate::Mode::Plain, &data));
+             } else {
+                 let data = vec![i as u8; 32];
+-                hashers.push(Hasher::new(crate::Mode::Keyed(&key), None));
++                hashers.push(Hasher::new(crate::Mode::Keyed(&key)));
+                 crate::each::update_each(&mut hashers, &[(i, &data)]);
+-                expected.push(crate::test::official::hash(crate::Mode::Keyed(&key), &data));
+             }
+         }
+-        let which: Vec<usize> = (0..17).collect();
+         let mut out = vec![[0u8; 32]; 17];
+         OUTPUT_CALLS.with(|c| c.borrow_mut().clear());
+         crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].set(0));
+-        crate::each::finalize_each(&mut hashers, &which, &mut out);
+-        assert_eq!(out, expected);
++        crate::each::finalize_each(&mut hashers, &mut out);
++        let mut golden = crate::test::Golden::new("ffi_output_mixed_eligible");
++        golden.add(out.as_flattened());
++        golden.check(0x8c210b48bef22ec2);
+         let calls = OUTPUT_CALLS.with(|c| c.borrow().clone());
+         let want_calls: Vec<usize> = match width {
+             16 => vec![16],
+@@ -1065,13 +920,12 @@ mod tests {
+         assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].get()), u64::from(width != 0));
+ 
+         // 256 eligible keyed hashers spanning two 128-slot windows still count one OutputGroupTurn.
+-        let mut many: Vec<_> = (0..256).map(|_| Hasher::new(crate::Mode::Keyed(&key), None)).collect();
++        let mut many: Vec<_> = (0..256).map(|_| Hasher::new(crate::Mode::Keyed(&key))).collect();
+         let pieces: Vec<_> = (0..256).map(|i| (i, b"short-keyed-msg".as_slice())).collect();
+         crate::each::update_each(&mut many, &pieces);
+-        let which256: Vec<usize> = (0..256).collect();
+         let mut out256 = vec![[0u8; 32]; 256];
+         crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].set(0));
+-        crate::each::finalize_each(&mut many, &which256, &mut out256);
++        crate::each::finalize_each(&mut many, &mut out256);
+         assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].get()), u64::from(width != 0));
+     }
+ }
+diff --git a/src/ffi_tweak.rs b/src/ffi_tweak.rs
+index 073b3a39..9573edba 100644
+--- a/src/ffi_tweak.rs
++++ b/src/ffi_tweak.rs
+@@ -227,10 +227,10 @@ fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags
+                 seg_out,
+                 platform,
+                 true,
+-                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_tweak_range0_x32, s, g, o),
+-                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_tweak_range0, s, g, o),
++                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_xof0_x32, s, g, o),
++                |s, g, o| call_x86(ffi_x86::blake3_servil_avx512_xof0, s, g, o),
+                 Some(|s, g, o: &mut [[u8; OUT]]| call_x86(ffi_x86::blake3_servil_avx2_tweak_range0_p9, s, g, o)),
+-                |s, g, o| call_x86(ffi_x86::blake3_servil_avx2_tweak_range0, s, g, o),
++                |s, g, o| call_x86(ffi_x86::blake3_servil_avx2_xof0, s, g, o),
+             );
+         }
+ 
+@@ -239,12 +239,7 @@ fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags
+             let call_sme2 = |kernel: unsafe extern "C" fn(u64, u64, *const u32, u32, *mut u8) -> u64, start: usize, g: usize, out: &mut [[u8; OUT]]| {
+                 // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and TPIDR2_EL0; slices cover `w * g` slots without `u32` wrap.
+                 let svl = unsafe { kernel(cur_ctr.wrapping_add(start as u64), g as u64, key.as_ptr(), root_flags, out[start..].as_mut_ptr().cast()) };
+-                if svl == 16 {
+-                    crate::ran_kernel(kernel as *const ());
+-                    true
+-                } else {
+-                    false
+-                }
++                crate::sme2::accept(kernel as *const (), svl)
+             };
+             done += run_seq_aarch64_ladder(
+                 seg_out,
+@@ -354,12 +349,7 @@ fn compress_range16_on<const OUT: usize>(input: &[u8], start_counter: u64, key:
+                             o[s..].as_mut_ptr().cast(),
+                         )
+                     };
+-                    if svl == 16 {
+-                        crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_range16 as *const ());
+-                        true
+-                    } else {
+-                        false
+-                    }
++                    crate::sme2::accept(ffi_sme2::blake3_servil_sme2_tweak_range16 as *const (), svl)
+                 },
+                 |s, g, o| {
+                     crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_tweak_range16 as *const ());
+@@ -388,8 +378,7 @@ fn compress_range16_on<const OUT: usize>(input: &[u8], start_counter: u64, key:
+                     for (i, slot) in ctrs[..take].iter_mut().enumerate() {
+                         *slot = cur_ctr.wrapping_add((done + i) as u64);
+                     }
+-                    let got =
+-                        hash_packed_tweak_groups::<OUT>(tile[..take].as_flattened(), 16, &ctrs[..take], key, flags, &mut seg_out[done..done + take], platform);
++                    let got = hash_packed_tweak_groups::<16, OUT>(&tile[..take], &ctrs[..take], key, flags, &mut seg_out[done..done + take], platform);
+                     if got == 0 {
+                         break;
+                     }
+@@ -410,7 +399,7 @@ fn compress_range16_on<const OUT: usize>(input: &[u8], start_counter: u64, key:
+                 for (i, slot) in ctrs[..rem].iter_mut().enumerate() {
+                     *slot = cur_ctr.wrapping_add((done + i) as u64);
+                 }
+-                let got = hash_packed_tweak_groups::<OUT>(tile[..rem].as_flattened(), 16, &ctrs[..rem], key, flags, &mut seg_out[done..], platform);
++                let got = hash_packed_tweak_groups::<16, OUT>(&tile[..rem], &ctrs[..rem], key, flags, &mut seg_out[done..], platform);
+                 done += got;
+             }
+             for i in done..seg_len {
+@@ -430,19 +419,12 @@ fn x86_tweak_chain16_strided_tail<const W: usize>(
+     flags_steps_stride: u64,
+     out: &mut [[u8; 16]],
+ ) {
+-    let rem = out.len();
+-    assert!(rem > 0 && rem < W, "strided chain tail count must be in 1..{W}");
+-    use core::mem::MaybeUninit;
+-    let mut pad_in = [MaybeUninit::<[u8; 16]>::uninit(); W];
+-    pad_in[..rem].write_copy_of_slice(init);
+-    pad_in[rem..].fill(MaybeUninit::new([0; 16]));
+-    let mut pad_out = MaybeUninit::<[[u8; 16]; W]>::uninit();
+     crate::ran_kernel(kernel as *const ());
+-    // Sound: caller verified the target ISA; `pad_in` holds `W` initialized
+-    // lanes and `pad_out` holds `W` writable slots wholly written by 1 group.
++    // Sound: caller verified the target ISA; 1 group writes all `W` slots from `W` padded lanes.
+     unsafe {
+-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), flags_steps_stride, pad_out.as_mut_ptr().cast(), start_counter);
+-        out.copy_from_slice(&pad_out.assume_init_ref()[..rem]);
++        crate::ffi_packed::padded_one_group::<16, 16, W>(init, out, |in_ptr, out_ptr| {
++            kernel(in_ptr, 1, key.as_ptr(), flags_steps_stride, out_ptr, start_counter);
++        });
+     }
+ }
+ 
+@@ -561,12 +543,7 @@ pub(crate) fn compress_chains_16_strided_on(
+                     let svl = unsafe {
+                         kernel(seg_in[start..].as_ptr().cast(), g as u64, key.as_ptr(), flags_steps_stride, out[start..].as_mut_ptr().cast(), ctr_at(start))
+                     };
+-                    if svl == 16 {
+-                        crate::ran_kernel(kernel as *const ());
+-                        true
+-                    } else {
+-                        false
+-                    }
++                    crate::sme2::accept(kernel as *const (), svl)
+                 };
+             let ov = if steps >= 2 { SME2_CHAIN_OVERLAP_MIN } else { SME2_SEQ_OVERLAP_MIN };
+             done += run_seq_aarch64_ladder(
+@@ -690,12 +667,7 @@ pub(crate) fn compress_many_32_seq_on<const OUT: usize>(
+                             out[start..].as_mut_ptr().cast(),
+                         )
+                     };
+-                    if svl == 16 {
+-                        crate::ran_kernel(kernel as *const ());
+-                        true
+-                    } else {
+-                        false
+-                    }
++                    crate::sme2::accept(kernel as *const (), svl)
+                 };
+             done += run_seq_aarch64_ladder(
+                 seg_out,
+@@ -731,15 +703,7 @@ pub(crate) fn compress_many_32_seq_on<const OUT: usize>(
+                 for (i, slot) in ctrs[..take].iter_mut().enumerate() {
+                     *slot = cur_ctr.wrapping_add((done + i) as u64);
+                 }
+-                let got = hash_packed_tweak_groups::<OUT>(
+-                    seg_in[done..done + take].as_flattened(),
+-                    32,
+-                    &ctrs[..take],
+-                    key,
+-                    flags,
+-                    &mut seg_out[done..done + take],
+-                    platform,
+-                );
++                let got = hash_packed_tweak_groups::<32, OUT>(&seg_in[done..done + take], &ctrs[..take], key, flags, &mut seg_out[done..done + take], platform);
+                 if got == 0 {
+                     break;
+                 }
+@@ -758,7 +722,7 @@ pub(crate) fn compress_many_32_seq_on<const OUT: usize>(
+                 for (i, slot) in ctrs[..rem].iter_mut().enumerate() {
+                     *slot = cur_ctr.wrapping_add((done + i) as u64);
+                 }
+-                let got = hash_packed_tweak_groups::<OUT>(seg_in[done..].as_flattened(), 32, &ctrs[..rem], key, flags, &mut seg_out[done..], platform);
++                let got = hash_packed_tweak_groups::<32, OUT>(&seg_in[done..], &ctrs[..rem], key, flags, &mut seg_out[done..], platform);
+                 done += got;
+             }
+             for i in done..seg_len {
+@@ -779,25 +743,13 @@ type Chain16Fn = unsafe extern "C" fn(*const u8, u64, *const u32, u64, *mut u8,
+ #[cfg_attr(target_arch = "x86_64", inline(always))]
+ #[cfg_attr(target_arch = "aarch64", inline(never))]
+ fn chain16_tail<const W: usize>(kernel: Chain16Fn, init: &[[u8; 16]], counters: &[u64], key: &CVWords, flags_and_steps: u64, out: &mut [[u8; 16]]) {
+-    let rem = out.len();
+-    assert!(rem > 0 && rem < W, "chain tail count must be in 1..{W}");
+-    use core::mem::MaybeUninit;
+-    // Write each lane once: copying over an already zeroed group adds work
+-    // to exactly the small batches this path is meant to accelerate.
+-    let mut pad_in = [MaybeUninit::uninit(); W];
+-    let mut pad_ctrs = [MaybeUninit::uninit(); W];
+-    pad_in[..rem].write_copy_of_slice(init);
+-    pad_in[rem..].fill(MaybeUninit::new([0; 16]));
+-    pad_ctrs[..rem].write_copy_of_slice(counters);
+-    pad_ctrs[rem..].fill(MaybeUninit::new(0));
+-    let mut pad_out = MaybeUninit::<[[u8; 16]; W]>::uninit();
+     crate::ran_kernel(kernel as *const ());
+-    // Sound: callers select a verified W-lane kernel and nonzero steps.
+-    // Both inputs contain W initialized lanes. One group writes all W
+-    // digests, including the padded lanes, before we take the real prefix.
++    // Sound: callers select a verified W-lane kernel and nonzero steps;
++    // 1 group writes all `W` digests from `W` padded lanes & counters.
+     unsafe {
+-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), flags_and_steps, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr().cast());
+-        out.copy_from_slice(&pad_out.assume_init_ref()[..rem]);
++        crate::ffi_packed::padded_one_group_with_counters::<16, 16, W>(init, counters, out, |in_ptr, ctr_ptr, out_ptr| {
++            kernel(in_ptr, 1, key.as_ptr(), flags_and_steps, out_ptr, ctr_ptr);
++        });
+     }
+ }
+ 
+@@ -875,12 +827,7 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
+                         base_counters[start..].as_ptr(),
+                     )
+                 };
+-                if svl == 16 {
+-                    crate::ran_kernel(ksme2 as *const ());
+-                    true
+-                } else {
+-                    false
+-                }
++                crate::sme2::accept(ksme2 as *const (), svl)
+             },
+             |out, start, g| {
+                 crate::ran_kernel(kneon as *const ());
+@@ -1298,12 +1245,7 @@ pub(crate) fn compress_merkle_paths_on(
+                     // TPIDR2_EL0 before entering streaming mode; slices cover `16 * g` lanes
+                     // and `merkle_batch_no_u32_wrap` verified no `u32` counter wrap across `height`.
+                     let svl = unsafe { ffi_sme2::blake3_servil_sme2_tweak_merkle16(args, g) };
+-                    if svl == 16 {
+-                        crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_merkle16 as *const ());
+-                        true
+-                    } else {
+-                        false
+-                    }
++                    crate::sme2::accept(ffi_sme2::blake3_servil_sme2_tweak_merkle16 as *const (), svl)
+                 },
+             );
+         }
+@@ -1388,10 +1330,10 @@ mod ffi_x86 {
+         );
+         pub fn blake3_servil_avx2_tweak_chain16_strided(input: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64);
+ 
+-        pub fn blake3_servil_avx512_tweak_range0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+-        pub fn blake3_servil_avx512_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
++        pub fn blake3_servil_avx512_xof0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
++        pub fn blake3_servil_avx512_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+         pub fn blake3_servil_avx2_tweak_range0_p9(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+-        pub fn blake3_servil_avx2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
++        pub fn blake3_servil_avx2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+ 
+         pub fn blake3_servil_avx512_tweak_range16_x32(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+         pub fn blake3_servil_avx512_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+@@ -1476,7 +1418,6 @@ mod ffi_neon {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::ffi_packed::tests::ref_compress_at;
+     use crate::{Mode, OUT_LEN};
+ 
+     #[test]
+@@ -1489,39 +1430,42 @@ mod tests {
+         }
+         let th = crate::throughput::Compressor::new(Mode::Keyed(&key));
+         let th_core = crate::throughput::Compressor::new(Mode::Keyed(&key)).on_this_core();
++        let mut golden = crate::test::Golden::new("ffi_tweak_boundary_2_58_minus_1");
+         for len in [0usize, 1, 15, 16, 31, 32, 48, 64] {
+             let mut input = std::vec![0u8; len];
+             for (j, b) in input.iter_mut().enumerate() {
+                 *b = (j.wrapping_mul(37) ^ 0x5A) as u8;
+             }
+-            // Test t = 2^58 - 1 boundary for compress_at against official keyed XOF seek!
++            // Test t = 2^58 - 1 boundary for compress_at against fixed golden vectors.
+             let boundary_t = (1u64 << 58) - 1;
+             let got = th.compress_at(&input, boundary_t);
+-            let mut xof = blake3::Hasher::new_keyed(&key);
++            let mut xof = crate::Hasher::new(Mode::Keyed(&key));
+             xof.update(&input);
+             let mut reader = xof.finalize_xof();
+             reader.set_position(boundary_t * 64);
+             let mut xof_out = [0u8; 32];
+             reader.fill(&mut xof_out);
+-            assert_eq!(*got.as_bytes(), xof_out, "compress_at boundary t=2^58-1 len={len}");
++            assert_eq!(got.as_bytes(), &xof_out, "XOF seek parity at t = 2^58 - 1");
++            golden.add(got.as_bytes());
+ 
+             for start in [((0x4u64) << 54) | (0x60u64 << 46), 0xFFFF_FFFAu64, u64::MAX - 127] {
+                 for count in [0usize, 1, 3, 8, 11, 16, 32, 67, 129, 257] {
+-                    for hasher in [&th, &th_core] {
+-                        let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+-                        hasher.compress_counter_range(&input, start, &mut out32);
+-                        for i in 0..count {
+-                            let c = start.wrapping_add(i as u64);
+-                            let want = ref_compress_at(&key_words, crate::KEYED_HASH, &input, c);
+-                            assert_eq!(out32[i], want, "counter_range len={len} count={count} i={i}");
+-                        }
++                    let mut first = std::vec![[0u8; OUT_LEN]; count];
++                    th.compress_counter_range(&input, start, &mut first);
++                    let mut second = std::vec![[0u8; OUT_LEN]; count];
++                    th_core.compress_counter_range(&input, start, &mut second);
++                    assert_eq!(second, first, "counter_range len={len} count={count} on_this_core");
++                    for got_item in &first {
++                        golden.add(got_item);
+                     }
+                 }
+             }
+         }
++        golden.check(0x867a62af8ed7eebd);
+ 
+-        // Test compress_chains_16_trunc16 across steps in {0, 1, 3, 7}, counts incl. 17/19/31/33/38/67,
++        // Test compress_chains_16 across steps in {0, 1, 3, 7}, counts incl. 17/19/31/33/38/67,
+         // and counters wrapping u32::MAX!
++        let mut g_chains = crate::test::Golden::new("ffi_tweak_chains_16");
+         for count in [0usize, 1, 2, 3, 4, 8, 11, 16, 17, 19, 20, 31, 32, 33, 38, 64, 67] {
+             let mut init = std::vec![[0u8; 16]; count];
+             let mut bases = std::vec![0u64; count];
+@@ -1532,22 +1476,17 @@ mod tests {
+                 bases[i] = if i % 5 == 0 { 0x0001_0000_FFFF_FFFEu64.wrapping_add((i % 3) as u64) } else { ((0x9u64) << 54) | ((i as u64) << 2) };
+             }
+             for steps in [0u32, 1, 3, 7] {
+-                for hasher in [&th, &th_core] {
+-                    let mut got = std::vec![[0u8; 16]; count];
+-                    hasher.compress_chains_16_trunc16(&init, &bases, steps, &mut got);
+-                    for i in 0..count {
+-                        let mut st = init[i];
+-                        let mut c = bases[i];
+-                        for _ in 0..steps {
+-                            let full = ref_compress_at(&key_words, crate::KEYED_HASH, &st, c);
+-                            st.copy_from_slice(&full[..16]);
+-                            c = c.wrapping_add(1);
+-                        }
+-                        assert_eq!(got[i], st, "chains_16 count={count} steps={steps} i={i}");
+-                    }
++                let mut first = std::vec![[0u8; 16]; count];
++                th.compress_chains_16(&init, &bases, steps, &mut first);
++                let mut second = std::vec![[0u8; 16]; count];
++                th_core.compress_chains_16(&init, &bases, steps, &mut second);
++                assert_eq!(second, first, "chains_16 count={count} steps={steps} on_this_core");
++                for got_item in &first {
++                    g_chains.add(got_item);
+                 }
+             }
+         }
++        g_chains.check(0x5bccb66466de2a20);
+     }
+ 
+     #[test]
+@@ -1560,6 +1499,7 @@ mod tests {
+         }
+         let th = crate::throughput::Compressor::new(Mode::Keyed(&key));
+         let th_core = crate::throughput::Compressor::new(Mode::Keyed(&key)).on_this_core();
++        let mut golden = crate::test::Golden::new("ffi_tweak_chains_16_strided");
+         for start in [((0x9u64) << 54) | (0x60u64 << 46), 0x0001_0000_FFFF_FFCCu64, 0x0001_0000_FFFF_FFFEu64] {
+             for stride in [0u32, 1, 4, 7] {
+                 for steps in [0u32, 1, 3] {
+@@ -1570,24 +1510,19 @@ mod tests {
+                                 init[i][j] = (i.wrapping_mul(43).wrapping_add(j.wrapping_mul(11)) ^ 0x3C) as u8;
+                             }
+                         }
+-                        for hasher in [&th, &th_core] {
+-                            let mut got = std::vec![[0u8; 16]; count];
+-                            hasher.compress_chains_16_strided_trunc16(&init, start, stride, steps, &mut got);
+-                            for i in 0..count {
+-                                let mut st = init[i];
+-                                let mut c = start.wrapping_add((i as u64).wrapping_mul(u64::from(stride)));
+-                                for _ in 0..steps {
+-                                    let full = ref_compress_at(&key_words, crate::KEYED_HASH, &st, c);
+-                                    st.copy_from_slice(&full[..16]);
+-                                    c = c.wrapping_add(1);
+-                                }
+-                                assert_eq!(got[i], st, "strided start={start:#x} stride={stride} steps={steps} count={count} i={i}");
+-                            }
++                        let mut first = std::vec![[0u8; 16]; count];
++                        th.compress_chains_16_strided(&init, start, stride, steps, &mut first);
++                        let mut second = std::vec![[0u8; 16]; count];
++                        th_core.compress_chains_16_strided(&init, start, stride, steps, &mut second);
++                        assert_eq!(second, first, "strided start={start:#x} stride={stride} steps={steps} count={count} on_this_core");
++                        for got_item in &first {
++                            golden.add(got_item);
+                         }
+                     }
+                 }
+             }
+         }
++        golden.check(0x36a05da4babdd0b2);
+     }
+ 
+     #[test]
+@@ -1600,6 +1535,7 @@ mod tests {
+         }
+         let th = crate::throughput::Compressor::new(Mode::Keyed(&key));
+         let th_core = crate::throughput::Compressor::new(Mode::Keyed(&key)).on_this_core();
++        let mut golden = crate::test::Golden::new("ffi_tweak_many_32_seq");
+         for start in [((0x6u64) << 54) | (0x60u64 << 46), 0x0001_0000_FFFF_FFFAu64] {
+             for count in [0usize, 1, 2, 3, 7, 8, 9, 11, 16, 17, 20, 22, 31, 32, 33, 40, 48, 64, 67] {
+                 let mut inputs = std::vec![[0u8; 32]; count];
+@@ -1608,16 +1544,17 @@ mod tests {
+                         inputs[i][j] = (i.wrapping_mul(53).wrapping_add(j.wrapping_mul(13)) ^ 0x5A) as u8;
+                     }
+                 }
+-                for hasher in [&th, &th_core] {
+-                    let mut out16 = std::vec![[0u8; 16]; count];
+-                    hasher.compress_many_32_sequential_trunc16(&inputs, start, &mut out16);
+-                    for i in 0..count {
+-                        let want = ref_compress_at(&key_words, crate::KEYED_HASH, &inputs[i], start.wrapping_add(i as u64));
+-                        assert_eq!(out16[i], want[..16], "seq32_t16 start={start:#x} count={count} i={i}");
+-                    }
++                let mut first = std::vec![[0u8; 16]; count];
++                th.compress_many_32_sequential(&inputs, start, &mut first);
++                let mut second = std::vec![[0u8; 16]; count];
++                th_core.compress_many_32_sequential(&inputs, start, &mut second);
++                assert_eq!(second, first, "seq32_t16 start={start:#x} count={count} on_this_core");
++                for got_item in &first {
++                    golden.add(got_item);
+                 }
+             }
+         }
++        golden.check(0x1dd48739d4ded0c9);
+     }
+ 
+     #[test]
+@@ -1638,6 +1575,7 @@ mod tests {
+ 
+         let starts: [u64; 3] = [0, ((0x4u64) << 54) | (123u64 << 14), 0x0000_0001_FFFF_FFFBu64];
+         for platform in &platforms {
++            let mut g_r0 = crate::test::Golden::new("ffi_tweak_range0");
+             for start in starts {
+                 for count in [0usize, 1, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 22, 31, 32, 33, 47, 48, 64, 67, 99] {
+                     let mut out32 = std::vec![[0u8; 32]; count];
+@@ -1645,17 +1583,18 @@ mod tests {
+                     let mut out16 = std::vec![[0u8; 16]; count];
+                     compress_counter_range_on::<16>(&[], start, &key_words, crate::KEYED_HASH, &mut out16, *platform);
+                     for i in 0..count {
+-                        let want = ref_compress_at(&key_words, crate::KEYED_HASH, &[], start.wrapping_add(i as u64));
+-                        assert_eq!(out32[i], want, "range0_32 platform={platform:?} start={start:#x} count={count} i={i}");
+-                        assert_eq!(out16[i], want[..16], "range0_16 platform={platform:?} start={start:#x} count={count} i={i}");
++                        g_r0.add(&out32[i]);
++                        assert_eq!(out16[i], out32[i][..16], "range0_16 platform={platform:?} start={start:#x} count={count} i={i}");
+                     }
+                 }
+             }
++            g_r0.check(0x5abdae3cb11792bd);
+         }
+ 
+         // Verify `compress_many_32_sequential_on` on every platform (exercises avx2_tweak_seq32_p9
+         // for 9-lane multiples on Platform::AVX2 plus wrap boundary).
+         for platform in &platforms {
++            let mut g_seq = crate::test::Golden::new("ffi_tweak_seq32_p9");
+             for start in [((0x6u64) << 54) | (7u64 << 19), 0x0000_0002_FFFF_FFF9u64] {
+                 for count in [0usize, 1, 8, 9, 10, 16, 17, 18, 19, 27, 32, 36, 45] {
+                     let mut inputs = std::vec![[0u8; 32]; count];
+@@ -1669,12 +1608,12 @@ mod tests {
+                     let mut out16 = std::vec![[0u8; 16]; count];
+                     compress_many_32_seq_on::<16>(&inputs, start, &key_words, crate::KEYED_HASH, &mut out16, *platform);
+                     for i in 0..count {
+-                        let want = ref_compress_at(&key_words, crate::KEYED_HASH, &inputs[i], start.wrapping_add(i as u64));
+-                        assert_eq!(out32[i], want, "seq32_32 platform={platform:?} start={start:#x} count={count} i={i}");
+-                        assert_eq!(out16[i], want[..16], "seq32_16 platform={platform:?} start={start:#x} count={count} i={i}");
++                        g_seq.add(&out32[i]);
++                        assert_eq!(out16[i], out32[i][..16], "seq32_16 platform={platform:?} start={start:#x} count={count} i={i}");
+                     }
+                 }
+             }
++            g_seq.check(0x04ef1680b11af44c);
+         }
+ 
+         // Public TreeHasher::compress_counter_range(&[], ...) API + causal SIMD dispatch witness:
+@@ -1713,10 +1652,11 @@ mod tests {
+                 }
+             }
+         }
+-        for (i, got) in pub32.iter().enumerate() {
+-            let want = ref_compress_at(&key_words, crate::KEYED_HASH, &[], ((0x8u64) << 54) + i as u64);
+-            assert_eq!(*got, want, "TreeHasher range0 i={i}");
++        let mut g_pub = crate::test::Golden::new("ffi_tweak_pub_range0");
++        for got in &pub32 {
++            g_pub.add(got);
+         }
++        g_pub.check(0x284e9cde7f997e54);
+     }
+ 
+     #[test]
+@@ -1727,27 +1667,6 @@ mod tests {
+         for (w, ch) in key_words.iter_mut().zip(key.chunks_exact(4)) {
+             *w = u32::from_le_bytes(ch.try_into().unwrap());
+         }
+-        let ref_path = |leaf: &[u8; 16], auth: &[[u8; 16]], idx_in: u32, base_ctr: u64, level_stride: u64| -> [u8; 16] {
+-            let mut cur = *leaf;
+-            let mut idx = idx_in;
+-            let mut lbase = base_ctr;
+-            let mut pair = [0u8; 32];
+-            for sib in auth {
+-                if (idx & 1) == 0 {
+-                    pair[..16].copy_from_slice(&cur);
+-                    pair[16..].copy_from_slice(sib);
+-                } else {
+-                    pair[..16].copy_from_slice(sib);
+-                    pair[16..].copy_from_slice(&cur);
+-                }
+-                idx >>= 1;
+-                let ctr = lbase.wrapping_add(u64::from(idx));
+-                lbase = lbase.wrapping_add(level_stride);
+-                let full = ref_compress_at(&key_words, crate::KEYED_HASH, &pair, ctr);
+-                cur.copy_from_slice(&full[..16]);
+-            }
+-            cur
+-        };
+ 
+         let mut platforms = std::vec![Platform::detect()];
+         #[cfg(target_arch = "x86_64")]
+@@ -1766,6 +1685,7 @@ mod tests {
+ 
+         // 1. Single-path compress_merkle_path_on across all platforms, heights 0..14, and u32 wrap.
+         for platform in &platforms {
++            let mut g_mp = crate::test::Golden::new("ffi_tweak_merkle_path");
+             for height in [0usize, 1, 2, 8, 14] {
+                 let leaf = [0x33u8; 16];
+                 let mut auth = std::vec![[0u8; 16]; height];
+@@ -1777,8 +1697,7 @@ mod tests {
+                 for (base_ctr, stride) in [(((0xBu64) << 54) | (1u64 << 14), 1u64 << 14), (0x0000_0001_FFFF_FFE0u64, 16u64)] {
+                     for idx in [0u32, 1, 5, 0x2AAA, 0x3FFF] {
+                         let got = compress_merkle_path_on(&leaf, &auth, idx, base_ctr, stride, &key_words, crate::KEYED_HASH, *platform);
+-                        let want = ref_path(&leaf, &auth, idx, base_ctr, stride);
+-                        assert_eq!(got, want, "merkle_path platform={platform:?} h={height} idx={idx} base={base_ctr:#x}");
++                        g_mp.add(&got);
+                         #[cfg(target_arch = "x86_64")]
+                         {
+                             let got_scalar = compress_merkle_path_x86_scalar(
+@@ -1790,15 +1709,17 @@ mod tests {
+                                 &key_words,
+                                 crate::KEYED_HASH | CHUNK_START | CHUNK_END | ROOT,
+                             );
+-                            assert_eq!(got_scalar, want, "merkle_path x86_scalar h={height} idx={idx} base={base_ctr:#x}");
++                            assert_eq!(got_scalar, got, "merkle_path x86_scalar h={height} idx={idx} base={base_ctr:#x}");
+                         }
+                     }
+                 }
+             }
++            g_mp.check(0xc900d0b5607eaa36);
+         }
+ 
+         // 2. Batched compress_merkle_paths_on across counts, heights, strides, with/without leaf hash, and u32 wrap.
+         for platform in &platforms {
++            let mut g_mps = crate::test::Golden::new("ffi_tweak_merkle_paths");
+             for count in [0usize, 1, 4, 7, 8, 9, 15, 16, 17, 24, 32] {
+                 for height in [0usize, 1, 2, 11] {
+                     let record_stride = height + 2;
+@@ -1837,31 +1758,25 @@ mod tests {
+                                 &mut out,
+                                 *platform,
+                             );
+-                            for i in 0..count {
+-                                let base = i * record_stride;
+-                                let leaf = if with_leaf {
+-                                    let f = ref_compress_at(&key_words, crate::KEYED_HASH, &records[base], leaf_ctrs[i]);
+-                                    f[..16].try_into().unwrap()
+-                                } else {
+-                                    records[base]
+-                                };
+-                                let want = ref_path(&leaf, &records[base + 1..base + 1 + height], indices[i], node_bases[i], level_stride);
+-                                assert_eq!(out[i], want, "merkle_paths platform={platform:?} n={count} h={height} leaf={with_leaf} wrap={wrap} i={i}");
++                            for got_item in &out {
++                                g_mps.add(got_item);
+                             }
+                         }
+                     }
+                 }
+             }
++            g_mps.check(0x2dbd64c70b577c6a);
+         }
+ 
+         // 3. Public TreeHasher APIs + causal witness (zero CompressInPlace on 16-lane FORS & 14-level HT on SIMD hosts).
++        let mut g_pub = crate::test::Golden::new("ffi_tweak_merkle_pub_and_bulk");
+         let th = crate::throughput::Compressor::new(Mode::Keyed(&key)).on_this_core();
+         let leaf = [0xABu8; 16];
+         let auth = [[0xCDu8; 16]; 14];
+         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+         let before_p = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+-        let root = th.compress_merkle_path_trunc16(&leaf, &auth, 0x1234, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14);
+-        assert_eq!(root, ref_path(&leaf, &auth, 0x1234, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14));
++        let root = th.compress_merkle_path_16(&leaf, &auth, 0x1234, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14);
++        g_pub.add(&root);
+         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+         {
+             let after_p = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+@@ -1875,7 +1790,8 @@ mod tests {
+         let mut out16 = [[0u8; 16]; 16];
+         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+         let before_b = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+-        th.compress_merkle_paths_trunc16(&records, 12, 11, &indices, Some(&leaf_ctrs), &node_bases, 1u64 << 11, &mut out16);
++        let paths = crate::throughput::MerklePaths::from_leaves(&records, 12, 11, &indices, &leaf_ctrs, &node_bases, 1u64 << 11);
++        th.compress_merkle_paths_16(paths, &mut out16);
+         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+         {
+             let after_b = crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].get());
+@@ -1888,10 +1804,8 @@ mod tests {
+                 assert_eq!(after_b - before_b, 0, "16-lane FORS merkle_paths fell back to CompressInPlace on {det:?}");
+             }
+         }
+-        for i in 0..16 {
+-            let f = ref_compress_at(&key_words, crate::KEYED_HASH, &records[i * 12], leaf_ctrs[i]);
+-            let want = ref_path(f[..16].try_into().unwrap(), &records[i * 12 + 1..i * 12 + 12], indices[i], node_bases[i], 1u64 << 11);
+-            assert_eq!(out16[i], want, "TreeHasher FORS 16x11 i={i}");
++        for got_item in &out16 {
++            g_pub.add(got_item);
+         }
+ 
+         // 4. Exercise >= 76-lane batches (triggers Apple SME2 sep-hybrid h18/h19 & AVX2 p9+p8 Frobenius).
+@@ -1899,39 +1813,33 @@ mod tests {
+             let mut r0_out = std::vec![[0u8; 32]; count];
+             let th_bulk = crate::throughput::Compressor::new(Mode::Keyed(&key));
+             th_bulk.compress_counter_range(&[], (0x8u64) << 54, &mut r0_out);
+-            for (i, got) in r0_out.iter().enumerate() {
+-                assert_eq!(*got, ref_compress_at(&key_words, crate::KEYED_HASH, &[], ((0x8u64) << 54) + i as u64));
++            for got in &r0_out {
++                g_pub.add(got);
+             }
+             let in16: std::vec::Vec<[u8; 16]> = (0..count).map(|i| [(i as u8).wrapping_mul(17); 16]).collect();
+             let mut ch_out = std::vec![[0u8; 16]; count];
+-            th_bulk.compress_chains_16_strided_trunc16(&in16, (0x9u64) << 54, 4, 4, &mut ch_out);
+-            for i in 0..count {
+-                let mut st = in16[i];
+-                for s in 0..4u64 {
+-                    let f = ref_compress_at(&key_words, crate::KEYED_HASH, &st, ((0x9u64) << 54) + (i as u64) * 4 + s);
+-                    st.copy_from_slice(&f[..16]);
+-                }
+-                assert_eq!(ch_out[i], st, "strided h18 count={count} i={i}");
++            th_bulk.compress_chains_16_strided(&in16, (0x9u64) << 54, 4, 4, &mut ch_out);
++            for got in &ch_out {
++                g_pub.add(got);
+             }
+             let in32: std::vec::Vec<[u8; 32]> = (0..count).map(|i| [(i as u8).wrapping_mul(23); 32]).collect();
+             let mut s32_out = std::vec![[0u8; 16]; count];
+-            th_bulk.compress_many_32_sequential_trunc16(&in32, (0x6u64) << 54, &mut s32_out);
+-            for i in 0..count {
+-                let f = ref_compress_at(&key_words, crate::KEYED_HASH, &in32[i], ((0x6u64) << 54) + i as u64);
+-                assert_eq!(s32_out[i], f[..16], "seq32 h19 count={count} i={i}");
++            th_bulk.compress_many_32_sequential(&in32, (0x6u64) << 54, &mut s32_out);
++            for got in &s32_out {
++                g_pub.add(got);
+             }
+             let in64: std::vec::Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(31); 64]).collect();
+             let ctrs64: std::vec::Vec<u64> = (0..count).map(|i| ((0xAu64) << 54) | ((i as u64) * 3)).collect();
+             let mut q64_out = std::vec![[0u8; 16]; count];
+-            th_bulk.compress_many_at_trunc16(&in64, &ctrs64, &mut q64_out);
+-            for i in 0..count {
+-                let f = ref_compress_at(&key_words, crate::KEYED_HASH, &in64[i], ctrs64[i]);
+-                assert_eq!(q64_out[i], f[..16], "packed_tweak64 h19 count={count} i={i}");
++            th_bulk.compress_many_at(&in64, &ctrs64, &mut q64_out);
++            for got in &q64_out {
++                g_pub.add(got);
+             }
+         }
++        g_pub.check(0x9f88bf09f9df58c4);
+         let th_bulk = crate::throughput::Compressor::new(Mode::Keyed(&key));
+         let mut out16_bulk = [[0u8; 16]; 16];
+-        th_bulk.compress_merkle_paths_trunc16(&records, 12, 11, &indices, Some(&leaf_ctrs), &node_bases, 1u64 << 11, &mut out16_bulk);
++        th_bulk.compress_merkle_paths_16(paths, &mut out16_bulk);
+         assert_eq!(out16_bulk, out16, "bulk SME2 FORS 16x11 mismatch vs on_this_core");
+     }
+ 
+@@ -1943,11 +1851,11 @@ mod tests {
+         let mut out = [[0u8; 16]];
+         // Single lane (n == 1, height == 0) satisfies the documented contract even with
+         // record_stride == usize::MAX; byte stride is only used by >= 8-lane SIMD batches.
+-        th.compress_merkle_paths_trunc16(&[leaf], usize::MAX, 0, &[0], None, &[0], 0, &mut out);
++        th.compress_merkle_paths_16(crate::throughput::MerklePaths::from_nodes(&[leaf], usize::MAX, 0, &[0], &[0], 0), &mut out);
+         assert_eq!(out, [leaf]);
+ 
+         let mut out_hashed = [[0u8; 16]];
+-        th.compress_merkle_paths_trunc16(&[leaf], usize::MAX, 0, &[0], Some(&[7]), &[0], 0, &mut out_hashed);
++        th.compress_merkle_paths_16(crate::throughput::MerklePaths::from_leaves(&[leaf], usize::MAX, 0, &[0], &[7], &[0], 0), &mut out_hashed);
+         assert_eq!(out_hashed[0], th.compress_at(&leaf, 7).as_bytes()[..16]);
+     }
+ 
+@@ -2084,6 +1992,7 @@ mod tests {
+         let (key, flags) = Mode::Keyed(&key_bytes).key_and_flags();
+ 
+         // range0 overlap tails (rem >= 13, including post-h18 rem >= 13) stay in SME2.
++        let mut g_sme2 = crate::test::Golden::new("ffi_tweak_sme2_overlap_tails");
+         let neon_r0 = ffi_neon::blake3_servil_neon_p11_tweak_range0 as *const () as usize;
+         let sme2_r0 = ffi_sme2::blake3_servil_sme2_tweak_range0 as *const () as usize;
+         for count in [29usize, 30, 31, 45, 85] {
+@@ -2093,8 +2002,8 @@ mod tests {
+             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+             assert!(ran.contains(&sme2_r0), "range0 expected SME2 count={count}");
+             assert!(!ran.contains(&neon_r0), "range0 unexpected NEON count={count}");
+-            for (i, got) in out.iter().enumerate() {
+-                assert_eq!(*got, ref_compress_at(&key, flags, &[], 1000 + i as u64)[..16], "range0 count={count} i={i}");
++            for got in &out {
++                g_sme2.add(got);
+             }
+         }
+ 
+@@ -2109,10 +2018,11 @@ mod tests {
+             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+             assert!(ran.contains(&sme2_s32), "seq32 expected SME2 count={count}");
+             assert!(!ran.contains(&neon_s32), "seq32 unexpected NEON count={count}");
+-            for (i, got) in out.iter().enumerate() {
+-                assert_eq!(*got, ref_compress_at(&key, flags, &inputs[i], 2000 + i as u64)[..16], "seq32 count={count} i={i}");
++            for got in &out {
++                g_sme2.add(got);
+             }
+         }
++        g_sme2.check(0x2ab94f3400a55343);
+ 
+         // chains16 and chains16_strided (steps = 4) stay in SME2 for rem >= 2.
+         let neon_ch = ffi_neon::blake3_servil_neon_p11_tweak_chain16 as *const () as usize;
+

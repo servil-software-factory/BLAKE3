@@ -1,0 +1,2243 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-04-ffi-aarch64-sme2-neon`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/src/ffi_neon_hybrid.rs b/src/ffi_neon_hybrid.rs
+index 5f64026d..2fc35ab7 100644
+--- a/src/ffi_neon_hybrid.rs
++++ b/src/ffi_neon_hybrid.rs
+@@ -259,13 +259,17 @@ type Kernel = unsafe extern "C" fn(*const *const u8, u64, *const u32, u64, u64,
+ /// A kernel function paired with the end label of its `.text` code, so
+ /// execution and instruction-cache prefetching share one single source of truth.
+ #[derive(Clone, Copy)]
+-struct KernelEntry {
+-    run: Kernel,
++struct CodeEntry<F: Copy> {
++    run: F,
+     end: *const u8,
+ }
+ 
+-// Sound: `end` points to an immutable `.text` assembly end label.
+-unsafe impl Sync for KernelEntry {}
++// Sound: `end` points to an immutable `.text` assembly end label and `F: Sync`
++// can itself be shared safely across threads.
++unsafe impl<F: Copy + Sync> Sync for CodeEntry<F> {}
++
++type KernelEntry = CodeEntry<Kernel>;
++type PartialKernelEntry = CodeEntry<PartialKernel>;
+ 
+ impl KernelEntry {
+     #[inline(always)]
+@@ -274,16 +278,6 @@ impl KernelEntry {
+     }
+ }
+ 
+-/// A `q<n>` partial-chunk kernel paired with its `.text` end label.
+-#[derive(Clone, Copy)]
+-struct PartialKernelEntry {
+-    run: PartialKernel,
+-    end: *const u8,
+-}
+-
+-// Sound: `end` points to an immutable `.text` assembly end label.
+-unsafe impl Sync for PartialKernelEntry {}
+-
+ impl PartialKernelEntry {
+     #[inline(always)]
+     fn code_range(self) -> (usize, usize) {
+@@ -291,6 +285,12 @@ impl PartialKernelEntry {
+     }
+ }
+ 
++/// Pack `(flags, start, end, last_len)` into the AArch64 hybrid kernel ABI word.
++#[inline(always)]
++const fn pack_flags(flags: u8, start: u8, end: u8, last_len: u8) -> u64 {
++    flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (last_len as u64) << 24
++}
++
+ /// Where each kernel's code ends (labels the generator puts after each).
+ mod ends {
+     unsafe extern "C" {
+@@ -585,39 +585,105 @@ fn family() -> &'static Family {
+     }
+ }
+ 
+-/// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
+-/// bytes (under a chunk) runs on `fam`: derived directly from `fam`'s chunk
+-/// and parent kernel entries so prefetching can never drift from execution.
+-fn prefetch_tree_code_for(fam: &Family, whole: usize, partial: usize, parent_values: usize, mut sink: impl FnMut((usize, usize))) {
+-    let whole = whole.min(GROUP);
+-    if partial > 0 && fam.has_sha3 && partial_pays_for(whole, partial, fam.apple) {
+-        if whole == 1 {
+-            sink(fam.chunk_kernels[2].expect("chunk kernel 2 exists").code_range());
++/// Collected code ranges for a single cold-call prefetch, deduplicated so no
++/// kernel range is prefetched twice (`BLAKE3 #223`). Every NEON hybrid
++/// `Family` has fewer than 32 distinct kernels, so capacity 32 never fills.
++pub struct Prefetch<'a> {
++    fam: &'a Family,
++    ranges: [(usize, usize); 32],
++    len: usize,
++}
++
++impl<'a> Prefetch<'a> {
++    pub fn new() -> Self {
++        Self::for_family(family())
++    }
++
++    fn for_family(fam: &'a Family) -> Self {
++        Self { fam, ranges: [(0, 0); 32], len: 0 }
++    }
++
++    fn add(&mut self, range: (usize, usize)) {
++        if !self.ranges[..self.len].contains(&range) && self.len < self.ranges.len() {
++            self.ranges[self.len] = range;
++            self.len += 1;
++        }
++    }
++
++    /// Chunk kernels for `whole` chunks (clamped to `GROUP`) and `partial` bytes.
++    pub fn chunks(&mut self, whole: usize, partial: usize) {
++        let whole = whole.min(GROUP);
++        if partial > 0 && self.fam.has_sha3 && partial_pays_for(whole, partial, self.fam.apple) {
++            if whole == 1 {
++                self.add(self.fam.chunk_kernels[2].expect("chunk kernel 2 exists").code_range());
++            } else {
++                let lead = whole.saturating_sub(9);
++                for &n in self.fam.chunk_plans[lead] {
++                    self.add(self.fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
++                }
++                self.add(PARTIAL_KERNELS[whole - lead].expect("q kernel exists").code_range());
++            }
+         } else {
+-            let lead = whole.saturating_sub(9);
+-            for &n in fam.chunk_plans[lead] {
+-                sink(fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
++            for &n in self.fam.chunk_plans[whole] {
++                self.add(self.fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
+             }
+-            sink(PARTIAL_KERNELS[whole - lead].expect("q kernel exists").code_range());
+         }
+-    } else {
+-        for &n in fam.chunk_plans[whole] {
+-            sink(fam.chunk_kernels[n].expect("plan names an existing chunk kernel").code_range());
++    }
++
++    /// One level of parent merges over `values` chaining values (clamped to `32`);
++    /// returns the remaining value count.
++    pub fn parents(&mut self, values: usize) -> usize {
++        let values = values.min(32);
++        for &n in self.fam.parent_plans[values / 2] {
++            self.add(self.fam.parent_kernels[n].expect("plan names an existing parent kernel").code_range());
++        }
++        values / 2 + values % 2
++    }
++
++    /// Every level merging `values` chaining values down to two, plus the root scalar kernel.
++    pub fn to_root(&mut self, values: usize) {
++        let mut values = values.min(32);
++        #[cfg(test)]
++        let mut levels = 0u32;
++        while values > 2 {
++            values = self.parents(values);
++            #[cfg(test)]
++            {
++                levels += 1;
++                assert!(levels < 8, "to_root without end");
++            }
++        }
++        self.add(self.fam.parent_kernels[1].expect("root scalar kernel exists").code_range());
++    }
++
++    /// Prefetch every collected range once.
++    pub fn issue(&self) {
++        for &range in &self.ranges[..self.len] {
++            crate::platform::prefetch_code(range);
+         }
+     }
+-    prefetch_parent_code_for(fam, parent_values, sink);
++}
++
++/// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
++/// bytes (under a chunk) runs on `fam`: derived directly from `fam`'s chunk
++/// and parent kernel entries so prefetching can never drift from execution.
++#[cfg(test)]
++fn prefetch_tree_code_for(fam: &Family, whole: usize, partial: usize, parent_values: usize, mut sink: impl FnMut((usize, usize))) {
++    let mut p = Prefetch::for_family(fam);
++    p.chunks(whole, partial);
++    p.to_root(parent_values);
++    for &range in &p.ranges[..p.len] {
++        sink(range);
++    }
+ }
+ 
+ /// Prefetch the code that merges `values` chaining values to the root on `fam`.
+ fn prefetch_parent_code_for(fam: &Family, values: usize, mut sink: impl FnMut((usize, usize))) {
+-    let mut values = values.min(32);
+-    while values > 2 {
+-        for &n in fam.parent_plans[values / 2] {
+-            sink(fam.parent_kernels[n].expect("plan names an existing parent kernel").code_range());
+-        }
+-        values = values / 2 + values % 2;
++    let mut p = Prefetch::for_family(fam);
++    p.to_root(values);
++    for &range in &p.ranges[..p.len] {
++        sink(range);
+     }
+-    sink(fam.parent_kernels[1].expect("root scalar kernel exists").code_range());
+ }
+ 
+ /// Prefetch the code a tree of `whole` chunks (up to 16) and then `partial`
+@@ -625,6 +691,7 @@ fn prefetch_parent_code_for(fam: &Family, values: usize, mut sink: impl FnMut((u
+ /// (`compress_chunks_parallel` and [`hash_chunks_with_partial`] choose
+ /// them from the same plans), then [`prefetch_parent_code`] once for
+ /// `parent_values` chaining values (clamped to `2..=32`).
++#[cfg(test)]
+ pub fn prefetch_tree_code(whole: usize, partial: usize, parent_values: usize) {
+     prefetch_tree_code_for(family(), whole, partial, parent_values, crate::platform::prefetch_code);
+ }
+@@ -644,116 +711,17 @@ pub fn prefetch_parent_code(values: usize) {
+ /// that, not Apple's.
+ #[inline]
+ pub fn apple_cores() -> bool {
+-    // macOS runs on no other, and its code asks nothing: what Apple's
+-    // cores run stays what was measured on them.
+-    #[cfg(target_vendor = "apple")]
+-    {
+-        true
+-    }
+-    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+-    {
+-        false
+-    }
+-    #[cfg(target_os = "linux")]
+-    {
+-        let detected = crate::platform::high_bits();
+-        if detected & CORES_ASKED == 0 {
+-            return ask_cores();
+-        }
+-        detected & APPLE_CORES != 0
+-    }
+-}
+-
+-/// High-byte cache bits stored in `platform::DETECTED` via `platform::{high_bits, set_high_bits}`.
+-#[cfg(target_os = "linux")]
+-const APPLE_CORES: u16 = 1 << 8;
+-#[cfg(target_os = "linux")]
+-const CORES_ASKED: u16 = 1 << 9;
+-
+-#[cfg(target_os = "linux")]
+-#[cold]
+-#[inline(never)]
+-fn ask_cores() -> bool {
+-    let apple = midr_implementer() == Some(0x61);
+-    crate::platform::set_high_bits(CORES_ASKED | if apple { APPLE_CORES } else { 0 });
+-    apple
+-}
+-
+-/// The implementer byte of MIDR_EL1 (0x61 Apple, 0x41 Arm, 0xc0 Ampere),
+-/// where the Linux kernel lets a program read the register.
+-#[cfg(target_os = "linux")]
+-fn midr_implementer() -> Option<u8> {
+-    use core::ffi::c_ulong;
+-    // AT_HWCAP from <elf.h>, HWCAP_CPUID from <asm/hwcap.h>.
+-    const AT_HWCAP: c_ulong = 16;
+-    const HWCAP_CPUID: c_ulong = 1 << 11;
+-    // Sound: getauxval reads the process's own vector.
+-    if unsafe { crate::os::getauxval(AT_HWCAP) } & HWCAP_CPUID == 0 {
+-        return None;
+-    }
+-    let midr: u64;
+-    // Sound: with HWCAP_CPUID the kernel answers this read at EL0.
+-    unsafe { core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack, preserves_flags)) };
+-    Some(u8::try_from((midr >> 24) & 0xff).expect("masked to 8 bits"))
+-}
+-
+-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+-const SHA3_YES: u16 = 1 << 10;
+-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+-const SHA3_ASKED: u16 = 1 << 11;
+-
+-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+-#[cold]
+-#[inline(never)]
+-fn ask_sha3() -> bool {
+-    let detected = sha3_detect_uncached();
+-    crate::platform::set_high_bits(SHA3_ASKED | if detected { SHA3_YES } else { 0 });
+-    detected
++    crate::platform::apple_cores_cached()
+ }
+ 
+ /// True when the CPU has the SHA-3 extension that provides `xar`. Every
+ /// Apple M-series core and every Armv8.2+ core with `FEAT_SHA3` does. The
+ /// pair kernels rotate with `xar`; the scalar and quad kernels need no
+-/// extension. On bare-metal `aarch64-unknown-none`, falls back to the
+-/// compile-time `target_feature = "sha3"` setting (safe default: `false`).
++/// extension. Populated eagerly during `initialize()` (zero post-init syscalls);
++/// on bare-metal/Windows/BSD targets uses compile-time `target_feature = "sha3"`.
+ #[inline]
+ pub fn sha3_detected() -> bool {
+-    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+-    {
+-        cfg!(target_feature = "sha3")
+-    }
+-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+-    {
+-        let detected = crate::platform::high_bits();
+-        if detected & SHA3_ASKED == 0 {
+-            return ask_sha3();
+-        }
+-        detected & SHA3_YES != 0
+-    }
+-}
+-
+-#[cfg(target_vendor = "apple")]
+-fn sha3_detect_uncached() -> bool {
+-    use core::ffi::c_void;
+-    let mut value: u32 = 0;
+-    let mut size = core::mem::size_of::<u32>();
+-    // Sound: `c"hw.optional.arm.FEAT_SHA3"` is NUL-terminated, `value` and
+-    // `size` are live writable stack storage for a 4-byte sysctl query, and
+-    // `newp` is null with length 0.
+-    let rc =
+-        unsafe { crate::os::sysctlbyname(c"hw.optional.arm.FEAT_SHA3".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
+-    rc == 0 && value != 0
+-}
+-
+-#[cfg(target_os = "linux")]
+-fn sha3_detect_uncached() -> bool {
+-    use core::ffi::c_ulong;
+-    // AT_HWCAP from <elf.h> and HWCAP_SHA3 from <asm/hwcap.h>.
+-    const AT_HWCAP: c_ulong = 16;
+-    const HWCAP_SHA3: c_ulong = 1 << 17;
+-    // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
+-    let hwcap = unsafe { crate::os::getauxval(AT_HWCAP) };
+-    (hwcap & HWCAP_SHA3) != 0
++    crate::platform::sha3_cached()
+ }
+ 
+ /// Compress `count` whole 64-byte blocks of one chunk into `cv`, all with
+@@ -941,6 +909,70 @@ pub fn hash_chunk_slice_unrolled(input: &[u8], key: &CVWords, counter: u64, flag
+     hash_chunk_slice::<true>(input, key, counter, flags, end_flags, out);
+ }
+ 
++/// Shared `k2` + (`c1u` or `c1`) paired-chunk helper for one whole 1,024-byte
++/// chunk (`c0`) beside a partial chunk of `2..=16` blocks (`partial.len() > 64`
++/// and `partial.len() < CHUNK_LEN`, `sha3_detected() == true`): hashes the
++/// `paired` whole shared prefix blocks side by side on `k2`, then finishes `c0`'s
++/// remaining `16 - paired` blocks and `partial`'s final block via
++/// [`hash_chunk_with::<UNROLLED>`] (keeping cold `c1` and hot `c1u` distinct).
++#[inline(always)]
++unsafe fn hash_whole_and_partial_k2<const UNROLLED: bool>(
++    c0: &[u8; CHUNK_LEN],
++    partial: &[u8],
++    key: &CVWords,
++    counter: u64,
++    flags: u8,
++    flags_start: u8,
++    flags_end: u8,
++    out0: &mut [u8; OUT_LEN],
++    out1: &mut [u8; OUT_LEN],
++) {
++    let paired = partial.len().div_ceil(BLOCK_LEN) - 1;
++    let mut halfway = [0u8; 2 * OUT_LEN];
++    let table = [c0.as_ptr(), partial.as_ptr()];
++    let packed_pair = flags as u64 | (flags_start as u64) << 8 | (BLOCK_LEN as u64) << 24;
++    crate::ran_kernel(asm::blake3_servil_hybrid_k2 as *const ());
++    // Sound: `paired` is in `1..=15`, `c0` is 1024 B, `partial` has `> paired * 64`
++    // readable bytes, `halfway` holds 2 CVs, and caller verified SHA-3.
++    unsafe {
++        asm::blake3_servil_hybrid_k2(table.as_ptr(), paired as u64, key.as_ptr(), counter, packed_pair, halfway.as_mut_ptr());
++    }
++    let cv0 = crate::platform::words_from_le_bytes_32(halfway[..OUT_LEN].try_into().unwrap());
++    let rest_blocks = CHUNK_LEN / BLOCK_LEN - paired;
++    let rest_ptr = c0[paired * BLOCK_LEN..].as_ptr();
++    let last_whole: &[u8; BLOCK_LEN] = c0[CHUNK_LEN - BLOCK_LEN..].try_into().unwrap();
++    // Sound: `rest_blocks` is in `1..=15` and `c0` holds `rest_blocks * 64` bytes ending at `last_whole`.
++    unsafe {
++        hash_chunk_with::<UNROLLED>(rest_ptr, rest_blocks, last_whole, u8::try_from(BLOCK_LEN).unwrap(), &cv0, counter, flags, 0, flags_end, out0);
++    }
++    let cv1 = crate::platform::words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
++    let last_slice = &partial[paired * BLOCK_LEN..];
++    let mut pad;
++    let last_block: &[u8; BLOCK_LEN] = match last_slice.try_into() {
++        Ok(full) => full,
++        Err(_) => {
++            pad = [0u8; BLOCK_LEN];
++            pad[..last_slice.len()].copy_from_slice(last_slice);
++            &pad
++        }
++    };
++    // Sound: `blocks == 1` and `last_block` holds 64 initialized bytes.
++    unsafe {
++        hash_chunk_with::<UNROLLED>(
++            last_block.as_ptr(),
++            1,
++            last_block,
++            u8::try_from(last_slice.len()).expect("tail <= 64"),
++            &cv1,
++            counter + 1,
++            flags,
++            0,
++            flags_end,
++            out1,
++        );
++    }
++}
++
+ /// Safe two-chunk (`1025..=2048 B`) child-CV pair on unrolled `c1u` (+ `k2`
+ /// when SHA-3 is available) for `TreeHasher` and `Pipeline`.
+ pub fn hash_two_chunks_unrolled(input: &[u8], key: &CVWords, counter: u64, flags: u8) -> [[u8; OUT_LEN]; 2] {
+@@ -959,59 +991,11 @@ pub fn hash_two_chunks_unrolled(input: &[u8], key: &CVWords, counter: u64, flags
+         return out;
+     }
+     if rest.len() > BLOCK_LEN && sha3_detected() {
+-        let paired = rest.len().div_ceil(BLOCK_LEN) - 1;
+-        let mut halfway = [0u8; 2 * OUT_LEN];
+-        let table = [c0.as_ptr(), rest.as_ptr()];
+-        let packed_pair = flags as u64 | (crate::CHUNK_START as u64) << 8 | (BLOCK_LEN as u64) << 24;
+-        crate::ran_kernel(asm::blake3_servil_hybrid_k2 as *const ());
+-        // Sound: `paired` is in 1..=15, `c0` is 1024 B, `rest` has `> paired * 64` bytes, and `sha3_detected()` is true.
+-        unsafe {
+-            asm::blake3_servil_hybrid_k2(table.as_ptr(), paired as u64, key.as_ptr(), counter, packed_pair, halfway.as_mut_ptr());
+-        }
+-        let cv0 = crate::platform::words_from_le_bytes_32(halfway[..OUT_LEN].try_into().unwrap());
+-        let rest_blocks = CHUNK_LEN / BLOCK_LEN - paired;
+-        let rest_ptr = c0[paired * BLOCK_LEN..].as_ptr();
+-        let last_whole: &[u8; BLOCK_LEN] = c0[CHUNK_LEN - BLOCK_LEN..].try_into().unwrap();
+-        // Sound: `rest_blocks` is in 1..=15 and `c0` holds `rest_blocks * 64` bytes ending at `last_whole`.
++        let c0_arr: &[u8; CHUNK_LEN] = c0.try_into().unwrap();
++        let [out0, out1] = &mut out;
++        // Sound: `rest.len()` is in `65..=1023`, `c0_arr` is 1024 B, and `sha3_detected()` is true.
+         unsafe {
+-            hash_chunk_with::<true>(
+-                rest_ptr,
+-                rest_blocks,
+-                last_whole,
+-                u8::try_from(BLOCK_LEN).unwrap(),
+-                &cv0,
+-                counter,
+-                flags,
+-                0,
+-                crate::CHUNK_END,
+-                &mut out[0],
+-            );
+-        }
+-        let cv1 = crate::platform::words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
+-        let last_slice = &rest[paired * BLOCK_LEN..];
+-        let mut pad;
+-        let last_block: &[u8; BLOCK_LEN] = match last_slice.try_into() {
+-            Ok(full) => full,
+-            Err(_) => {
+-                pad = [0u8; BLOCK_LEN];
+-                pad[..last_slice.len()].copy_from_slice(last_slice);
+-                &pad
+-            }
+-        };
+-        // Sound: `blocks == 1` and `last_block` holds 64 initialized bytes.
+-        unsafe {
+-            hash_chunk_with::<true>(
+-                last_block.as_ptr(),
+-                1,
+-                last_block,
+-                u8::try_from(last_slice.len()).expect("tail <= 64"),
+-                &cv1,
+-                counter + 1,
+-                flags,
+-                0,
+-                crate::CHUNK_END,
+-                &mut out[1],
+-            );
++            hash_whole_and_partial_k2::<true>(c0_arr, rest, key, counter, flags, crate::CHUNK_START, crate::CHUNK_END, out0, out1);
+         }
+         return out;
+     }
+@@ -1111,62 +1095,27 @@ pub unsafe fn hash_chunks_with_partial(
+     assert!(chunks.len() != 1 || partial.len() > BLOCK_LEN, "n == 1 requires a partial chunk of more than one block (> 64 B)");
+     assert!(out.len() >= (chunks.len() + 1) * OUT_LEN);
+     assert!(sha3_detected(), "hash_chunks_with_partial requires AArch64 SHA-3");
+-    // Ten whole chunks and more: the first ones through the usual plans,
+-    // so the q kernel takes the last nine or fewer.
++    // Ten whole chunks and more: the first ones through the active family's
++    // plans (matching `Prefetch::chunks`), so the q kernel takes the last nine
++    // or fewer.
+     let lead = chunks.len().saturating_sub(9);
+     if lead > 0 {
+-        let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (BLOCK_LEN as u64) << 24;
++        let fam = family();
++        let packed = pack_flags(flags, flags_start, flags_end, BLOCK_LEN as u8);
+         // Sound: `lead <= chunks.len()`, each chunk is 1024 readable bytes, and `out` was asserted large enough for `chunks.len() + 1` digests.
+         unsafe {
+-            run_plan(CHUNK_PLANS[lead], &CHUNK_KERNELS, chunks.as_ptr() as *const *const u8, CHUNK_LEN / BLOCK_LEN, key, counter, 1, packed, out);
++            run_plan(fam.chunk_plans[lead], fam.chunk_kernels, chunks.as_ptr() as *const *const u8, CHUNK_LEN / BLOCK_LEN, key, counter, 1, packed, out);
+         }
+     }
+     let (chunks, counter, out) = (&chunks[lead..], counter + lead as u64, &mut out[lead * OUT_LEN..]);
+     let n = chunks.len();
+     if n == 1 {
+-        // One whole chunk + a partial chunk of 2..=16 blocks (`1089..=2047 B`):
+-        // hash the first `paired` whole blocks of both chunks side by side on
+-        // `k2` (2-lane NEON `xar` pair, zero duplicate lane and zero stack copy),
+-        // then finish the whole chunk's remaining `16 - paired` blocks and the
+-        // partial chunk's single final block on `c1`.
+-        let paired = partial.len().div_ceil(BLOCK_LEN) - 1;
+-        let mut halfway = [0u8; 2 * OUT_LEN];
+-        let table = [chunks[0].as_ptr(), partial.as_ptr()];
+-        let packed_pair = flags as u64 | (flags_start as u64) << 8 | (BLOCK_LEN as u64) << 24;
+-        crate::ran_kernel(asm::blake3_servil_hybrid_k2 as *const ());
+-        // Sound: `paired` is in 1..=15, `chunks[0]` is 1024 B and `partial` has
+-        // `> paired * 64` readable bytes, `halfway` holds 2 CVs, and caller verified SHA-3.
+-        unsafe {
+-            asm::blake3_servil_hybrid_k2(table.as_ptr(), paired as u64, key.as_ptr(), counter, packed_pair, halfway.as_mut_ptr());
+-        }
+-        // Whole chunk's remaining `16 - paired` blocks from its intermediate CV.
+-        let cv0 = crate::platform::words_from_le_bytes_32(halfway[..OUT_LEN].try_into().unwrap());
+-        let rest_blocks = CHUNK_LEN / BLOCK_LEN - paired;
+-        let rest_ptr = chunks[0][paired * BLOCK_LEN..].as_ptr();
+-        let last_whole = chunks[0][CHUNK_LEN - BLOCK_LEN..].as_ptr();
+-        let packed_rest = flags as u64 | (flags_end as u64) << 16 | (BLOCK_LEN as u64) << 24;
+-        crate::ran_kernel(asm::blake3_servil_hybrid_c1 as *const ());
+-        // Sound: `rest_blocks` is in 1..=15, `rest_ptr` reaches `rest_blocks * 64` bytes
+-        // ending at `last_whole`, and `out[..OUT_LEN]` is writable.
++        let (out0, rest_out) = out.split_at_mut(OUT_LEN);
++        let out0: &mut [u8; OUT_LEN] = out0.try_into().unwrap();
++        let out1: &mut [u8; OUT_LEN] = (&mut rest_out[..OUT_LEN]).try_into().unwrap();
++        // Sound: `partial.len()` is in `65..=1023`, `chunks[0]` is 1024 B, and `sha3_detected()` was asserted above.
+         unsafe {
+-            asm::blake3_servil_hybrid_c1(rest_ptr, rest_blocks as u64, cv0.as_ptr(), counter, packed_rest, out.as_mut_ptr(), last_whole);
+-        }
+-        // Partial chunk's final block (`1..=64` bytes) from its intermediate CV.
+-        let cv1 = crate::platform::words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
+-        let last_slice = &partial[paired * BLOCK_LEN..];
+-        let mut pad;
+-        let last_ptr = if last_slice.len() == BLOCK_LEN {
+-            last_slice.as_ptr()
+-        } else {
+-            pad = [0u8; BLOCK_LEN];
+-            pad[..last_slice.len()].copy_from_slice(last_slice);
+-            pad.as_ptr()
+-        };
+-        let packed_last = flags as u64 | (flags_end as u64) << 16 | (last_slice.len() as u64) << 24;
+-        crate::ran_kernel(asm::blake3_servil_hybrid_c1 as *const ());
+-        // Sound: `blocks == 1`, `last_ptr` reaches 64 initialized bytes, and `out[OUT_LEN..2 * OUT_LEN]` is writable.
+-        unsafe {
+-            asm::blake3_servil_hybrid_c1(last_ptr, 1, cv1.as_ptr(), counter + 1, packed_last, out[OUT_LEN..].as_mut_ptr(), last_ptr);
++            hash_whole_and_partial_k2::<false>(chunks[0], partial, key, counter, flags, flags_start, flags_end, out0, out1);
+         }
+         return;
+     }
+@@ -1196,7 +1145,7 @@ pub unsafe fn hash_chunks_with_partial(
+         *slot = chunk.as_ptr();
+     }
+     table[n] = part_ptr;
+-    let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (BLOCK_LEN as u64) << 24;
++    let packed = pack_flags(flags, flags_start, flags_end, BLOCK_LEN as u8);
+     // Sound: `table[..n]` holds 1024-byte buffers, `table[n]` holds `blocks * BLOCK_LEN`
+     // initialized bytes (proved exact bound for `q2..q9` in `prove_hybrid.py`), `out` holds
+     // `n + 1` digests, and caller verified SHA-3.
+@@ -1304,7 +1253,7 @@ unsafe fn hash_many_in_raw(
+     } else {
+         (family.parent_plans, family.parent_kernels, 0)
+     };
+-    let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (last_len as u64) << 24;
++    let packed = pack_flags(flags, flags_start, flags_end, last_len as u8);
+ 
+     let mut done = 0;
+     while done < total {
+@@ -1483,6 +1432,7 @@ mod test {
+     /// the plain and keyed modes: each lane's output is hash()'s digest.
+     #[test]
+     fn test_hash_last_lanes_against_hash() {
++        crate::initialize();
+         if !sha3_detected() {
+             return;
+         }
+@@ -1547,6 +1497,7 @@ mod test {
+     /// family, so its other tests run that one's plans and no other's.
+     #[test]
+     fn test_every_family_against_the_scalar_kernel() {
++        crate::initialize();
+         let families: &[(&str, &Family)] =
+             if sha3_detected() { &[("Apple's", &WITH_SHA3), ("other", &OTHER), ("plain", &PLAIN)] } else { &[("plain", &PLAIN)] };
+         let key: CVWords = core::array::from_fn(|i| 0x9e37_79b9u32.wrapping_mul(i as u32 + 3));
+@@ -1633,6 +1584,7 @@ mod test {
+     #[test]
+     #[cfg(target_os = "linux")]
+     fn test_the_family_is_the_cpus_as_cpuinfo_has_it() {
++        crate::initialize();
+         let info = std::fs::read_to_string("/proc/cpuinfo").expect("/proc/cpuinfo");
+         let field =
+             |name: &str| -> std::vec::Vec<&str> { info.lines().filter(|l| l.starts_with(name)).filter_map(|l| l.split(':').nth(1)).map(str::trim).collect() };
+@@ -1644,16 +1596,17 @@ mod test {
+         let has = |feature: &str| features.iter().all(|f| f.split_whitespace().any(|w| w == feature));
+         let all_apple = implementers.iter().all(|i| i.eq_ignore_ascii_case("0x61"));
+         let no_apple = implementers.iter().all(|i| !i.eq_ignore_ascii_case("0x61"));
++        let midr = crate::platform::midr_implementer_for_test();
+         if has("cpuid") {
+-            let got = midr_implementer().map(|byte| std::format!("{byte:#04x}")).expect("cpuid feature exposes MIDR_EL1");
++            let got = midr.map(|byte| std::format!("{byte:#04x}")).expect("cpuid feature exposes MIDR_EL1");
+             assert!(implementers.iter().any(|i| i.eq_ignore_ascii_case(&got)), "the register's byte {got} is in {implementers:?}");
+             if all_apple || no_apple {
+-                assert_eq!(midr_implementer() == Some(0x61), all_apple, "implementers {implementers:?}");
++                assert_eq!(midr == Some(0x61), all_apple, "implementers {implementers:?}");
+                 assert_eq!(apple_cores(), all_apple, "the answer, asked");
+                 assert_eq!(apple_cores(), all_apple, "the answer kept");
+             }
+         } else {
+-            assert_eq!((midr_implementer(), apple_cores()), (None, false), "no register to read: not Apple's");
++            assert_eq!((midr, apple_cores()), (None, false), "no register to read: not Apple's");
+         }
+         assert_eq!(sha3_detected(), has("sha3"));
+         let want: &Family = if !has("sha3") {
+@@ -1676,12 +1629,14 @@ mod test {
+     #[test]
+     #[cfg(target_vendor = "apple")]
+     fn test_a_mac_runs_apples_plans() {
++        crate::initialize();
+         assert!(apple_cores());
+         assert!(core::ptr::eq(family(), &WITH_SHA3));
+     }
+ 
+     #[test]
+     fn test_kernel_code_ranges() {
++        crate::initialize();
+         // Every registered kernel across all three families (`WITH_SHA3`, `OTHER`,
+         // `PLAIN`) and `PARTIAL_KERNELS` has a valid non-empty `.text` span.
+         for fam in [&WITH_SHA3, &OTHER, &PLAIN] {
+@@ -1767,8 +1722,6 @@ mod test {
+                 asm::blake3_servil_hybrid_pn6 as *const () as usize,
+                 asm::blake3_servil_hybrid_pn2 as *const () as usize,
+                 asm::blake3_servil_hybrid_k1 as *const () as usize,
+-                asm::blake3_servil_hybrid_k1 as *const () as usize,
+-                asm::blake3_servil_hybrid_k1 as *const () as usize,
+             ]
+         );
+         let mut p8 = std::vec::Vec::new();
+@@ -1783,12 +1736,17 @@ mod test {
+         prefetch_tree_code_for(&OTHER, 2, 500, 3, |r| o2p.push(r.0));
+         assert_eq!(o2p[0], asm::blake3_servil_hybrid_q2 as *const () as usize);
+ 
+-        // 3. WITH_SHA3 (Apple): size 6 prefetches k6 + p3 + p3 for 12 CVs.
++        // 3. WITH_SHA3 (Apple): size 6 prefetches k6 + p3 (deduplicated) + k1 for 12 CVs.
+         let mut a6 = std::vec::Vec::new();
+         prefetch_tree_code_for(&WITH_SHA3, 6, 0, 12, |r| a6.push(r.0));
+-        assert_eq!(a6[0], asm::blake3_servil_hybrid_k6 as *const () as usize);
+-        assert_eq!(a6[1], asm::blake3_servil_hybrid_p3 as *const () as usize);
+-        assert_eq!(a6[2], asm::blake3_servil_hybrid_p3 as *const () as usize);
++        assert_eq!(
++            a6,
++            std::vec![
++                asm::blake3_servil_hybrid_k6 as *const () as usize,
++                asm::blake3_servil_hybrid_p3 as *const () as usize,
++                asm::blake3_servil_hybrid_k1 as *const () as usize,
++            ]
++        );
+     }
+ 
+     /// The groups of four against fixed values (crate::test::xof_groups_sweep).
+@@ -1804,6 +1762,7 @@ mod test {
+     /// with 32-bit counter carry), verified against `ChunkState`.
+     #[test]
+     fn test_hash_chunks_with_partial_pair_and_q2_q9() {
++        crate::initialize();
+         if !sha3_detected() {
+             return;
+         }
+@@ -1926,6 +1885,7 @@ mod test {
+     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+     #[test]
+     fn test_hash_chunks_with_partial_guard_pages() {
++        crate::initialize();
+         use crate::test::guard::Guarded;
+         if !sha3_detected() {
+             return;
+@@ -1991,6 +1951,7 @@ mod test {
+ 
+     #[test]
+     fn prefetch_helpers_clamp_out_of_range_counts_without_panicking() {
++        crate::initialize();
+         let mut count = 0usize;
+         prefetch_tree_code_for(&PLAIN, GROUP + 5, 100, 99, |_| count += 1);
+         assert!(count > 0);
+diff --git a/src/ffi_output_aarch64.rs b/src/ffi_output_aarch64.rs
+index 20054bd6..02a0b479 100644
+--- a/src/ffi_output_aarch64.rs
++++ b/src/ffi_output_aarch64.rs
+@@ -21,12 +21,10 @@ unsafe extern "C" {
+     ) -> u64;
+ }
+ 
+-#[cfg(test)]
+-pub(crate) fn lanes(platform: Platform) -> usize {
+-    match platform {
+-        Platform::SME2 => 16,
+-        Platform::NEON => 8,
+-    }
++/// Number of independent-output lanes per AArch64 NEON `output8` call.
++#[inline(always)]
++pub(crate) fn lanes(_platform: Platform) -> usize {
++    8
+ }
+ 
+ /// Hash all full 8-lane NEON groups of independent counter-zero compressions
+@@ -47,95 +45,30 @@ pub(crate) fn hash_groups_arm(inputs: &[Input<'_>], out: &mut [[u8; OUT_LEN]]) -
+     groups * 8
+ }
+ 
+-/// Hash `count` independent single-block (`0..=64` B) messages, each under its
+-/// own prepared [`crate::throughput::TreeHasher`] (`key` and `flags` may differ
+-/// per lane without ever comparing keys), using the AArch64 NEON 8-lane
+-/// `neon_output8` kernel. Returns how many digests were written (leaving `0..4`
+-/// trailing items for serial fallback).
+-pub(crate) fn hash_independent_one_block<'a>(
+-    count: usize,
+-    tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
+-    input: impl Fn(usize) -> &'a [u8],
+-    mut output: impl FnMut(usize, [u8; OUT_LEN]),
+-    _platform: Platform,
+-) -> usize {
+-    const PAD8_MIN: usize = 4;
+-    let base_flags = crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
+-    let mut done = 0usize;
+-    let mut run_tile = |start: usize, n: usize| {
+-        let mut out = [[0u8; OUT_LEN]; 8];
+-        let all_full = (0..n).all(|j| input(start + j).len() == crate::BLOCK_LEN);
+-        if all_full {
+-            let descs: [Input<'_>; 8] = core::array::from_fn(|j| {
+-                let idx = start + j.min(n - 1);
+-                let d = tree(idx).domain();
+-                let block: &[u8; crate::BLOCK_LEN] = input(idx).try_into().unwrap();
+-                Input::new(block, d.key(), crate::BLOCK_LEN as u8, d.flags() | base_flags)
+-            });
+-            hash_groups_arm(&descs, &mut out);
+-        } else {
+-            let mut pad = [[0u8; crate::BLOCK_LEN]; 8];
+-            let mut lens = [0u8; 8];
+-            for j in 0..n {
+-                let msg = input(start + j);
+-                assert!(msg.len() <= crate::BLOCK_LEN, "an independent short message fits in one block");
+-                pad[j][..msg.len()].copy_from_slice(msg);
+-                lens[j] = msg.len() as u8;
+-            }
+-            let descs: [Input<'_>; 8] = core::array::from_fn(|j| {
+-                let lane = j.min(n - 1);
+-                let d = tree(start + lane).domain();
+-                Input::new(&pad[lane], d.key(), lens[lane], d.flags() | base_flags)
+-            });
+-            hash_groups_arm(&descs, &mut out);
+-        }
+-        for (j, digest) in out[..n].iter().enumerate() {
+-            output(start + j, *digest);
+-        }
+-    };
+-    while count - done >= 8 {
+-        run_tile(done, 8);
+-        done += 8;
+-    }
+-    let rem = count - done;
+-    if rem >= PAD8_MIN {
+-        run_tile(done, rem);
+-        done += rem;
+-    }
+-    done
++/// Compress `1..=W` independent descriptors into `out` on AArch64 NEON `output8`
++/// (`W == 8`), repeating the last descriptor for padding lanes.
++#[inline]
++pub(crate) fn hash_padded_group_into<'a, const W: usize>(_platform: Platform, count: usize, make: impl Fn(usize) -> Input<'a>, out: &mut [[u8; OUT_LEN]; W]) {
++    assert!(W == 8, "AArch64 independent output kernel runs 8-lane NEON");
++    assert!(count > 0 && count <= W, "padded output group holds 1..=W messages");
++    let inputs: [Input<'_>; W] = core::array::from_fn(|j| make(j.min(count - 1)));
++    hash_groups_arm(&inputs, out);
+ }
+ 
+-/// Hash one single-block (`0..=64` B) message under `keys.len()` independent
+-/// 32-byte keys (`KEYED_HASH | CHUNK_START | CHUNK_END | ROOT`, counter `0`)
+-/// using the AArch64 NEON 8-lane `neon_output8` kernel, returning how many
+-/// digests were written (leaving `0..4` trailing keys for serial fallback).
+-pub(crate) fn hash_many_keyed_one_block(
+-    keys: &[[u8; crate::KEY_LEN]],
+-    block: &[u8; crate::BLOCK_LEN],
+-    len: u8,
+-    out: &mut [[u8; OUT_LEN]],
+-    _platform: Platform,
+-) -> usize {
+-    assert_eq!(keys.len(), out.len(), "one digest per key");
+-    const PAD8_MIN: usize = 4;
+-    let flags = crate::KEYED_HASH | crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
+-    let mut done = 0usize;
+-    while out.len() - done >= 8 {
+-        let cvs: [[u32; 8]; 8] = core::array::from_fn(|j| crate::platform::words_from_le_bytes_32(&keys[done + j]));
+-        let descs: [Input<'_>; 8] = core::array::from_fn(|j| Input::new(block, &cvs[j], len, flags));
+-        hash_groups_arm(&descs, &mut out[done..done + 8]);
+-        done += 8;
+-    }
+-    let rem = out.len() - done;
+-    if rem >= PAD8_MIN {
+-        let cvs: [[u32; 8]; 8] = core::array::from_fn(|j| crate::platform::words_from_le_bytes_32(&keys[done + j.min(rem - 1)]));
+-        let descs: [Input<'_>; 8] = core::array::from_fn(|j| Input::new(block, &cvs[j], len, flags));
+-        let mut scratch = [[0u8; OUT_LEN]; 8];
+-        hash_groups_arm(&descs, &mut scratch);
+-        out[done..done + rem].copy_from_slice(&scratch[..rem]);
+-        done += rem;
++/// Compress `1..=W` independent descriptors into an exact-length `out` slice
++/// on AArch64 NEON `output8` (`W == 8`).
++#[inline]
++pub(crate) fn hash_padded_group<'a, const W: usize>(platform: Platform, count: usize, make: impl Fn(usize) -> Input<'a>, out: &mut [[u8; OUT_LEN]]) {
++    assert!(out.len() >= count, "output slice holds at least count digests");
++    if count == W {
++        assert!(W == 8, "AArch64 independent output kernel runs 8-lane NEON");
++        let inputs: [Input<'_>; W] = core::array::from_fn(|j| make(j));
++        hash_groups_arm(&inputs, &mut out[..W]);
++    } else {
++        let mut scratch = [[0u8; OUT_LEN]; W];
++        hash_padded_group_into::<W>(platform, count, make, &mut scratch);
++        out[..count].copy_from_slice(&scratch[..count]);
+     }
+-    done
+ }
+ 
+ /// Hash complete held stages without grouping by their keys.
+@@ -144,7 +77,7 @@ pub(crate) fn hash_many_keyed_one_block(
+ /// threads with small stacks (e.g. 24 KiB on AArch64) never overflow; larger
+ /// turns process in 16-stage L1D-hot blocks (`HeldWorkspace<16>`, 12 KiB).
+ /// Holds `Sme2Turn` only during leaf hashing so the shared SME unit is free
+-/// while NEON `output8` reduces the 4 parent levels.
++/// while NEON `output8` reduces the 3 (all-first-group) or 4 parent levels.
+ pub(crate) fn held_groups(hashers: &mut [Hasher], held: &[usize], platform: Platform) {
+     if held.len() <= 4 {
+         held_groups_in::<4, 32>(hashers, held, platform);
+@@ -196,12 +129,7 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
+                     n as u64,
+                 )
+             };
+-            if svl == 16 {
+-                crate::ran_kernel(blake3_servil_sme2_chunks_keyed as *const ());
+-                true
+-            } else {
+-                false
+-            }
++            crate::sme2::accept(blake3_servil_sme2_chunks_keyed as *const (), svl)
+         } else {
+             false
+         }
+@@ -210,7 +138,7 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
+         crate::each::hash_held_leaves_serial(hashers, held, Platform::NEON, level);
+     }
+ 
+-    // 2. Four parent levels across all `n` stages (<= 128 parents per level) on NEON output8.
++    // 2. Three (all-first-group) or four parent levels across all `n` stages (<= 128 parents per level) on NEON output8.
+     crate::output_common::reduce_held_parents(hashers, held, level, next, Platform::NEON, |parents, out| {
+         let mut inputs = crate::stack_vec::StackVec::<Input<'_>, MAX_PARENTS>::new();
+         for j in 0..parents.len() {
+@@ -224,47 +152,61 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
+ /// multi-hasher calls, keeping empty and singleton calls free of the 128-slot
+ /// batch stack frame.
+ #[inline(never)]
+-pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
++pub(crate) fn finalize_each_window(h_chunk: &mut [&mut Hasher], o_chunk: &mut [[u8; OUT_LEN]]) {
+     use crate::output_common::FINALIZE_BATCH;
+-    let platform = Platform::detect();
+-    for (w_chunk, o_chunk) in which.chunks(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
+-        let mut plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+-        let mut keyed = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+-        let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+-        for (k, &i) in w_chunk.iter().enumerate() {
+-            let k = u8::try_from(k).expect("window index < TABLE (128)");
+-            if hashers[i].is_plain_single_chunk_staged() {
+-                plain.push(k);
+-            } else if input(&hashers[i]).is_some() {
+-                keyed.push(k);
+-            } else {
+-                rest.push(k);
++    let mut plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
++    let mut keyed = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
++    let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
++    let mut plain_allows_sme2 = matches!(Platform::detect(), Platform::SME2);
++    for (k, hasher) in h_chunk.iter().enumerate() {
++        let k = u8::try_from(k).expect("window index < TABLE (128)");
++        if hasher.is_plain_single_chunk_staged() {
++            if !matches!(hasher.platform(), Platform::SME2) {
++                plain_allows_sme2 = false;
+             }
+-        }
+-        if plain.len() >= 2 {
+-            crate::output_common::finalize_staged_plain_by_blocks(hashers, w_chunk, plain.as_slice(), o_chunk, platform);
++            plain.push(k);
++        } else if input(hasher).is_some() {
++            keyed.push(k);
+         } else {
+-            crate::each::finalize_indices_serial(hashers, w_chunk, plain.as_slice(), o_chunk);
++            rest.push(k);
+         }
+-        let done = if keyed.len() >= 8 {
+-            let mut inputs = crate::stack_vec::StackVec::<Input<'_>, FINALIZE_BATCH>::new();
+-            for &k in keyed.as_slice() {
+-                inputs.push(input(&hashers[w_chunk[usize::from(k)]]).unwrap());
++    }
++    let plain_platform = if plain_allows_sme2 { Platform::SME2 } else { Platform::NEON };
++    if plain.len() >= 2 {
++        crate::output_common::finalize_staged_plain_by_blocks(h_chunk, plain.as_slice(), o_chunk, plain_platform);
++    } else {
++        crate::each::finalize_slots_serial(h_chunk, plain.as_slice(), o_chunk);
++    }
++    let done = if keyed.len() >= 8 {
++        // Process 32-lane (4 x 8-lane NEON) chunks to keep the stack frame
++        // ~1.8 KiB instead of 7.2 KiB while amortizing kernel entry overhead.
++        const NEON_CHUNK: usize = 32;
++        let full = (keyed.len() / 8) * 8;
++        let mut off = 0;
++        while off < full {
++            let take = (full - off).min(NEON_CHUNK);
++            let mut inputs = crate::stack_vec::StackVec::<Input<'_>, NEON_CHUNK>::new();
++            for &k in &keyed.as_slice()[off..off + take] {
++                inputs.push(input(&h_chunk[usize::from(k)]).unwrap());
+             }
+-            let mut digests = [[0u8; OUT_LEN]; FINALIZE_BATCH];
+-            let done = hash_groups_arm(inputs.as_slice(), &mut digests[..keyed.len()]);
+-            for (&k, digest) in keyed.as_slice()[..done].iter().zip(&digests[..done]) {
++            let mut digests = [[0u8; OUT_LEN]; NEON_CHUNK];
++            let ran = hash_groups_arm(inputs.as_slice(), &mut digests[..take]);
++            for (&k, digest) in keyed.as_slice()[off..off + ran].iter().zip(&digests[..ran]) {
+                 o_chunk[usize::from(k)] = *digest;
+             }
+-            done
+-        } else {
+-            0
+-        };
+-        crate::each::finalize_indices_serial(hashers, w_chunk, &keyed.as_slice()[done..], o_chunk);
+-        crate::each::finalize_indices_serial(hashers, w_chunk, rest.as_slice(), o_chunk);
+-        for &i in w_chunk {
+-            hashers[i].reset();
++            off += ran;
++            if ran < take {
++                break;
++            }
+         }
++        off
++    } else {
++        0
++    };
++    crate::each::finalize_slots_serial(h_chunk, &keyed.as_slice()[done..], o_chunk);
++    crate::each::finalize_slots_serial(h_chunk, rest.as_slice(), o_chunk);
++    for hasher in h_chunk.iter_mut() {
++        hasher.reset();
+     }
+ }
+ 
+@@ -415,11 +357,9 @@ mod tests {
+     #[test]
+     fn incremental_roots_batch_all_modes_and_selected_indices() {
+         crate::initialize();
++        let mut golden = crate::test::Golden::new("ffi_output_aarch64_incremental_roots");
+         for count in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 65, 240] {
+             let mut hashers = Vec::new();
+-            let mut expected = Vec::new();
+-            let mut empty = Vec::new();
+-            let mut next = Vec::new();
+             for i in 0..count {
+                 let len = [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11];
+                 let data: Vec<u8> = (0..len).map(|j| (i * 37 + j * 17) as u8).collect();
+@@ -429,7 +369,7 @@ mod tests {
+                     1 => crate::Mode::Keyed(&key),
+                     _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
+                 };
+-                let mut h = Hasher::new(mode, None);
++                let mut h = Hasher::new(mode);
+                 if len <= BLOCK_LEN && i % 2 == 0 {
+                     for part in data.chunks(17) {
+                         h.update(part);
+@@ -441,95 +381,93 @@ mod tests {
+                         crate::each::update_each(&mut hashers, &[(i, part)]);
+                     }
+                 }
+-                expected.push(crate::test::official::hash(mode, &data));
+-                empty.push(crate::test::official::hash(mode, b""));
+-                next.push(crate::test::official::hash(mode, b"next"));
+             }
+-            let which: Vec<usize> = (0..count).rev().collect();
+             let mut out = vec![[0u8; 32]; count];
+             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+-            let wanted: Vec<_> = which.iter().map(|&i| expected[i]).collect();
+-            assert_eq!(out, wanted);
++            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
++            crate::each::finalize_each(&mut refs, &mut out);
++            golden.add(out.as_flattened());
+             let keyed_short = (0..count).filter(|&i| i % 3 != 0 && [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11] <= BLOCK_LEN).count();
+             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+             assert_eq!(ran.contains(&(entry8() as usize)), keyed_short >= 8, "NEON output8 for {keyed_short} short keyed hashers");
+             assert!(hashers.iter().all(|h| h.count() == 0), "selected hashers reset");
+-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+-            let wanted: Vec<_> = which.iter().map(|&i| empty[i]).collect();
+-            assert_eq!(out, wanted, "reset preserves every key and mode");
++            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().rev().collect();
++            crate::each::finalize_each(&mut refs, &mut out);
++            golden.add(out.as_flattened());
+             for h in &mut hashers {
+                 h.update(b"next");
+             }
+-            let selected: Vec<_> = (0..count).step_by(2).collect();
+-            let mut out = vec![[0u8; 32]; selected.len()];
+-            crate::each::finalize_each(&mut hashers, &selected, &mut out);
+-            let wanted: Vec<_> = selected.iter().map(|&i| next[i]).collect();
+-            assert_eq!(out, wanted);
++            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().step_by(2).collect();
++            let mut out = vec![[0u8; 32]; refs.len()];
++            crate::each::finalize_each(&mut refs, &mut out);
++            golden.add(out.as_flattened());
+             for (i, h) in hashers.iter().enumerate() {
+                 assert_eq!(h.count(), if i % 2 == 0 { 0 } else { 4 }, "only selected states reset");
+             }
+         }
+         // Exact boundary of the 8-lane NEON threshold: 7 stays scalar, 8 runs output8.
+         for n in [7usize, 8] {
+-            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(crate::Mode::Keyed(&[i as u8; 32]), None)).collect();
++            let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(crate::Mode::Keyed(&[i as u8; 32]))).collect();
+             let data: Vec<[u8; 32]> = (0..n).map(|i| [i as u8; 32]).collect();
+             for (i, h) in hashers.iter_mut().enumerate() {
+                 h.update(&data[i]);
+             }
+-            let which: Vec<usize> = (0..n).collect();
+             let mut out = vec![[0u8; 32]; n];
+             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-            crate::each::finalize_each(&mut hashers, &which, &mut out);
+-            for (i, got) in out.iter().enumerate() {
+-                assert_eq!(*got, crate::test::official::hash(crate::Mode::Keyed(&[i as u8; 32]), &data[i]));
++            let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
++            crate::each::finalize_each(&mut refs, &mut out);
++            for got in &out {
++                golden.add(got);
+             }
+             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(entry8() as usize)));
+             assert_eq!(ran, n >= 8, "boundary n={n}");
+         }
++        golden.check(0x3ba9f8965cf3ce85);
+     }
+ 
+     #[test]
+     fn a_turn_then_an_update_finishes_outside_the_group() {
+         crate::initialize();
+         let key = [0x19; 32];
++        let mut golden = crate::test::Golden::new("ffi_output_aarch64_turn_then_update");
+         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
+             for (in_turn, updated) in [(100usize, 10usize), (10, 30), (64, 64), (0, 40)] {
+                 let data: Vec<Vec<u8>> = (0..32).map(|i| (0..in_turn + updated).map(|j| (i * 29 + j * 7) as u8).collect()).collect();
+-                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode, None)).collect();
++                let mut hashers: Vec<_> = (0..32).map(|_| Hasher::new(mode)).collect();
+                 for (i, d) in data.iter().enumerate() {
+                     crate::each::update_each(&mut hashers, &[(i, &d[..in_turn])]);
+                     hashers[i].update(&d[in_turn..]);
+                 }
+-                let which: Vec<usize> = (0..32).collect();
+                 let mut out = vec![[0u8; 32]; 32];
+-                crate::each::finalize_each(&mut hashers, &which, &mut out);
+-                for (d, got) in data.iter().zip(&out) {
+-                    assert_eq!(*got, crate::test::official::hash(mode, d), "in_turn={in_turn} updated={updated}");
++                let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
++                crate::each::finalize_each(&mut refs, &mut out);
++                for got in &out {
++                    golden.add(got);
+                 }
+             }
+         }
++        golden.check(0x9dea2b8fc3078d19);
+     }
+ 
+     #[test]
+     fn staged_long_roots_keep_the_existing_path() {
+         crate::initialize();
+         let mut hashers = Vec::new();
+-        let mut expected = Vec::new();
+         for i in 0..32 {
+             let data = vec![i as u8; if i == 3 || i == 20 { 4097 } else { 129 }];
+-            let mut h = Hasher::new(crate::Mode::Plain, None);
++            let mut h = Hasher::new(crate::Mode::Plain);
+             for piece in data.chunks(23) {
+                 h.update(piece);
+             }
+-            expected.push(crate::test::official::hash(crate::Mode::Plain, &data));
+             hashers.push(h);
+         }
+-        let which: Vec<usize> = (0..32).collect();
+         let mut out = vec![[0u8; 32]; 32];
+         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-        crate::each::finalize_each(&mut hashers, &which, &mut out);
+-        assert_eq!(out, expected);
++        let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
++        crate::each::finalize_each(&mut refs, &mut out);
++        let mut golden = crate::test::Golden::new("ffi_output_aarch64_staged_long_roots");
++        golden.add(out.as_flattened());
++        golden.check(0x450df6f2c062c52f);
+         assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(entry() as usize))));
+     }
+ 
+@@ -542,18 +480,18 @@ mod tests {
+     fn small_stack_handles_three_and_four_keyed_stages() {
+         crate::initialize();
+         let half = crate::STAGE_LEN / 2;
++        let mut golden = crate::test::Golden::new("ffi_output_aarch64_small_stack");
+         for n in [3usize, 4] {
+             let keys: Vec<[u8; 32]> = (0..n).map(|i| [i as u8 + 1; 32]).collect();
+             let payload = vec![0x3Cu8; crate::STAGE_LEN];
+             let mut hashers: Vec<_> = keys
+                 .iter()
+                 .map(|k| {
+-                    let mut h = Hasher::new(crate::Mode::Keyed(k), None);
++                    let mut h = Hasher::new(crate::Mode::Keyed(k));
+                     h.update(&payload[..half]);
+                     h
+                 })
+                 .collect();
+-            let expected: Vec<[u8; OUT_LEN]> = keys.iter().map(|k| crate::test::official::hash(crate::Mode::Keyed(k), &payload)).collect();
+             let second_half = payload[half..].to_vec();
+             let handle = std::thread::Builder::new()
+                 .stack_size(24 * 1024)
+@@ -565,15 +503,15 @@ mod tests {
+                         crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(entry() as usize))),
+                         "n={n} half-staged keyed turn must reach held_groups_in::<4, 32> and invoke the independent output kernel"
+                     );
+-                    let which: Vec<usize> = (0..n).collect();
+                     let mut out = vec![[0u8; OUT_LEN]; n];
+-                    crate::each::finalize_each(&mut hashers, &which, &mut out);
+-                    for i in 0..n {
+-                        assert_eq!(out[i], expected[i]);
+-                    }
++                    let mut refs: Vec<&mut Hasher> = hashers.iter_mut().collect();
++                    crate::each::finalize_each(&mut refs, &mut out);
++                    out
+                 })
+                 .expect("spawn 24 KiB stack thread");
+-            handle.join().expect("24 KiB stack thread completed without overflow");
++            let out = handle.join().expect("24 KiB stack thread completed without overflow");
++            golden.add(out.as_flattened());
+         }
++        golden.check(0x58d23e9eb34c391a);
+     }
+ }
+diff --git a/src/ffi_sme2.rs b/src/ffi_sme2.rs
+index 3ca41477..84f6fb75 100644
+--- a/src/ffi_sme2.rs
++++ b/src/ffi_sme2.rs
+@@ -29,12 +29,13 @@
+ //! remainders' placement. Three placements put the unit there as well:
+ //! 32-byte chaining-value stores off a 32-byte boundary; a deep stack frame,
+ //! whose page probes land among the buffers the unit is about to use (so
+-//! the flat walk's scratch is the thread's, not the stack's); and buffers at
++//! the flat walk's scratch lives in a 4 KiB-aligned static `.bss` workspace,
++//! not on the stack); and buffers at
+ //! one address mod 4 KiB (so the scratch sits on a 4 KiB boundary, its
+ //! buffers at 0, 1 and 3 KiB). The unit writing lines the core has just
+ //! written costs too (a zeroed scratch output 46 ns a message against 38
+ //! written in place), so the kernels store only the lanes asked for, and
+-//! scratch stays uninitialised. Streaming mode also lowers a P-core's
++//! scratch bytes are not zeroed between calls. Streaming mode also lowers a P-core's
+ //! clock: the same integer loop ran 13% longer inside it (3.93 cycles per
+ //! ns against 4.51).
+ //!
+@@ -65,12 +66,18 @@ pub const GROUP: usize = 16;
+ /// (NEON: 424). 128 also keeps the walk's (`tree::wide`) stack arrays at 8 KiB.
+ pub const DEGREE: usize = 128;
+ 
+-/// Fewest one-block inputs left over after the SME2 groups that go to
+-/// one more, overlapping, SME2 group rather than the NEON kernels: from 13
+-/// (p9 + p4 and up), NEON runs past the SME unit's idle threshold. Below it
+-/// the NEON kernels are cheaper than a second streaming session (M4 Max,
+-/// probe/neon-cold job 129: 15 left over, overlap -19 to -28% on P-cores;
+-/// 1 to 12 left over, +2 to +69% where the SME unit stayed fast).
++/// Fewest one-block inputs left over after whole SME2 groups in `hash_block_run`
++/// that fold into one overlapping tail iteration inside the same `packed64`
++/// streaming session (eliminating the second `smstart`/`smstop`, the 512 B stack
++/// buffer copy, and the `12 KiB` indirect-pointer `hash16_messages` path).
++pub(crate) const BLOCK_RUN_OVERLAP_MIN: usize = 5;
++
++/// Fewest one-block inputs left over after the SME2 groups in `hash_many` (table
++/// of non-contiguous borrows) that go to one more, overlapping, SME2 group rather
++/// than the NEON kernels: from 13 (p9 + p4 and up), NEON runs past the SME unit's
++/// idle threshold. Below it the NEON kernels are cheaper than a second streaming
++/// session (M4 Max, probe/neon-cold job 129: 15 left over, overlap -19 to -28% on
++/// P-cores; 1 to 12 left over, +2 to +69% where the SME unit stayed fast).
+ const OVERLAP_MIN: usize = 13;
+ 
+ /// Return the calling thread's streaming vector length in 32-bit lanes without
+@@ -85,11 +92,16 @@ pub(crate) unsafe fn svl_lanes() -> u64 {
+     unsafe { ffi::blake3_servil_sme2_svl_lanes() }
+ }
+ 
+-/// Whether a kernel's returned SVL lane count matches the 512-bit (16-lane)
+-/// kernels.
+-#[inline]
+-fn svl_ok(lanes: u64) -> bool {
+-    lanes == GROUP as u64
++/// Record a 512-bit SME2 kernel call and return `true` iff `lanes == GROUP`
++/// (the calling thread's SVL matched 512 bits and the kernel ran).
++#[inline(always)]
++pub(crate) fn accept(kernel: *const (), lanes: u64) -> bool {
++    if lanes == GROUP as u64 {
++        crate::ran_kernel(kernel);
++        true
++    } else {
++        false
++    }
+ }
+ 
+ // Unsafe because this may only be called on CPUs that report SME2, and on
+@@ -125,8 +137,7 @@ pub unsafe fn hash_many<const N: usize>(
+                     full_groups as u64,
+                 )
+             };
+-            if svl_ok(lanes) {
+-                crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_512 as *const ());
++            if accept(ffi::blake3_servil_sme2_hash16_chunks_512 as *const (), lanes) {
+                 done = full_groups * GROUP;
+             }
+         } else if N == BLOCK_LEN && !increment_counter.yes() {
+@@ -161,10 +172,9 @@ pub unsafe fn hash_many<const N: usize>(
+                         groups as u64,
+                     )
+                 };
+-                if !svl_ok(lanes) {
++                if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), lanes) {
+                     break;
+                 }
+-                crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
+                 group += groups;
+             }
+             done = group * GROUP;
+@@ -182,8 +192,7 @@ pub unsafe fn hash_many<const N: usize>(
+                     blocks as u64,
+                 )
+             };
+-            if svl_ok(lanes) {
+-                crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
++            if accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), lanes) {
+                 done = full_groups * GROUP;
+             }
+         }
+@@ -198,13 +207,22 @@ pub unsafe fn hash_many<const N: usize>(
+     // runs slow (the slow state, in this module's documentation).
+     let rest = inputs.len() - done;
+     if N == BLOCK_LEN && !increment_counter.yes() && done > 0 && rest >= OVERLAP_MIN && rest < GROUP {
++        // Gather only the final overlapping 16-block group directly into a 1 KiB
++        // buffer rather than recursing into `hash_many` (which would allocate an
++        // 8 KiB GATHER buffer and run all 16 lanes on NEON if SME2 declined).
++        crate::ran(crate::Ran::Gathered);
++        let packed_flags = (flags | flags_start | flags_end) as u32;
++        let mut buf = [0u8; GROUP * BLOCK_LEN];
++        for (i, input) in inputs[inputs.len() - GROUP..].iter().enumerate() {
++            buf[i * BLOCK_LEN..][..BLOCK_LEN].copy_from_slice(&input[..]);
++        }
+         let mut last = [0u8; GROUP * OUT_LEN];
+-        // Sound: caller verified SME2 support; `inputs.len() >= done >= GROUP` and `last` holds `GROUP * OUT_LEN` writable bytes.
+-        unsafe {
+-            hash_many(&inputs[inputs.len() - GROUP..], key, counter, increment_counter, flags, flags_start, flags_end, &mut last);
++        // Sound: caller verified SME2 support; `buf` holds `GROUP` contiguous 64-byte blocks and `last` holds `GROUP * OUT_LEN` writable bytes.
++        let lanes = unsafe { ffi::blake3_servil_sme2_hash16_parents_512(buf.as_ptr(), key.as_ptr(), counter, packed_flags, last.as_mut_ptr(), 1) };
++        if accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), lanes) {
++            out[done * OUT_LEN..inputs.len() * OUT_LEN].copy_from_slice(&last[(GROUP - rest) * OUT_LEN..]);
++            return;
+         }
+-        out[done * OUT_LEN..inputs.len() * OUT_LEN].copy_from_slice(&last[(GROUP - rest) * OUT_LEN..]);
+-        return;
+     }
+ 
+     if done < inputs.len() {
+@@ -216,6 +234,9 @@ pub unsafe fn hash_many<const N: usize>(
+     }
+ }
+ 
++#[cfg(test)]
++pub(crate) static PLANTED_SME2_DECLINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
+ /// One-block inputs that lie one after another in `run` (whole 64-byte
+ /// blocks, nothing between them), each compressed alone at counter zero
+ /// with `flags`, their values to `out` in order: what [`hash_many`] does
+@@ -232,12 +253,9 @@ pub unsafe fn hash_many<const N: usize>(
+ /// is why `hash_many` copies its blocks first.
+ ///
+ /// The whole groups go in one kernel call, however many they are
+-#[cfg(test)]
+-pub(crate) static PLANTED_SME2_DECLINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+-
+ /// (`hash_many` copies a table eight groups at a time and calls the
+ /// kernel for each buffer). What is left over goes as it does in
+-/// `hash_many`: with OVERLAP_MIN or more blocks after a group, the run's
++/// `hash_many`: with `BLOCK_RUN_OVERLAP_MIN` or more blocks after a group, the run's
+ /// last sixteen as one more group; otherwise on the NEON kernels.
+ ///
+ /// Returns `true` if at least one full 16-lane SME2 group ran and was accepted
+@@ -251,36 +269,32 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
+     let (blocks, beyond) = run.as_chunks::<BLOCK_LEN>();
+     assert!(beyond.is_empty() && blocks.len() <= out.len() / OUT_LEN, "whole blocks, and room for the value of each");
+     let full_groups = blocks.len() / GROUP;
++    let rem = blocks.len() % GROUP;
++    let tail_rem = if full_groups > 0 && rem >= BLOCK_RUN_OVERLAP_MIN { rem } else { 0 };
+     let mut done = 0;
+     if full_groups > 0 {
+         #[cfg(test)]
+         let declined = PLANTED_SME2_DECLINE.load(core::sync::atomic::Ordering::Relaxed);
+         #[cfg(not(test))]
+         let declined = false;
+-        // Sound: the kernel reads `full_groups * GROUP` contiguous 64-byte blocks
+-        // directly from `run`'s first byte (no 128 B stack pointer table), with
+-        // counter 0 and `flags as u32` (bit 8 clear -> full 32-byte outputs),
+-        // and writes `full_groups * GROUP` digests to `out`; verified by the
+-        // assertion above and Z3-proved in `prove_packed_aarch64.py`.
++        let packed_flags = flags as u32 | ((tail_rem as u32) << 12);
+         let lanes = if declined {
+             0
+         } else {
+-            unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), flags as u32, out.as_mut_ptr(), full_groups as u64) }
++            // Sound: the kernel reads `full_groups * GROUP + tail_rem` contiguous
++            // 64-byte blocks directly from `run`'s first byte (no pointer table),
++            // with counter 0, `flags` in bits 0..8, bit 8 clear (32-byte outputs),
++            // and `tail_rem` (`0..=15`) in bits 12..16 for a single-session
++            // overlapping tail, and writes `full_groups * GROUP + tail_rem` digests
++            // to `out`; verified by the assertion above and Z3-proved in
++            // `prove_packed_aarch64.py`.
++            unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), packed_flags, out.as_mut_ptr(), full_groups as u64) }
+         };
+-        if svl_ok(lanes) {
+-            crate::ran_kernel(ffi::blake3_servil_sme2_packed64 as *const ());
+-            done = full_groups * GROUP;
++        if accept(ffi::blake3_servil_sme2_packed64 as *const (), lanes) {
++            done = full_groups * GROUP + tail_rem;
+         }
+     }
+     let left = blocks.len() - done;
+-    // The overlapping last group, for the reason `hash_many` gives.
+-    if done > 0 && left >= OVERLAP_MIN {
+-        let mut last = [0u8; GROUP * OUT_LEN];
+-        // Sound: the caller's CPU, as this function requires.
+-        let _ = unsafe { hash_block_run(&run[(blocks.len() - GROUP) * BLOCK_LEN..], key, flags, &mut last) };
+-        out[done * OUT_LEN..blocks.len() * OUT_LEN].copy_from_slice(&last[(GROUP - left) * OUT_LEN..]);
+-        return true;
+-    }
+     if left > 0 {
+         for (chunk_idx, group) in blocks[done..].chunks(GROUP).enumerate() {
+             let table: crate::stack_vec::StackVec<&[u8; BLOCK_LEN], GROUP> = group.iter().collect();
+@@ -333,8 +347,7 @@ pub unsafe fn hash_messages_raw(lanes: &[*const u8], blocks: usize, key: &CVWord
+             blocks as u64,
+         )
+     };
+-    if svl_ok(lanes_returned) {
+-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
++    if accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), lanes_returned) {
+         return;
+     }
+     // Sound: NEON is baseline on AArch64; `lanes[..count]` and `out` hold `count` valid inputs/outputs.
+@@ -361,8 +374,7 @@ pub unsafe fn hash_groups_at(chunks: &[&[u8; CHUNK_LEN]], counters: &[u64], key:
+             counters.len() as u64,
+         )
+     };
+-    if svl_ok(lanes) {
+-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_at_512 as *const ());
++    if accept(ffi::blake3_servil_sme2_hash16_chunks_at_512 as *const (), lanes) {
+         return;
+     }
+     for (g, (&counter, group)) in counters.iter().zip(chunks.chunks_exact(GROUP)).enumerate() {
+@@ -421,10 +433,9 @@ pub unsafe fn hash_chunked_messages(lanes: &[*const u8; GROUP], len: usize, key:
+         // The whole chunks, one group per chunk index, the counter stepping
+         // by one from group to group; then the last chunk.
+         let n = ffi::blake3_servil_sme2_hash16_messages_512(table, key.as_ptr(), 0, chunk_flags | 1 << 32, cvs, (chunks - 1) as u64, 16);
+-        if !svl_ok(n) {
++        if !accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), n) {
+             return hash_chunked_messages_neon(lanes, len, key, flags, out);
+         }
+-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
+         let last_flags = chunk_flags | ((last_len % BLOCK_LEN) as u64) << 40;
+         let n = ffi::blake3_servil_sme2_hash16_messages_512(
+             table.add((chunks - 1) * GROUP),
+@@ -435,10 +446,9 @@ pub unsafe fn hash_chunked_messages(lanes: &[*const u8; GROUP], len: usize, key:
+             1,
+             last_blocks as u64,
+         );
+-        if !svl_ok(n) {
++        if !accept(ffi::blake3_servil_sme2_hash16_messages_512 as *const (), n) {
+             return hash_chunked_messages_neon(lanes, len, key, flags, out);
+         }
+-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_messages_512 as *const ());
+         // Parent levels: node j of the next level joins nodes 2j and 2j + 1
+         // (gathered into one 64-byte block per lane, sixteen per group); an
+         // odd last node carries up. Down to two nodes, then the root.
+@@ -459,17 +469,15 @@ pub unsafe fn hash_chunked_messages(lanes: &[*const u8; GROUP], len: usize, key:
+                 core::ptr::copy_nonoverlapping(cv(nodes - 1, 0), cv(parents, 0), GROUP * OUT_LEN);
+             }
+             let n = ffi::blake3_servil_sme2_hash16_parents_512(pairs, key.as_ptr(), 0, (flags | PARENT) as u32, cvs, parents as u64);
+-            if !svl_ok(n) {
++            if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), n) {
+                 return hash_chunked_messages_neon(lanes, len, key, flags, out);
+             }
+-            crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
+             nodes = parents + nodes % 2;
+         }
+         let n = ffi::blake3_servil_sme2_hash16_parents_512(pairs, key.as_ptr(), 0, (flags | PARENT | ROOT) as u32, cvs, 1);
+-        if !svl_ok(n) {
++        if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), n) {
+             return hash_chunked_messages_neon(lanes, len, key, flags, out);
+         }
+-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
+         core::ptr::copy_nonoverlapping(cvs, out.as_mut_ptr(), count * OUT_LEN);
+     }
+ }
+@@ -578,7 +586,9 @@ pub unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, c
+ /// level's parents compress bytes nobody reads), so no NEON or scalar work
+ /// falls between the SME2 kernels: 0.25 µs of other work between them puts
+ /// the SME unit in its slow state for the next ones (the module's
+-/// documentation).
++/// documentation). When the static `.bss` workspace is currently leased by
++/// another thread or the calling thread's SVL is not 512 bits, falls back to
++/// [`walk_neon_contended`] (bounded ~1.5 KiB stack, zero `unsafe`, NEON only).
+ ///
+ /// # Safety
+ ///
+@@ -654,6 +664,81 @@ pub unsafe fn compress_subtree_flat_to_cv(input: &[u8], ahead: usize, key: &CVWo
+     out
+ }
+ 
++/// Bounded-stack (~1.5 KiB, zero-`unsafe`, non-recursive) NEON fallback for
++/// [`flat_walk`] when `WORKSPACE_BUSY` is held by another caller or when the
++/// calling thread's SME2 SVL is not 512 bits. Keeps small worker stacks (16 KiB)
++/// off the wide recursive `tree::root_children` frames and guarantees NEON
++/// execution instead of re-entering SME2.
++#[cold]
++#[inline(never)]
++fn walk_neon_contended(
++    first: Option<&[u8; CHUNK_LEN]>,
++    input: &[u8],
++    key: &CVWords,
++    chunk_counter: u64,
++    flags: u8,
++    keep: usize,
++    out: &mut [u8],
++    n: usize,
++) -> usize {
++    let chunks = input.as_chunks::<CHUNK_LEN>().0;
++    let sub = n / keep;
++    let step = sub.min(GROUP);
++    let mut group_cvs = [0u8; GROUP * OUT_LEN];
++    let mut stack = [[0u8; OUT_LEN]; 11];
++    let mut parent_block = [0u8; crate::BLOCK_LEN];
++
++    for slot in 0..keep {
++        let base_idx = slot * sub;
++        let mut sp = 0usize;
++        let mut pushed = 0usize;
++        let mut local = 0usize;
++        while local < sub {
++            let mut table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = crate::stack_vec::StackVec::new();
++            for j in 0..step {
++                let idx = base_idx + local + j;
++                let chunk = match first {
++                    Some(c0) if idx == 0 => c0,
++                    Some(_) => &chunks[idx - 1],
++                    None => &chunks[idx],
++                };
++                table.push(chunk);
++            }
++            crate::platform::Platform::NEON.hash_many(
++                &table,
++                key,
++                chunk_counter + (base_idx + local) as u64,
++                IncrementCounter::Yes,
++                flags,
++                crate::CHUNK_START,
++                crate::CHUNK_END,
++                &mut group_cvs[..step * OUT_LEN],
++            );
++            for j in 0..step {
++                stack[sp].copy_from_slice(&group_cvs[j * OUT_LEN..][..OUT_LEN]);
++                sp += 1;
++                pushed += 1;
++                let merges = pushed.trailing_zeros();
++                for _ in 0..merges {
++                    sp -= 1;
++                    let right = stack[sp];
++                    let left = stack[sp - 1];
++                    parent_block[..OUT_LEN].copy_from_slice(&left);
++                    parent_block[OUT_LEN..].copy_from_slice(&right);
++                    let mut cv = *key;
++                    crate::platform::Platform::NEON.compress_in_place(&mut cv, &parent_block, crate::BLOCK_LEN as u8, 0, flags | crate::PARENT);
++                    stack[sp - 1] = crate::hasher::le_bytes(&cv);
++                }
++            }
++            local += step;
++        }
++        // Debug-only: `sub` is a power of two so the stack reduces to one root CV.
++        debug_assert_eq!(sp, 1);
++        out[slot * OUT_LEN..][..OUT_LEN].copy_from_slice(&stack[0]);
++    }
++    keep
++}
++
+ /// The flat walk until `keep` chaining values remain (DEGREE, 2, or 1),
+ /// which it copies into `out`. `ahead` bytes of the caller's input follow
+ /// `input` in memory: the walk first prefetches as many of them as it
+@@ -663,7 +748,7 @@ pub unsafe fn compress_subtree_flat_to_cv(input: &[u8], ahead: usize, key: &CVWo
+ /// the same in the caches +0.6% (1 MiB 0.153 -> 0.154). Bytes past the
+ /// caller's input are never prefetched (a lone 1 MiB from DRAM ran 10%
+ /// slower so).
+-#[inline(always)]
++#[inline(never)]
+ unsafe fn flat_walk(
+     first: Option<&[u8; CHUNK_LEN]>,
+     input: &[u8],
+@@ -680,6 +765,17 @@ unsafe fn flat_walk(
+     assert!(out.len() >= keep * OUT_LEN, "room for the chaining values kept");
+     assert!(keep < total_len / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
+     let n = total_len / CHUNK_LEN;
++    let layout = scratch_layout(n, SCRATCH);
++    let lane_groups = 8 * (n / 144);
++    let plain_groups = (n - HYBRID_GROUP * lane_groups) / GROUP;
++    assert_eq!(HYBRID_GROUP * lane_groups + GROUP * plain_groups, n, "SME2 flat walk chunk partition");
++    if WORKSPACE_BUSY.compare_exchange(false, true, core::sync::atomic::Ordering::Acquire, core::sync::atomic::Ordering::Relaxed).is_err() {
++        return walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n);
++    }
++    // Arm the crash-only guard immediately upon acquiring `WORKSPACE_BUSY` so
++    // any unexpected unwind before release terminates fail-stop rather than
++    // leaving the static workspace permanently wedged.
++    let lease_guard = crate::self_test::Failed;
+     let mut line = input.as_ptr() as usize + input.len();
+     let end = line + ahead.min(total_len);
+     while line < end {
+@@ -687,263 +783,43 @@ unsafe fn flat_walk(
+         unsafe { core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) line, options(nostack, readonly, preserves_flags)) };
+         line += 128;
+     }
+-    if crate::platform::is_initialized() {
+-        if let Some(base) = thread_scratch_ptr() {
+-            // Sound: this thread's mapped block is 4 KiB-aligned (`SCRATCH` bytes),
+-            // outlives the call, and the walk calls nothing that re-enters it.
+-            return unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH) };
+-        }
+-    }
+-    // Sound: `Platform::SME2` was selected at process startup, `input`/`out`
+-    // cover `n` chunks and `keep` digests, and every SME2 assembly entry checks
+-    // the calling thread's SVL == 16 and `TPIDR2_EL0` before touching ZA (falling
+-    // back to NEON otherwise); `walk_on_stack` uses a call-local stack scratch
+-    // during startup self-test (avoiding heap allocation under Once::call_once)
+-    // or thread teardown after `SCRATCH_BLOCK` is gone.
+-    unsafe { walk_on_stack(first, input, key, chunk_counter, flags, keep, out, n) }
+-}
+-
+-/// Bytes of the small flat-walk stack scratch (covers `n <= SMALL_SCRATCH_MAX_CHUNKS`
+-/// = 64 chunks, i.e., up to 64 KiB, saving 56 KiB of stack frame on small
+-/// stack-backed walks, #509).
+-const SMALL_SCRATCH: usize = 8 * 1024;
+-const SMALL_SCRATCH_MAX_CHUNKS: usize = 64;
+-
+-/// 4 KiB-aligned small scratch block for `walk_on_stack_small`.
+-#[repr(C, align(4096))]
+-struct SmallScratch([core::mem::MaybeUninit<u8>; SMALL_SCRATCH]);
+-
+-#[cfg(test)]
+-std::thread_local! {
+-    /// Most recent stack scratch size used by `walk_on_stack` on this thread.
+-    static LAST_STACK_SCRATCH_BYTES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+-}
+-
+-/// Zero the two CV buffers (`cvs_at` and `half_at`) inside a cold stack-backed
+-/// `MaybeUninit` scratch frame before calling [`walk_in`], so padded 16-parent
+-/// SME2 calls (`count < 32`) never read uninitialized spare CV lanes.
+-#[inline]
+-unsafe fn zero_stack_cv_scratch(base: *mut u8, n: usize, scratch_len: usize) {
+-    let (cvs_at, half_at) = scratch_layout(n, scratch_len);
+-    // Sound: `scratch_layout` proved both CV buffers (`OUT_LEN * n.max(32)` at
+-    // `cvs_at` and `16 * n.max(64)` at `half_at`) fit inside `base[..scratch_len]`.
+-    unsafe {
+-        core::ptr::write_bytes(base.add(cvs_at), 0, OUT_LEN * n.max(32));
+-        core::ptr::write_bytes(base.add(half_at), 0, 16 * n.max(64));
+-    }
+-}
+-
+-/// [`walk_in`] on an 8 KiB stack scratch for small subtrees (`n <= 64` chunks),
+-/// out of line so the 64 KiB frame stays off the small-walk path.
+-#[inline(never)]
+-unsafe fn walk_on_stack_small(
+-    first: Option<&[u8; CHUNK_LEN]>,
+-    input: &[u8],
+-    key: &CVWords,
+-    chunk_counter: u64,
+-    flags: u8,
+-    keep: usize,
+-    out: &mut [u8],
+-    n: usize,
+-) -> usize {
+-    #[cfg(test)]
+-    LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SMALL_SCRATCH));
+-    let mut block = SmallScratch([core::mem::MaybeUninit::<u8>::uninit(); SMALL_SCRATCH]);
+-    let base = block.0.as_mut_ptr() as *mut u8;
+-    // Sound: `base` points to `SMALL_SCRATCH` writable bytes; zeroing both CV
+-    // buffers ensures padded SME2 parent lanes never read uninitialized bytes.
+-    unsafe {
+-        zero_stack_cv_scratch(base, n, SMALL_SCRATCH);
+-        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SMALL_SCRATCH)
+-    }
+-}
+-
+-/// [`walk_in`] on the full 64 KiB stack scratch (`n > 64` chunks), out of line
+-/// so small subtrees and startup self-test never reserve 64 KiB on the stack.
+-#[inline(never)]
+-unsafe fn walk_on_stack_large(
+-    first: Option<&[u8; CHUNK_LEN]>,
+-    input: &[u8],
+-    key: &CVWords,
+-    chunk_counter: u64,
+-    flags: u8,
+-    keep: usize,
+-    out: &mut [u8],
+-    n: usize,
+-) -> usize {
+-    #[cfg(test)]
+-    LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SCRATCH));
+-    let mut block = Scratch([core::mem::MaybeUninit::<u8>::uninit(); SCRATCH]);
+-    let base = block.0.as_mut_ptr() as *mut u8;
+-    // Sound: `base` points to `SCRATCH` writable bytes; zeroing both CV buffers
+-    // ensures padded SME2 parent lanes never read uninitialized bytes.
+-    unsafe {
+-        zero_stack_cv_scratch(base, n, SCRATCH);
+-        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH)
+-    }
+-}
+-
+-/// [`walk_in`] with the scratch on the stack, selecting the 8 KiB tier for
+-/// `n <= 64` chunks and the 64 KiB tier for larger subtrees.
+-unsafe fn walk_on_stack(
+-    first: Option<&[u8; CHUNK_LEN]>,
+-    input: &[u8],
+-    key: &CVWords,
+-    chunk_counter: u64,
+-    flags: u8,
+-    keep: usize,
+-    out: &mut [u8],
+-    n: usize,
+-) -> usize {
+-    if n <= SMALL_SCRATCH_MAX_CHUNKS {
+-        // Sound: `n <= SMALL_SCRATCH_MAX_CHUNKS` satisfies `walk_on_stack_small`'s contract.
+-        unsafe { walk_on_stack_small(first, input, key, chunk_counter, flags, keep, out, n) }
+-    } else {
+-        // Sound: caller's contract bounds `n <= FLAT_MAX_CHUNKS` for `walk_on_stack_large`.
+-        unsafe { walk_on_stack_large(first, input, key, chunk_counter, flags, keep, out, n) }
++    let base = SME2_WORKSPACE.0.get().cast::<u8>();
++    // Sound: exclusive lease via `WORKSPACE_BUSY` (`Acquire`) on the single
++    // 4 KiB-aligned 64 KiB `.bss` static workspace; preconditions and layout
++    // were validated above and production `walk_in` invokes only leaf
++    // kernels without re-entering `flat_walk`. Holding `self_test::Failed`
++    // ensures any unexpected unwind terminates fail-stop rather than leaving
++    // `WORKSPACE_BUSY` wedged. A losing caller returned above without touching
++    // the lease; if this lease-holder's thread SVL is not 512 bits, it releases
++    // the lease below and delegates to `walk_neon_contended`.
++    let kept = unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, layout, lane_groups, plain_groups) };
++    WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
++    core::mem::forget(lease_guard);
++    match kept {
++        Some(k) => k,
++        None => walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n),
+     }
+ }
+ 
+-/// The flat walk's scratch, on a 4 KiB boundary, so the residues mod 4 KiB
+-/// that [`scratch_layout`] gives its buffers are their addresses' residues.
+-/// On 128-byte lines alone, malloc chose the residues: VM, hash(32 KiB)
+-/// 0.18 ns/B with the block at a multiple of 1 KiB mod 4 KiB and 0.22 at
+-/// 0x680, 0x700, 0xe80, 0xf00, so a process's first spawned thread (its
+-/// block at 0xd00) ran slow, and its main thread by chance (September 26,
+-/// 2026).
++/// Single 4 KiB-aligned 64 KiB `.bss` static workspace for the SME2 flat walk.
++///
++/// Off the stack (a 64 KiB stack frame is probed page-by-page on entry, putting
++/// the SME unit into its slow state at certain stack depths) and aligned to a
++/// 4 KiB boundary so the buffer residues mod 4 KiB computed by [`scratch_layout`]
++/// (0, 1 KiB, and 3 KiB) match their actual addresses. Zero-initialized in `.bss`
++/// (zero binary bloat, zero `mmap`/`pthread` syscalls, works on every OS and
++/// bare-metal `aarch64-unknown-none`). Normal single-thread or `Sme2Turn`-advised
++/// calls acquire the workspace uncontended in a single non-blocking atomic CAS;
++/// simultaneous callers delegate to bounded-stack [`walk_neon_contended`].
+ #[repr(C, align(4096))]
+-struct Scratch([core::mem::MaybeUninit<u8>; SCRATCH]);
+-
+-#[cfg(test)]
+-std::thread_local! {
+-    static SCRATCH_INITIALIZED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+-}
+-
+-// Each thread's scratch for the flat walk, prepared by the pool's SME2
+-// worker at startup or mapped on the thread's first walk. Off the stack: a
+-// 64 KiB stack frame is probed with a store into each page on every call, and
+-// those stores, landing among the buffers the SME unit is about to use, put it
+-// in its slow state at some stack depths (M4 Max, hash(32 KiB) 0.178-0.245
+-// ns/B by depth with the buffers on the stack, 0.177 at every depth off it;
+-// probe/stack-map, jobs 169-171). Uses POSIX `mmap` + `pthread_key_*` directly
+-// so `blake3-servil-core` stays `#![no_std]` with zero heap allocator use and
+-// kernel-guaranteed page alignment, freeing the mapping on thread exit.
+-#[cfg(any(target_os = "macos", target_os = "linux"))]
+-mod tls_scratch {
+-    use super::SCRATCH;
+-    use crate::os::{AtomicPthreadKey, PthreadKey, mmap, munmap, pthread_getspecific, pthread_key_create, pthread_setspecific};
+-    use core::ffi::{c_int, c_void};
+-    use core::sync::atomic::{AtomicU8, Ordering};
+-
+-    const PROT_READ_WRITE: c_int = 0x3;
+-    #[cfg(target_os = "macos")]
+-    const MAP_PRIVATE_ANON: c_int = 0x1002;
+-    #[cfg(target_os = "linux")]
+-    const MAP_PRIVATE_ANON: c_int = 0x22;
+-    const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
+-
+-    // 0 = uninit, 1 = creating, 2 = ready, 3 = failed.
+-    static KEY_STATE: AtomicU8 = AtomicU8::new(0);
+-    static KEY_VAL: AtomicPthreadKey = AtomicPthreadKey::new(0);
+-
+-    unsafe extern "C" fn destroy_scratch(ptr: *mut c_void) {
+-        if !ptr.is_null() {
+-            // Sound: `ptr` was returned by `mmap(null, SCRATCH, ...)` in `get_or_init`.
+-            unsafe {
+-                let _ = munmap(ptr, SCRATCH);
+-            }
+-        }
+-    }
+-
+-    #[inline]
+-    fn scratch_key() -> Option<PthreadKey> {
+-        match KEY_STATE.load(Ordering::Acquire) {
+-            2 => Some(KEY_VAL.load(Ordering::Relaxed)),
+-            3 => None,
+-            _ => init_key(),
+-        }
+-    }
+-
+-    #[cold]
+-    #[inline(never)]
+-    fn init_key() -> Option<PthreadKey> {
+-        // Non-blocking: if another thread is currently creating the key (`Err(1)`),
+-        // return `None` immediately so the caller uses its stack fallback without
+-        // spinning (prevents priority-inversion stalls under `SCHED_FIFO`).
+-        match KEY_STATE.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire) {
+-            Ok(_) => {
+-                let mut key: PthreadKey = 0;
+-                // Sound: `key` is valid writable storage and `destroy_scratch` has the required C ABI.
+-                let rc = unsafe { pthread_key_create(&raw mut key, Some(destroy_scratch)) };
+-                if rc == 0 {
+-                    KEY_VAL.store(key, Ordering::Relaxed);
+-                    KEY_STATE.store(2, Ordering::Release);
+-                    return Some(key);
+-                }
+-                KEY_STATE.store(3, Ordering::Release);
+-                None
+-            }
+-            Err(2) => Some(KEY_VAL.load(Ordering::Relaxed)),
+-            Err(_) => None,
+-        }
+-    }
+-
+-    #[inline]
+-    pub(super) fn get_or_init() -> Option<*mut u8> {
+-        let key = scratch_key()?;
+-        // Sound: `key` was created by `pthread_key_create` and stays valid for the process lifetime.
+-        let existing = unsafe { pthread_getspecific(key) };
+-        if !existing.is_null() {
+-            return Some(existing.cast::<u8>());
+-        }
+-        alloc_for_thread(key)
+-    }
+-
+-    #[cold]
+-    #[inline(never)]
+-    fn alloc_for_thread(key: PthreadKey) -> Option<*mut u8> {
+-        // Sound: anonymous private mapping of `SCRATCH` bytes (64 KiB, page-aligned).
+-        let ptr = unsafe { mmap(core::ptr::null_mut(), SCRATCH, PROT_READ_WRITE, MAP_PRIVATE_ANON, -1, 0) };
+-        if ptr.is_null() || ptr == MAP_FAILED || (ptr as usize) & 4095 != 0 {
+-            if !ptr.is_null() && ptr != MAP_FAILED {
+-                // Sound: unmaps the mapping just created above if alignment unexpectedly failed.
+-                unsafe {
+-                    let _ = munmap(ptr, SCRATCH);
+-                }
+-            }
+-            return None;
+-        }
+-        // Sound: `key` is valid and `ptr` is this thread's exclusive `SCRATCH`-byte mapping.
+-        if unsafe { pthread_setspecific(key, ptr) } != 0 {
+-            // Sound: undo mapping on `pthread_setspecific` failure so nothing leaks.
+-            unsafe {
+-                let _ = munmap(ptr, SCRATCH);
+-            }
+-            return None;
+-        }
+-        #[cfg(test)]
+-        let _ = super::SCRATCH_INITIALIZED.try_with(|flag| flag.set(true));
+-        Some(ptr.cast::<u8>())
+-    }
+-}
++struct StaticWorkspace(core::cell::UnsafeCell<[u8; SCRATCH]>);
+ 
+-#[inline]
+-fn thread_scratch_ptr() -> Option<*mut u8> {
+-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+-    {
+-        tls_scratch::get_or_init()
+-    }
+-    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+-    {
+-        None
+-    }
+-}
++// Sound: access to `SME2_WORKSPACE` is serialized exclusively by `WORKSPACE_BUSY`
++// (`Acquire` on lease acquisition, `Release` on release).
++unsafe impl Sync for StaticWorkspace {}
+ 
+-/// Map the calling thread's SME2 flat-walk scratch before its first task. The
+-/// pool's SME2 worker does this before it first parks.
+-pub fn prepare_thread_scratch() {
+-    let _ = thread_scratch_ptr();
+-}
++static SME2_WORKSPACE: StaticWorkspace = StaticWorkspace(core::cell::UnsafeCell::new([0u8; SCRATCH]));
++static WORKSPACE_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+ 
+ /// The flat walk in `block`, SCRATCH bytes on a 4 KiB boundary, which
+ /// holds the pointer table at its start and the chaining values where
+@@ -961,9 +837,10 @@ unsafe fn walk_in(
+     out: &mut [u8],
+     n: usize,
+     base: *mut u8,
+-    scratch_len: usize,
+-) -> usize {
+-    let (cvs_at, half_at) = scratch_layout(n, scratch_len);
++    (cvs_at, half_at): (usize, usize),
++    lane_groups: usize,
++    plain_groups: usize,
++) -> Option<usize> {
+     let table = base as *mut *const u8;
+     if let Some(c0) = first {
+         // Sound: `scratch_layout` reserves `8 * n` bytes at `base`; `c0` holds `CHUNK_LEN` bytes.
+@@ -979,21 +856,17 @@ unsafe fn walk_in(
+         }
+     }
+     let table = table as *const *const u8;
+-    // Sound: `scratch_layout` asserted `cvs_at` and `half_at` and their working buffers fit inside `scratch_len`.
++    // Sound: `scratch_layout` asserted `cvs_at` and `half_at` and their working buffers fit inside `SCRATCH`.
+     let (mut src, mut dst) = unsafe { (base.add(cvs_at), base.add(half_at)) };
+ 
+     let chunk_flags = flags as u32 | (crate::CHUNK_START as u32) << 8 | (crate::CHUNK_END as u32) << 16;
+-    let lane_groups = 8 * (n / 144);
+-    let plain_groups = (n - HYBRID_GROUP * lane_groups) / GROUP;
+-    assert_eq!(HYBRID_GROUP * lane_groups + GROUP * plain_groups, n, "SME2 flat walk chunk partition");
+     // Sound: caller verified SME2 support; `table`, `src`, `dst`, and `out` all satisfy `scratch_layout` bounds and non-overlap.
+     unsafe {
+         if lane_groups > 0 {
+             let lanes = ffi::blake3_servil_sme2x2_hash_chunks_512(table, key.as_ptr(), chunk_counter, chunk_flags, src, lane_groups as u64);
+-            if !svl_ok(lanes) {
+-                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
++            if !accept(ffi::blake3_servil_sme2x2_hash_chunks_512 as *const (), lanes) {
++                return None;
+             }
+-            crate::ran_kernel(ffi::blake3_servil_sme2x2_hash_chunks_512 as *const ());
+         }
+         let done = HYBRID_GROUP * lane_groups;
+         let lanes = ffi::blake3_servil_sme2_hash16_chunks_512(
+@@ -1004,10 +877,9 @@ unsafe fn walk_in(
+             src.add(done * OUT_LEN),
+             plain_groups as u64,
+         );
+-        if !svl_ok(lanes) {
+-            return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
++        if !accept(ffi::blake3_servil_sme2_hash16_chunks_512 as *const (), lanes) {
++            return None;
+         }
+-        crate::ran_kernel(ffi::blake3_servil_sme2_hash16_chunks_512 as *const ());
+         // Parent levels: pairs of adjacent chaining values, contiguous, from
+         // `src` into `dst`, until `keep` values remain. A level of fewer than
+         // sixteen parents reads 32 values from `src` and writes 16 into
+@@ -1022,101 +894,15 @@ unsafe fn walk_in(
+             let parents = count / 2;
+             let groups = parents.div_ceil(GROUP);
+             let lanes = ffi::blake3_servil_sme2_hash16_parents_512(src, key.as_ptr(), 0, (flags | crate::PARENT) as u32, dst, groups as u64);
+-            if !svl_ok(lanes) {
+-                return walk_in_neon(first, input, key, chunk_counter, flags, keep, out, n, base, scratch_len);
++            if !accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), lanes) {
++                return None;
+             }
+-            crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
+             count = parents;
+             core::mem::swap(&mut src, &mut dst);
+         }
+         core::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), keep * OUT_LEN);
+     }
+-    keep
+-}
+-
+-/// Cold NEON fallback for [`walk_in`] when the calling thread's SVL is not
+-/// 512 bits (possible per-thread on Linux). Reuses `base` (`scratch_len` bytes)
+-/// with zero additional heap or large stack allocation.
+-#[cold]
+-#[inline(never)]
+-unsafe fn walk_in_neon(
+-    first: Option<&[u8; CHUNK_LEN]>,
+-    input: &[u8],
+-    key: &CVWords,
+-    chunk_counter: u64,
+-    flags: u8,
+-    keep: usize,
+-    out: &mut [u8],
+-    n: usize,
+-    base: *mut u8,
+-    scratch_len: usize,
+-) -> usize {
+-    let (cvs_at, half_at) = scratch_layout(n, scratch_len);
+-    // Sound: `scratch_layout` verified `cvs_at` and `half_at` fit in `base[..scratch_len]`.
+-    let (mut src, mut dst) = unsafe { (base.add(cvs_at), base.add(half_at)) };
+-    // Sound: `base` backs `MaybeUninit<u8>` scratch; initialize both working ranges
+-    // through raw pointers before forming `&mut [u8]` slices.
+-    unsafe {
+-        core::ptr::write_bytes(src, 0, n * OUT_LEN);
+-        core::ptr::write_bytes(dst, 0, (n / 2) * OUT_LEN);
+-    }
+-    let chunks = input.as_chunks::<CHUNK_LEN>().0;
+-    // Sound: `src[..n * OUT_LEN]` was just zero-initialized above and is exclusively owned.
+-    let src_bytes = unsafe { core::slice::from_raw_parts_mut(src, n * OUT_LEN) };
+-    for g in 0..(n / GROUP) {
+-        let mut table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = crate::stack_vec::StackVec::new();
+-        let start = g * GROUP;
+-        for j in 0..GROUP {
+-            let idx = start + j;
+-            let chunk = match first {
+-                Some(c0) if idx == 0 => c0,
+-                Some(_) => &chunks[idx - 1],
+-                None => &chunks[idx],
+-            };
+-            table.push(chunk);
+-        }
+-        // Sound: NEON is baseline on AArch64; `table` and `src_bytes` slice have matching `GROUP` entries.
+-        unsafe {
+-            crate::neon_hybrid::hash_many(
+-                &table,
+-                key,
+-                chunk_counter + start as u64,
+-                IncrementCounter::Yes,
+-                flags,
+-                crate::CHUNK_START,
+-                crate::CHUNK_END,
+-                &mut src_bytes[start * OUT_LEN..][..GROUP * OUT_LEN],
+-            );
+-        }
+-    }
+-    let mut count = n;
+-    while count > keep {
+-        let parents = count / 2;
+-        // Sound: `src[..count * OUT_LEN]` and `dst[..parents * OUT_LEN]` are disjoint initialized slices inside `base[..SCRATCH]`.
+-        let pairs = unsafe { core::slice::from_raw_parts(src, count * OUT_LEN) }.as_chunks::<BLOCK_LEN>().0;
+-        let dst_bytes = unsafe { core::slice::from_raw_parts_mut(dst, parents * OUT_LEN) };
+-        for (g, group) in pairs.chunks(GROUP).enumerate() {
+-            let table: crate::stack_vec::StackVec<&[u8; BLOCK_LEN], GROUP> = group.iter().collect();
+-            // Sound: NEON is baseline on AArch64; `table` and `dst_bytes` slice have matching `group.len()` entries.
+-            unsafe {
+-                crate::neon_hybrid::hash_many(
+-                    &table,
+-                    key,
+-                    0,
+-                    IncrementCounter::No,
+-                    flags | crate::PARENT,
+-                    0,
+-                    0,
+-                    &mut dst_bytes[g * GROUP * OUT_LEN..][..group.len() * OUT_LEN],
+-                );
+-            }
+-        }
+-        count = parents;
+-        core::mem::swap(&mut src, &mut dst);
+-    }
+-    // Sound: `src` holds `keep * OUT_LEN` initialized bytes disjoint from `out`.
+-    unsafe { core::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), keep * OUT_LEN) };
+-    keep
++    Some(keep)
+ }
+ 
+ /// Bytes of the flat walk's scratch: the pointer table, the chaining
+@@ -1143,13 +929,19 @@ mod scratch_layout_tests {
+     use super::*;
+ 
+     #[test]
+-    fn startup_allocates_the_scratch_before_any_walk() {
+-        // Startup self-test must use stack scratch rather than allocating TLS
+-        // `SCRATCH_BLOCK` under `Once::call_once`.
++    fn static_workspace_is_page_aligned_and_releases_lease() {
+         crate::initialize();
+-        assert!(!SCRATCH_INITIALIZED.with(|flag| flag.get()));
+-        prepare_thread_scratch();
+-        assert!(SCRATCH_INITIALIZED.with(|flag| flag.get()));
++        let addr = SME2_WORKSPACE.0.get() as usize;
++        assert_eq!(addr % 4096, 0, "SME2 static .bss workspace must be 4 KiB-aligned");
++        assert!(!WORKSPACE_BUSY.load(core::sync::atomic::Ordering::Acquire));
++        if crate::platform::sme2_detected() {
++            let data = std::vec![0x5au8; 32 * CHUNK_LEN];
++            let mut out = [0u8; 2 * OUT_LEN];
++            // Sound: `sme2_detected()` verified SME2 support and `data` holds 32 chunks.
++            let kept = unsafe { flat_walk(None, &data, 0, crate::IV, 0, 0, 2, &mut out) };
++            assert_eq!(kept, 2);
++            assert!(!WORKSPACE_BUSY.load(core::sync::atomic::Ordering::Acquire), "flat_walk must release WORKSPACE_BUSY");
++        }
+     }
+ 
+     #[test]
+@@ -1158,54 +950,87 @@ mod scratch_layout_tests {
+         scratch_layout(2 * FLAT_MAX_CHUNKS, SCRATCH);
+     }
+ 
+-    #[test]
+-    #[should_panic(expected = "the flat walk's scratch holds its buffers")]
+-    fn a_small_scratch_rejects_oversize_layout() {
+-        scratch_layout(2 * SMALL_SCRATCH_MAX_CHUNKS, SMALL_SCRATCH);
+-    }
+-
+     /// For every size the flat walk takes, its three buffers are where
+     /// the comment says: the pointer table from 0, then the chaining
+     /// values at 1 KiB mod 4 KiB, then the level above them at 3 KiB mod
+     /// 4 KiB, each with the room of a padded group of sixteen parents'
+-    /// inputs (32 values), and all inside the scratch. A layout that puts
+-    /// the level above before the scratch's start is otherwise noticed
+-    /// only where the write faults: on macOS the tests passed with it.
++    /// inputs (32 values), and all inside the 64 KiB static workspace.
+     #[test]
+     fn test_scratch_layout_keeps_the_buffers_apart_and_inside() {
+         let mut n = FLAT_MIN_CHUNKS;
+         while n <= FLAT_MAX_CHUNKS {
+-            let limit = if n <= SMALL_SCRATCH_MAX_CHUNKS { SMALL_SCRATCH } else { SCRATCH };
+-            let (cvs, half) = scratch_layout(n, limit);
++            let (cvs, half) = scratch_layout(n, SCRATCH);
+             let padded = 2 * GROUP;
+             assert!(8 * n <= cvs, "{n} chunks: the pointer table runs into the values");
+             assert!(cvs + OUT_LEN * n.max(padded) <= half, "{n} chunks: the values run into the level above");
+-            assert!(half + OUT_LEN * (n / 2).max(padded) <= limit, "{n} chunks: the level above runs past the scratch");
++            assert!(half + OUT_LEN * (n / 2).max(padded) <= SCRATCH, "{n} chunks: the level above runs past the scratch");
+             assert_eq!((cvs % 4096, half % 4096), (1024, 3072), "{n} chunks: the buffers' places mod 4 KiB");
+             n *= 2;
+         }
+     }
+ 
+     #[test]
+-    fn test_walk_on_stack_selects_small_tier_up_to_64_chunks() {
++    fn test_contended_workspace_uses_bounded_stack_neon_fallback() {
+         crate::initialize();
+-        if !matches!(crate::platform::Platform::detect(), crate::platform::Platform::SME2) {
+-            return;
+-        }
+-        let data = std::vec![0x3cu8; 128 * CHUNK_LEN];
+-        for (chunks, want_scratch) in [(32usize, SMALL_SCRATCH), (64, SMALL_SCRATCH), (128, SCRATCH)] {
+-            let mut out = [0u8; 2 * OUT_LEN];
+-            LAST_STACK_SCRATCH_BYTES.with(|b| b.set(0));
+-            // Sound: SME2 was detected, `chunks` is a valid flat-walk size, and `out` holds 2 CVs.
+-            let kept = unsafe { walk_on_stack(None, &data[..chunks * CHUNK_LEN], crate::IV, 0, 0, 2, &mut out, chunks) };
+-            assert_eq!(kept, 2);
+-            assert_eq!(LAST_STACK_SCRATCH_BYTES.with(|b| b.get()), want_scratch, "chunks={chunks}");
+-            let mut block = [0u8; crate::BLOCK_LEN];
+-            block.copy_from_slice(&out);
+-            let mut root_cv = *crate::IV;
+-            crate::platform::Platform::NEON.compress_in_place(&mut root_cv, &block, crate::BLOCK_LEN as u8, 0, crate::PARENT | crate::ROOT);
+-            assert_eq!(crate::hasher::le_bytes(&root_cv), *blake3::hash(&data[..chunks * CHUNK_LEN]).as_bytes(), "chunks={chunks} digest");
++        let mut data = std::vec![0u8; FLAT_MAX_CHUNKS * CHUNK_LEN + 777];
++        crate::test::paint_test_input(&mut data);
++        let first: &[u8; CHUNK_LEN] = data[..CHUNK_LEN].try_into().unwrap();
++        let key_bytes = [0x4bu8; 32];
++        // Hold `WORKSPACE_BUSY` to force `flat_walk` into bounded-stack NEON fallback.
++        assert!(!WORKSPACE_BUSY.swap(true, core::sync::atomic::Ordering::Acquire));
++        let mut out = [0u8; 2 * OUT_LEN];
++        let sme2_syms = [
++            ffi::blake3_servil_sme2_hash16_chunks_512 as *const () as usize,
++            ffi::blake3_servil_sme2_hash16_parents_512 as *const () as usize,
++            ffi::blake3_servil_sme2x2_hash_chunks_512 as *const () as usize,
++        ];
++        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
++        // Sound: `WORKSPACE_BUSY` is held so `flat_walk` runs `walk_neon_contended` without touching SME2.
++        assert_eq!(unsafe { flat_walk(None, &data[..32 * CHUNK_LEN], 0, crate::IV, 0, 0, 2, &mut out) }, 2);
++        assert_eq!(unsafe { flat_walk(Some(first), &data[CHUNK_LEN..32 * CHUNK_LEN], 0, crate::IV, 0, 0, 2, &mut out) }, 2);
++        crate::RAN_ENTRIES.with(|r| {
++            let entries = r.borrow();
++            for sym in sme2_syms {
++                assert!(!entries.contains(&sym), "contended fallback must not invoke SME2 assembly");
++            }
++        });
++
++        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key_bytes)] {
++            let tree = crate::throughput::TreeHasher::new(mode);
++            let neon = tree.clone().on_this_core();
++            for len in [32 * CHUNK_LEN, 64 * CHUNK_LEN, 256 * CHUNK_LEN, FLAT_MAX_CHUNKS * CHUNK_LEN, FLAT_MAX_CHUNKS * CHUNK_LEN + 777] {
++                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
++                assert_eq!(tree.hash(&data[..len]), neon.hash(&data[..len]), "TreeHasher::hash len={len}");
++                if len <= FLAT_MAX_CHUNKS * CHUNK_LEN {
++                    crate::RAN_ENTRIES.with(|r| {
++                        let entries = r.borrow();
++                        for sym in sme2_syms {
++                            assert!(!entries.contains(&sym), "contended flat tree len={len} must not bounce into SME2");
++                        }
++                    });
++                }
++                let mut h = tree.hasher();
++                h.update(&data[..111]);
++                h.update(&data[111..len]);
++                assert_eq!(h.finalize(), neon.hash(&data[..len]), "Hasher framed update len={len}");
++            }
+         }
++        // Regression test (Rule 2 B1): even under `WORKSPACE_BUSY` contention,
++        // hashing a full 1 MiB subtree must fit on a small worker thread stack
++        // (16 KiB in release, 64 KiB in debug where unoptimized frames are larger)
++        // without overflowing into the wide 128-slot recursive tree walk.
++        let expected_1m = crate::throughput::TreeHasher::new(crate::Mode::Plain).on_this_core().hash(&data[..FLAT_MAX_CHUNKS * CHUNK_LEN]);
++        let slice_1m = std::sync::Arc::new(data[..FLAT_MAX_CHUNKS * CHUNK_LEN].to_vec());
++        let stack_bytes = if cfg!(debug_assertions) { 64 * 1024 } else { 16 * 1024 };
++        let got = std::thread::Builder::new()
++            .name("contended-small-stack".into())
++            .stack_size(stack_bytes)
++            .spawn(move || crate::convenience::hash(&slice_1m))
++            .expect("spawn small-stack worker")
++            .join()
++            .expect("1 MiB hash under WORKSPACE_BUSY contention must not overflow worker stack");
++        assert_eq!(got, expected_1m);
++        WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
+     }
+ }
+ 
+@@ -1235,12 +1060,7 @@ pub unsafe fn xof_many(cv: &CVWords, block: &[u8; crate::BLOCK_LEN], block_len:
+     let lanes = unsafe {
+         ffi::blake3_servil_sme2_xof16_512(cv.as_ptr(), block.as_ptr(), counter, flags as u64 | (block_len as u64) << 8, out.as_mut_ptr(), groups as u64)
+     };
+-    if svl_ok(lanes) {
+-        crate::ran_kernel(ffi::blake3_servil_sme2_xof16_512 as *const ());
+-        groups * GROUP * crate::BLOCK_LEN
+-    } else {
+-        0
+-    }
++    if accept(ffi::blake3_servil_sme2_xof16_512 as *const (), lanes) { groups * GROUP * crate::BLOCK_LEN } else { 0 }
+ }
+ 
+ /// Every SME2 assembly entry point, named (for the self-test's test).
+@@ -1339,10 +1159,10 @@ mod test {
+     }
+ 
+     #[test]
+-    fn svl_ok_accepts_only_sixteen_lanes() {
+-        assert!(svl_ok(16));
++    fn accept_checks_only_sixteen_lanes() {
++        assert!(accept(core::ptr::null(), 16));
+         for lanes in [0, 4, 8, 15, 17, 32, 64] {
+-            assert!(!svl_ok(lanes), "lanes={lanes}");
++            assert!(!accept(core::ptr::null(), lanes), "lanes={lanes}");
+         }
+     }
+ 
+@@ -1352,29 +1172,8 @@ mod test {
+     #[test]
+     fn neon_fallbacks_match_blake3_reference() {
+         crate::initialize();
+-        let mut scratch = Scratch([core::mem::MaybeUninit::uninit(); SCRATCH]);
+-        let base = scratch.0.as_mut_ptr() as *mut u8;
+-        let mut data = std::vec![0u8; 256 * CHUNK_LEN];
+-        crate::test::paint_test_input(&mut data);
+-        for &(chunks, keep) in &[(32usize, 1usize), (32, 2), (64, 2), (256, DEGREE)] {
+-            let input = &data[..chunks * CHUNK_LEN];
+-            let mut out = std::vec![0u8; keep * OUT_LEN];
+-            let got_keep = unsafe { walk_in_neon(None, input, crate::IV, 0, 0, keep, &mut out, chunks, base, SCRATCH) };
+-            assert_eq!(got_keep, keep);
+-            let mut out_first = std::vec![0u8; keep * OUT_LEN];
+-            let first_chunk: &[u8; CHUNK_LEN] = input[..CHUNK_LEN].try_into().unwrap();
+-            let got_first = unsafe { walk_in_neon(Some(first_chunk), &input[CHUNK_LEN..], crate::IV, 0, 0, keep, &mut out_first, chunks, base, SCRATCH) };
+-            assert_eq!(got_first, keep);
+-            assert_eq!(out_first, out);
+-            let sub_len = (chunks / keep) * CHUNK_LEN;
+-            for i in 0..keep {
+-                let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain).on_this_core();
+-                let level = (sub_len / CHUNK_LEN).trailing_zeros();
+-                let cv = tree.subtree_cv(level, i as u64, &input[i * sub_len..][..sub_len]);
+-                assert_eq!(&out[i * OUT_LEN..][..OUT_LEN], cv.as_bytes(), "chunks={chunks} keep={keep} idx={i}");
+-            }
+-        }
+         // Chunked-messages NEON fallback across 2, 3, and 15 chunks.
++        let mut golden = crate::test::Golden::new("sme2_chunked_messages_neon");
+         for len in [2 * CHUNK_LEN, 2 * CHUNK_LEN + 137, 15 * CHUNK_LEN - 19] {
+             let slot = len.next_multiple_of(BLOCK_LEN);
+             let mut msgs = std::vec![0u8; GROUP * slot];
+@@ -1389,9 +1188,10 @@ mod test {
+             let mut out = [[0u8; OUT_LEN]; GROUP];
+             unsafe { hash_chunked_messages_neon(&ptrs, len, crate::IV, 0, out.as_flattened_mut()) };
+             for i in 0..GROUP {
+-                assert_eq!(out[i], *blake3::hash(&msgs[i * slot..][..len]).as_bytes(), "len={len} lane={i}");
++                golden.add(&out[i]);
+             }
+         }
++        golden.check(0x35563fbb0754e5ad);
+     }
+ 
+     /// On SME2 hardware (such as Apple M4/M6), verify the AAPCS64 private-ZA
+@@ -1551,7 +1351,8 @@ mod test {
+             }),
+             16
+         );
+-        assert_eq!(out_18[0], *blake3::hash(&chunks_buf[..BLOCK_LEN]).as_bytes());
++        let want_painted_64 = crate::test_support::from_hex("4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98");
++        assert_eq!(out_18[0], want_painted_64);
+         assert_eq!(
+             run_with_dormant_za([0; 6], true, &mut || unsafe {
+                 ffi::blake3_servil_sme2_hash16_parents_512(
+@@ -1579,9 +1380,9 @@ mod test {
+             }),
+             16
+         );
+-        let mut xof_want = [0u8; 16 * BLOCK_LEN];
+-        blake3::Hasher::new().update(&chunks_buf[..BLOCK_LEN]).finalize_xof().fill(&mut xof_want);
+-        assert_eq!(xof_out, xof_want);
++        let mut xof_golden = crate::test::Golden::new("sme2_xof16_painted64");
++        xof_golden.add(&xof_out);
++        xof_golden.check(0x0b868ffc60acaee5);
+         assert_eq!(
+             run_with_dormant_za([0; 6], true, &mut || unsafe {
+                 ffi::blake3_servil_sme2x2_hash_chunks_512(chunk_ptrs.as_ptr(), crate::IV.as_ptr(), 0, chunk_flags, out_18.as_flattened_mut().as_mut_ptr(), 1)
+@@ -1589,7 +1390,11 @@ mod test {
+             16
+         );
+         let packed_flags = (crate::CHUNK_START | crate::CHUNK_END | crate::ROOT) as u32;
+-        for len in [16usize, 32, 64] {
++        for (len, want_hex) in [
++            (16usize, "a6a492965517a830cb75fdb713465aa465f2f098233896fea44c1d98268bf9e3"),
++            (32, "e528e95798037df410543d9f31e396ecdd458d71b157d6014398bae32fb56c65"),
++            (64, "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98"),
++        ] {
+             assert_eq!(
+                 run_with_dormant_za([0, 0, 1, 0, 0, 0], false, &mut || unsafe {
+                     crate::ffi_packed::call_sme2_packed(len, chunks_buf.as_ptr(), crate::IV.as_ptr(), packed_flags, out_18.as_flattened_mut().as_mut_ptr(), 1)
+@@ -1602,7 +1407,8 @@ mod test {
+                 }),
+                 16
+             );
+-            assert_eq!(out_18[0], *blake3::hash(&chunks_buf[..len]).as_bytes());
++            let want_len = crate::test_support::from_hex(want_hex);
++            assert_eq!(out_18[0], want_len);
+             // Also verify 16-byte truncated output mode (`0x100` flag bit) on packed64.
+             if len == 64 {
+                 let mut out_t16 = [[0u8; 16]; 16];
+@@ -1633,7 +1439,7 @@ mod test {
+                     }),
+                     16
+                 );
+-                assert_eq!(out_t16[0], blake3::hash(&chunks_buf[..64]).as_bytes()[..16]);
++                assert_eq!(out_t16[0], want_painted_64[..16]);
+             }
+         }
+ 
+

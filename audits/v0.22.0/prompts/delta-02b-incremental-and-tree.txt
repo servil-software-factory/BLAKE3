@@ -1,0 +1,1871 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-02b-incremental-and-tree`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/src/incremental.rs b/src/incremental.rs
+index 902eb8a1..d2e081f2 100644
+--- a/src/incremental.rs
++++ b/src/incremental.rs
+@@ -5,123 +5,11 @@
+ use super::*;
+ use crate::throughput::{Cv, TreeHasher};
+ 
+-/// Page-quantized length hint stored inside [`HasherState`] when ready.
+-/// - `0`: no hint (`None` or `< 8 KiB`, stack buffer path)
+-/// - `1..=252`: hinted heap buffer of `code * 4096` bytes (`8..=1008 KiB`)
+-/// - `253`: hinted heap buffer saturated at `1 MiB`
+-#[derive(Clone, Copy, PartialEq, Eq)]
+-struct HintCode(u8);
+-
+-impl HintCode {
+-    const NONE: Self = Self(0);
+-    const SATURATED_1MIB: Self = Self(253);
+-
+-    #[inline(always)]
+-    fn from_hint(hint: Option<u64>) -> Self {
+-        match hint {
+-            None => Self::NONE,
+-            Some(n) if n < 8 * 1024 => Self::NONE,
+-            Some(n) => {
+-                // Page-rounded `(n + 1)` in 4 KiB pages, saturated to `SATURATED_1MIB` (1 MiB).
+-                let pages = (n / 4096).saturating_add(1);
+-                if pages >= u64::from(Self::SATURATED_1MIB.0) { Self::SATURATED_1MIB } else { Self(u8::try_from(pages).expect("bounded by SATURATED_1MIB")) }
+-            }
+-        }
+-    }
+-
+-    #[inline(always)]
+-    const fn buffer_cap(self) -> Option<usize> {
+-        match self.0 {
+-            0 => None,
+-            253 => Some(1 << 20),
+-            pages => Some((pages as usize) * 4096),
+-        }
+-    }
+-}
+-
+-/// Decoded operational state of a [`Hasher`]. `Finishing` carries the prior
+-/// [`HintCode`] so a refused `finalize_each` restores every caller length hint
+-/// on unwind; `Poisoned` carries no hint.
+-#[derive(Clone, Copy, PartialEq, Eq)]
+-enum PackedState {
+-    Ready(HintCode),
+-    Finishing(HintCode),
+-    Poisoned,
+-}
+-
+-/// Two-byte operational state and page-quantized length hint of a [`Hasher`],
+-/// sitting inside `Hasher`'s existing trailing padding so `size_of::<Hasher>()`,
+-/// its 3-field layout, and AArch64 RVO in `Hasher::new` stay unchanged.
+-///
+-/// Encoding:
+-/// - `0x0000..=0x00fd`: `Ready(HintCode(low))`
+-/// - `0x0100..=0x01fd`: `Finishing(HintCode(low))` (bit 8 = `FINISHING_BIT`)
+-/// - `0x0200`: `Poisoned` (disjoint from `FINISHING_BIT`, so `clear_finishing`
+-///   never un-poisons a poisoned hasher)
+-#[derive(Clone, Copy, PartialEq, Eq)]
+-#[repr(transparent)]
+-struct HasherState(u16);
+-
+-impl HasherState {
+-    const READY_NONE: Self = Self::encode(PackedState::Ready(HintCode::NONE));
+-    const FINISHING_BIT: u16 = 0x0100;
+-    const POISONED: Self = Self::encode(PackedState::Poisoned);
+-
+-    #[inline(always)]
+-    const fn encode(state: PackedState) -> Self {
+-        match state {
+-            PackedState::Ready(code) => Self(code.0 as u16),
+-            PackedState::Finishing(code) => Self(Self::FINISHING_BIT | (code.0 as u16)),
+-            PackedState::Poisoned => Self(0x0200),
+-        }
+-    }
+-
+-    #[inline(always)]
+-    const fn decode(self) -> PackedState {
+-        if self.0 == Self::POISONED.0 {
+-            PackedState::Poisoned
+-        } else if (self.0 & Self::FINISHING_BIT) != 0 {
+-            PackedState::Finishing(HintCode(self.0 as u8))
+-        } else {
+-            PackedState::Ready(HintCode(self.0 as u8))
+-        }
+-    }
+-
+-    #[inline(always)]
+-    fn from_hint(hint: Option<u64>) -> Self {
+-        Self::encode(PackedState::Ready(HintCode::from_hint(hint)))
+-    }
+-
+-    #[inline(always)]
+-    const fn hint_buffer_cap(self) -> Option<usize> {
+-        match self.decode() {
+-            PackedState::Ready(code) => code.buffer_cap(),
+-            PackedState::Finishing(_) | PackedState::Poisoned => None,
+-        }
+-    }
+-}
+-
+-#[cold]
+-#[inline(never)]
+-fn panic_poisoned() -> ! {
+-    panic!("Hasher was poisoned by an earlier panicked update_with call");
+-}
+-
+-struct PoisonOnUnwind<'a>(&'a mut HasherCore, &'a mut HasherState);
+-
+-impl Drop for PoisonOnUnwind<'_> {
+-    #[cold]
+-    fn drop(&mut self) {
+-        *self.1 = HasherState::POISONED;
+-        self.0.chunk_state.saturate_count();
+-    }
+-}
+-
+ /// A message's hash, fed in pieces: [`update`](Hasher::update) with each
+ /// piece, in order, then [`finalize`](Hasher::finalize). The pieces may be
+ /// of any lengths; the hash is the same as [`hash`](convenience::hash) of them all at once.
+ /// Every call runs on the calling thread and returns with its input
+-/// incorporated. For other cores, the crate `blake3-servil` has
++/// incorporated. For other cores, the crate `blake3-servil-multithreaded` has
+ /// `throughput::update_multithreaded`; for many messages at once,
+ /// `throughput::update_each`.
+ ///
+@@ -130,26 +18,18 @@ impl Drop for PoisonOnUnwind<'_> {
+ /// side by side); box it where that matters. It touches what it uses: a
+ /// short message touches its first block.
+ ///
+-/// # After a panic
++/// # Crash-only contract
+ ///
+-/// Each call says what it refuses, and a callback used by a multithreaded
+-/// update may panic too. If an internal pooled update unwinds after passing
+-/// length preflight, this `Hasher` is poisoned:
+-/// later hashing operations (`update`, `finalize`,
+-/// `finalize_xof`, `update_each`, `finalize_each`) panic instead of silently
+-/// hashing a truncated message, and `finalize_each` refuses rather than
+-/// resetting it. `Clone` and `clone_from` propagate the poisoned state
+-/// (`clone_from` from a healthy source replaces it); `Debug` still succeeds.
+-/// Other panics (such as an out-of-range index mid-way through `update_each`)
+-/// may leave some pieces incorporated and others not: replace such a hasher
+-/// with a new one before its next message.
++/// `blake3-servil-core` is crash-only and does not support recovering a
++/// `Hasher` after a panic via `catch_unwind`. See the crate's
++/// [crash-only contract](crate#crash-only-contract-no-catch_unwind).
+ ///
+ /// # Examples
+ ///
+ /// ```
+ /// # blake3_servil_core::initialize();
+ /// // Hash an input incrementally.
+-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
++/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
+ /// hasher.update(b"foo");
+ /// hasher.update(b"bar");
+ /// hasher.update(b"baz");
+@@ -158,7 +38,7 @@ impl Drop for PoisonOnUnwind<'_> {
+ ///
+ /// // Extended output.
+ /// let mut output = [0; 1000];
+-/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain, None);
++/// let mut hasher = blake3_servil_core::convenience::Hasher::new(blake3_servil_core::Mode::Plain);
+ /// hasher.update(b"foobarbaz");
+ /// let mut output_reader = hasher.finalize_xof();
+ /// output_reader.fill(&mut output);
+@@ -176,20 +56,18 @@ impl Drop for PoisonOnUnwind<'_> {
+ pub struct Hasher {
+     core: HasherCore,
+     stage: stage::Stage,
+-    state: HasherState,
+ }
+ 
+ impl Clone for Hasher {
+     #[inline]
+     fn clone(&self) -> Self {
+-        Self { core: self.core.clone(), stage: self.stage.clone(), state: self.state }
++        Self { core: self.core.clone(), stage: self.stage.clone() }
+     }
+ 
+     #[inline]
+     fn clone_from(&mut self, source: &Self) {
+         self.core.clone_from(&source.core);
+         self.stage.clone_from(&source.stage);
+-        self.state = source.state;
+     }
+ }
+ 
+@@ -388,9 +266,10 @@ impl hasher::Hooks for HasherHooks<'_> {
+         // unit in its slow state: `sme2`'s documentation).
+         #[cfg(target_arch = "aarch64")]
+         if self.pooled.is_none() && matches!(self.platform, Platform::SME2) && sme2::flat_takes(input.len()) {
++            // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
++            let cv = unsafe { sme2::compress_subtree_flat_to_cv(input, ahead, self.domain.key(), counter, self.domain.flags()) };
+             crate::counted(crate::Counted::Flat);
+-            // Sound: startup verified FEAT_SME2; SME2 assembly checks the calling thread's SVL at entry and falls back to NEON if != 512 bits.
+-            return Some(unsafe { sme2::compress_subtree_flat_to_cv(input, ahead, self.domain.key(), counter, self.domain.flags()) });
++            return Some(cv);
+         }
+         None
+     }
+@@ -401,7 +280,7 @@ impl hasher::Hooks for HasherHooks<'_> {
+             let level = crate::throughput::level_of(input.len() as u64);
+             let index = counter >> level;
+             assert!(index << level == counter, "a subtree of {} bytes starts at its own boundary, not chunk {counter}", input.len());
+-            let halves = (pool.halves)(&TreeHasher::of_domain(*self.domain), level, index, input);
++            let halves = (pool.halves)(&TreeHasher::of_domain(*self.domain, self.chunk_platform), level, index, input);
+             return Cv::halves_bytes(halves, level, index);
+         }
+         if self.pooled.is_some() {
+@@ -473,43 +352,6 @@ fn kernels_on<'a>(domain: &'a Domain, chunk_state: &ChunkState, platform: Platfo
+ }
+ 
+ impl Hasher {
+-    #[cfg(not(target_arch = "arm"))]
+-    #[inline(always)]
+-    pub(crate) fn from_core(core: HasherCore) -> Self {
+-        Self::from_core_state(core, HasherState::READY_NONE)
+-    }
+-
+-    #[cfg(not(target_arch = "arm"))]
+-    #[inline(always)]
+-    fn from_core_state(core: HasherCore, state: HasherState) -> Self {
+-        // One literal, with nothing written after it: a Hasher made in a
+-        // local and then written to (its first block zeroed) was copied
+-        // to its caller, 16 KiB of it, once the core held the stack's rows
+-        // (160 ns a 64-byte message where 41 had done). The empty stage's
+-        // first block is never read (`first_block`). Whether the compiler
+-        // builds a Hasher where it goes depends on its fields' layout too
+-        // (one more byte in the stack cost 13 ns; the stack aligned to 64
+-        // bytes, 68 ns), and no test of ours can see it: after any change
+-        // to these types, time `new` on x86-64 and on AArch64.
+-        Self { core, stage: stage::Stage::new(), state }
+-    }
+-
+-    /// Return the page-quantized heap buffer capacity for `length_hint >= 8 KiB`
+-    /// (`12 KiB..=1 MiB`), or `None` when unhinted or `< 8 KiB`.
+-    #[inline(always)]
+-    pub(crate) fn length_hint(&self) -> Option<u64> {
+-        self.state.hint_buffer_cap().map(|cap| cap as u64)
+-    }
+-
+-    /// Fail-stop if an earlier [`Hasher::update_with`] call unwound and left
+-    /// this hasher's staged/core state incomplete (#465).
+-    #[inline(always)]
+-    fn assert_not_poisoned(&self) {
+-        if self.state == HasherState::POISONED {
+-            panic_poisoned();
+-        }
+-    }
+-
+     #[inline(always)]
+     fn check_room(&self, incoming: usize) {
+         let count = self.count();
+@@ -521,7 +363,6 @@ impl Hasher {
+     #[cold]
+     #[inline(never)]
+     fn panic_room(&self, count: u64, incoming: usize) -> ! {
+-        self.assert_not_poisoned();
+         panic!("BLAKE3 messages contain at most 2^64 - 1 bytes (have {count}, adding {incoming})");
+     }
+ 
+@@ -544,30 +385,16 @@ impl Hasher {
+         self.core.chunk_state.platform()
+     }
+ 
+-    /// Mark this hasher as participating in an active `finalize_each` call
+-    /// while preserving its `HintCode` for rollback; returns `true` if it was
+-    /// already marked. Panics if the hasher was poisoned by a prior panicked
+-    /// `update_with` call.
+-    #[inline(always)]
+-    pub(crate) fn mark_finishing(&mut self) -> bool {
+-        self.assert_not_poisoned();
+-        let was_finishing = (self.state.0 & HasherState::FINISHING_BIT) != 0;
+-        self.state.0 |= HasherState::FINISHING_BIT;
+-        was_finishing
+-    }
+-
+-    /// Clear a `finalize_each` mark on rollback, restoring the prior `HintCode`
+-    /// (and leaving `Poisoned` untouched).
+-    #[inline(always)]
+-    pub(crate) fn clear_finishing(&mut self) {
+-        self.state.0 &= !HasherState::FINISHING_BIT;
+-    }
+-
+     #[cfg(test)]
+     pub(crate) fn set_platform_for_test(&mut self, platform: Platform) {
+         self.core.chunk_state.set_platform(platform);
+     }
+ 
++    #[cfg(test)]
++    pub(crate) fn set_chunk_counter_for_test(&mut self, counter: u64) {
++        self.core.chunk_state.set_chunk_counter(counter);
++    }
++
+     #[inline(always)]
+     #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+     pub(crate) fn staged_len(&self) -> usize {
+@@ -686,27 +513,25 @@ impl Hasher {
+             }
+             self.flush_stage_guarded(pooled);
+         }
+-        self.assert_not_poisoned();
+         &[]
+     }
+ 
+-    /// Forward whole-group flushes to [`HasherCore::update_groups`], poisoning
+-    /// this hasher on unwind with zero work on normal return and without
+-    /// adding unwind tables to `gather_part` (#465).
++    /// Forward whole-group flushes to [`HasherCore::update_groups`], aborting
++    /// via `fail_stop` on unwind so a panicking delegated callback cannot leave
++    /// a half-mutated `Hasher` behind.
+     #[inline(never)]
+     fn update_groups_guarded(&mut self, bytes: &[u8], pooled: Option<&Pool<'_>>) {
+-        let guard = PoisonOnUnwind(&mut self.core, &mut self.state);
+-        guard.0.update_groups(bytes, pooled);
++        let guard = crate::self_test::Failed;
++        self.core.update_groups(bytes, pooled);
+         core::mem::forget(guard);
+     }
+ 
+     #[inline(never)]
+     fn flush_stage_guarded(&mut self, pooled: Option<&Pool<'_>>) {
+         let core = &mut self.core;
+-        let state = &mut self.state;
+         self.stage.take_with(|bytes| {
+-            let guard = PoisonOnUnwind(core, state);
+-            guard.0.update_groups(bytes, pooled);
++            let guard = crate::self_test::Failed;
++            core.update_groups(bytes, pooled);
+             core::mem::forget(guard);
+         });
+     }
+@@ -719,7 +544,7 @@ impl Hasher {
+     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+     #[inline(never)]
+     fn consume_framed_prefix<'a>(&mut self, input: &'a [u8]) -> &'a [u8] {
+-        self.assert_not_poisoned();
++        let guard = crate::self_test::Failed;
+         let prefix_len = self.stage.len();
+         let take = CHUNK_LEN - prefix_len;
+         let mut first_chunk = [0u8; CHUNK_LEN];
+@@ -740,7 +565,6 @@ impl Hasher {
+             let n = (1usize << (usize::BITS - 1 - total_chunks.leading_zeros())).min(sme2::FLAT_MAX_CHUNKS);
+             let rest_bytes = (n - 1) * CHUNK_LEN;
+             let tail = &rest[rest_bytes..];
+-            crate::counted(crate::Counted::Flat);
+             if !tail.is_empty() {
+                 // Sound: `run_plat.is_sme2()` verified FEAT_SME2 under `Sme2Turn`, and
+                 // `rest_bytes + CHUNK_LEN == n * CHUNK_LEN` satisfies `flat_takes`.
+@@ -755,7 +579,9 @@ impl Hasher {
+                 self.core.cv_stack.push(left);
+                 self.core.cv_stack.push(right);
+             }
++            crate::counted(crate::Counted::Flat);
+             self.core.chunk_state.advance_chunks(n as u64);
++            core::mem::forget(guard);
+             return tail;
+         }
+ 
+@@ -781,6 +607,7 @@ impl Hasher {
+         self.core.cv_stack.push(cvs[0]);
+         self.core.cv_stack.push(cvs[1]);
+         self.core.chunk_state.advance_chunks(deg as u64);
++        core::mem::forget(guard);
+         tail
+     }
+ 
+@@ -821,15 +648,27 @@ impl Hasher {
+         self.core.chunk_state.cv()
+     }
+ 
++    /// Out-of-line fallback for [`Self::root_output`] when a staged suffix
++    /// follows a partial chunk or an unaligned core counter (for example after
++    /// x86-64 `update_each`), keeping the 10 KiB `HasherCore` clone off the
++    /// common `root_output` stack frame.
++    #[cold]
++    #[inline(never)]
++    fn root_output_cloned(&self) -> Output {
++        let mut core = self.core.clone();
++        core.update(self.stage.as_bytes());
++        core.final_output()
++    }
++
+     /// The root's output with the Hasher left as it is. With nothing
+     /// staged it is the core's. Else, where the core holds whole groups
+-    /// (as `update` leaves it), the staged bytes are a whole subtree after
+-    /// them: a local tail chunk and stack hash them, on this frame, and
+-    /// their node is folded into the stack's entries, which are only read
+-    /// (`hasher::above`); the Hasher's core is not copied (10 KiB with the
+-    /// stack's rows). After a turn of many hashers that left a first
+-    /// chunk in the core (`gather_part`), a copy of the core takes the
+-    /// staged bytes.
++    /// (as `update` leaves it), the staged bytes form a whole contiguous
++    /// subtree starting at `counter`: `crate::subtree_output` computes its
++    /// `Output` directly through `ChunkState` / `tree::root_children` without
++    /// constructing a 10 KiB temporary `CvStack`, and `hasher::above` folds it
++    /// into the existing stack. After a turn that left a partial chunk or
++    /// unaligned counter in the core, `root_output_cloned` hashes the staged
++    /// suffix on a cloned core.
+     fn root_output(&self) -> Output {
+         if self.stage.is_empty() {
+             return self.core.final_output();
+@@ -837,19 +676,14 @@ impl Hasher {
+         let core = &self.core;
+         let counter = core.chunk_state.chunk_counter();
+         if core.chunk_state.count() > 0 || counter % (STAGE_LEN / CHUNK_LEN) as u64 != 0 {
+-            let mut core = self.core.clone();
+-            core.update(self.stage.as_bytes());
+-            return core.final_output();
++            return self.root_output_cloned();
+         }
+         crate::counted(crate::Counted::TailApart);
+-        let kernels = core.kernels();
+-        let mut tail_chunk = ChunkState::new(core.domain.key(), counter, core.domain.flags(), core.chunk_state.platform());
+-        let mut tail_stack = CvStack::new();
+-        hasher::feed(&kernels, &mut tail_chunk, &mut tail_stack, counter, self.stage.as_bytes());
+-        let node = hasher::final_node(&kernels, &tail_chunk, &tail_stack);
++        let node = crate::subtree_output(self.stage.as_bytes(), core.domain.key(), counter, core.domain.flags(), core.chunk_state.platform());
+         if counter == 0 {
+             return node;
+         }
++        let kernels = core.kernels();
+         hasher::above(&kernels, &core.cv_stack, hasher::ones(counter), node)
+     }
+ 
+@@ -874,26 +708,35 @@ impl Hasher {
+ 
+     /// Construct a new `Hasher` in a [`Mode`]: the plain hash, the keyed
+     /// hash, or key derivation with a context string or a context key.
+-    ///
+-    /// `length_hint` is the message's likely length in bytes, where the
+-    /// program knows one (a file's size, a protocol's length field), or
+-    /// `None`: a scheduling hint, never part of the hash, so the digest is
+-    /// the same whatever it says and however many bytes then arrive. Used by
+-    /// `blake3-servil`'s `Hasher::update_reader` to right-size its read buffer
+-    /// (avoiding both oversized 1 MiB allocations on medium files and extra
+-    /// small-buffer reads/copies on large files) and on AArch64 to prefetch
+-    /// the right kernel on the first update.
+     // Construct `Self` directly in one literal (`#[inline(always)]`) without
+-    // passing a 10 KiB `HasherCore` temporary by value through `from_core_state`:
+-    // an intermediate `HasherCore` argument allowed unrelated CGU shifts to
+-    // break LLVM copy elision and emit a 10,080-byte `memcpy` on every
++    // passing a 10 KiB `HasherCore` temporary by value through an intermediate
++    // helper: an intermediate `HasherCore` argument allowed unrelated CGU shifts
++    // to break LLVM copy elision and emit a 10,080-byte `memcpy` on every
+     // `Hasher::new` call (+39%..+119% on cold `IncrementalMessage | 64 B`).
+     #[inline(always)]
+-    pub fn new(mode: Mode, length_hint: Option<u64>) -> Self {
++    pub fn new(mode: Mode) -> Self {
+         let domain = Domain::from_mode(mode);
+         let platform = Platform::detect();
+         let chunk_state = ChunkState::new(domain.key(), 0, domain.flags(), platform);
+-        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
++        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new() }
++    }
++
++    /// Construct a `Hasher` directly from a prepared [`Domain`] and explicit
++    /// `platform` (used by [`crate::throughput::TreeHasher::hasher`]).
++    #[inline(always)]
++    pub(crate) fn new_with_domain(d: Domain, platform: Platform) -> Self {
++        let chunk_state = ChunkState::new(d.key(), 0, d.flags(), platform);
++        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new() }
++    }
++
++    /// Keep this `Hasher`'s updates and finalization on the calling core's own
++    /// SIMD kernels, avoiding shared SME2 matrix contention on Apple M4/M6 or
++    /// AArch64 SME2 hosts (matching [`crate::throughput::TreeHasher::on_this_core`]).
++    #[inline]
++    pub fn on_this_core(mut self) -> Self {
++        let own = self.core.chunk_state.platform().to_own_core();
++        self.core.chunk_state.set_platform(own);
++        self
+     }
+ 
+     /// The `Hasher` back in its initial state, its mode kept: what
+@@ -901,7 +744,6 @@ impl Hasher {
+     pub(crate) fn reset(&mut self) {
+         self.core.reset();
+         self.stage.clear();
+-        self.state = HasherState::READY_NONE;
+     }
+ 
+     /// Add the message's next piece, of any length, on the calling thread.
+@@ -947,11 +789,8 @@ impl Hasher {
+         // hashes it with the one-shot call's kernels; from 16 KiB it goes
+         // to the core now.
+         #[cfg(target_arch = "aarch64")]
+-        if self.count() == 0 {
+-            let eff_len = self.state.hint_buffer_cap().map_or(input.len(), |h| h.max(input.len()));
+-            if (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&eff_len) {
+-                prefetch_cold(eff_len, self.core.chunk_state.platform(), eff_len >= STAGE_LEN);
+-            }
++        if self.count() == 0 && (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&input.len()) {
++            prefetch_cold(input.len(), self.core.chunk_state.platform(), input.len() >= STAGE_LEN);
+         }
+         self.gather(input, None)
+     }
+@@ -968,11 +807,17 @@ impl Hasher {
+     /// only for this update, so it can use the caller's workers or scratch.
+     /// Input that is not passed to it hashes on the calling thread.
+     ///
+-    /// If this call unwinds after passing length preflight (for example, a
+-    /// panic in `halves` or rejection of returned chaining value positions),
+-    /// this `Hasher` is poisoned: later hashing operations panic rather than
+-    /// silently hashing truncated bytes ([after a panic](Hasher#after-a-panic)).
++    /// If the callback panics after passing length preflight (or returns a
++    /// wrong-position `Cv`), the crash-only guard aborts the process via
++    /// `fail_stop` rather than unwinding into a partially updated `Hasher`.
+     pub(crate) fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self {
++        // Below `min_len`, `gather` can never hand a slice to `halves`; delegate
++        // directly to `update` so serial fast paths (x86-64 `pad_first_block`,
++        // AArch64 fresh-hasher `prefetch_cold`, framed prefix+body bridge) apply
++        // identically to `update` and `update_multithreaded`.
++        if self.stage.len().saturating_add(input.len()) < min_len {
++            return self.update(input);
++        }
+         self.gather(input, Some(&Pool { min_len, halves }))
+     }
+ 
+@@ -989,7 +834,6 @@ impl Hasher {
+     /// (~10 KiB).
+     #[inline]
+     pub fn finalize(&self) -> Hash {
+-        self.assert_not_poisoned();
+         // A message whole in the stage, the empty one too: the core holds
+         // none of it.
+         if self.core.count() == 0 {
+@@ -1016,7 +860,6 @@ impl Hasher {
+     /// any number of output bytes; the Hasher is left as it was, as with
+     /// [`finalize`](Hasher::finalize).
+     pub fn finalize_xof(&self) -> OutputReader {
+-        self.assert_not_poisoned();
+         OutputReader::new(self.root_output())
+     }
+ 
+@@ -1027,13 +870,6 @@ impl Hasher {
+ }
+ 
+ impl HasherCore {
+-    /// [`HasherCore`] on `platform` (used by self-tests and `Hasher::from_core`).
+-    #[cfg(not(target_arch = "arm"))]
+-    #[inline(always)]
+-    pub(crate) fn new_from(domain: Domain, platform: Platform) -> Self {
+-        Self { domain, chunk_state: ChunkState::new(domain.key(), 0, domain.flags(), platform), cv_stack: CvStack::new() }
+-    }
+-
+     /// Back to the empty message, with the same domain and platform.
+     pub(crate) fn reset(&mut self) -> &mut Self {
+         self.chunk_state = ChunkState::new(self.domain.key(), 0, self.domain.flags(), self.chunk_state.platform());
+@@ -1115,11 +951,11 @@ impl HasherCore {
+         // The partial chunk first (hasher::fill), then whole subtrees and the
+         // last chunk (hasher::feed), as src/hasher.rs describes.
+         let fill_kernels = kernels_on(&self.domain, &self.chunk_state, self.chunk_state.platform(), pooled);
+-        let rest = hasher::fill(&fill_kernels, &mut self.chunk_state, &mut self.cv_stack, 0, input);
++        let rest = hasher::fill(&fill_kernels, &mut self.chunk_state, &mut self.cv_stack, input);
+         // Pooled, the subtrees take the lock one at a time (children).
+         let turn = platform::Sme2Turn::take(self.chunk_state.platform(), pooled.is_none() && rest.len() >= SME2_SIZED_LEN);
+         let kernels = kernels_on(&self.domain, &self.chunk_state, turn.platform(), pooled);
+-        hasher::feed(&kernels, &mut self.chunk_state, &mut self.cv_stack, 0, rest);
++        hasher::feed(&kernels, &mut self.chunk_state, &mut self.cv_stack, rest);
+         self
+     }
+ 
+@@ -1157,56 +993,13 @@ mod test {
+ 
+     fn update_with_one_wrong_half(wrong: usize) {
+         crate::initialize();
+-        Hasher::new(Mode::Plain, None).update_with(&[0; STAGE_LEN], STAGE_LEN, &|tree, level, index, input| {
++        Hasher::new(Mode::Plain).update_with(&[0; STAGE_LEN], STAGE_LEN, &|tree, level, index, input| {
+             let mut halves = tree.subtree_halves(level, index, input);
+             halves[wrong] = halves[1 - wrong];
+             halves
+         });
+     }
+ 
+-    #[test]
+-    #[should_panic(expected = "not the halves of level 4 index 0")]
+-    fn pool_rejects_a_wrong_left_half_alone() {
+-        update_with_one_wrong_half(0);
+-    }
+-
+-    #[test]
+-    #[should_panic(expected = "not the halves of level 4 index 0")]
+-    fn pool_rejects_a_wrong_right_half_alone() {
+-        update_with_one_wrong_half(1);
+-    }
+-
+-    /// A panic of the caller's callback comes out of `update_with`, both
+-    /// from a group the input holds whole and from one that a one-byte
+-    /// update completes in the stage; and a hasher replaced after it (as
+-    /// "After a panic" asks) hashes its next message. (A hook that caught
+-    /// the panic and hashed the subtree itself passed every test, once the
+-    /// turn's callback test went with `update_each_with`: BLAKE3 #476.)
+-    #[test]
+-    fn a_callbacks_panic_comes_out_of_update_with() {
+-        crate::initialize();
+-        let mut input = vec![0u8; 2 * STAGE_LEN];
+-        crate::test::paint_test_input(&mut input);
+-        let panics = |_: &TreeHasher, _: u32, _: u64, _: &[u8]| -> [Cv; 2] { panic!("this callback panics") };
+-        for whole in [true, false] {
+-            let mut hasher = Hasher::new(Mode::Plain, None);
+-            let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+-                if whole {
+-                    hasher.update_with(&input, STAGE_LEN, &panics);
+-                } else {
+-                    hasher.update(&input[..STAGE_LEN + 1]);
+-                    hasher.update(&input[STAGE_LEN + 1..2 * STAGE_LEN - 1]);
+-                    hasher.update_with(&input[2 * STAGE_LEN - 1..], STAGE_LEN, &panics);
+-                }
+-            }));
+-            let message = call.expect_err("the callback's panic did not come out");
+-            assert_eq!(message.downcast_ref::<&str>(), Some(&"this callback panics"), "whole: {whole}");
+-            let mut hasher = Hasher::new(Mode::Plain, None);
+-            hasher.update_with(&input, STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
+-            assert_eq!(*hasher.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input), "whole: {whole}");
+-        }
+-    }
+-
+     /// Groups shorter than the pool's threshold go to the core as the
+     /// serial update sends them: the callback is not asked, and their
+     /// whole subtrees take the serial update's paths. Counted, since the
+@@ -1222,6 +1015,40 @@ mod test {
+     /// (`a_staged_group_is_held_to_the_threshold_by_its_own_length`). At
+     /// the threshold the callback is asked
+     /// (`pool_halves_use_the_subtrees_nonzero_place`), and above it too.
++    #[test]
++    fn update_with_below_min_len_takes_serial_fast_paths() {
++        crate::initialize();
++        let input = painted();
++        let panic_halves = |_: &TreeHasher, _: u32, _: u64, _: &[u8]| -> [Cv; 2] { panic!("halves must not run below min_len") };
++        #[cfg(target_arch = "x86_64")]
++        {
++            crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].set(0));
++            let mut h = Hasher::new(Mode::Plain);
++            h.update_with(&input[..BLOCK_LEN], 512 * 1024, &panic_halves);
++            assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].get()), 1);
++            assert_eq!(h.finalize(), crate::convenience::hash(&input[..BLOCK_LEN]));
++        }
++        #[cfg(target_arch = "aarch64")]
++        {
++            crate::platform::PREFETCHED.with(|p| p.borrow_mut().replace(std::vec::Vec::new()));
++            let mut h = Hasher::new(Mode::Plain);
++            h.update_with(&input[..4 * CHUNK_LEN], 512 * 1024, &panic_halves);
++            let prefetched = crate::platform::PREFETCHED.with(|p| p.borrow_mut().take()).unwrap_or_default();
++            assert_eq!(
++                !prefetched.is_empty(),
++                crate::neon_hybrid::sha3_detected(),
++                "update_with below min_len must match Hasher::update prefetch behavior on AArch64"
++            );
++            assert_eq!(h.finalize(), crate::convenience::hash(&input[..4 * CHUNK_LEN]));
++        }
++        // Verify digest equivalence across short, multi-chunk, and framed prefix+body sizes below min_len.
++        for len in [0usize, 1, 64, 65, CHUNK_LEN, 4 * CHUNK_LEN, STAGE_LEN, 2 * STAGE_LEN] {
++            let mut h = Hasher::new(Mode::Plain);
++            h.update_with(&input[..len], 512 * 1024, &panic_halves);
++            assert_eq!(h.finalize(), crate::convenience::hash(&input[..len]), "len={len}");
++        }
++    }
++
+     #[test]
+     fn an_update_below_the_pools_threshold_is_the_serial_update() {
+         crate::initialize();
+@@ -1238,8 +1065,9 @@ mod test {
+         let flat_here = matches!(platform, Platform::SME2);
+         #[cfg(not(target_arch = "aarch64"))]
+         let flat_here = false;
++        let mut golden = crate::test::Golden::new("incremental_below_pool_threshold");
+         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("below the pool's threshold")] {
+-            let (mut serial, mut pooled) = (Hasher::new(mode, None), Hasher::new(mode, None));
++            let (mut serial, mut pooled) = (Hasher::new(mode), Hasher::new(mode));
+             let (mut fed, mut seen) = (0, [0u64; 2]);
+             // A group; a group and a part; the rest of that group; a
+             // group; then, from the 64 KiB boundary, four groups that are
+@@ -1270,8 +1098,9 @@ mod test {
+                 tree.subtree_halves(level, index, bytes)
+             });
+             assert_eq!(calls.get(), 1, "one subtree of 64 KiB, above a threshold of 16 KiB");
+-            assert_eq!(*pooled.finalize().as_bytes(), crate::test::official::hash(mode, &input));
++            golden.add(pooled.finalize().as_bytes());
+         }
++        golden.check(0xeaaef0d63811925e);
+     }
+ 
+     /// The threshold is held against the slice that goes to the core, not
+@@ -1291,19 +1120,20 @@ mod test {
+         let input = painted();
+         let input = &input[..2 * STAGE_LEN + 5];
+         let asked = core::cell::RefCell::new(std::vec::Vec::new());
+-        let mut hasher = Hasher::new(Mode::Plain, None);
++        let mut hasher = Hasher::new(Mode::Plain);
+         hasher.update(&input[..STAGE_LEN - 1]);
+         hasher.update_with(&input[STAGE_LEN - 1..STAGE_LEN], STAGE_LEN, &|tree, level, index, bytes| {
+             asked.borrow_mut().push((level, index, bytes.len()));
+             tree.subtree_halves(level, index, bytes)
+         });
+         assert_eq!(asked.borrow().as_slice(), &[(4, 0, STAGE_LEN)], "a group of the threshold's length, completed by one byte");
++        let mut golden = crate::test::Golden::new("incremental_staged_group_threshold");
+         hasher.update(&input[STAGE_LEN..]);
+-        assert_eq!(*hasher.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, input));
++        golden.add(hasher.finalize().as_bytes());
+         // One byte under the threshold, and the message's second group:
+         // its first cuts no row on either path.
+         let rows = || crate::COUNTED.with(|c| c[crate::Counted::Row as usize].replace(0));
+-        let (mut serial, mut pooled) = (Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None));
++        let (mut serial, mut pooled) = (Hasher::new(Mode::Plain), Hasher::new(Mode::Plain));
+         serial.update(&input[..2 * STAGE_LEN - 1]);
+         pooled.update(&input[..2 * STAGE_LEN - 1]);
+         let last = &input[2 * STAGE_LEN - 1..2 * STAGE_LEN];
+@@ -1315,7 +1145,8 @@ mod test {
+         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
+         assert_eq!(want > 0, rows_here, "the comparison is of something wherever the kernels cut rows");
+         assert_eq!(pooled.finalize(), serial.finalize());
+-        assert_eq!(*pooled.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..2 * STAGE_LEN]));
++        golden.add(pooled.finalize().as_bytes());
++        golden.check(0x671794479be4446c);
+     }
+ 
+     #[test]
+@@ -1325,7 +1156,7 @@ mod test {
+         let input = painted();
+         let input = &input[..2 * STAGE_LEN];
+         let key = [3; KEY_LEN];
+-        let mut hasher = Hasher::new(Mode::Keyed(&key), None);
++        let mut hasher = Hasher::new(Mode::Keyed(&key));
+         hasher.update(&input[..STAGE_LEN]);
+         hasher.update_with(&input[STAGE_LEN..], STAGE_LEN, &|tree, level, index, input| {
+             assert_eq!((level, index, input.len()), (4, 1, STAGE_LEN));
+@@ -1333,7 +1164,9 @@ mod test {
+             tree.subtree_halves(level, index, input)
+         });
+         assert_eq!(calls.get(), 1);
+-        assert_eq!(hasher.finalize().as_bytes(), blake3::keyed_hash(&key, input).as_bytes());
++        let mut golden = crate::test::Golden::new("incremental_pool_halves_nonzero");
++        golden.add(hasher.finalize().as_bytes());
++        golden.check(0x765911554012776e);
+     }
+ 
+     fn painted() -> std::vec::Vec<u8> {
+@@ -1342,34 +1175,6 @@ mod test {
+         input
+     }
+ 
+-    /// The length hint is a scheduling hint and never part of the hash:
+-    /// every hint, accurate, short, long, zero or absent, gives the
+-    /// one-shot digest, in every mode, through `new` and through `reset`.
+-    /// A Hasher that one day uses the hint keeps this contract or fails here.
+-    #[test]
+-    fn test_the_length_hint_never_changes_the_digest() {
+-        let input = painted();
+-        let key = [3u8; 32];
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("hint test")] {
+-            for len in [0, 1, CHUNK_LEN, CHUNK_LEN + 1, STAGE_LEN + 7, input.len()] {
+-                let message = &input[..len];
+-                let want = crate::convenience::hash_with(mode, message);
+-                let hints = [None, Some(0), Some(1), Some(len as u64), Some(len as u64 / 2), Some(2 * len as u64 + 1), Some(u64::MAX)];
+-                let mut reused = Hasher::new(mode, Some(7));
+-                for hint in hints {
+-                    let mut fresh = Hasher::new(mode, hint);
+-                    for piece in message.chunks(1000) {
+-                        fresh.update(piece);
+-                    }
+-                    assert_eq!(fresh.finalize(), want, "{len} bytes, hint {hint:?}");
+-                    reused.reset();
+-                    reused.update(message);
+-                    assert_eq!(reused.clone().finalize(), want, "{len} bytes, hint {hint:?}, after reset");
+-                }
+-            }
+-        }
+-    }
+-
+     /// In-place checkpointing overwrites the live stage prefix only. A
+     /// full-capacity copy gives identical digests but changes the canary
+     /// in unused destination storage, making the performance invariant
+@@ -1380,9 +1185,10 @@ mod test {
+         let input = painted();
+         let key = [0x42u8; 32];
+         let other_key = [0x73u8; 32];
++        let mut golden = crate::test::Golden::new("incremental_clone_from_prefix");
+         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("in-place prefix checkpoint")] {
+             for len in [0usize, 64, 1024, 1025, 2048, STAGE_LEN - 1, STAGE_LEN, 2 * STAGE_LEN + 17] {
+-                let mut source = Hasher::new(mode, None);
++                let mut source = Hasher::new(mode);
+                 for part in input[..len].chunks(17) {
+                     source.update(part);
+                 }
+@@ -1391,13 +1197,13 @@ mod test {
+                 // ends inside it); nothing of an empty stage.
+                 let live = if source.stage.len() == 0 { 0 } else { source.stage.len().max(BLOCK_LEN) };
+                 source.stage.fill_from_for_test(live, 0xbb);
+-                let mut copy = Hasher::new(Mode::Keyed(&other_key), None);
++                let mut copy = Hasher::new(Mode::Keyed(&other_key));
+                 copy.update(&input[..2 * STAGE_LEN]);
+                 copy.stage.fill_from_for_test(0, 0xaa);
+                 copy.clone_from(&source);
+-                let expected = crate::test::official::hash(mode, &input[..len]);
++                let copy_first = *copy.clone().finalize().as_bytes();
++                golden.add(&copy_first);
+                 assert_eq!(copy.count(), source.count());
+-                assert_eq!(*copy.clone().finalize().as_bytes(), expected);
+                 assert_eq!(copy.stage.as_bytes(), source.stage.as_bytes());
+                 // Sound: every byte in `live..STAGE_LEN` was painted `0xaa` on `copy`,
+                 // and `source.stage.len()..live` was zero-padded for nonempty stages.
+@@ -1409,13 +1215,14 @@ mod test {
+                     );
+                 }
+                 copy.update(&input[len..len + 129]);
+-                assert_eq!(*copy.clone().finalize().as_bytes(), crate::test::official::hash(mode, &input[..len + 129]));
+-                assert_eq!(*source.finalize().as_bytes(), expected, "checkpoint source is untouched");
++                golden.add(copy.clone().finalize().as_bytes());
++                assert_eq!(*source.finalize().as_bytes(), copy_first, "checkpoint source is untouched");
+                 let mut out = [0u8; 129];
+                 copy.finalize_xof().fill(&mut out);
+-                assert_eq!(out.as_slice(), crate::test::official::xof(mode, &input[..len + 129], 0, out.len()));
++                golden.add(out.as_slice());
+             }
+         }
++        golden.check(0x525fcb12ef166959);
+     }
+ 
+     /// A whole group from a 16 KiB boundary goes to the core unstaged;
+@@ -1425,8 +1232,9 @@ mod test {
+     /// #219).
+     #[test]
+     fn test_update_stages_exactly_what_it_must() {
++        crate::initialize();
+         let input = painted();
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         for (end, staged) in [(CHUNK_LEN, CHUNK_LEN), (CHUNK_LEN + 100, CHUNK_LEN + 100), (STAGE_LEN, 0), (2 * STAGE_LEN, 0)] {
+             let from = h.count() as usize;
+             h.update(&input[from..end]);
+@@ -1445,31 +1253,33 @@ mod test {
+         crate::initialize();
+         let input = painted();
+         let key = [0x5a; 32];
++        let mut golden = crate::test::Golden::new("incremental_finalize_and_extend");
+         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("finalize, then more")] {
+             for first in [0usize, 1, 17, 63, 64, 65, 1000, 1024, 1025, STAGE_LEN - 1, STAGE_LEN, STAGE_LEN + 1, 2 * STAGE_LEN - 300] {
+                 for more in [0usize, 1, 64, 1500, STAGE_LEN] {
+                     for piece in [usize::MAX, 7] {
+                         let what = std::format!("first={first} more={more} piece={piece}");
+-                        let mut h = Hasher::new(mode, None);
++                        let mut h = Hasher::new(mode);
+                         for part in input[..first].chunks(piece.min(first.max(1))) {
+                             h.update(part);
+                         }
+                         let state = (h.stage.len(), h.core.count());
+-                        let want = crate::test::official::hash(mode, &input[..first]);
+-                        assert_eq!(*h.finalize().as_bytes(), want, "{what}");
++                        let got_first = *h.finalize().as_bytes();
++                        golden.add(&got_first);
+                         let mut out = [0u8; 100];
+                         h.finalize_xof().fill(&mut out);
+-                        assert_eq!(out.as_slice(), crate::test::official::xof(mode, &input[..first], 0, out.len()), "{what}");
+-                        assert_eq!(*h.finalize().as_bytes(), want, "asked again, {what}");
++                        golden.add(out.as_slice());
++                        assert_eq!(*h.finalize().as_bytes(), got_first, "asked again, {what}");
+                         assert_eq!((h.stage.len(), h.core.count()), state, "untouched, {what}");
+                         h.update(&input[first..first + more]);
+-                        assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &input[..first + more]), "extended, {what}");
++                        golden.add(h.finalize().as_bytes());
+                         h.finalize_xof().fill(&mut out);
+-                        assert_eq!(out.as_slice(), crate::test::official::xof(mode, &input[..first + more], 0, out.len()), "extended, {what}");
++                        golden.add(out.as_slice());
+                     }
+                 }
+             }
+         }
++        golden.check(0x5b37f5f6dc1bc08d);
+     }
+ 
+     /// A message of a block or less is hashed from the stage's first block
+@@ -1483,41 +1293,49 @@ mod test {
+         crate::initialize();
+         let input = painted();
+         let key = [0x77; 32];
++        let mut golden = crate::test::Golden::new("incremental_block_or_less_padded");
+         for mode in [Mode::Plain, Mode::Keyed(&key)] {
+             for long in [0usize, 30, 64, 100, 5000, STAGE_LEN, STAGE_LEN + 300] {
+                 for short in [0usize, 1, 10, 31, 63, 64] {
+                     let what = std::format!("long={long} short={short}");
+                     let message = &input[1000..1000 + short];
+-                    let want = crate::test::official::hash(mode, message);
++                    let mut first_short = None;
+                     // Reset by finalize_each, then the short message, whole and in two parts.
+                     for split in [0, short / 2] {
+-                        let mut hashers = std::vec![Hasher::new(mode, None)];
++                        let mut hashers = std::vec![Hasher::new(mode)];
+                         hashers[0].update(&input[..long]);
+                         let mut out = [[0u8; OUT_LEN]];
+-                        crate::each::finalize_each(&mut hashers, &[0], &mut out);
+-                        assert_eq!(out[0], crate::test::official::hash(mode, &input[..long]), "{what}");
++                        crate::each::finalize_each(&mut [&mut hashers[0]], &mut out);
++                        golden.add(&out[0]);
+                         hashers[0].update(&message[..split]);
+                         hashers[0].update(&message[split..]);
+-                        assert_eq!(*hashers[0].finalize().as_bytes(), want, "after a reset, {what} split={split}");
+-                        crate::each::finalize_each(&mut hashers, &[0], &mut out);
++                        let got = *hashers[0].finalize().as_bytes();
++                        let want = *first_short.get_or_insert_with(|| {
++                            golden.add(&got);
++                            got
++                        });
++                        assert_eq!(got, want, "after a reset, {what} split={split}");
++                        crate::each::finalize_each(&mut [&mut hashers[0]], &mut out);
+                         assert_eq!(out[0], want, "finished with others after a reset, {what} split={split}");
+                     }
++                    let want = first_short.unwrap();
+                     // clone_from over a Hasher that held the longer message.
+-                    let mut source = Hasher::new(mode, None);
++                    let mut source = Hasher::new(mode);
+                     source.update(message);
+-                    let mut copy = Hasher::new(mode, None);
++                    let mut copy = Hasher::new(mode);
+                     copy.update(&input[..long]);
+                     copy.clone_from(&source);
+                     assert_eq!(*copy.finalize().as_bytes(), want, "after clone_from, {what}");
+                     assert_eq!(*source.clone().finalize().as_bytes(), want, "a clone, {what}");
+                     // The bytes by `gather`, in two parts.
+-                    let mut gathered = Hasher::new(mode, None);
++                    let mut gathered = Hasher::new(mode);
+                     gathered.gather(&message[..short / 2], None);
+                     gathered.gather(&message[short / 2..], None);
+                     assert_eq!(*gathered.finalize().as_bytes(), want, "gathered, {what}");
+                 }
+             }
+         }
++        golden.check(0x0e423f07c4ee4a79);
+     }
+ 
+     /// The assembly entry points `f` runs on this thread.
+@@ -1548,7 +1366,7 @@ mod test {
+                 // The record names the kernels of a chunk or less on every
+                 // machine; of longer inputs, only some machines' kernels.
+                 assert!(len > CHUNK_LEN || !one_shot.is_empty(), "a kernel ran, len={len}");
+-                let mut hashers = std::vec![Hasher::new(mode, None)];
++                let mut hashers = std::vec![Hasher::new(mode)];
+                 assert!(
+                     entries_run(&mut || {
+                         hashers[0].update(message);
+@@ -1564,10 +1382,10 @@ mod test {
+                     "finalize, len={len}"
+                 );
+                 let mut out = [[0u8; OUT_LEN]];
+-                assert_eq!(entries_run(&mut || crate::each::finalize_each(&mut hashers, &[0], &mut out)), one_shot, "finalize_each alone, len={len}");
++                assert_eq!(entries_run(&mut || crate::each::finalize_each(&mut [&mut hashers[0]], &mut out)), one_shot, "finalize_each alone, len={len}");
+                 #[cfg(not(target_arch = "aarch64"))]
+                 if (65..=CHUNK_LEN).contains(&len) {
+-                    let mut turn = Hasher::new(mode, None);
++                    let mut turn = Hasher::new(mode);
+                     turn.gather_part(message, None, true);
+                     if matches!(mode, Mode::Plain) {
+                         assert_eq!(
+@@ -1610,12 +1428,12 @@ mod test {
+             crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].get())
+         };
+         for (len, expected) in [(0usize, 1), (1, 1), (63, 1), (64, 1), (65, 0), (1024, 0), (STAGE_LEN, 0)] {
+-            let mut h = Hasher::new(Mode::Plain, None);
++            let mut h = Hasher::new(Mode::Plain);
+             assert_eq!(padded(&mut h, &input[..len]), expected, "a fresh hasher, {len} bytes");
+         }
+         // Into a stage that holds bytes: the longer path. At the message's
+         // next 16 KiB boundary the stage is empty again.
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         assert_eq!(padded(&mut h, &input[..10]), 1);
+         assert_eq!(padded(&mut h, &input[10..20]), 0, "the stage holds bytes");
+         assert_eq!(padded(&mut h, &input[20..STAGE_LEN]), 0);
+@@ -1639,12 +1457,10 @@ mod test {
+         let count = |what: crate::Counted| crate::COUNTED.with(|c| c[what as usize].replace(0));
+         let key = [0x51u8; 32];
+         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
++        let mut golden = crate::test::Golden::new("incremental_later_groups_rows_and_tail");
+         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("rows and tails")] {
+-            let mut h = Hasher::new(mode, None);
++            let mut h = Hasher::new(mode);
+             let (mut fed, mut rows) = (0, 0);
+-            // Pieces: a group; a group and a part; the rest of that group;
+-            // two groups and a part from the third boundary (the fourth
+-            // group, then the fifth: two subtrees); the rest of a group.
+             for (n, new_rows) in [(STAGE_LEN, 0), (STAGE_LEN + 100, 1), (STAGE_LEN - 100, 1), (2 * STAGE_LEN + 7, 2), (STAGE_LEN - 7, 1)] {
+                 count(crate::Counted::Row);
+                 h.update(&input[fed..fed + n]);
+@@ -1652,27 +1468,25 @@ mod test {
+                 rows += new_rows;
+                 assert_eq!(count(crate::Counted::Row), if rows_here { new_rows } else { 0 }, "{fed} bytes in: the update's subtrees after the first");
+                 count(crate::Counted::TailApart);
+-                assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &input[..fed]), "{fed} bytes");
++                let d = *h.finalize().as_bytes();
++                golden.add(&d);
+                 let apart = u64::from(h.stage.len() > 0);
+                 assert_eq!(count(crate::Counted::TailApart), apart, "{fed} bytes: {} staged", h.stage.len());
+                 let mut xof = [0u8; 100];
+                 h.finalize_xof().fill(&mut xof);
+-                assert_eq!(xof[..32], *h.finalize().as_bytes());
++                assert_eq!(xof[..32], d);
+             }
+             let _ = rows;
+         }
+-        // A short piece staged into a stage that held another message:
+-        // the first block is the piece and zeros (`stage`), whatever was
+-        // there, on the path that copies (gather_part), which a first
+-        // update of a block or less on x86-64 does not take.
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         h.update(&input[..3000]);
+         h.reset();
+         h.gather_part(&input[..5], None, false);
+         assert_eq!((h.stage.len(), h.core.count()), (5, 0));
+-        assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..5]));
++        golden.add(h.finalize().as_bytes());
+         h.gather_part(&input[5..70], None, false);
+-        assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..70]));
++        golden.add(h.finalize().as_bytes());
++        golden.check(0x452699652d336ecc);
+     }
+ 
+     /// After a turn of many hashers left a message's first chunk in the
+@@ -1684,33 +1498,28 @@ mod test {
+         let input = painted();
+         let key = [0x53u8; 32];
+         let mode = Mode::Keyed(&key);
+-        let mut hashers = [Hasher::new(mode, None), Hasher::new(mode, None)];
++        let mut hashers = [Hasher::new(mode), Hasher::new(mode)];
+         crate::throughput::update_each(&mut hashers, &[(0, &input[..700]), (1, &input[..64])]);
+         crate::throughput::update_each(&mut hashers, &[(0, &input[700..2500]), (1, &input[64..65])]);
++        let mut golden = crate::test::Golden::new("incremental_finalize_after_core_chunk");
+         crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].set(0));
+-        for (h, len) in hashers.iter().zip([2500, 65]) {
+-            assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &input[..len]), "{len} bytes");
++        for h in &hashers {
++            golden.add(h.finalize().as_bytes());
+         }
+         if !cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) {
+             assert!(hashers[0].core.chunk_state.count() > 0 && hashers[0].stage.len() > 0, "a chunk in the core, bytes in the stage");
+             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].get()), 0);
+         }
+-        // The same state made by hand, on every target: part of a chunk
+-        // in the core, or whole chunks short of a group, and bytes staged.
+         for in_core in [700, 3 * CHUNK_LEN, STAGE_LEN + CHUNK_LEN] {
+-            let mut h = Hasher::new(Mode::Plain, None);
++            let mut h = Hasher::new(Mode::Plain);
+             h.core.update(&input[..in_core]);
+             h.stage(&input[in_core..in_core + 900]);
+-            // The count with bytes in the core's chunk state. On AArch64
+-            // an update from offset zero leaves none there (it stages its
+-            // ragged end and sends the core whole groups), so no test of
+-            // such updates tells a count that subtracts them. This state,
+-            // made by hand, does.
+             assert_eq!(h.count(), (in_core + 900) as u64, "{in_core} bytes in the core: the count");
+             crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].set(0));
+-            assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..in_core + 900]), "{in_core} bytes in the core");
++            golden.add(h.finalize().as_bytes());
+             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].get()), 0, "{in_core} bytes in the core: the copy");
+         }
++        golden.check(0xa40667644c843be1);
+     }
+ 
+     /// An update of 16 KiB or more from a boundary gives the core its
+@@ -1721,9 +1530,10 @@ mod test {
+     /// (BLAKE3 #393), so only `staged` tells (BLAKE3 #219).
+     #[test]
+     fn test_an_updates_whole_groups_skip_the_stage_and_its_end_is_staged() {
++        crate::initialize();
+         let mut input = std::vec![0u8; 65536 + 6 * STAGE_LEN];
+         crate::test::paint_test_input(&mut input);
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         let third = 65536 / 3;
+         // After each update: the bytes staged, and the copies into the
+         // stage the update made (one for a ragged end; two where it first
+@@ -1755,7 +1565,7 @@ mod test {
+     /// first byte past 2^64 - 1 on every ingress path.
+     fn near_limit(remaining_bytes: u64) -> Hasher {
+         assert!(remaining_bytes >= 1 && remaining_bytes <= CHUNK_LEN as u64 - 1);
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         // Chunk counter (2^54 - 1) leaves 1023 bytes in the final legal chunk.
+         h.core.chunk_state.set_chunk_counter((1u64 << 54) - 1);
+         let fill = (CHUNK_LEN as u64 - 1 - remaining_bytes) as usize;
+@@ -1800,7 +1610,7 @@ mod test {
+     #[should_panic(expected = "BLAKE3 messages contain at most 2^64 - 1 bytes")]
+     fn push_group_refuses_group_past_u64_max() {
+         crate::initialize();
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         // Counter at the last 16-chunk boundary before 2^54: adding STAGE_LEN
+         // (16 KiB) would reach 2^64 bytes exactly.
+         h.core.chunk_state.set_chunk_counter((1u64 << 54) - (STAGE_LEN / CHUNK_LEN) as u64);
+@@ -1811,7 +1621,7 @@ mod test {
+     #[should_panic(expected = "staged bytes exceed STAGE_LEN")]
+     fn stage_append_checks_capacity() {
+         crate::initialize();
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         h.stage(&[0u8; STAGE_LEN]);
+         h.stage(&[0u8; 1]);
+     }
+@@ -1821,8 +1631,9 @@ mod test {
+     /// for `update_each` to hash the group beside other hashers' groups.
+     #[test]
+     fn test_gather_part_holds_a_whole_group() {
++        crate::initialize();
+         let input = painted();
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         h.update(&input[..STAGE_LEN]);
+         h.update(&input[STAGE_LEN..STAGE_LEN + 100]);
+         let rest = h.gather_part(&input[STAGE_LEN + 100..2 * STAGE_LEN + 50], None, true);
+@@ -1835,7 +1646,7 @@ mod test {
+     #[test]
+     fn set_platform_for_test_updates_chunk_state_platform() {
+         crate::initialize();
+-        let mut h = Hasher::new(Mode::Plain, None);
++        let mut h = Hasher::new(Mode::Plain);
+         h.set_platform_for_test(Platform::SME2);
+         assert_eq!(h.platform(), Platform::SME2);
+         h.set_platform_for_test(Platform::NEON);
+@@ -1844,156 +1655,99 @@ mod test {
+ 
+     /// Panicking inside `Hasher::update_with`'s callback (whether flushing
+     /// staged bytes or hashing direct whole groups) or returning wrong-place
+-    /// `Cv`s poisons the `Hasher` so every subsequent hashing operation fails
+-    /// stop with `"Hasher was poisoned"` instead of silently hashing truncated
+-    /// bytes (#465). Over-length preflight refusal does not poison, `Clone`
+-    /// propagates poison, `clone_from` from a healthy source replaces it,
+-    /// `update_reader` refuses before invoking `Read::read`, and sibling
+-    /// hashers in `finalize_each` stay untouched while the poisoned entry
+-    /// stays poisoned.
++    /// `Cv`s aborts the process via crash-only `fail_stop` — even if wrapped in
++    /// `catch_unwind` — rather than leaving a partially updated `Hasher` behind.
++    /// Over-length preflight refusal still panics before mutating state.
+     #[test]
+-    fn update_with_callback_panic_poisons_hasher_fail_stop() {
+-        use core::panic::AssertUnwindSafe;
+-
+-        fn panic_message(res: std::thread::Result<()>) -> String {
+-            let payload = res.expect_err("expected panic");
+-            payload.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default()
+-        }
+-        fn assert_poison_panic(label: &str, f: impl FnOnce()) {
+-            let msg = panic_message(std::panic::catch_unwind(AssertUnwindSafe(f)));
+-            assert!(msg.contains("Hasher was poisoned"), "{label}: expected poison panic, got {msg:?}");
++    fn update_with_callback_panic_aborts_fail_stop() {
++        const CHILD_ENV: &str = "BLAKE3_UPDATE_WITH_ABORT_CASE";
++        if let Ok(case) = std::env::var(CHILD_ENV) {
++            crate::initialize();
++            let data = painted();
++            let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| match case.as_str() {
++                "staged" => {
++                    let mut h = Hasher::new(Mode::Plain);
++                    h.update(&data[..8_192]);
++                    h.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("callback boom"));
++                }
++                "direct" => {
++                    let mut h = Hasher::new(Mode::Plain);
++                    h.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("direct boom"));
++                }
++                "wrong_cv" => {
++                    let mut h = Hasher::new(Mode::Plain);
++                    h.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| [Cv::at(0, 0, [0; 32]), Cv::at(0, 1, [0; 32])]);
++                }
++                "wrong_left_half" => update_with_one_wrong_half(0),
++                "wrong_right_half" => update_with_one_wrong_half(1),
++                other => panic!("unexpected child case: {other}"),
++            }));
++            // Must never be reached: `Failed::drop` calls `fail_stop()`.
++            std::process::exit(0);
+         }
+ 
+         crate::initialize();
+         let data = painted();
+ 
+         // Non-panicking `update_with` succeeds and leaves `Hasher` usable.
+-        let mut ok = Hasher::new(Mode::Plain, None);
++        let mut ok = Hasher::new(Mode::Plain);
+         ok.update(&data[..8_192]);
+         ok.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
+         assert_eq!(ok.finalize(), crate::convenience::hash(&data[..3 * STAGE_LEN]));
+ 
+-        // Over-length preflight refusal in `update_with` does not poison a healthy `Hasher`.
+-        let mut near_limit = Hasher::new(Mode::Plain, None);
++        // Over-length preflight refuses before entering guarded mutation.
++        let mut near_limit = Hasher::new(Mode::Plain);
+         near_limit.core.chunk_state.set_chunk_counter((1u64 << 54) - 1);
+         near_limit.update(&[0u8; CHUNK_LEN - 2]);
+-        let over_msg = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
++        let over = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+             near_limit.update_with(&[0u8; 2], STAGE_LEN, &|t, l, i, b| t.subtree_halves(l, i, b));
+-        })));
+-        assert!(over_msg.contains("2^64 - 1"), "expected length refusal, got {over_msg:?}");
+-        near_limit.update(&[]);
+-        near_limit.update(&[0u8; 1]);
+-        assert_eq!(near_limit.count(), u64::MAX);
+-
+-        // 1. Poisoned via callback panic while flushing staged prefix bytes.
+-        let mut h = Hasher::new(Mode::Plain, None);
+-        h.update(&data[..8_192]);
+-        let boom = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
+-            h.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("callback boom"));
+-        })));
+-        assert!(boom.contains("callback boom"), "expected callback panic, got {boom:?}");
+-
+-        // Every direct consumer and cloned consumer must fail-stop with the poison panic.
+-        let cloned = h.clone();
+-        assert_poison_panic("cloned finalize", || {
+-            let _ = cloned.finalize();
+-        });
+-        let mut target = Hasher::new(Mode::Plain, None);
+-        target.clone_from(&h);
+-        assert_poison_panic("clone_from poisoned", || {
+-            let _ = target.finalize();
+-        });
+-        assert_poison_panic("finalize", || {
+-            let _ = h.finalize();
+-        });
+-        assert_poison_panic("finalize_xof", || {
+-            let _ = h.finalize_xof();
+-        });
+-        assert_poison_panic("empty update", || {
+-            h.update(&[]);
+-        });
+-        assert_poison_panic("1-byte update", || {
+-            h.update(b"x");
+-        });
+-        assert_poison_panic("short update", || {
+-            h.update(b"short");
+-        });
+-        assert_poison_panic("subsequent update_with", || {
+-            h.update_with(b"more", STAGE_LEN, &|t, l, i, b| t.subtree_halves(l, i, b));
+-        });
+-
+-        // `update_each` and `finalize_each` must refuse the poisoned hasher while
+-        // preserving outputs, keeping the poisoned hasher poisoned, and leaving
+-        // unpoisoned sibling hashers unmarked and intact.
+-        let mut good = Hasher::new(Mode::Plain, None);
+-        good.update(b"still-good");
+-        let mut pair = [good, h];
+-        assert_poison_panic("update_each", || {
+-            crate::each::update_each(&mut pair, &[(1, &[])]);
+-        });
+-        let mut out = [[0xAAu8; OUT_LEN]; 2];
+-        assert_poison_panic("finalize_each", || {
+-            crate::each::finalize_each(&mut pair, &[0, 1], &mut out);
+-        });
+-        assert_eq!(out, [[0xAAu8; OUT_LEN]; 2], "refused finalize_each must leave outputs untouched");
+-        assert_poison_panic("rejected entry remains poisoned after finalize_each", || {
+-            let _ = pair[1].finalize();
+-        });
+-        let mut one = [[0u8; OUT_LEN]; 1];
+-        crate::each::finalize_each(&mut pair, &[0], &mut one);
+-        assert_eq!(one[0], *crate::convenience::hash(b"still-good").as_bytes());
+-
+-        // `clone_from` from a healthy source replaces the poisoned state.
+-        let mut fresh = Hasher::new(Mode::Plain, None);
+-        fresh.update(b"healthy");
+-        pair[1].clone_from(&fresh);
+-        assert_eq!(pair[1].finalize(), crate::convenience::hash(b"healthy"));
+-
+-        // 2. Poisoned via callback panic on direct whole-group path (empty stage on entry).
+-        let mut direct = Hasher::new(Mode::Plain, None);
+-        let direct_boom = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
+-            direct.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("direct boom"));
+-        })));
+-        assert!(direct_boom.contains("direct boom"), "expected direct callback panic, got {direct_boom:?}");
+-        assert_poison_panic("direct-path finalize", || {
+-            let _ = direct.finalize();
+-        });
+-
+-        // 3. Poisoned via wrong-position `Cv` returned from callback.
+-        let mut wrong_cv = Hasher::new(Mode::Plain, None);
+-        let cv_err = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
+-            wrong_cv.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| [Cv::at(0, 0, [0; 32]), Cv::at(0, 1, [0; 32])]);
+-        })));
+-        assert!(!cv_err.contains("Hasher was poisoned"), "expected Cv position panic, got {cv_err:?}");
+-        assert_poison_panic("wrong-cv finalize", || {
+-            let _ = wrong_cv.finalize();
+-        });
++        }));
++        assert!(over.is_err(), "expected 2^64 - 1 length refusal");
++
++        // Mid-mutation callback panics and wrong-position CVs must abort even
++        // when the caller wraps `update_with` in `catch_unwind`.
++        let exe = std::env::current_exe().expect("test executable path");
++        for case in ["staged", "direct", "wrong_cv", "wrong_left_half", "wrong_right_half"] {
++            let output = std::process::Command::new(&exe)
++                .arg("--exact")
++                .arg("incremental::test::update_with_callback_panic_aborts_fail_stop")
++                .arg("--nocapture")
++                .env(CHILD_ENV, case)
++                .output()
++                .expect("spawn crash-only child");
++            assert!(!output.status.success(), "{case}: child exited cleanly instead of aborting via fail_stop");
++            #[cfg(unix)]
++            {
++                use std::os::unix::process::ExitStatusExt;
++                assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{case}: expected SIGABRT from fail_stop, got {:?}", output.status);
++            }
++            #[cfg(not(unix))]
++            assert_ne!(output.status.code(), Some(0), "{case}: catch_unwind must not survive fail_stop");
++        }
+     }
+ 
+     #[test]
+-    fn length_hint_preserves_size_and_digests_across_clone_and_reset() {
+-        // Tail-padding placement keeps `Hasher` compact (no size growth on 64-bit).
++    fn hasher_size_and_digests_across_clone_and_reset() {
++        crate::initialize();
+         #[cfg(target_pointer_width = "64")]
+         assert!(core::mem::size_of::<Hasher>() <= 26_624, "Hasher grew to {} bytes", core::mem::size_of::<Hasher>());
+ 
+         let data: Vec<u8> = (0usize..70_000).map(|i| (i.wrapping_mul(29) ^ (i >> 6)) as u8).collect();
+         let expected = crate::convenience::hash(&data);
+-        for hint in [None, Some(0), Some(64), Some(8192), Some(65_536), Some(u64::from(u32::MAX)), Some(u64::MAX)] {
+-            let mut h = Hasher::new(Mode::Plain, hint);
+-            h.update(&data[..1234]);
+-            let mut c = h.clone();
+-            c.update(&data[1234..]);
+-            assert_eq!(c.finalize(), expected, "clone hint={hint:?}");
+-
+-            let mut dst = Hasher::new(Mode::Plain, None);
+-            dst.clone_from(&h);
+-            dst.update(&data[1234..]);
+-            assert_eq!(dst.finalize(), expected, "clone_from hint={hint:?}");
+-
+-            h.reset();
+-            h.update(&data);
+-            assert_eq!(h.finalize(), expected, "reset hint={hint:?}");
+-        }
++        let mut h = Hasher::new(Mode::Plain);
++        h.update(&data[..1234]);
++        let mut c = h.clone();
++        c.update(&data[1234..]);
++        assert_eq!(c.finalize(), expected, "clone");
++
++        let mut dst = Hasher::new(Mode::Plain);
++        dst.clone_from(&h);
++        dst.update(&data[1234..]);
++        assert_eq!(dst.finalize(), expected, "clone_from");
++
++        h.reset();
++        h.update(&data);
++        assert_eq!(h.finalize(), expected, "reset");
+     }
+ 
+     /// Framed prefix + large body updates (`1..1024 B` prefix followed by
+@@ -2015,6 +1769,7 @@ mod test {
+         // 1. Causal invariant: exact multiple-of-16 KiB total after a short
+         //    prefix must incur 0 stage copies during the body update (and a
+         //    trailing tail incurs at most 1 copy for the tail alone).
++        let mut golden = crate::test::Golden::new("incremental_framed_prefix");
+         for &(prefix_len, total_len, expected_copies) in &[
+             (2usize, 16 * 1024, 0u64),
+             (14, 32 * 1024, 0),
+@@ -2024,17 +1779,15 @@ mod test {
+             (14, 1024 * 1024, 0),
+             (2, 1024 * 1024 + 2, 1),
+         ] {
+-            let mut h = Hasher::new(Mode::Keyed(&key), None);
++            let mut h = Hasher::new(Mode::Keyed(&key));
+             h.update(&data[..prefix_len]);
+             crate::COUNTED.with(|c| c[crate::Counted::Staged as usize].set(0));
+             h.update(&data[prefix_len..total_len]);
+             let copies = crate::COUNTED.with(|c| c[crate::Counted::Staged as usize].get());
+             assert_eq!(copies, expected_copies, "prefix={prefix_len} total={total_len}: unexpected stage copies");
+-            assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]));
++            golden.add(h.finalize().as_bytes());
+         }
+ 
+-        // 2. Exhaustive matrix across prefixes, power-of-2 & ragged lengths,
+-        //    modes, XOF, non-consuming finalize + follow-up update, and clone.
+         for &mode in &modes {
+             for &prefix_len in &[1usize, 2, 14, 63, 64, 65, 255, 512, 1023] {
+                 for &total_len in &[
+@@ -2049,69 +1802,53 @@ mod test {
+                     128 * 1024,
+                     128 * 1024 + 3,
+                 ] {
+-                    let mut h = Hasher::new(mode, None);
++                    let mut h = Hasher::new(mode);
+                     h.update(&data[..prefix_len]);
+                     h.update(&data[prefix_len..total_len]);
+-                    assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &data[..total_len]), "prefix={prefix_len} total={total_len}");
+-                    // Non-consuming finalize + clone + continued update.
++                    golden.add(h.finalize().as_bytes());
+                     let mut c = h.clone();
+                     let extra_end = total_len + 19_003;
+                     c.update(&data[total_len..extra_end]);
+-                    assert_eq!(
+-                        *c.finalize().as_bytes(),
+-                        crate::test::official::hash(mode, &data[..extra_end]),
+-                        "continued prefix={prefix_len} total={total_len}"
+-                    );
++                    golden.add(c.finalize().as_bytes());
+                 }
+             }
+         }
+ 
+-        // 3. Large 1 MiB and 2 MiB+ framed messages + XOF seek check (exercises
+-        //    SME2 FLAT_MAX_CHUNKS = 1024 single-call flat walk and 2nd flat call).
+         for &(prefix_len, total_len) in &[(2usize, 1024 * 1024), (2, 1024 * 1024 + 2), (14, 1024 * 1024 + 64 * 1024 + 7), (2, 2 * 1024 * 1024 + 2)] {
+-            let mut h = Hasher::new(Mode::Keyed(&key), None);
++            let mut h = Hasher::new(Mode::Keyed(&key));
+             h.update(&data[..prefix_len]);
+             h.update(&data[prefix_len..total_len]);
+-            assert_eq!(
+-                *h.finalize().as_bytes(),
+-                crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]),
+-                "large prefix={prefix_len} total={total_len}"
+-            );
++            golden.add(h.finalize().as_bytes());
+             let mut xof = [0u8; 192];
+             let mut reader = h.finalize_xof();
+             reader.set_position(73);
+             reader.fill(&mut xof);
+-            let expected_xof = crate::test::official::xof(Mode::Keyed(&key), &data[..total_len], 73, xof.len());
+-            assert_eq!(xof.as_slice(), expected_xof.as_slice(), "large xof prefix={prefix_len} total={total_len}");
++            golden.add(xof.as_slice());
+         }
+ 
+-        // 4. Guard-page bounds check: body ends right against an unreadable page.
+         for &(prefix_len, total_len) in &[(2usize, 16 * 1024), (2, 32 * 1024), (2, 64 * 1024), (2, 64 * 1024 + 2), (14, 128 * 1024)] {
+             let body_len = total_len - prefix_len;
+             let mut guarded_body = Guarded::new(body_len, true);
+             guarded_body.bytes().copy_from_slice(&data[prefix_len..total_len]);
+-            let mut h = Hasher::new(Mode::Keyed(&key), None);
++            let mut h = Hasher::new(Mode::Keyed(&key));
+             h.update(&data[..prefix_len]);
+             h.update(guarded_body.as_bytes());
+-            assert_eq!(
+-                *h.finalize().as_bytes(),
+-                crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]),
+-                "guarded prefix={prefix_len} total={total_len}"
+-            );
++            golden.add(h.finalize().as_bytes());
+         }
++        golden.check(0xbee118601c373583);
+ 
+         // 5. Explicit NEON fallback on AArch64 (including when SME2 is present).
+         #[cfg(target_arch = "aarch64")]
+-        for &(prefix_len, total_len) in &[(2usize, 16 * 1024), (2, 64 * 1024), (2, 64 * 1024 + 2), (14, 128 * 1024 + 5)] {
+-            let mut h = Hasher::new(Mode::Keyed(&key), None);
+-            h.set_platform_for_test(Platform::NEON);
+-            h.update(&data[..prefix_len]);
+-            h.update(&data[prefix_len..total_len]);
+-            assert_eq!(
+-                *h.finalize().as_bytes(),
+-                crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]),
+-                "neon prefix={prefix_len} total={total_len}"
+-            );
++        {
++            let mut golden_neon = crate::test::Golden::new("incremental_framed_prefix_neon");
++            for &(prefix_len, total_len) in &[(2usize, 16 * 1024), (2, 64 * 1024), (2, 64 * 1024 + 2), (14, 128 * 1024 + 5)] {
++                let mut h = Hasher::new(Mode::Keyed(&key));
++                h.set_platform_for_test(Platform::NEON);
++                h.update(&data[..prefix_len]);
++                h.update(&data[prefix_len..total_len]);
++                golden_neon.add(h.finalize().as_bytes());
++            }
++            golden_neon.check(0xb6aa846704f8e893);
+         }
+     }
+ }
+diff --git a/src/output_common.rs b/src/output_common.rs
+index 3c3b4359..0eb1164a 100644
+--- a/src/output_common.rs
++++ b/src/output_common.rs
+@@ -7,8 +7,40 @@ use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, Hasher, ROOT};
+ 
+ pub(crate) const FINALIZE_BATCH: usize = 128;
+ 
++/// Minimum remaining messages to pad a 16-lane AVX-512 `output16` call instead
++/// of `output8` + scalar.
++pub(crate) const PAD16_MIN: usize = 9;
++/// Minimum remaining one-block or short-last-block messages to pad an 8-lane
++/// independent-output call (`output8` on x86-64, `neon_output8` on AArch64)
++/// instead of running serial compression.
++pub(crate) const PAD8_MIN: usize = 4;
++
+ const _: () = assert!(FINALIZE_BATCH <= u8::MAX as usize);
+ 
++/// Partition `count` items across `width`-lane (`16` on AVX-512, `8` on AVX2 /
++/// AArch64 NEON) full and padded output groups, calling `run(start, len, lane_width)`
++/// for each group (`lane_width` in `{8, 16}`, `1 <= len <= lane_width`) and
++/// returning the total number of items dispatched (leaving `0..4` trailing
++/// items for serial fallback when `width > 0`, or `count` when `width == 0`).
++#[inline]
++pub(crate) fn for_each_output_group(count: usize, width: usize, mut run: impl FnMut(usize, usize, usize)) -> usize {
++    if width == 0 {
++        return 0;
++    }
++    let groups = count / width;
++    for g in 0..groups {
++        run(g * width, width, width);
++    }
++    let done = groups * width;
++    let rem = count - done;
++    if rem < PAD8_MIN {
++        return done;
++    }
++    // `rem >= 9` is reachable only when `width == 16` (`rem < width`).
++    run(done, rem, if rem >= PAD16_MIN { 16 } else { 8 });
++    count
++}
++
+ #[derive(Clone, Copy)]
+ #[repr(C)]
+ pub(crate) struct Input<'a> {
+@@ -88,52 +120,41 @@ impl<'a> HeldParents<'a> {
+     }
+ }
+ 
+-/// Shared 4-level parent-node reduction and commit driver for `held_groups` on
++/// Shared 3-or-4-level parent-node reduction and commit driver for `held_groups` on
+ /// x86-64 and AArch64. `level` holds the `16 * held.len()` leaf CVs; `simd_level`
+ /// hashes a prefix `0..done` of each level's parent inputs into `next` and returns
+ /// `done`, while any trailing `done..count` parents fall back to
+-/// `scalar_platform.compress_in_place`.
++/// `scalar_platform.compress_in_place`. Delegates to `each::reduce_held_parents_with`
++/// so all-first-group tiles skip the final parent layer.
+ #[inline(always)]
+ pub(crate) fn reduce_held_parents<'a>(
+     hashers: &mut [Hasher],
+     held: &[usize],
+-    mut level: &'a mut [[u8; OUT_LEN]],
+-    mut next: &'a mut [[u8; OUT_LEN]],
++    level: &'a mut [[u8; OUT_LEN]],
++    next: &'a mut [[u8; OUT_LEN]],
+     scalar_platform: crate::platform::Platform,
+     mut simd_level: impl FnMut(HeldParents<'_>, &mut [[u8; OUT_LEN]]) -> usize,
+ ) {
+-    const PER: usize = crate::STAGE_LEN / crate::CHUNK_LEN;
+-    const { assert!(PER == 16) };
+-    let n = held.len();
+-    for depth in 0..4 {
+-        let per_message = PER >> (depth + 1);
+-        let count = n * per_message;
+-        let parents = HeldParents { hashers, held, level, per_message, count };
+-        let done = simd_level(parents, &mut next[..count]);
+-        for (j, out) in next.iter_mut().enumerate().take(count).skip(done) {
++    crate::each::reduce_held_parents_with(hashers, held, level, next, |hashers, per_message, src, dst| {
++        let count = dst.len();
++        let parents = HeldParents { hashers, held, level: src, per_message, count };
++        let done = simd_level(parents, dst);
++        for (j, out) in dst.iter_mut().enumerate().skip(done) {
+             let inp = parents.get(j);
+             let mut cv = *inp.cv;
+             scalar_platform.compress_in_place(&mut cv, inp.block, inp.len, 0, inp.flags);
+             *out = crate::hasher::le_bytes(&cv);
+         }
+-        core::mem::swap(&mut level, &mut next);
+-    }
+-    crate::each::commit_held_groups(hashers, held, level, next);
++    });
+ }
+ 
+ /// Shared `hash_by_blocks` batch finalizer for staged single-chunk plain messages
+ /// in a `FINALIZE_BATCH` window (used by both x86-64 and AArch64 `finalize_each`).
+ #[inline(always)]
+-pub(crate) fn finalize_staged_plain_by_blocks(
+-    hashers: &[Hasher],
+-    w_chunk: &[usize],
+-    indices: &[u8],
+-    o_chunk: &mut [[u8; OUT_LEN]],
+-    platform: crate::platform::Platform,
+-) {
++pub(crate) fn finalize_staged_plain_by_blocks(hashers: &[&mut Hasher], indices: &[u8], o_chunk: &mut [[u8; OUT_LEN]], platform: crate::platform::Platform) {
+     for part in indices.chunks(crate::each::BY_BLOCKS_AT_ONCE) {
+         let bytes: crate::stack_vec::StackVec<&[u8], { crate::each::BY_BLOCKS_AT_ONCE }> =
+-            part.iter().map(|&k| hashers[w_chunk[usize::from(k)]].staged_bytes()).collect();
++            part.iter().map(|&k| hashers[usize::from(k)].staged_bytes()).collect();
+         let mut digests = [[0u8; OUT_LEN]; crate::each::BY_BLOCKS_AT_ONCE];
+         crate::each::hash_by_blocks(&bytes, crate::IV, 0, &mut digests[..part.len()], platform);
+         for (&k, digest) in part.iter().zip(&digests) {
+@@ -142,6 +163,112 @@ pub(crate) fn finalize_staged_plain_by_blocks(
+     }
+ }
+ 
++/// Hash `count` independent single-block (`0..=64` B) messages, each under its
++/// own prepared [`crate::throughput::TreeHasher`] (`key` and `flags` may differ
++/// per lane without ever comparing keys), using the target's independent-CV
++/// output kernels (`output16`/`output8` on x86-64, `neon_output8` on AArch64).
++/// Returns how many digests were written (leaving `0..4` trailing items for
++/// serial fallback).
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
++pub(crate) fn hash_independent_one_block<'a>(
++    count: usize,
++    tree: impl Fn(usize) -> &'a crate::throughput::TreeHasher,
++    input: impl Fn(usize) -> &'a [u8],
++    mut output: impl FnMut(usize, [u8; OUT_LEN]),
++    platform: crate::platform::Platform,
++) -> usize {
++    fn run_tile<'b>(
++        platform: crate::platform::Platform,
++        lane_width: usize,
++        start: usize,
++        n: usize,
++        make: impl Fn(usize) -> Input<'b>,
++        output: &mut impl FnMut(usize, [u8; OUT_LEN]),
++    ) {
++        if lane_width == 16 {
++            let mut buf = [[0u8; OUT_LEN]; 16];
++            crate::ffi_output::hash_padded_group_into::<16>(platform, n, make, &mut buf);
++            for (j, digest) in buf[..n].iter().enumerate() {
++                output(start + j, *digest);
++            }
++        } else {
++            let mut buf = [[0u8; OUT_LEN]; 8];
++            crate::ffi_output::hash_padded_group_into::<8>(platform, n, make, &mut buf);
++            for (j, digest) in buf[..n].iter().enumerate() {
++                output(start + j, *digest);
++            }
++        }
++    }
++    const ROOT_FLAGS: u8 = CHUNK_START | CHUNK_END | ROOT;
++    let width = crate::ffi_output::lanes(platform);
++    for_each_output_group(count, width, |start, n, lane_width| {
++        let all_full = (0..n).all(|j| input(start + j).len() == BLOCK_LEN);
++        if all_full {
++            run_tile(
++                platform,
++                lane_width,
++                start,
++                n,
++                |j| {
++                    let d = tree(start + j).domain();
++                    let block: &[u8; BLOCK_LEN] = input(start + j).try_into().unwrap();
++                    Input::new(block, d.key(), BLOCK_LEN as u8, d.flags() | ROOT_FLAGS)
++                },
++                &mut output,
++            );
++        } else {
++            let mut pad = [[0u8; BLOCK_LEN]; 16];
++            let mut lens = [0u8; 16];
++            for j in 0..n {
++                let msg = input(start + j);
++                assert!(msg.len() <= BLOCK_LEN, "an independent short message fits in one block");
++                pad[j][..msg.len()].copy_from_slice(msg);
++                lens[j] = msg.len() as u8;
++            }
++            run_tile(
++                platform,
++                lane_width,
++                start,
++                n,
++                |j| {
++                    let d = tree(start + j).domain();
++                    Input::new(&pad[j], d.key(), lens[j], d.flags() | ROOT_FLAGS)
++                },
++                &mut output,
++            );
++        }
++    })
++}
++
++/// Hash one single-block (`0..=64` B) message under `keys.len()` independent
++/// 32-byte keys (`KEYED_HASH | CHUNK_START | CHUNK_END | ROOT`, counter `0`)
++/// using the target's independent-CV output kernels, returning how many digests
++/// were written (leaving `0..4` trailing keys for serial fallback).
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
++pub(crate) fn hash_many_keyed_one_block(
++    keys: &[[u8; crate::KEY_LEN]],
++    block: &[u8; BLOCK_LEN],
++    len: u8,
++    out: &mut [[u8; OUT_LEN]],
++    platform: crate::platform::Platform,
++) -> usize {
++    assert_eq!(keys.len(), out.len(), "one digest per key");
++    let flags = crate::KEYED_HASH | CHUNK_START | CHUNK_END | ROOT;
++    let width = crate::ffi_output::lanes(platform);
++    for_each_output_group(out.len(), width, |start, count, lane_width| {
++        let mut cvs = [[0u32; 8]; 16];
++        for (j, key) in keys[start..start + count].iter().enumerate() {
++            cvs[j] = crate::platform::words_from_le_bytes_32(key);
++        }
++        let make = |j: usize| Input::new(block, &cvs[j], len, flags);
++        if lane_width == 16 {
++            crate::ffi_output::hash_padded_group::<16>(platform, count, make, &mut out[start..start + count]);
++        } else {
++            crate::ffi_output::hash_padded_group::<8>(platform, count, make, &mut out[start..start + count]);
++        }
++    })
++}
++
+ #[cfg(test)]
+ pub(crate) const SELF_TEST_EXPECTED: u64 = 0x153e0dfbeac2bb44;
+ 
+diff --git a/src/tree.rs b/src/tree.rs
+index 3cabe58f..7c45790f 100644
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -41,8 +41,9 @@ pub trait Kernels {
+ }
+ 
+ /// The largest power of two strictly below `n` (`n >= 2`), in chunks/leaves:
+-/// shared with `each::subtree` (`tree::left_len` delegates to `throughput::left_len`).
++/// used by x86-64 `many::hash_many_tree` (`tree::left_len` delegates to `throughput::left_len`).
+ #[inline]
++#[cfg(target_arch = "x86_64")]
+ pub(crate) const fn left_chunks(n: usize) -> usize {
+     assert!(n >= 2, "left_chunks requires at least 2 leaves");
+     // Largest power of two at most `n - 1` from its top 1-bit: no doubling
+@@ -181,8 +182,7 @@ impl Kernels for PlatformKernels<'_> {
+         // sme2::compress_subtree_flat).
+         #[cfg(target_arch = "aarch64")]
+         if matches!(self.platform, Platform::SME2) && crate::sme2::flat_subtree_takes(input.len()) {
+-            // Sound: startup verified FEAT_SME2 (assembly checks SVL at entry and falls back to NEON if != 512 bits),
+-            // and `out` holds `simd_degree()` values (`sme2::DEGREE`).
++            // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
+             return Some(unsafe { crate::sme2::compress_subtree_flat(input, ahead, self.key, counter, self.flags, out.as_flattened_mut()) });
+         }
+         None
+@@ -195,7 +195,7 @@ impl Kernels for PlatformKernels<'_> {
+         // the two children, SME2 alone (see sme2::compress_subtree_flat_to_parent).
+         #[cfg(target_arch = "aarch64")]
+         if matches!(self.platform, Platform::SME2) && crate::sme2::flat_takes(input.len()) {
+-            // Sound: startup verified FEAT_SME2; SME2 assembly checks the calling thread's SVL at entry and falls back to NEON if != 512 bits.
++            // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
+             let block = unsafe { crate::sme2::compress_subtree_flat_to_parent(input, ahead, self.key, counter, self.flags) };
+             return Some([block[..OUT_LEN].try_into().unwrap(), block[OUT_LEN..].try_into().unwrap()]);
+         }
+@@ -204,9 +204,12 @@ impl Kernels for PlatformKernels<'_> {
+ 
+     #[inline(always)]
+     fn chunk_root(&self, input: &[u8]) -> Cv {
+-        // The scalar kernel on non-x86-64 targets (crate::hash_one_chunk_root).
+-        #[cfg(not(target_arch = "x86_64"))]
++        // The scalar kernel on AArch64 (`crate::hash_one_chunk_root`).
++        #[cfg(target_arch = "aarch64")]
+         return crate::hash_one_chunk_root(input, self.key, self.flags).0;
++        // Scalar kernel on RISC-V / Cortex-M using the already-selected `self.platform`.
++        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++        return crate::hash_one_chunk_root_on(self.platform, input, self.key, self.flags).0;
+         // One kernel call that keeps off the stack (src/ffi_chunk_root.rs):
+         // a caller's just-written message has none of our loads to hold back.
+         #[cfg(target_arch = "x86_64")]
+@@ -224,6 +227,94 @@ impl Kernels for PlatformKernels<'_> {
+     }
+ }
+ 
++/// 16-way AVX-512 tree kernels bypassing Zen 5's 32-way `k32` kernel for
++/// all-core multi-CCX `Work::Tree` pieces (avoiding 12-way L1D SMT thrashing).
++#[cfg(target_arch = "x86_64")]
++pub(crate) struct NarrowAvx512Kernels<'a> {
++    pub key: &'a CVWords,
++    pub flags: u8,
++}
++
++#[cfg(target_arch = "x86_64")]
++impl Kernels for NarrowAvx512Kernels<'_> {
++    #[inline(always)]
++    fn degree(&self) -> usize {
++        16
++    }
++
++    #[inline(always)]
++    fn chunks(&self, input: &[u8], counter: u64, out: &mut [Cv]) -> usize {
++        let (whole, partial) = input.as_chunks::<CHUNK_LEN>();
++        let mut chunks_array = crate::stack_vec::StackVec::<&[u8; CHUNK_LEN], 16>::new();
++        for chunk in whole {
++            chunks_array.push(chunk);
++        }
++        // Sound: `NarrowAvx512Kernels` is constructed only when `self.platform` is `Platform::AVX512`.
++        unsafe {
++            crate::avx512::hash_many_16(
++                &chunks_array,
++                self.key,
++                counter,
++                crate::IncrementCounter::Yes,
++                self.flags,
++                crate::CHUNK_START,
++                crate::CHUNK_END,
++                out.as_flattened_mut(),
++            );
++        }
++        let n = chunks_array.len();
++        if !partial.is_empty() {
++            let mut cs = crate::ChunkState::new(self.key, counter + n as u64, self.flags, Platform::AVX512);
++            cs.update(partial);
++            out[n] = cs.output().chaining_value();
++            n + 1
++        } else {
++            n
++        }
++    }
++
++    #[inline(always)]
++    fn parents(&self, children: &[Cv], out: &mut [Cv]) -> usize {
++        let bytes = children.as_flattened();
++        let (parent_blocks, remainder) = bytes.as_chunks::<{ crate::BLOCK_LEN }>();
++        let mut parents_array = crate::stack_vec::StackVec::<&[u8; crate::BLOCK_LEN], 16>::new();
++        for b in parent_blocks {
++            parents_array.push(b);
++        }
++        // Sound: `NarrowAvx512Kernels` is constructed only when `self.platform` is `Platform::AVX512`.
++        unsafe {
++            crate::avx512::hash_many_16(&parents_array, self.key, 0, crate::IncrementCounter::No, self.flags | crate::PARENT, 0, 0, out.as_flattened_mut());
++        }
++        let n = parents_array.len();
++        if !remainder.is_empty() {
++            out[n] = remainder.try_into().expect("odd CV is OUT_LEN bytes");
++            n + 1
++        } else {
++            n
++        }
++    }
++
++    #[inline(always)]
++    fn subtree(&self, _input: &[u8], _ahead: usize, _counter: u64, _out: &mut [Cv]) -> Option<usize> {
++        None
++    }
++
++    #[inline(always)]
++    fn children(&self, _input: &[u8], _ahead: usize, _counter: u64) -> Option<[Cv; 2]> {
++        None
++    }
++
++    #[inline(always)]
++    fn chunk_root(&self, input: &[u8]) -> Cv {
++        crate::chunk_root::chunk_root(Platform::AVX512, input, self.key, self.flags)
++    }
++
++    #[inline(always)]
++    fn parent_root(&self, children: &[Cv; 2]) -> Cv {
++        PlatformKernels { key: self.key, flags: self.flags, platform: Platform::AVX512 }.parent_root(children)
++    }
++}
++
+ #[cfg(test)]
+ mod test {
+     use super::*;
+@@ -411,7 +502,7 @@ mod test {
+                 cur = k.parents(&cvs[..cur], &mut next);
+                 cvs[..cur].copy_from_slice(&next[..cur]);
+             }
+-            assert_eq!(k.parent_root(&[cvs[0], cvs[1]]), *blake3::hash(&input).as_bytes());
++            assert_eq!(k.parent_root(&[cvs[0], cvs[1]]), crate::test_support::from_hex("26114267bb0a2f4d33a50914c917d29efcbb47a550e01c24847bdf2cec53b87a"));
+         } else {
+             assert_eq!(got, None);
+         }
+

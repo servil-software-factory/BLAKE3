@@ -1,0 +1,227 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "v0.22.0",
+  "repository": "https://github.com/servil-software-factory/BLAKE3",
+  "base_ref": "v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1",
+  "candidate_commit": "72a025047c0db92479f854808f11ed97b78b000b",
+  "candidate_bolt_id": "b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1",
+  "models": [
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    }
+  ],
+  "partitions": [
+    {
+      "name": "delta-01a-platform-and-build",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/platform.rs",
+        "src/os.rs",
+        "build/stage.rs",
+        "Cargo.toml",
+        "threads/Cargo.toml",
+        "version/Cargo.toml",
+        "version/src/lib.rs"
+      ]
+    },
+    {
+      "name": "delta-01b-self-test",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/self_test.rs"
+      ]
+    },
+    {
+      "name": "delta-01c-core-lib-hasher-block",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/lib.rs",
+        "src/hasher.rs",
+        "src/block.rs",
+        "src/convenience.rs"
+      ]
+    },
+    {
+      "name": "delta-02a-throughput",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/throughput.rs"
+      ]
+    },
+    {
+      "name": "delta-02b-incremental-and-tree",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/incremental.rs",
+        "src/tree.rs",
+        "src/output_common.rs"
+      ]
+    },
+    {
+      "name": "delta-02c-each",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/each.rs"
+      ]
+    },
+    {
+      "name": "delta-02d-many",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/many.rs"
+      ]
+    },
+    {
+      "name": "delta-03a-ffi-packed",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/ffi_packed.rs"
+      ]
+    },
+    {
+      "name": "delta-03b-ffi-output-and-tweak",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/ffi_output.rs",
+        "src/ffi_tweak.rs"
+      ]
+    },
+    {
+      "name": "delta-03c-ffi-x86-arch-and-tier2",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/ffi_avx512.rs",
+        "src/ffi_avx512_32.rs",
+        "src/ffi_partial.rs",
+        "src/ffi_chunk_root.rs",
+        "src/ffi_riscv.rs",
+        "src/ffi_cortex_m.rs"
+      ]
+    },
+    {
+      "name": "delta-04-ffi-aarch64-sme2-neon",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/ffi_sme2.rs",
+        "src/ffi_neon_hybrid.rs",
+        "src/ffi_output_aarch64.rs"
+      ]
+    },
+    {
+      "name": "delta-05a-threads-lanes",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "threads/src/lanes.rs"
+      ]
+    },
+    {
+      "name": "delta-05b-threads-pipeline-sync-api",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "threads/src/pipeline.rs",
+        "threads/src/waker.rs",
+        "threads/src/park.rs",
+        "threads/src/sync.rs",
+        "threads/src/lib.rs",
+        "threads/src/wrappers.rs",
+        "threads/src/block.rs",
+        "threads/src/io.rs",
+        "threads/src/pipeline_wire.rs"
+      ]
+    },
+    {
+      "name": "tcb-06-fv-specs-guarantees-gates",
+      "template": "tcb-template.txt",
+      "mode": "git-files",
+      "paths": [
+        "docs/verification-scorecard.md",
+        "tools/verify/api/Guarantee.lean",
+        "spec/lean/Blake3ServilCore.lean",
+        "spec/lean/AxiomCheck.lean",
+        "tools/verify/check_mir_drops.py",
+        "tools/verify/scorecard.py"
+      ]
+    },
+    {
+      "name": "tcb-07a-fv-z3-verifiers",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "tools/verify/check_mir_drops.py",
+        "tools/verify/prove_hybrid_loop.py",
+        "tools/verify/prove_packed_aarch64.py",
+        "tools/verify/prove_packed_x86.py",
+        "tools/verify/prove_thumb.py",
+        "tools/verify/prove_x86.py"
+      ]
+    },
+    {
+      "name": "tcb-07b-asm-generators",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "tools/gen_mve.py",
+        "tools/gen_neon_hybrid.py",
+        "tools/gen_output_sme2.py",
+        "tools/gen_packed_sme2.py",
+        "tools/gen_packed_x86.py",
+        "tools/gen_sme2_hybrid.py",
+        "tools/gen_thumb_scalar.py",
+        "tools/gen_zen5_scalar.py"
+      ]
+    },
+    {
+      "name": "tcb-07c-gen-packed-neon",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "tools/gen_packed_neon.py"
+      ]
+    },
+    {
+      "name": "delta-08-ci-supply-chain-docs",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/docs.yml",
+        ".github/workflows/release-artifacts.yml",
+        "tools/dependency_policy.py",
+        "tools/release/supply-chain/config.toml",
+        "tools/api.py",
+        "tools/check-waker-order.py",
+        "tools/stack_budget.py",
+        "docs/core-api.md",
+        "README.md",
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "CHANGELOG.md"
+      ]
+    }
+  ]
+}

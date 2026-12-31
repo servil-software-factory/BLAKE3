@@ -1,0 +1,20 @@
+You are conducting an independent **Pre-Registered FV-Aware Trusted Computing Base (TCB) Audit** of `BLAKE3-Servil` (`{{REPOSITORY}}`) for release `{{RELEASE}}`, partition `{{PARTITION_NAME}}`, at candidate commit `{{CANDIDATE_COMMIT}}` (`{{CANDIDATE_BOLT_ID}}`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Proof bodies / tactic scripts (deliberately omitted from this partition).
+
+IN SCOPE — concentrate 100% of your review on *our* verification TCB shown below:
+- Top-level specifications and ultimate theorem statements (`spec/lean/Blake3ServilCore.lean`, `spec/lean/AxiomCheck.lean`, `tools/verify/api/Guarantee.lean`): check for vacuous hypotheses, mismatched constants, hidden `sorry`/custom axioms, overstated claims vs. what is actually proved, or spec-vs-public-contract drift.
+- Open assumptions, opaque boundaries, and scorecard truthfulness (`docs/verification-scorecard.md`, `tools/verify/scorecard.py`, `tools/verify/check_mir_drops.py`, `tools/verify/api/check_public_coverage.py`): check for silent gaps, bypassed checks, or uncounted `unsafe`/Drop/public-API surfaces.
+
+For every confirmed TCB defect or misleading claim, cite exact `file:line`, primary-source quote, concrete failure/gap scenario, severity (`Critical` / `High` / `Medium` / `Low`), and recommended fix. If none, state: **No confirmed TCB defects in this partition.**
+
+---
+
+{{CONTEXT}}

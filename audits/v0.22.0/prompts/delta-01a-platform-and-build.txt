@@ -1,0 +1,1635 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-01a-platform-and-build`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 84f5cc1e..ec1316a1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -17,9 +17,9 @@ correctness = "deny"
+ name = "blake3-servil-core"
+ # BLAKE3-Servil's own version series, from 0.1.0, based on upstream BLAKE3 1.8.7:
+ # tools/gen-ver.py sets X.Y.Z+<commit> here and tags vX.Y.Z+<commit>.
+-version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
++version = "0.21.0+dev"
+ authors = ["Jack O'Connor <oconnor663@gmail.com>", "Samuel Neves", "John Servil"]
+-description = "the BLAKE3 hash function, on one thread: proved assembly kernels for AArch64, x86-64 (Linux/Windows), RISC-V 64, and Arm Cortex-M"
++description = "A fast implementation of the BLAKE3 cryptographic hash function, with machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm Cortex-M"
+ repository = "https://github.com/servil-software-factory/BLAKE3"
+ license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
+ readme = "README.md"
+@@ -35,18 +35,12 @@ include = ["/src", "/c", "/build.rs", "/build", "/README.md", "/CHANGELOG.md", "
+ [dependencies]
+ # BUILD_VERSION, in a crate of its own: its build script reruns on every
+ # edit, and the library's, which assembles the kernels, does not.
+-blake3-servil-version = { version = "=0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph", path = "version" }
++blake3-servil-version = { version = "=0.21.0+dev", path = "version" }
+ 
+ # The guard-page and self-test pipe tests on Linux, macOS, and the BSDs.
+ [target.'cfg(unix)'.dev-dependencies]
+ libc = { version = "0.2", default-features = false }
+ 
+-[dev-dependencies]
+-# Official BLAKE3, the tests' independent implementation: it generates their
+-# fixed expected values (BLAKE3_GOLDEN=1, src/test.rs's `golden`), and the
+-# co-linking test checks its native symbols never replace ours.
+-blake3 = { version = "=1.8.7", default-features = false, features = ["std"] }
+-
+ # Tests built as users' release build is (opt-level 3, 16 codegen units,
+ # no incremental compilation, no debug info), with its checks on: debug
+ # assertions and overflow checks, which name a broken assumption where
+@@ -60,5 +54,8 @@ debug = false
+ debug-assertions = true
+ overflow-checks = true
+ 
++[profile.release]
++panic = "abort"
++
+ [lints]
+ workspace = true
+diff --git a/build/stage.rs b/build/stage.rs
+index a30e001c..003f6fd3 100644
+--- a/build/stage.rs
++++ b/build/stage.rs
+@@ -12,6 +12,7 @@ fn kernels_for_arch(arch: &str) -> &'static [(&'static str, &'static str)] {
+             ("c/blake3_avx2_x86-64_unix.S", "avx2"),
+             ("c/blake3_partial_x86-64_unix.S", "partial"),
+             ("c/blake3_chunk_root_x86-64_unix.S", "chunk_root"),
++            ("c/blake3_zen5_scalar_x86-64_unix.S", "zen5_scalar"),
+             ("c/blake3_avx512_x86-64_unix.S", "avx512"),
+             ("c/blake3_avx512_32.S", "avx512_32"),
+             ("c/blake3_output16.S", "output16"),
+diff --git a/src/os.rs b/src/os.rs
+deleted file mode 100644
+index 14be96f7..00000000
+--- a/src/os.rs
++++ /dev/null
+@@ -1,77 +0,0 @@
+-//! Platform C-library FFI declarations centralized under one `link(name = "c")`
+-//! policy (handling static musl `-bundle`, glibc, and Apple `libSystem` in one
+-//! place rather than duplicating link attributes across modules).
+-//!
+-//! `self_test::ensure_slow`'s `getpid`/`usleep` stay nested inside
+-//! `self_test.rs` because `tools/verify/api/Initialize.lean` binds those exact
+-//! extracted paths.
+-
+-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+-#[repr(C)]
+-pub(crate) struct PollFd {
+-    pub fd: i32,
+-    pub events: i16,
+-    pub revents: i16,
+-}
+-
+-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+-pub(crate) const POLLOUT: i16 = 0x0004;
+-
+-// `nfds_t`: `unsigned long` on Linux, `unsigned int` on macOS and the BSDs.
+-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+-pub(crate) type Nfds = core::ffi::c_uint;
+-#[cfg(target_os = "linux")]
+-pub(crate) type Nfds = core::ffi::c_ulong;
+-
+-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+-pub(crate) type PthreadKey = usize;
+-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+-pub(crate) type AtomicPthreadKey = core::sync::atomic::AtomicUsize;
+-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+-pub(crate) type PthreadKey = u32;
+-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+-pub(crate) type AtomicPthreadKey = core::sync::atomic::AtomicU32;
+-
+-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+-#[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+-#[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+-unsafe extern "C" {
+-    pub(crate) fn alarm(seconds: u32) -> u32;
+-    pub(crate) fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
+-    pub(crate) fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
+-    pub(crate) fn abort() -> !;
+-
+-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "riscv64")))]
+-    pub(crate) fn getauxval(kind: core::ffi::c_ulong) -> core::ffi::c_ulong;
+-
+-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+-    pub(crate) fn sysctlbyname(
+-        name: *const core::ffi::c_char,
+-        oldp: *mut core::ffi::c_void,
+-        oldlenp: *mut usize,
+-        newp: *mut core::ffi::c_void,
+-        newlen: usize,
+-    ) -> core::ffi::c_int;
+-
+-    #[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
+-    pub(crate) fn mmap(
+-        addr: *mut core::ffi::c_void,
+-        len: usize,
+-        prot: core::ffi::c_int,
+-        flags: core::ffi::c_int,
+-        fd: core::ffi::c_int,
+-        offset: i64,
+-    ) -> *mut core::ffi::c_void;
+-    #[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
+-    pub(crate) fn munmap(addr: *mut core::ffi::c_void, len: usize) -> core::ffi::c_int;
+-}
+-
+-#[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
+-#[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+-#[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+-#[cfg_attr(all(target_os = "linux", target_env = "gnu"), link(name = "pthread"))]
+-unsafe extern "C" {
+-    pub(crate) fn pthread_key_create(key: *mut PthreadKey, destructor: Option<unsafe extern "C" fn(*mut core::ffi::c_void)>) -> core::ffi::c_int;
+-    pub(crate) fn pthread_getspecific(key: PthreadKey) -> *mut core::ffi::c_void;
+-    pub(crate) fn pthread_setspecific(key: PthreadKey, value: *const core::ffi::c_void) -> core::ffi::c_int;
+-}
+diff --git a/src/platform.rs b/src/platform.rs
+index 492efdd2..c42cbe00 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -25,7 +25,7 @@ const fn checked_degree(d: usize) -> usize {
+ /// A Platform is permission to run its kernels' instructions, so it stays
+ /// `pub(crate)` and is only constructed after asking the CPU (`detect`,
+ /// `own_core`, a turn's, and the tests' `sse41()` to `sme2()`). External
+-/// crates (including `blake3-servil`) cannot name or forge a `Platform` (#460).
++/// crates (including `blake3-servil-multithreaded`) cannot name or forge a `Platform` (#460).
+ pub(crate) enum Platform {
+     #[cfg(target_arch = "x86_64")]
+     SSE41 = 3,
+@@ -171,31 +171,91 @@ impl Drop for Sme2Turn {
+     }
+ }
+ 
+-/// What this process has detected. The low byte: the platform `initialize`
+-/// detected, as its discriminant (3 and up), or 0 before it has run. High
+-/// byte (bits 8..15): on AArch64 Apple/Linux, bits 8..9 cache whether the
+-/// cores are Apple's (`neon_hybrid::apple_cores`) and bits 10..11 cache
+-/// `FEAT_SHA3` (`neon_hybrid::sha3_detected`); on x86-64, bits 8..15 cache the
+-/// CPUID/XCR0 feature flags (`x86_bits`). One word, private to this module so
+-/// no other module can corrupt the low byte that licenses unsafe instructions,
+-/// while keeping platform and auxiliary flags on one cache line (#395).
++/// What this process has detected. The low byte: `0` before [`crate::initialize`]
++/// begins, `INITIALIZING` (`1`) while the startup self-test is running, or the
++/// verified [`Platform`]'s discriminant (`3..=11`) once published. High byte
++/// (bits 8..15): on AArch64 Apple/Linux, bit 8 caches whether the cores are
++/// Apple's (`AARCH64_APPLE_CORES`), bit 9 marks eager startup probing complete
++/// (`AARCH64_PROBED`), and bit 10 caches `FEAT_SHA3` (`AARCH64_SHA3_YES`); on
++/// x86-64, bits 8..15 cache the CPUID/XCR0 feature flags (`x86_bits`). One
++/// word, private to this module so no other module can corrupt the low byte
++/// that licenses unsafe instructions, while keeping platform and auxiliary
++/// flags on one cache line (#395).
+ static DETECTED: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+ 
++/// Low-byte sentinel in `DETECTED` while [`crate::initialize`] is actively
++/// running the startup self-test (`0` = uninitialized, `1` = initializing,
++/// `3..=11` = published `Platform`).
++const INITIALIZING: u8 = 1;
++
++/// Lowest valid published [`Platform`] discriminant stored in `DETECTED`'s low byte.
++const MIN_PLATFORM_CODE: u8 = 3;
++
++/// Result of attempting to begin [`crate::initialize`] via `DETECTED`'s low byte.
++pub(crate) enum InitClaim {
++    /// Caller won the `0 -> INITIALIZING` transition and must run the self-test.
++    Claimed,
++    /// A verified platform is already published (`low >= MIN_PLATFORM_CODE`).
++    AlreadyInitialized,
++    /// Another caller is currently initializing (`low == INITIALIZING`): caller
++    /// broke the startup-coordination contract.
++    ConcurrentInit,
++}
++
+ /// Read the high-byte auxiliary cache bits (`bits 8..15`) of `DETECTED`
+ /// without exposing the low platform byte.
+ #[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
+ #[inline]
+-pub(crate) fn high_bits() -> u16 {
++fn high_bits() -> u16 {
+     DETECTED.load(core::sync::atomic::Ordering::Relaxed) & 0xff00
+ }
+ 
+-/// Set auxiliary cache bits inside the high byte (`bits 8..15`) of `DETECTED`
+-/// without ever touching the low platform byte that licenses unsafe kernels.
++#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
++const AARCH64_APPLE_CORES: u16 = 1 << 8;
+ #[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
++const AARCH64_PROBED: u16 = 1 << 9;
++#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
++const AARCH64_SHA3_YES: u16 = 1 << 10;
++
++/// Cached AArch64 Apple-core flag populated eagerly during `initialize()`
++/// (zero post-init syscalls or `mrs midr_el1` reads).
++#[cfg(target_arch = "aarch64")]
++#[inline]
++pub(crate) fn apple_cores_cached() -> bool {
++    #[cfg(target_vendor = "apple")]
++    {
++        true
++    }
++    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
++    {
++        false
++    }
++    #[cfg(target_os = "linux")]
++    {
++        let hi = high_bits();
++        // Debug-only: catches test callers reading cached feature bits before `initialize()`.
++        debug_assert_ne!(hi & AARCH64_PROBED, 0, "call blake3_servil_core::initialize() before querying cached AArch64 features");
++        hi & AARCH64_APPLE_CORES != 0
++    }
++}
++
++/// Cached AArch64 `FEAT_SHA3` flag populated eagerly during `initialize()`
++/// (zero post-init syscalls); uses compile-time `target_feature = "sha3"` on
++/// bare-metal/Windows/BSD targets.
++#[cfg(target_arch = "aarch64")]
+ #[inline]
+-pub(crate) fn set_high_bits(bits: u16) {
+-    assert_eq!(bits & 0x00ff, 0, "high-byte cache write must not touch low platform byte");
+-    DETECTED.fetch_or(bits, core::sync::atomic::Ordering::Relaxed);
++pub(crate) fn sha3_cached() -> bool {
++    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
++    {
++        cfg!(target_feature = "sha3")
++    }
++    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
++    {
++        let hi = high_bits();
++        // Debug-only: catches test callers reading cached feature bits before `initialize()`.
++        debug_assert_ne!(hi & AARCH64_PROBED, 0, "call blake3_servil_core::initialize() before querying cached AArch64 features");
++        hi & AARCH64_SHA3_YES != 0
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -216,10 +276,11 @@ const fn with_platform(detected: u16, platform: u8) -> u16 {
+ }
+ 
+ /// Whether `word` (loaded from `DETECTED`) holds a recorded platform in its
+-/// low byte, independent of any high-byte family/width cache bits.
++/// low byte (`>= MIN_PLATFORM_CODE`), independent of any high-byte cache bits
++/// and false for both `0` (uninitialized) and `INITIALIZING` (`1`).
+ #[inline]
+ pub(crate) const fn is_initialized_word(word: u16) -> bool {
+-    (word as u8) != 0
++    (word as u8) >= MIN_PLATFORM_CODE
+ }
+ 
+ /// Whether [`crate::initialize`] has finished recording the process platform.
+@@ -230,18 +291,30 @@ pub(crate) fn is_initialized() -> bool {
+     is_initialized_word(DETECTED.load(core::sync::atomic::Ordering::Acquire))
+ }
+ 
+-/// A call before `initialize`: the caller broke the contract. The crate's
+-/// own unit tests, many small programs in one, initialize here instead.
++/// Atomically claim the `0 -> INITIALIZING` transition in `DETECTED`'s low
++/// byte while preserving any high-byte bits.
++pub(crate) fn try_begin_init() -> InitClaim {
++    use core::sync::atomic::Ordering::{AcqRel, Acquire};
++    let mut cur = DETECTED.load(Acquire);
++    loop {
++        if is_initialized_word(cur) {
++            return InitClaim::AlreadyInitialized;
++        }
++        if (cur as u8) != 0 {
++            return InitClaim::ConcurrentInit;
++        }
++        match DETECTED.compare_exchange_weak(cur, with_platform(cur, INITIALIZING), AcqRel, Acquire) {
++            Ok(_) => return InitClaim::Claimed,
++            Err(now) => cur = now,
++        }
++    }
++}
++
++/// A call before `initialize`: the caller broke the contract. Identical in
++/// test and production builds (no `#[cfg(test)]` auto-initialization).
+ #[cold]
+ #[inline(never)]
+ fn not_initialized() -> Platform {
+-    #[cfg(test)]
+-    {
+-        crate::initialize();
+-        let code = DETECTED.load(core::sync::atomic::Ordering::Relaxed) as u8;
+-        Platform::from_code(code).expect("initialize() must record a valid Platform discriminant")
+-    }
+-    #[cfg(not(test))]
+     panic!("blake3-servil: call blake3_servil_core::initialize() once, before any other call: it runs the startup self-test and detects the CPU")
+ }
+ 
+@@ -262,13 +335,6 @@ const fn x86_platform(avx512: bool, avx2: bool, sse41: bool) -> Option<Platform>
+ }
+ 
+ impl Platform {
+-    #[cfg(test)]
+-    #[inline]
+-    fn require_initialized() {
+-        if !is_initialized() {
+-            let _ = not_initialized();
+-        }
+-    }
+     /// Convert a recorded `repr(u8)` discriminant byte back to its `Platform`,
+     /// returning `None` for 0 (not yet initialized) or any tag invalid on this target.
+     #[inline(always)]
+@@ -303,32 +369,44 @@ impl Platform {
+     /// which every call makes anyway.
+     #[inline]
+     pub fn detect() -> Self {
+-        let code = DETECTED.load(core::sync::atomic::Ordering::Relaxed) as u8;
++        #[cfg(target_arch = "riscv64")]
++        let ordering = core::sync::atomic::Ordering::Acquire;
++        #[cfg(not(target_arch = "riscv64"))]
++        let ordering = core::sync::atomic::Ordering::Relaxed;
++        let code = DETECTED.load(ordering) as u8;
+         match Self::from_code(code) {
+             Some(platform) => platform,
+             None => not_initialized(),
+         }
+     }
+ 
++    /// Downgrade this already-detected platform to the calling core's own SIMD
++    /// kernels (mapping AArch64 `SME2` to `NEON` without re-reading `DETECTED`).
++    #[inline]
++    pub(crate) fn to_own_core(self) -> Self {
++        #[cfg(target_arch = "aarch64")]
++        if matches!(self, Platform::SME2) {
++            return Platform::NEON;
++        }
++        self
++    }
++
+     /// The detected platform's kernels that are a core's own: on a CPU
+     /// whose one SME2 accelerator serves every core, the NEON hybrids,
+     /// which no other core's work slows down; elsewhere the detected
+-    /// platform (throughput::TreeHasher::on_this_core, and the pool's pieces).
++    /// platform (test helper).
++    #[cfg(test)]
+     #[inline]
+     pub fn own_core() -> Self {
+-        let detected = Self::detect();
+-        #[cfg(target_arch = "aarch64")]
+-        if matches!(detected, Platform::SME2) {
+-            return Platform::NEON;
+-        }
+-        detected
++        Self::detect().to_own_core()
+     }
+ 
+     /// Make `self` what [`Platform::detect`] returns from now on, in every
+     /// thread: `initialize` does, once its self-test has passed.
+     pub(crate) fn record(self) {
+-        // The other bits stay (the cores, asked by now or later). `Release`
+-        // pairs with `is_initialized()`'s `Acquire` load.
++        // Keep the high-byte feature bits populated earlier during
++        // `initialize()`. `Release` pairs with `is_initialized()`'s (and on
++        // RISC-V, `Platform::detect()`'s) `Acquire` load.
+         use core::sync::atomic::Ordering::{Relaxed, Release};
+         let mut detected = DETECTED.load(Relaxed);
+         while let Err(now) = DETECTED.compare_exchange_weak(detected, with_platform(detected, self as u8), Release, Relaxed) {
+@@ -336,73 +414,12 @@ impl Platform {
+         }
+     }
+ 
+-    /// [`Platform::detect`] without the startup self-test: an assembly
+-    /// platform on every supported machine, or the process stops.
++    /// Eagerly probe all CPU features for this process, cache every auxiliary
++    /// capability bit in `DETECTED`'s high byte, and return the candidate
++    /// assembly platform for startup self-testing (or fail-stop if unsupported).
++    /// Callable only from `self_test::run_checks()` during `initialize()`.
+     pub(crate) fn detect_unchecked() -> Self {
+-        #[cfg(target_arch = "x86_64")]
+-        {
+-            // Every x86-64 build assembles every kernel (build.rs), so a CPU
+-            // runs the widest it has; one without SSE4.1 is not supported, and
+-            // the process stops here, in the startup self-test, as a build for
+-            // an unsupported target stops (official BLAKE3 runs there).
+-            match x86_platform(avx512_detected(), avx2_detected(), sse41_detected()) {
+-                Some(platform) => platform,
+-                None => crate::self_test::unsupported(format_args!(
+-                    "blake3-servil runs on x86-64 CPUs with SSSE3 and SSE4.1 (Intel since 2008, AMD since 2011); this CPU lacks them: use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)"
+-                )),
+-            }
+-        }
+-        #[cfg(target_arch = "aarch64")]
+-        {
+-            // SME2 is detected at runtime; the kernels also require a 512-bit
+-            // streaming vector length, which sme2_detected() checks. Without
+-            // SME2 the NEON backend (integer + vector hybrid kernels) is the
+-            // selection (NEON is mandatory on AArch64).
+-            if sme2_detected() { Platform::SME2 } else { Platform::NEON }
+-        }
+-        #[cfg(target_arch = "riscv64")]
+-        {
+-            // Tier 2 (#598, #631): probe Zve32x (or V) + optional Zvkb and
+-            // require VLEN >= 128 (power-of-two vlenb >= 16); otherwise fall
+-            // back cleanly to the pure RV64I scalar backend.
+-            match riscv_rvv_detected() {
+-                (true, true) => Platform::RiscvZvkb,
+-                (true, false) => Platform::RiscvZve32x,
+-                (false, _) => Platform::RISCV,
+-            }
+-        }
+-        #[cfg(target_arch = "arm")]
+-        {
+-            // Tier 2 (#616): Armv8-M Mainline Thumb-2 scalar backend, plus
+-            // 4-lane Armv8.1-M Helium MVE when built with `blake3_cortex_m_mve`.
+-            Platform::CortexM
+-        }
+-    }
+-
+-    /// The selection's name, for reports.
+-    pub fn name(&self) -> &'static str {
+-        match self {
+-            #[cfg(target_arch = "x86_64")]
+-            Platform::SSE41 => "SSE4.1",
+-            #[cfg(target_arch = "x86_64")]
+-            Platform::AVX2 => "AVX2",
+-            #[cfg(target_arch = "x86_64")]
+-            Platform::AVX512 => "AVX-512",
+-            #[cfg(target_arch = "aarch64")]
+-            Platform::NEON => "NEON",
+-            #[cfg(target_arch = "aarch64")]
+-            Platform::SME2 => "SME2",
+-            #[cfg(target_arch = "riscv64")]
+-            Platform::RISCV => "RISC-V scalar",
+-            #[cfg(target_arch = "riscv64")]
+-            Platform::RiscvZve32x => "RISC-V RVV (Zve32x)",
+-            #[cfg(target_arch = "riscv64")]
+-            Platform::RiscvZvkb => "RISC-V RVV (Zve32x+Zvkb)",
+-            #[cfg(all(target_arch = "arm", not(blake3_cortex_m_mve)))]
+-            Platform::CortexM => "Cortex-M Thumb-2 scalar",
+-            #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+-            Platform::CortexM => "Cortex-M Helium MVE",
+-        }
++        probe::detect_and_cache()
+     }
+ 
+     pub fn simd_degree(&self) -> usize {
+@@ -431,9 +448,9 @@ impl Platform {
+ 
+     /// Shared pure-Rust 7-round BLAKE3 state compression for zero-tail
+     /// `block_len <= 32` inputs (`m[8..16] == 0`), proved against C2SP
+-    /// `Blake3.BLAKE3_COMPRESS` in `tools/verify/api/x86/ScalarCompress.lean`
+-    /// with zero assembly hypotheses. Shared between `compress_in_place_x86_scalar_le32`
+-    /// and `ffi_tweak::compress_merkle_path_x86_scalar`.
++    /// `Blake3.BLAKE3_COMPRESS` in `tools/verify/api/x86_scalar/ScalarCompress.lean`
++    /// with zero opaque cuts and zero assembly hypotheses. Shared between
++    /// `compress_in_place_x86_scalar_le32` and `ffi_tweak::compress_merkle_path_x86_scalar`.
+     #[cfg(target_arch = "x86_64")]
+     #[inline(always)]
+     pub(crate) fn compress_x86_scalar_le32_state(cv: &CVWords, m8: &[u32; 8], block_len: u8, counter: u64, flags: u8) -> [u32; 16] {
+@@ -561,120 +578,15 @@ impl Platform {
+         self.compress_in_place_raw(cv, block, block_len, counter, flags);
+     }
+ 
+-    /// Compact rolled-round 7-round BLAKE3 scalar block compression for Zen 5
+-    /// (`wide_avx512()`). Keeps the 7-round loop rolled (~200 asm lines, ~850 B
+-    /// cold L1i footprint) while using one AVX-512 `vpermd` per round on the
+-    /// otherwise-idle vector unit to double-buffer the next round's permuted
+-    /// 16 message words at fixed stack offsets `[ptr + 4*k]` (zero indirect
+-    /// schedule indexing and zero store-to-load forwarding stalls).
+-    ///
+-    /// # Safety
+-    /// Caller must have verified AVX-512F support (`Platform::AVX512`).
+-    #[cfg(all(target_arch = "x86_64", not(target_os = "none")))]
+-    #[target_feature(enable = "avx512f")]
+-    #[inline]
+-    unsafe fn compress_x86_zen5_scalar_block(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+-        use core::arch::x86_64::{_mm512_loadu_si512, _mm512_permutexvar_epi32, _mm512_setr_epi32, _mm512_storeu_si512};
+-        use core::mem::MaybeUninit;
+-
+-        #[inline(always)]
+-        fn g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+-            s[a] = s[a].wrapping_add(s[b]).wrapping_add(mx);
+-            s[d] = (s[d] ^ s[a]).rotate_right(16);
+-            s[c] = s[c].wrapping_add(s[d]);
+-            s[b] = (s[b] ^ s[c]).rotate_right(12);
+-            s[a] = s[a].wrapping_add(s[b]).wrapping_add(my);
+-            s[d] = (s[d] ^ s[a]).rotate_right(8);
+-            s[c] = s[c].wrapping_add(s[d]);
+-            s[b] = (s[b] ^ s[c]).rotate_right(7);
+-        }
+-
+-        let perm = _mm512_setr_epi32(2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8);
+-        // Sound: `block` holds 64 readable bytes and AVX-512F is verified by the caller.
+-        let mut m_vec = unsafe { _mm512_loadu_si512(block.as_ptr().cast()) };
+-        let mut bufs = MaybeUninit::<[[u32; 16]; 2]>::uninit();
+-        let buf_base: *mut u32 = bufs.as_mut_ptr().cast();
+-        let mut s = [
+-            cv[0],
+-            cv[1],
+-            cv[2],
+-            cv[3],
+-            cv[4],
+-            cv[5],
+-            cv[6],
+-            cv[7],
+-            crate::IV[0],
+-            crate::IV[1],
+-            crate::IV[2],
+-            crate::IV[3],
+-            counter as u32,
+-            (counter >> 32) as u32,
+-            u32::from(block_len),
+-            u32::from(flags),
+-        ];
+-
+-        // Round 0 reads directly from `block` while double-buffering Round 1's
+-        // permuted words into `bufs[0]`; subsequent rounds alternate `bufs[0..2]`.
+-        let mut cur_ptr: *const u32 = block.as_ptr().cast();
+-        let mut rem = core::hint::black_box(7usize);
+-        while rem != 0 {
+-            rem -= 1;
+-            m_vec = _mm512_permutexvar_epi32(perm, m_vec);
+-            // Sound: `(rem & 1) * 16` selects one of the two 16-`u32` slots in `bufs`.
+-            let next_ptr = unsafe { buf_base.add((rem & 1) << 4) };
+-            // Sound: `next_ptr` points to 64 writable bytes inside `bufs` and AVX-512F is verified by the caller.
+-            unsafe { _mm512_storeu_si512(next_ptr.cast(), m_vec) };
+-            // Sound: `cur_ptr` points to 16 readable little-endian `u32` words
+-            // (either `block` on round 0 or the previously stored `bufs` slot).
+-            let m = unsafe {
+-                [
+-                    cur_ptr.add(0).read_unaligned().to_le(),
+-                    cur_ptr.add(1).read_unaligned().to_le(),
+-                    cur_ptr.add(2).read_unaligned().to_le(),
+-                    cur_ptr.add(3).read_unaligned().to_le(),
+-                    cur_ptr.add(4).read_unaligned().to_le(),
+-                    cur_ptr.add(5).read_unaligned().to_le(),
+-                    cur_ptr.add(6).read_unaligned().to_le(),
+-                    cur_ptr.add(7).read_unaligned().to_le(),
+-                    cur_ptr.add(8).read_unaligned().to_le(),
+-                    cur_ptr.add(9).read_unaligned().to_le(),
+-                    cur_ptr.add(10).read_unaligned().to_le(),
+-                    cur_ptr.add(11).read_unaligned().to_le(),
+-                    cur_ptr.add(12).read_unaligned().to_le(),
+-                    cur_ptr.add(13).read_unaligned().to_le(),
+-                    cur_ptr.add(14).read_unaligned().to_le(),
+-                    cur_ptr.add(15).read_unaligned().to_le(),
+-                ]
+-            };
+-            g(&mut s, 0, 4, 8, 12, m[0], m[1]);
+-            g(&mut s, 1, 5, 9, 13, m[2], m[3]);
+-            g(&mut s, 2, 6, 10, 14, m[4], m[5]);
+-            g(&mut s, 3, 7, 11, 15, m[6], m[7]);
+-            g(&mut s, 0, 5, 10, 15, m[8], m[9]);
+-            g(&mut s, 1, 6, 11, 12, m[10], m[11]);
+-            g(&mut s, 2, 7, 8, 13, m[12], m[13]);
+-            g(&mut s, 3, 4, 9, 14, m[14], m[15]);
+-            cur_ptr = next_ptr;
+-        }
+-        cv[0] = s[0] ^ s[8];
+-        cv[1] = s[1] ^ s[9];
+-        cv[2] = s[2] ^ s[10];
+-        cv[3] = s[3] ^ s[11];
+-        cv[4] = s[4] ^ s[12];
+-        cv[5] = s[5] ^ s[13];
+-        cv[6] = s[6] ^ s[14];
+-        cv[7] = s[7] ^ s[15];
+-    }
+-
+     /// Compress `prefix` whole blocks (`64 B` each) followed by an optional
+-    /// final block (`last`, `last_len`, `final_flags`) into `cv` using one
+-    /// compact Zen 5 rolled-scalar + `vpermd` loop body.
++    /// final block (`last`, `last_len`, `final_flags`) into `cv` using the
++    /// Z3-proved Zen 5 rolled-scalar + AVX-512 `vpermd` assembly kernel
++    /// (`c/blake3_zen5_scalar_x86-64_unix.S`).
+     ///
+     /// # Safety
+     /// Caller must have verified AVX-512F support (`Platform::AVX512`).
+-    #[cfg(all(target_arch = "x86_64", not(target_os = "none")))]
+-    #[target_feature(enable = "avx512f")]
+-    #[inline(never)]
++    #[cfg(target_arch = "x86_64")]
++    #[inline(always)]
+     pub(crate) unsafe fn compress_x86_zen5_scalar_run(
+         cv: &mut CVWords,
+         prefix: &[[u8; BLOCK_LEN]],
+@@ -683,22 +595,8 @@ impl Platform {
+         flags: u8,
+         flags_start: u8,
+     ) {
+-        let mut cur = *cv;
+-        let mut block_flags = flags | flags_start;
+-        let total = prefix.len() + usize::from(last.is_some());
+-        for idx in 0..total {
+-            let (blk, blen, bflags) = if idx < prefix.len() {
+-                (&prefix[idx], BLOCK_LEN as u8, block_flags)
+-            } else if let Some((lb, ll, lf)) = last {
+-                (lb, ll, block_flags | lf)
+-            } else {
+-                break;
+-            };
+-            // Sound: AVX-512F is verified by the caller and `blk` holds 64 readable bytes.
+-            unsafe { Self::compress_x86_zen5_scalar_block(&mut cur, blk, blen, counter, bflags) };
+-            block_flags = flags;
+-        }
+-        *cv = cur;
++        // Sound: caller verified AVX-512F support (`Platform::AVX512`).
++        unsafe { crate::chunk_root::zen5_scalar_run(cv, prefix, last, counter, flags, flags_start) };
+     }
+ 
+     /// Compress `count` whole blocks of one chunk into `cv`: the first block
+@@ -718,7 +616,6 @@ impl Platform {
+         }
+         #[cfg(target_arch = "x86_64")]
+         {
+-            #[cfg(not(target_os = "none"))]
+             if matches!(self, Platform::AVX512) && wide_avx512() {
+                 let (whole, _) = blocks[..count * BLOCK_LEN].as_chunks::<BLOCK_LEN>();
+                 // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
+@@ -907,7 +804,7 @@ impl Platform {
+     /// instructions.
+     #[cfg(target_arch = "x86_64")]
+     pub(crate) fn sse41() -> Option<Self> {
+-        Self::require_initialized();
++        let _ = Self::detect();
+         if sse41_detected() {
+             return Some(Self::SSE41);
+         }
+@@ -918,7 +815,7 @@ impl Platform {
+     /// instructions.
+     #[cfg(target_arch = "x86_64")]
+     pub(crate) fn avx2() -> Option<Self> {
+-        Self::require_initialized();
++        let _ = Self::detect();
+         if avx2_detected() {
+             return Some(Self::AVX2);
+         }
+@@ -927,58 +824,48 @@ impl Platform {
+ 
+     #[cfg(target_arch = "x86_64")]
+     pub(crate) fn avx512() -> Option<Self> {
+-        Self::require_initialized();
++        let _ = Self::detect();
+         if avx512_detected() { Some(Self::AVX512) } else { None }
+     }
+ 
+     #[cfg(target_arch = "aarch64")]
+     pub(crate) fn neon() -> Option<Self> {
+-        Self::require_initialized();
++        let _ = Self::detect();
+         Some(Self::NEON)
+     }
+ 
+     #[cfg(target_arch = "aarch64")]
+     pub(crate) fn sme2() -> Option<Self> {
+-        // Issue Platform::SME2 only when the startup self-test actually tested
+-        // SME2 (recorded as the process platform) and this thread's SVL is 512 bits.
+-        if sme2_allowed(Self::detect(), sme2_detected()) { Some(Self::SME2) } else { None } // (riscv() follows on riscv64; kept adjacent so the diff hunk stays anchored)
++        // Issue Platform::SME2 only when the startup self-test actually verified
++        // and recorded `Platform::SME2` (zero re-probing after `initialize()`).
++        matches!(Self::detect(), Platform::SME2).then_some(Self::SME2)
+     }
+ 
+     #[cfg(target_arch = "riscv64")]
+     pub(crate) fn riscv() -> Option<Self> {
+         // Tier 2 (#598)
+-        Self::require_initialized();
++        let _ = Self::detect();
+         Some(Self::RISCV)
+     }
+ 
+     #[cfg(target_arch = "riscv64")]
+     pub(crate) fn riscv_zve32x() -> Option<Self> {
+-        Self::require_initialized();
+-        if riscv_rvv_detected().0 { Some(Self::RiscvZve32x) } else { None }
++        matches!(Self::detect(), Self::RiscvZve32x | Self::RiscvZvkb).then_some(Self::RiscvZve32x)
+     }
+ 
+     #[cfg(target_arch = "riscv64")]
+     pub(crate) fn riscv_zvkb() -> Option<Self> {
+-        Self::require_initialized();
+-        let (zve32x, zvkb) = riscv_rvv_detected();
+-        if zve32x && zvkb { Some(Self::RiscvZvkb) } else { None }
++        matches!(Self::detect(), Self::RiscvZvkb).then_some(Self::RiscvZvkb)
+     }
+ 
+     #[cfg(target_arch = "arm")]
+     pub(crate) fn cortex_m() -> Option<Self> {
+         // Tier 2 (#616)
+-        Self::require_initialized();
++        let _ = Self::detect();
+         Some(Self::CortexM)
+     }
+ }
+ 
+-#[cfg(test)]
+-#[cfg(target_arch = "aarch64")]
+-#[inline(always)]
+-const fn sme2_allowed(detected: Platform, thread_ok: bool) -> bool {
+-    matches!(detected, Platform::SME2) && thread_ok
+-}
+-
+ #[cfg(target_arch = "aarch64")]
+ #[inline(always)]
+ const fn sme2_svl_ok(lanes: u64) -> bool {
+@@ -987,10 +874,7 @@ const fn sme2_svl_ok(lanes: u64) -> bool {
+ 
+ /// The x86-64 features the platforms check, as bits: [`SSE41`], [`AVX2`],
+ /// [`AVX512`] (F and VL, the two AVX-512 featuresets the kernels use), and
+-/// [`READ`] once the bits are read. Every check reads them from CPUID once
+-/// per process: CPUID costs about 640 ns (i7-12700K), and cpufeatures read
+-/// three leaves per feature checked, six on an AVX2 machine's first
+-/// detection where two serve.
++/// [`READ`] once the bits are read during `initialize()`.
+ #[cfg(target_arch = "x86_64")]
+ mod x86_bits {
+     pub const SSE41: u8 = 2;
+@@ -1003,17 +887,14 @@ mod x86_bits {
+ 
+ #[cfg(target_arch = "x86_64")]
+ #[inline(always)]
+-// Read by the x86 kernels' dispatch and the tests. Cached in the high byte
+-// (bits 8..15) of `DETECTED` so every x86-64 feature check shares one cache
+-// line and one atomic word with `Platform::detect()`.
++// Pure cached read of the high byte (bits 8..15) of `DETECTED`, populated
++// eagerly once inside `initialize()` via `probe::detect_and_cache()`. Zero
++// post-init CPUID/XGETBV reads.
+ fn x86_features() -> u8 {
+     use core::sync::atomic::Ordering;
+     let features = (DETECTED.load(Ordering::Relaxed) >> 8) as u8;
+-    if features & x86_bits::READ != 0 {
+-        return features;
+-    }
+-    let features = read_x86_features();
+-    DETECTED.fetch_or(u16::from(features) << 8, Ordering::Relaxed);
++    // Debug-only: catches test callers reading cached x86 feature bits before `initialize()`.
++    debug_assert_ne!(features & x86_bits::READ, 0, "call blake3_servil_core::initialize() before querying cached x86 features");
+     features
+ }
+ 
+@@ -1053,31 +934,6 @@ pub(crate) const fn cpuid_has_leaf(max_leaf: u32, leaf: u32) -> bool {
+     max_leaf >= leaf
+ }
+ 
+-#[cfg(target_arch = "x86_64")]
+-#[cold]
+-fn read_cpu_words() -> CpuWords {
+-    use core::arch::x86_64 as arch;
+-    let leaf0 = arch::__cpuid(0);
+-    if !cpuid_has_leaf(leaf0.eax, 1) {
+-        return CpuWords::default();
+-    }
+-    let leaf1 = arch::__cpuid(1);
+-    let mut words = CpuWords {
+-        leaf1_eax: leaf1.eax,
+-        leaf1_ecx: leaf1.ecx,
+-        amd: (leaf0.ebx, leaf0.edx, leaf0.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163), // "AuthenticAMD"
+-        ..CpuWords::default()
+-    };
+-    if os_saves_avx(leaf1.ecx) {
+-        // Sound: OSXSAVE (bit 27) says the OS enabled XGETBV.
+-        words.xcr0 = u32::from_le_bytes(unsafe { arch::_xgetbv(0) }.to_le_bytes()[..4].try_into().unwrap());
+-        if cpuid_has_leaf(leaf0.eax, 7) {
+-            words.leaf7_ebx = arch::__cpuid_count(7, 0).ebx;
+-        }
+-    }
+-    words
+-}
+-
+ /// [`x86_features`] of a CPU, from its words: SSSE3 + SSE4.1 by leaf 1;
+ /// AVX2 (requiring SSSE3 + SSE4.1) and AVX-512 F+VL (requiring AVX2) by
+ /// leaf 7 where the CPU has AVX and the OS saves the registers each needs
+@@ -1111,14 +967,6 @@ const fn features_of(words: CpuWords) -> u8 {
+     features
+ }
+ 
+-/// [`x86_features`] from CPUID: [`features_of`] this CPU's words.
+-#[cfg(target_arch = "x86_64")]
+-#[cold]
+-// Read by the x86 kernels' dispatch and the tests.
+-fn read_x86_features() -> u8 {
+-    features_of(read_cpu_words())
+-}
+-
+ /// The display family of CPUID leaf 1's EAX: the base family, plus the
+ /// extended family where the base is 0xF.
+ #[cfg(target_arch = "x86_64")]
+@@ -1147,22 +995,22 @@ pub fn wide_avx512() -> bool {
+     x86_features() & x86_bits::WIDE != 0
+ }
+ 
+-#[cfg(target_arch = "x86_64")]
++#[cfg(all(test, target_arch = "x86_64"))]
+ #[inline(always)]
+ pub fn avx512_detected() -> bool {
+     x86_features() & x86_bits::AVX512 != 0
+ }
+ 
+-#[cfg(target_arch = "x86_64")]
++#[cfg(all(test, target_arch = "x86_64"))]
+ #[inline(always)]
+-// Read by the x86 kernels' dispatch and the tests.
++// Read by the x86 kernels' tests.
+ pub fn avx2_detected() -> bool {
+     x86_features() & x86_bits::AVX2 != 0
+ }
+ 
+-#[cfg(target_arch = "x86_64")]
++#[cfg(all(test, target_arch = "x86_64"))]
+ #[inline(always)]
+-// Read by the x86 kernels' dispatch and the tests.
++// Read by the x86 kernels' tests.
+ pub fn sse41_detected() -> bool {
+     x86_features() & x86_bits::SSE41 != 0
+ }
+@@ -1234,218 +1082,328 @@ pub fn words_from_le_bytes_32(bytes: &[u8; 32]) -> [u32; 8] {
+     out
+ }
+ 
+-/// True when the CPU reports SME2 and the calling thread's streaming vector
+-/// length is 512 bits, the only length the SME2 kernels support. Detection is
+-/// per platform: `hw.optional.arm.FEAT_SME2` on Apple systems and
+-/// `HWCAP2_SME2` on Linux.
+-///
+-/// The hardware check is cached once per process. On Apple silicon the
+-/// streaming vector length is fixed hardware-wide and cached with it; on
+-/// Linux SVL is per-thread (`prctl(PR_SME_SET_VL)`), so the calling thread's
+-/// SVL is queried via side-effect-free `rdsvl` (without entering streaming
+-/// mode or touching ZA).
+-#[cfg(target_arch = "aarch64")]
++/// True when `initialize()` verified and published `Platform::SME2`.
++/// Pure cached read of `DETECTED` (zero post-init syscalls).
++#[cfg(all(test, target_arch = "aarch64"))]
+ #[inline(always)]
+ pub fn sme2_detected() -> bool {
+-    use core::sync::atomic::{AtomicU8, Ordering};
+-
+-    // 0 = unknown, 1 = no, 2 = yes.
+-    static CACHE: AtomicU8 = AtomicU8::new(0);
+-
+-    let cached = match CACHE.load(Ordering::Relaxed) {
+-        2 => true,
+-        1 => false,
+-        _ => {
+-            let detected = sme2_detect_uncached();
+-            CACHE.store(if detected { 2 } else { 1 }, Ordering::Relaxed);
+-            detected
+-        }
+-    };
+-    // Sound: `cached` is true only after `sme2_reported()` confirmed HWCAP2_SME2, so `rdsvl` is legal.
+-    #[cfg(target_os = "linux")]
+-    return if cached { sme2_svl_ok(unsafe { crate::sme2::svl_lanes() }) } else { false };
+-    #[cfg(not(target_os = "linux"))]
+-    cached
++    matches!(Platform::detect(), Platform::SME2)
+ }
+ 
+-#[cfg(target_arch = "aarch64")]
+-fn sme2_detect_uncached() -> bool {
+-    if !sme2_reported() {
+-        return false;
+-    }
++/// Verify x86-64 compiled-in target features (`lzcnt`, `bmi1`) are present on
++/// this CPU; called only from `self_test::run_checks()` during `initialize()`.
++pub(crate) fn compiled_features_present() {
++    probe::compiled_features_present();
++}
+ 
+-    #[cfg(target_os = "linux")]
+-    return true;
+-    #[cfg(not(target_os = "linux"))]
+-    {
+-        // Sound: `sme2_reported()` confirmed FEAT_SME2 above; side-effect-free `rdsvl` never enters streaming mode or touches ZA.
+-        sme2_svl_ok(unsafe { crate::sme2::svl_lanes() })
+-    }
++#[cfg(all(test, target_arch = "aarch64"))]
++pub(crate) fn hardware_sme2_for_test() -> bool {
++    probe::sme2_uncached()
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+-fn sme2_reported() -> bool {
+-    use core::ffi::c_void;
+-    let mut value: u32 = 0;
+-    let mut size = core::mem::size_of::<u32>();
+-    // Sound: `c"hw.optional.arm.FEAT_SME2"` is NUL-terminated, `value` and
+-    // `size` are live writable stack storage for a 4-byte sysctl query, and
+-    // `newp` is null with length 0.
+-    let rc =
+-        unsafe { crate::os::sysctlbyname(c"hw.optional.arm.FEAT_SME2".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
+-    rc == 0 && value != 0
++#[cfg(all(test, target_arch = "aarch64", target_os = "linux"))]
++pub(crate) fn midr_implementer_for_test() -> Option<u8> {
++    probe::midr_implementer()
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+-fn sme2_reported() -> bool {
+-    use core::ffi::c_ulong;
+-    // AT_HWCAP2 from <elf.h> and HWCAP2_SME2 from <asm/hwcap.h> (Linux 6.4+).
+-    const AT_HWCAP2: c_ulong = 26;
+-    const HWCAP2_SME2: c_ulong = 1 << 37;
+-    // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
+-    let hwcap2 = unsafe { crate::os::getauxval(AT_HWCAP2) };
+-    hwcap2 & HWCAP2_SME2 != 0
++#[cfg(all(test, target_arch = "riscv64"))]
++pub(crate) fn hardware_riscv_rvv_for_test() -> (bool, bool) {
++    probe::riscv_rvv_reported()
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+-fn sme2_reported() -> bool {
+-    false
++#[cfg(test)]
++pub(crate) fn probe_calls_for_test() -> usize {
++    probe::PROBE_CALLS.load(core::sync::atomic::Ordering::Acquire)
+ }
+ 
+-/// Probe RISC-V RVV 1.0 integer vector (`Zve32x` / `V`) and `Zvkb` support,
+-/// returning `(has_zve32x_vlen128, has_zvkb)`. On Linux uses raw `SYS_riscv_hwprobe`
+-/// (258) with an `AT_HWCAP` fallback for pre-6.4 kernels; on bare-metal uses
+-/// compile-time `target_feature` flags. Verifies `vlenb >= 16` and power-of-two
+-/// before advertising vector capability and caching `lanes = (vlenb / 4).min(16)`.
+-#[cfg(target_arch = "riscv64")]
+-pub(crate) fn riscv_rvv_detected() -> (bool, bool) {
+-    use core::sync::atomic::{AtomicU8, Ordering};
+-    // 0 = unknown, 1 = scalar, 2 = Zve32x, 3 = Zve32x + Zvkb.
+-    static CACHE: AtomicU8 = AtomicU8::new(0);
+-    match CACHE.load(Ordering::Acquire) {
+-        3 => (true, true),
+-        2 => (true, false),
+-        1 => (false, false),
+-        _ => {
+-            let (zve32x, zvkb) = riscv_rvv_probe_uncached();
+-            let code = if zve32x && zvkb {
+-                3
+-            } else if zve32x {
+-                2
+-            } else {
+-                1
+-            };
+-            CACHE.store(code, Ordering::Release);
+-            (zve32x, zve32x && zvkb)
++/// Module-private startup hardware/OS feature probing: every startup CPUID,
++/// XGETBV, `sysctlbyname`, `getauxval`, `mrs midr_el1`, `SYS_riscv_hwprobe`,
++/// `SYS_prctl`, and initial `rdsvl`/`csrr vlenb` probe lives inside this
++/// private module, reachable in production only through
++/// `Platform::detect_unchecked()` and `compiled_features_present()` from
++/// `self_test::run_checks()` during `initialize()` (enforced by both
++/// `test_eager_init_probe_isolation` and `test_post_initialize_hashing_never_reprobes`).
++/// Live per-kernel SME2 `rdsvl` entry guards remain in assembly for Linux
++/// per-thread `PR_SME_SET_VL` safety (zero syscalls).
++mod probe {
++    use super::*;
++
++    #[cfg(test)]
++    pub(super) static PROBE_CALLS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
++
++    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "riscv64")))]
++    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
++    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
++    unsafe extern "C" {
++        fn getauxval(kind: core::ffi::c_ulong) -> core::ffi::c_ulong;
++    }
++
++    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
++    #[link(name = "c")]
++    unsafe extern "C" {
++        fn sysctlbyname(
++            name: *const core::ffi::c_char,
++            oldp: *mut core::ffi::c_void,
++            oldlenp: *mut usize,
++            newp: *mut core::ffi::c_void,
++            newlen: usize,
++        ) -> core::ffi::c_int;
++    }
++
++    #[cold]
++    pub(super) fn compiled_features_present() {
++        #[cfg(test)]
++        PROBE_CALLS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
++        #[cfg(target_arch = "x86_64")]
++        {
++            use core::arch::x86_64::__cpuid_count;
++            let cpuid = |leaf, sub| __cpuid_count(leaf, sub);
++            if cfg!(target_feature = "lzcnt") && (!cpuid_has_leaf(cpuid(0x8000_0000, 0).eax, 0x8000_0001) || cpuid(0x8000_0001, 0).ecx & (1 << 5) == 0) {
++                crate::self_test::fail_stop();
++            }
++            if cfg!(target_feature = "bmi1") && (!cpuid_has_leaf(cpuid(0, 0).eax, 7) || cpuid(7, 0).ebx & (1 << 3) == 0) {
++                crate::self_test::fail_stop();
++            }
+         }
+     }
+-}
+ 
+-#[cfg(target_arch = "riscv64")]
+-fn riscv_rvv_probe_uncached() -> (bool, bool) {
+-    let (reported_zve32x, reported_zvkb) = riscv_rvv_reported();
+-    if !reported_zve32x {
+-        return (false, false);
++    #[cold]
++    pub(super) fn detect_and_cache() -> Platform {
++        #[cfg(test)]
++        PROBE_CALLS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
++        #[cfg(target_arch = "x86_64")]
++        {
++            let features = read_x86_features();
++            DETECTED.fetch_or(u16::from(features) << 8, core::sync::atomic::Ordering::Release);
++            let sse41 = features & x86_bits::SSE41 != 0;
++            let avx2 = features & x86_bits::AVX2 != 0;
++            let avx512 = features & x86_bits::AVX512 != 0;
++            match x86_platform(avx512, avx2, sse41) {
++                Some(platform) => platform,
++                None => crate::self_test::fail_stop(),
++            }
++        }
++        #[cfg(target_arch = "aarch64")]
++        {
++            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
++            {
++                let mut hi = AARCH64_PROBED;
++                #[cfg(target_os = "linux")]
++                if midr_implementer() == Some(0x61) {
++                    hi |= AARCH64_APPLE_CORES;
++                }
++                if sha3_uncached() {
++                    hi |= AARCH64_SHA3_YES;
++                }
++                DETECTED.fetch_or(hi, core::sync::atomic::Ordering::Release);
++            }
++            if sme2_uncached() { Platform::SME2 } else { Platform::NEON }
++        }
++        #[cfg(target_arch = "riscv64")]
++        {
++            match riscv_rvv_uncached() {
++                (true, true) => Platform::RiscvZvkb,
++                (true, false) => Platform::RiscvZve32x,
++                (false, _) => Platform::RISCV,
++            }
++        }
++        #[cfg(target_arch = "arm")]
++        {
++            Platform::CortexM
++        }
+     }
+-    // Sound: `riscv_rvv_reported()` confirmed `Zve32x` (or `V`), so `csrr vlenb` is legal.
+-    let vlenb = unsafe { crate::riscv::rvv_vlenb() };
+-    if vlenb < 16 || !vlenb.is_power_of_two() {
+-        return (false, false);
++
++    #[cfg(target_arch = "x86_64")]
++    #[cold]
++    pub(super) fn read_cpu_words() -> CpuWords {
++        use core::arch::x86_64 as arch;
++        let leaf0 = arch::__cpuid(0);
++        if !cpuid_has_leaf(leaf0.eax, 1) {
++            return CpuWords::default();
++        }
++        let leaf1 = arch::__cpuid(1);
++        let mut words = CpuWords {
++            leaf1_eax: leaf1.eax,
++            leaf1_ecx: leaf1.ecx,
++            amd: (leaf0.ebx, leaf0.edx, leaf0.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163), // "AuthenticAMD"
++            ..CpuWords::default()
++        };
++        if os_saves_avx(leaf1.ecx) {
++            // Sound: OSXSAVE (bit 27) says the OS enabled XGETBV.
++            words.xcr0 = unsafe { arch::_xgetbv(0) } as u32;
++            if cpuid_has_leaf(leaf0.eax, 7) {
++                words.leaf7_ebx = arch::__cpuid_count(7, 0).ebx;
++            }
++        }
++        words
+     }
+-    let lanes = (vlenb / 4).min(crate::riscv::MAX_RVV_LANES);
+-    crate::riscv::set_rvv_lanes(lanes);
+-    (true, reported_zvkb)
+-}
+ 
+-#[cfg(all(target_arch = "riscv64", target_os = "linux"))]
+-fn riscv_rvv_reported() -> (bool, bool) {
+-    #[repr(C)]
+-    struct RiscvHwprobe {
+-        key: i64,
+-        value: u64,
+-    }
+-    const SYS_RISCV_HWPROBE: usize = 258;
+-    const RISCV_HWPROBE_KEY_IMA_EXT_0: i64 = 4;
+-    const RISCV_HWPROBE_IMA_V: u64 = 1 << 2;
+-    const RISCV_HWPROBE_EXT_ZVKB: u64 = 1 << 19;
+-    const RISCV_HWPROBE_EXT_ZVE32X: u64 = 1 << 37;
+-
+-    let mut pair = RiscvHwprobe { key: RISCV_HWPROBE_KEY_IMA_EXT_0, value: 0 };
+-    let ret: isize;
+-    // Sound: Linux `SYS_riscv_hwprobe` (258) with `pair_count = 1`, `cpusetsize = 0`,
+-    // `cpus = null`, `flags = 0` writes at most `pair` and returns 0 on success or
+-    // negative errno (`-ENOSYS` on pre-6.4 kernels).
+-    unsafe {
+-        core::arch::asm!(
+-            "ecall",
+-            in("a7") SYS_RISCV_HWPROBE,
+-            inout("a0") (&raw mut pair).cast::<u8>() => ret,
+-            in("a1") 1usize,
+-            in("a2") 0usize,
+-            in("a3") 0usize,
+-            in("a4") 0usize,
+-            options(nostack),
+-        );
++    #[cfg(target_arch = "x86_64")]
++    #[cold]
++    pub(super) fn read_x86_features() -> u8 {
++        features_of(read_cpu_words())
++    }
++
++    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
++    pub(super) fn midr_implementer() -> Option<u8> {
++        use core::ffi::c_ulong;
++        const AT_HWCAP: c_ulong = 16;
++        const HWCAP_CPUID: c_ulong = 1 << 11;
++        // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
++        if unsafe { getauxval(AT_HWCAP) } & HWCAP_CPUID == 0 {
++            return None;
++        }
++        let midr: u64;
++        // Sound: with HWCAP_CPUID the kernel answers this read at EL0.
++        unsafe { core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack, preserves_flags)) };
++        Some(((midr >> 24) & 0xff) as u8)
++    }
++
++    #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
++    fn sha3_uncached() -> bool {
++        use core::ffi::c_void;
++        let mut value: u32 = 0;
++        let mut size = core::mem::size_of::<u32>();
++        // Sound: NUL-terminated sysctl name and live writable stack storage for a 4-byte query.
++        let rc = unsafe { sysctlbyname(c"hw.optional.arm.FEAT_SHA3".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
++        rc == 0 && value != 0
++    }
++
++    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
++    fn sha3_uncached() -> bool {
++        use core::ffi::c_ulong;
++        const AT_HWCAP: c_ulong = 16;
++        const HWCAP_SHA3: c_ulong = 1 << 17;
++        // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
++        (unsafe { getauxval(AT_HWCAP) } & HWCAP_SHA3) != 0
++    }
++
++    #[cfg(target_arch = "aarch64")]
++    pub(super) fn sme2_uncached() -> bool {
++        if !sme2_reported() {
++            return false;
++        }
++        // Sound: `sme2_reported()` confirmed FEAT_SME2; side-effect-free `rdsvl` never enters streaming mode or touches ZA.
++        sme2_svl_ok(unsafe { crate::sme2::svl_lanes() })
++    }
++
++    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
++    fn sme2_reported() -> bool {
++        use core::ffi::c_void;
++        let mut value: u32 = 0;
++        let mut size = core::mem::size_of::<u32>();
++        // Sound: NUL-terminated sysctl name and live writable stack storage for a 4-byte query.
++        let rc = unsafe { sysctlbyname(c"hw.optional.arm.FEAT_SME2".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
++        rc == 0 && value != 0
++    }
++
++    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
++    fn sme2_reported() -> bool {
++        use core::ffi::c_ulong;
++        const AT_HWCAP2: c_ulong = 26;
++        const HWCAP2_SME2: c_ulong = 1 << 37;
++        // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
++        (unsafe { getauxval(AT_HWCAP2) } & HWCAP2_SME2) != 0
++    }
++
++    #[cfg(all(target_arch = "aarch64", any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
++    fn sme2_reported() -> bool {
++        false
++    }
++
++    #[cfg(target_arch = "riscv64")]
++    fn riscv_rvv_uncached() -> (bool, bool) {
++        let (reported_zve32x, reported_zvkb) = riscv_rvv_reported();
++        if !reported_zve32x {
++            return (false, false);
++        }
++        // Sound: `riscv_rvv_reported()` confirmed `Zve32x` (or `V`), so `csrr vlenb` is legal.
++        let vlenb = unsafe { crate::riscv::rvv_vlenb() };
++        if vlenb < 16 || !vlenb.is_power_of_two() {
++            return (false, false);
++        }
++        let lanes = (vlenb / 4).min(crate::riscv::MAX_RVV_LANES);
++        crate::riscv::set_rvv_lanes(lanes);
++        (true, reported_zvkb)
+     }
+-    // Check Linux 6.5+ per-process vector access control (`PR_RISCV_V_GET_CONTROL`):
+-    // both `riscv_hwprobe` and `AT_HWCAP` report hardware capability even when
+-    // `abi.riscv_v_default_allow=0` or `PR_RISCV_V_SET_CONTROL` disabled vector
+-    // instructions for this process, in which case executing `csrr vlenb` would
+-    // raise `SIGILL`. On pre-6.5 kernels `prctl` returns `-EINVAL`, in which
+-    // case we keep the detected hardware capability.
+-    let v_enabled = || -> bool {
+-        const SYS_PRCTL: usize = 167;
+-        const PR_RISCV_V_GET_CONTROL: usize = 70;
+-        const PR_RISCV_V_VSTATE_CTRL_CUR_MASK: isize = 0x3;
+-        const PR_RISCV_V_VSTATE_CTRL_OFF: isize = 1;
+-        const EINVAL: isize = 22;
+-        let vctrl: isize;
+-        // Sound: Linux `prctl(PR_RISCV_V_GET_CONTROL, 0, 0, 0, 0)` takes no pointers and
+-        // returns either a non-negative bitmask or a negative errno.
++
++    #[cfg(all(target_arch = "riscv64", target_os = "linux"))]
++    pub(super) fn riscv_rvv_reported() -> (bool, bool) {
++        #[repr(C)]
++        struct RiscvHwprobe {
++            key: i64,
++            value: u64,
++        }
++        const SYS_RISCV_HWPROBE: usize = 258;
++        const RISCV_HWPROBE_KEY_IMA_EXT_0: i64 = 4;
++        const RISCV_HWPROBE_IMA_V: u64 = 1 << 2;
++        const RISCV_HWPROBE_EXT_ZVKB: u64 = 1 << 19;
++        const RISCV_HWPROBE_EXT_ZVE32X: u64 = 1 << 37;
++
++        let mut pair = RiscvHwprobe { key: RISCV_HWPROBE_KEY_IMA_EXT_0, value: 0 };
++        let ret: isize;
++        // Sound: Linux `SYS_riscv_hwprobe` (258) with `pair_count = 1`, `cpusetsize = 0`,
++        // `cpus = null`, `flags = 0` writes at most `pair` and returns 0 on success or
++        // negative errno (`-ENOSYS` on pre-6.4 kernels).
+         unsafe {
+             core::arch::asm!(
+                 "ecall",
+-                in("a7") SYS_PRCTL,
+-                inout("a0") PR_RISCV_V_GET_CONTROL => vctrl,
+-                in("a1") 0usize,
++                in("a7") SYS_RISCV_HWPROBE,
++                inout("a0") (&raw mut pair).cast::<u8>() => ret,
++                in("a1") 1usize,
+                 in("a2") 0usize,
+                 in("a3") 0usize,
+                 in("a4") 0usize,
+                 options(nostack),
+             );
+         }
+-        if vctrl < 0 { vctrl == -EINVAL } else { (vctrl & PR_RISCV_V_VSTATE_CTRL_CUR_MASK) != PR_RISCV_V_VSTATE_CTRL_OFF }
+-    };
+-
+-    if ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0 {
+-        // Per RISC-V Vector 1.0 spec §31.18, full `V` (`IMA_V`, bit 2) is strictly a
+-        // superset of `Zve32x` (bit 37). Linux 6.4–6.12 report only `IMA_V` before 6.13
+-        // added `EXT_ZVE32X`, so accepting `IMA_V | EXT_ZVE32X` covers both integer-only
+-        // `Zve32x` cores and full-`V` cores across Linux 6.4+. `vlenb >= 16` is checked
+-        // immediately afterward before advertising RVV capability.
+-        let has_zve32x = (pair.value & (RISCV_HWPROBE_IMA_V | RISCV_HWPROBE_EXT_ZVE32X)) != 0;
+-        if !has_zve32x || !v_enabled() {
+-            return (false, false);
++        let v_enabled = || -> bool {
++            const SYS_PRCTL: usize = 167;
++            const PR_RISCV_V_GET_CONTROL: usize = 70;
++            const PR_RISCV_V_VSTATE_CTRL_CUR_MASK: isize = 0x3;
++            const PR_RISCV_V_VSTATE_CTRL_OFF: isize = 1;
++            const EINVAL: isize = 22;
++            let vctrl: isize;
++            // Sound: Linux `prctl(PR_RISCV_V_GET_CONTROL, 0, 0, 0, 0)` takes no pointers and
++            // returns either a non-negative bitmask or a negative errno.
++            unsafe {
++                core::arch::asm!(
++                    "ecall",
++                    in("a7") SYS_PRCTL,
++                    inout("a0") PR_RISCV_V_GET_CONTROL => vctrl,
++                    in("a1") 0usize,
++                    in("a2") 0usize,
++                    in("a3") 0usize,
++                    in("a4") 0usize,
++                    options(nostack),
++                );
++            }
++            if vctrl < 0 { vctrl == -EINVAL } else { (vctrl & PR_RISCV_V_VSTATE_CTRL_CUR_MASK) != PR_RISCV_V_VSTATE_CTRL_OFF }
++        };
++
++        if ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0 {
++            let has_zve32x = (pair.value & (RISCV_HWPROBE_IMA_V | RISCV_HWPROBE_EXT_ZVE32X)) != 0;
++            if !has_zve32x || !v_enabled() {
++                return (false, false);
++            }
++            let has_zvkb = (pair.value & RISCV_HWPROBE_EXT_ZVKB) != 0;
++            return (true, has_zvkb);
+         }
+-        let has_zvkb = (pair.value & RISCV_HWPROBE_EXT_ZVKB) != 0;
+-        return (true, has_zvkb);
+-    }
+-
+-    // Fallback for pre-6.4 Linux kernels (or seccomp-filtered `riscv_hwprobe`): check AT_HWCAP 'V' bit
+-    // and still respect `PR_RISCV_V_GET_CONTROL` when available.
+-    use core::ffi::c_ulong;
+-    const AT_HWCAP: c_ulong = 16;
+-    const HWCAP_V: c_ulong = 1 << 21;
+-    // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
+-    let hwcap = unsafe { crate::os::getauxval(AT_HWCAP) };
+-    (hwcap & HWCAP_V != 0 && v_enabled(), false)
+-}
+ 
+-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+-fn riscv_rvv_reported() -> (bool, bool) {
+-    let has_zve32x = cfg!(any(target_feature = "zve32x", target_feature = "v"));
+-    let has_zvkb = has_zve32x && cfg!(target_feature = "zvkb");
+-    (has_zve32x, has_zvkb)
++        use core::ffi::c_ulong;
++        const AT_HWCAP: c_ulong = 16;
++        const HWCAP_V: c_ulong = 1 << 21;
++        // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
++        let hwcap = unsafe { getauxval(AT_HWCAP) };
++        (hwcap & HWCAP_V != 0 && v_enabled(), false)
++    }
++
++    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
++    pub(super) fn riscv_rvv_reported() -> (bool, bool) {
++        let has_zve32x = cfg!(any(target_feature = "zve32x", target_feature = "v"));
++        let has_zvkb = has_zve32x && cfg!(target_feature = "zvkb");
++        (has_zve32x, has_zvkb)
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -1468,6 +1426,7 @@ mod detected_test {
+     #[test]
+     fn test_compress_x86_scalar_le32_state_matches_official() {
+         let key: crate::CVWords = [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888, 0x9999_aaaa, 0xbbbb_cccc, 0xdddd_eeee, 0xffff_0001];
++        let mut golden = crate::test::Golden::new("compress_x86_scalar_le32_state");
+         for block_len in [0u8, 1, 15, 16, 31, 32] {
+             let mut block = [0u8; crate::BLOCK_LEN];
+             for (i, b) in block[..usize::from(block_len)].iter_mut().enumerate() {
+@@ -1490,11 +1449,11 @@ mod detected_test {
+                     for i in 0..8 {
+                         got[4 * i..4 * i + 4].copy_from_slice(&(s[i] ^ s[i + 8]).to_le_bytes());
+                     }
+-                    let want = crate::test_support::official::compress_xof(&key, &block, block_len, counter, flags);
+-                    assert_eq!(got, want[..32], "len={block_len} ctr={counter:#x} flags={flags:#x}");
++                    golden.add(&got);
+                 }
+             }
+         }
++        golden.check(0x4038dd4066858122);
+     }
+ 
+     /// `Platform::from_code` round-trips every discriminant valid on this
+@@ -1529,37 +1488,63 @@ mod detected_test {
+     }
+ 
+     /// x86-64 feature flags live in the high byte of `DETECTED` (one atomic
+-    /// word and one cache line with `Platform::detect`) and never pollute the
+-    /// low platform byte. Runs in an isolated subprocess so mutating the
+-    /// process-global `DETECTED` word cannot race parallel `cargo test` threads.
++    /// word and one cache line with `Platform::detect`) and are populated
++    /// eagerly during `initialize()`, never lazily on feature reads.
+     #[cfg(target_arch = "x86_64")]
+     #[test]
+     fn test_x86_features_cached_in_detected_high_byte() {
+-        const CHILD: &str = "BLAKE3_SERVIL_TEST_X86_DETECTED_CACHE";
+-        if std::env::var_os(CHILD).is_some() {
+-            let fresh = super::read_x86_features();
+-            assert_ne!(fresh & super::x86_bits::READ, 0);
+-            // A high-byte bit without READ (e.g. test seed 0x0200) must still trigger
+-            // a full CPUID read rather than returning an incomplete feature mask.
+-            super::seed_high_bits_for_test(0x0200);
+-            assert_eq!(super::x86_features(), fresh);
+-            assert_eq!((super::high_bits_for_test() >> 8) as u8, fresh);
+-            assert!(!super::is_initialized(), "feature query must not set low platform byte");
+-            // After initialize(), both the high feature byte and low platform byte are set.
+-            crate::initialize();
+-            assert!(super::is_initialized());
+-            assert_eq!((super::high_bits_for_test() >> 8) as u8, fresh);
+-            assert_eq!(super::x86_features(), fresh);
+-            return;
+-        }
+-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+-            .env(CHILD, "1")
+-            .args(["--exact", "platform::detected_test::test_x86_features_cached_in_detected_high_byte", "--nocapture"])
+-            .output()
+-            .expect("spawn isolated x86 feature cache test");
+-        let stdout = String::from_utf8_lossy(&out.stdout);
+-        assert!(out.status.success(), "isolated x86 feature cache test failed: {out:?}");
+-        assert!(stdout.contains("1 passed"), "isolated test filter matched zero tests: {stdout}");
++        let fresh = super::probe::read_x86_features();
++        assert_ne!(fresh & super::x86_bits::READ, 0);
++        // Before `initialize()`, DETECTED's high feature byte is 0 (no lazy CPUID yet).
++        assert!(!super::is_initialized());
++        assert_eq!(super::high_bits_for_test(), 0, "DETECTED high byte must stay 0 before initialize()");
++        // After `initialize()`, both the high feature byte and low platform byte are populated.
++        crate::initialize();
++        assert!(super::is_initialized());
++        assert_eq!((super::high_bits_for_test() >> 8) as u8, fresh);
++        assert_eq!(super::x86_features(), fresh);
++    }
++
++    /// `Platform::detect()` panics before `initialize()` in `#[cfg(test)]`
++    /// builds identically to production (no test-only auto-initialization).
++    #[test]
++    #[should_panic(expected = "call blake3_servil_core::initialize() once")]
++    fn test_detect_before_initialize_panics_even_in_tests() {
++        let _ = super::Platform::detect();
++    }
++
++    /// Startup probing runs once during `initialize()` and NEVER re-enters on
++    /// any post-initialization hashing path (catches regressions like lazy
++    /// probes even under emulated CI targets where strict seccomp is skipped).
++    #[test]
++    fn test_post_initialize_hashing_never_reprobes() {
++        assert_eq!(super::probe_calls_for_test(), 0, "no probing before initialize()");
++        crate::initialize();
++        let after_init = super::probe_calls_for_test();
++        assert_eq!(after_init, 2, "initialize() enters compiled_features_present() + detect_and_cache() once each");
++        crate::initialize();
++        assert_eq!(super::probe_calls_for_test(), after_init, "repeat initialize() does not re-probe");
++
++        let key = [0x5Au8; 32];
++        let buf = std::vec![0x3Cu8; 65_536];
++        let _ = crate::convenience::hash(&[]);
++        let _ = crate::convenience::hash(b"abc");
++        let _ = crate::convenience::hash(&buf[..1024]);
++        let _ = crate::convenience::hash(&buf[..4096]);
++        let _ = crate::convenience::hash(&buf);
++        let _ = crate::convenience::hash_with(crate::Mode::Keyed(&key), &buf[..2048]);
++        let ctx_key = crate::throughput::context_key("post-init-probe-check");
++        let _ = crate::convenience::hash_with(crate::Mode::DeriveKeyWith(&ctx_key), &buf[..1024]);
++        let mut xof = [0u8; 256];
++        crate::convenience::hash_xof(crate::Mode::Plain, &buf[..100]).fill(&mut xof);
++        let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain);
++        let _ = tree.hash(&buf[..2048]);
++        let _ = tree.compressor().compress_at(&[0x11u8; 64], 7);
++        let mut h = crate::Hasher::new(crate::Mode::Plain);
++        h.update(&buf[..4096]);
++        let _ = h.finalize();
++
++        assert_eq!(super::probe_calls_for_test(), after_init, "post-init hashing must never re-enter mod probe");
+     }
+ 
+     /// `Platform::xof_many` rejects non-block-multiple output slices in every
+@@ -1567,6 +1552,7 @@ mod detected_test {
+     #[test]
+     #[should_panic(expected = "whole blocks only")]
+     fn test_xof_many_rejects_partial_block_output() {
++        crate::initialize();
+         let mut out = [0u8; 63];
+         #[cfg(target_arch = "x86_64")]
+         let platform = super::Platform::sse41().unwrap_or_else(super::Platform::detect);
+@@ -1578,22 +1564,18 @@ mod detected_test {
+     #[cfg(target_arch = "aarch64")]
+     #[test]
+     fn test_sme2_policy_helpers() {
++        crate::initialize();
+         assert!(super::sme2_svl_ok(crate::sme2::GROUP as u64));
+         assert!(!super::sme2_svl_ok(0));
+         assert!(!super::sme2_svl_ok((crate::sme2::GROUP as u64) / 2));
+         assert!(!super::sme2_svl_ok((crate::sme2::GROUP as u64) * 2));
+-        {
+-            assert!(super::sme2_allowed(super::Platform::SME2, true));
+-            assert!(!super::sme2_allowed(super::Platform::SME2, false));
+-            assert!(!super::sme2_allowed(super::Platform::NEON, true));
+-            assert!(!super::sme2_allowed(super::Platform::NEON, false));
+-            assert_eq!(super::Platform::sme2().is_some(), matches!(super::Platform::detect(), super::Platform::SME2));
+-        }
++        assert_eq!(super::Platform::sme2().is_some(), matches!(super::Platform::detect(), super::Platform::SME2));
+     }
+ 
+     #[cfg(target_arch = "x86_64")]
+     #[test]
+     fn test_avx512_xof_many_rejects_partial_block_output() {
++        crate::initialize();
+         if !super::avx512_detected() {
+             return;
+         }
+@@ -1615,6 +1597,7 @@ mod x86_degree_test {
+     /// hash correctly, more slowly.
+     #[test]
+     fn test_detected_degree_is_the_widest_kernel() {
++        crate::initialize();
+         let has_sse41 = std::is_x86_feature_detected!("ssse3") && std::is_x86_feature_detected!("sse4.1");
+         let has_avx2 = has_sse41 && std::is_x86_feature_detected!("avx2");
+         let has_avx512 = has_avx2 && std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512vl");
+@@ -1636,7 +1619,7 @@ mod x86_features_test {
+     #[test]
+     fn test_x86_features_match_std() {
+         use super::x86_bits::*;
+-        let features = super::read_x86_features();
++        let features = super::probe::read_x86_features();
+         let has_sse41 = std::is_x86_feature_detected!("ssse3") && std::is_x86_feature_detected!("sse4.1");
+         let has_avx2 = has_sse41 && std::is_x86_feature_detected!("avx2");
+         let has_avx512 = has_avx2 && std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512vl");
+@@ -1704,7 +1687,7 @@ mod x86_features_test {
+     /// the standard library finds here.
+     #[test]
+     fn test_cpu_words_are_read_where_leaf_one_allows() {
+-        use super::{os_saves_avx, read_cpu_words};
++        use super::{os_saves_avx, probe::read_cpu_words};
+         for (ecx, saves) in [
+             (0u32, false),
+             (1 << 26, false),
+@@ -1755,21 +1738,18 @@ mod x86_features_test {
+     #[test]
+     #[cfg(target_os = "linux")]
+     fn test_wide_bit_matches_cpuinfo() {
++        crate::initialize();
+         use super::x86_bits::*;
+-        let features = super::read_x86_features();
++        let features = super::probe::read_x86_features();
+         let info = std::fs::read_to_string("/proc/cpuinfo").expect("/proc/cpuinfo");
+         let field = |name: &str| info.lines().find(|l| l.starts_with(name)).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string()).expect(name);
+         let amd = field("vendor_id") == "AuthenticAMD";
+         let family: u32 = field("cpu family").parse().expect("cpu family");
+         let want = features & AVX512 != 0 && amd && family >= 0x1A;
+         assert_eq!(features & WIDE != 0, want, "vendor {amd}, family {family:#x}");
+-        // The two words only an AMD CPU with AVX-512 puts to use, read
+-        // rightly on every CPU: a vendor or a family misread on an Intel
+-        // machine changed no feature there, and no test saw it.
+-        let words = super::read_cpu_words();
++        let words = super::probe::read_cpu_words();
+         assert_eq!(words.amd, amd, "the vendor CPUID's leaf 0 names");
+         assert_eq!(super::family(words.leaf1_eax), family, "leaf 1's family");
+-        // What the dispatch reads, against the same independent reading.
+         #[cfg(target_arch = "x86_64")]
+         {
+             assert_eq!(super::wide_avx512(), want, "wide_avx512 on vendor {amd}, family {family:#x}");
+@@ -1783,6 +1763,7 @@ mod x86_features_test {
+     /// guard-page tests' platform lists come from these same functions.
+     #[test]
+     fn test_x86_detection_matches_std() {
++        crate::initialize();
+         let has_sse41 = std::is_x86_feature_detected!("ssse3") && std::is_x86_feature_detected!("sse4.1");
+         let has_avx2 = has_sse41 && std::is_x86_feature_detected!("avx2");
+         let has_avx512 = has_avx2 && std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512vl");
+@@ -1876,6 +1857,7 @@ mod compress_bounds_test {
+     #[cfg(target_arch = "x86_64")]
+     #[test]
+     fn compress_x86_zen5_scalar_run_matches_reference() {
++        crate::initialize();
+         if !super::avx512_detected() {
+             return;
+         }
+diff --git a/threads/Cargo.toml b/threads/Cargo.toml
+index 2044c214..22626af3 100644
+--- a/threads/Cargo.toml
++++ b/threads/Cargo.toml
+@@ -1,8 +1,8 @@
+ [package]
+-name = "blake3-servil"
+-version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
++name = "blake3-servil-multithreaded"
++version = "0.21.0+dev"
+ authors = ["John Servil", "Devon Jonte", "Sam Shackleton"]
+-description = "the BLAKE3 hash function on every core: blake3-servil-core's kernels behind a shared thread pool"
++description = "Multithreaded BLAKE3 hashing, std::io adapters, and streaming Pipeline built on blake3-servil-core"
+ repository = "https://github.com/servil-software-factory/BLAKE3"
+ license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
+ # The repository's page: what BLAKE3-Servil is, for whoever finds this crate.
+@@ -13,13 +13,12 @@ include = ["/src", "/LICENSE-*"]
+ [dependencies]
+ # The one-thread library: the kernels and their proofs, the Hasher, the
+ # direct and grouped calls. This crate re-exports it whole.
+-blake3-servil-core = { version = "=0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph", path = ".." }
++blake3-servil-core = { version = "=0.21.0+dev", path = ".." }
+ 
+ [target.'cfg(unix)'.dev-dependencies]
+ libc = { version = "0.2", default-features = false }
+ 
+ [dev-dependencies]
+-blake3 = { version = "=1.8.7", default-features = false, features = ["std"] }
+ # tests/shuttle_*.rs: the pool's handshakes under a model checker (pinned and line-by-line audited).
+ shuttle = { version = "=0.8.1", default-features = false }
+ 
+diff --git a/version/Cargo.toml b/version/Cargo.toml
+index 4dec45c3..28f639c4 100644
+--- a/version/Cargo.toml
++++ b/version/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "blake3-servil-version"
+ # The library's version, set with it by tools/gen-ver.py.
+-version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
++version = "0.21.0+dev"
+ authors = ["John Servil", "Devon Jonte"]
+ description = "blake3-servil's build version: its version and what names the code built"
+ repository = "https://github.com/servil-software-factory/BLAKE3"
+diff --git a/version/src/lib.rs b/version/src/lib.rs
+index d7c228f3..6dcc1219 100644
+--- a/version/src/lib.rs
++++ b/version/src/lib.rs
+@@ -1,4 +1,5 @@
+-//! blake3-servil's build version, as `blake3_servil::BUILD_VERSION`.
++//! BLAKE3-Servil's build version, exposed as `blake3_servil_core::BUILD_VERSION`
++//! (and re-exported by `blake3_servil_multithreaded::BUILD_VERSION`).
+ #![no_std]
+ 
+ /// This build's version: the crate's version, and for any build but a
+

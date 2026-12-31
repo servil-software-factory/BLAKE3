@@ -1,0 +1,1781 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `tcb-07c-gen-packed-neon`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/tools/gen_packed_neon.py b/tools/gen_packed_neon.py
+index 1f0a715c..a7affe5c 100644
+--- a/tools/gen_packed_neon.py
++++ b/tools/gen_packed_neon.py
+@@ -33,7 +33,9 @@ F_DSPILL = 288  # unit 1 spilled d row (64 B)
+ F_MSG0 = 352    # unit 0 transposed msg words (up to 16*16 = 256 B)
+ F_MSG1 = 608    # unit 1 transposed msg words (256 B)
+ F_GROUPS = 864  # remaining groups counter (u64)
+-FRAME = 880
++F_SC_CTR = 880  # 3 scalar lane u64 counters (24 B; zeroed once for null-counters calls)
++F_SEQ_CTR = 904 # running (cur_lo, t_hi) for unified tweak_seq32 (8 B; fits inside 912 B frame!)
++FRAME = 912
+ 
+ SC_REGS = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
+ 
+@@ -56,7 +58,7 @@ def interleave(a, b):
+     return out
+ 
+ 
+-def scalar_one(slot, nbytes, nwords, tweak=False):
++def scalar_one(slot, nbytes, nwords):
+     s = SC_REGS
+     L = []
+     e = lambda inst: L.append(f"    {inst}")
+@@ -69,11 +71,8 @@ def scalar_one(slot, nbytes, nwords, tweak=False):
+         e(f"ldp {s[i]}, {s[i + 1]}, [x26, #{4 * i}]")
+     e(f"ldp {s[8]}, {s[9]}, [sp, #{F_IVT}]")
+     e(f"ldp {s[10]}, {s[11]}, [sp, #{F_IVT + 8}]")
+-    if tweak:
+-        e(f"ldp {s[12]}, {s[13]}, [x29, #{8 * slot}]")
+-    else:
+-        e(f"mov {s[12]}, wzr")
+-        e(f"mov {s[13]}, wzr")
++    e(f"ldr {s[12]}, [sp, #{F_SC_CTR + 8 * slot}]")
++    e(f"ldr {s[13]}, [sp, #{F_SC_CTR + 8 * slot + 4}]")
+     e(f"mov {s[14]}, #{nbytes}")
+     e(f"mov {s[15]}, w27")
+ 
+@@ -243,7 +242,7 @@ def neon_store_quad(base_reg, slots, stride=32, base_off=0):
+     return L
+ 
+ 
+-def emit_kernel(name, nbytes, tweak=False):
++def emit_kernel(name, nbytes, seq32_name=None):
+     nwords = nbytes // 4
+     L = [
+         f".globl _{name}",
+@@ -256,8 +255,28 @@ def emit_kernel(name, nbytes, tweak=False):
+ 
+     done_lbl = f"L_{name}_done"
+     loop_lbl = f"L_{name}_loop"
++    entry_lbl = f"L_{name}_entry"
+ 
+     e(f"cbz x1, {done_lbl}")
++    if seq32_name is not None:
++        e("and w3, w3, #0x1ff")
++        e(f"b {entry_lbl}")
++        L.extend([
++            "",
++            f".globl _{seq32_name}",
++            f".globl {seq32_name}",
++            ".p2align 4",
++            f"_{seq32_name}:",
++            f"{seq32_name}:",
++            f"    cbz x2, {done_lbl}",
++            "    mov x6, x1",
++            "    mov x1, x2",
++            "    mov x2, x3",
++            "    orr w3, w4, #0x200",
++            "    mov x4, x5",
++            "    mov x5, #0",
++            f"{entry_lbl}:",
++        ])
+ 
+     e(f"sub sp, sp, #{FRAME}")
+     for i, r in enumerate(range(19, 31, 2)):
+@@ -265,15 +284,22 @@ def emit_kernel(name, nbytes, tweak=False):
+     for i, r in enumerate(range(8, 16, 2)):
+         e(f"stp d{r}, d{r + 1}, [sp, #{F_D8 + 16 * i}]")
+ 
+-    # x30 = input, x26 = key, w28 = flags | (trunc16 << 8), w27 = flags & 0xff, x25 = out, x29 = counters (tweak)
++    # x30 = input, x26 = key, w28 = flags | (trunc16 << 8), w27 = flags & 0xff, x25 = out, x29 = counters (or NULL for counter 0)
+     e("mov x30, x0")
+     e(f"str x1, [sp, #{F_GROUPS}]")
+     e("mov x26, x2")
+     e("mov w28, w3")
+     e("and w27, w3, #0xff")
+     e("mov x25, x4")
+-    if tweak:
+-        e("mov x29, x5")
++    e("mov x29, x5")
++    e(f"str xzr, [sp, #{F_SC_CTR}]")
++    e(f"str xzr, [sp, #{F_SC_CTR + 8}]")
++    e(f"str xzr, [sp, #{F_SC_CTR + 16}]")
++    if seq32_name is not None:
++        no_seq_lbl = f"L_{name}_no_seq"
++        e(f"tbz w28, #9, {no_seq_lbl}")
++        e(f"str x6, [sp, #{F_SEQ_CTR}]")
++        L.append(f"{no_seq_lbl}:")
+ 
+     for i in range(0, 4, 2):
+         e(f"mov w6, #{IV[i] & 0xffff}")
+@@ -312,20 +338,33 @@ def emit_kernel(name, nbytes, tweak=False):
+     e(f"mov w6, #{nbytes}")
+     e("dup v14.4s, w6")
+     e("dup v15.4s, w27")
+-    if tweak:
+-        e("add x6, x29, #24")
+-        e("ldp q28, q29, [x6]")
+-        e("uzp1 v12.4s, v28.4s, v29.4s")
+-        e("uzp2 v13.4s, v28.4s, v29.4s")
+-        e("add x6, x29, #56")
+-        e("ldp q28, q29, [x6]")
+-        e("uzp1 v30.4s, v28.4s, v29.4s")
+-        e("uzp2 v29.4s, v28.4s, v29.4s")
+-        e(f"stp q30, q29, [sp, #{F_DSPILL}]")
+-    else:
+-        e("movi v12.4s, #0")
+-        e("movi v13.4s, #0")
+-        e(f"stp q12, q13, [sp, #{F_DSPILL}]")
++    zctr_lbl = f"L_{name}_zctr"
++    actr_lbl = f"L_{name}_actr"
++    e(f"cbz x29, {zctr_lbl}")
++    e("ldp x6, x7, [x29]")
++    e(f"str x6, [sp, #{F_SC_CTR}]")
++    e(f"str x7, [sp, #{F_SC_CTR + 8}]")
++    e("ldr x6, [x29, #16]")
++    e(f"str x6, [sp, #{F_SC_CTR + 16}]")
++    e("add x6, x29, #24")
++    e("ldp q28, q29, [x6]")
++    e("uzp1 v12.4s, v28.4s, v29.4s")
++    e("uzp2 v13.4s, v28.4s, v29.4s")
++    e("add x6, x29, #56")
++    e("ldp q28, q29, [x6]")
++    e("uzp1 v30.4s, v28.4s, v29.4s")
++    e("uzp2 v29.4s, v28.4s, v29.4s")
++    e(f"stp q30, q29, [sp, #{F_DSPILL}]")
++    e("add x29, x29, #88")
++    e(f"b {actr_lbl}")
++    L.append(f"{zctr_lbl}:")
++    if seq32_name is not None:
++        seqctr_lbl = f"L_{name}_seqctr"
++        e(f"tbnz w28, #9, {seqctr_lbl}")
++    e("movi v12.4s, #0")
++    e("movi v13.4s, #0")
++    e(f"stp q12, q13, [sp, #{F_DSPILL}]")
++    L.append(f"{actr_lbl}:")
+     e(f"stp q14, q15, [sp, #{F_DSPILL + 32}]")
+ 
+     neon_stream = []
+@@ -337,7 +376,7 @@ def emit_kernel(name, nbytes, tweak=False):
+ 
+     scalar_stream = []
+     for s in range(3):
+-        scalar_stream.extend(scalar_one(s, nbytes, nwords, tweak=tweak))
++        scalar_stream.extend(scalar_one(s, nbytes, nwords))
+ 
+     L.extend(interleave(neon_stream, scalar_stream))
+ 
+@@ -382,8 +421,6 @@ def emit_kernel(name, nbytes, tweak=False):
+     L.append(f"L_{name}_next:")
+     if nbytes > 0:
+         e(f"add x30, x30, #{11 * nbytes}")
+-    if tweak:
+-        e("add x29, x29, #88")
+     e(f"ldr x6, [sp, #{F_GROUPS}]")
+     e("subs x6, x6, #1")
+     e(f"str x6, [sp, #{F_GROUPS}]")
+@@ -396,10 +433,38 @@ def emit_kernel(name, nbytes, tweak=False):
+     e(f"add sp, sp, #{FRAME}")
+     L.append(f"{done_lbl}:")
+     e("ret")
++    if seq32_name is not None:
++        L.append(f"{seqctr_lbl}:")
++        e(f"ldr w6, [sp, #{F_SEQ_CTR}]")
++        e(f"ldr w7, [sp, #{F_SEQ_CTR + 4}]")
++        e(f"str w6, [sp, #{F_SC_CTR}]")
++        e(f"str w7, [sp, #{F_SC_CTR + 4}]")
++        for s in (1, 2):
++            e(f"add w8, w6, #{s}")
++            e(f"str w8, [sp, #{F_SC_CTR + 8 * s}]")
++            e(f"str w7, [sp, #{F_SC_CTR + 8 * s + 4}]")
++        for j in range(4):
++            e(f"add w8, w6, #{3 + j}")
++            e(f"str w8, [sp, #{F_DSPILL + 4 * j}]")
++        e(f"ldr q12, [sp, #{F_DSPILL}]")
++        for j in range(4):
++            e(f"add w8, w6, #{7 + j}")
++            e(f"str w8, [sp, #{F_DSPILL + 4 * j}]")
++        e("dup v13.4s, w7")
++        e(f"str q13, [sp, #{F_DSPILL + 16}]")
++        e("add w6, w6, #11")
++        e(f"str w6, [sp, #{F_SEQ_CTR}]")
++        e(f"b {actr_lbl}")
+     L.append(f".globl _{name}_end")
+     L.append(f".globl {name}_end")
++    if seq32_name is not None:
++        L.append(f".globl _{seq32_name}_end")
++        L.append(f".globl {seq32_name}_end")
+     L.append(f"_{name}_end:")
+     L.append(f"{name}_end:")
++    if seq32_name is not None:
++        L.append(f"_{seq32_name}_end:")
++        L.append(f"{seq32_name}_end:")
+     return "\n".join(L)
+ 
+ 
+@@ -516,9 +581,17 @@ def neon_quad_half_step_subset(base_reg, spill_d, quads, sched, base, msg_base,
+     return out
+ 
+ 
+-def emit_neon_tweak_chain16(name):
+-    """11-lane (8 NEON + 3 zero-spill scalar) fused multi-step chain kernel:
+-    16 B counter-tweak chain (t increments +1/step, blen=16, R0 Cols 2&3 hoisted).
++def emit_neon_tweak_chain16_pair(strided_name, name):
++    """11-lane (8 NEON + 3 zero-spill scalar) fused multi-step 16-byte counter-tweak
++    chains (`t` increments +1/step, blen=16, R0 Cols 2&3 hoisted).
++
++    Both entry points share the ~3,950-line interleaved 7-round step loop and output
++    store:
++    - `strided_name`: arithmetic-strided initial counters (`start_ctr + lane * stride`,
++      constant `t_hi`, zero counter array, `x29 = 0`).
++      ABI: fn(inputs, groups, key, flags | (steps << 8) | (stride << 32), out, start_ctr)
++    - `name`: arbitrary per-lane 64-bit counters from `counters` (`x29 != 0`).
++      ABI: fn(inputs, groups, key, flags | (steps << 32), out, counters)
+     """
+     nwords = 4
+     C_SC = 0       # 3 * 32 B = 96 B (slot s: +0..15 state, +16..23 ctr lo/hi)
+@@ -529,38 +602,73 @@ def emit_neon_tweak_chain16(name):
+     C_DSPILL = 336 # 64 B
+     C_MSG0 = 400   # 64 B
+     C_MSG1 = 464   # 64 B
+-    C_CTRU0 = 528  # 32 B
+-    C_CTRU1 = 560  # 32 B
++    C_CTRU0 = 528  # 32 B (4 x u64 counters for lanes 3..6)
++    C_CTRU1 = 560  # 32 B (4 x u64 counters for lanes 7..10)
+     C_R0V = 592    # 256 B
+     C_GROUPS = 848
+     C_STEPS = 856
+     C_SREM = 864
+-    C_FRAME = 880
++    C_BASE = 872   # 8 B: strided base counter (lo at +0, hi at +4)
++    C_STRIDE = 880 # 4 B: strided lane stride (u32)
++    C_FRAME = 896
+ 
+-    L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
+-    e = lambda inst: L.append(f"    {inst}")
+     done_lbl = f"L_{name}_done"
++    common_lbl = f"L_{name}_common"
+     grp_lbl = f"L_{name}_grp"
++    strided_ctr_lbl = f"L_{name}_strided_ctr"
++    after_ctr_lbl = f"L_{name}_after_ctr"
+     step_lbl = f"L_{name}_step"
+ 
++    L = [
++        f".globl _{strided_name}",
++        f".globl {strided_name}",
++        ".p2align 4",
++        f"_{strided_name}:",
++        f"{strided_name}:",
++    ]
++    e = lambda inst: L.append(f"    {inst}")
++
++    e(f"cbz x1, {done_lbl}")
++    e("lsr w6, w3, #8")
++    e(f"cbz w6, {done_lbl}")
++    e(f"sub sp, sp, #{C_FRAME}")
++    for i, r in enumerate(range(19, 31, 2)):
++        e(f"stp x{r}, x{r + 1}, [sp, #{C_X19 + 16 * i}]")
++    for i, r in enumerate(range(8, 16, 2)):
++        e(f"stp d{r}, d{r + 1}, [sp, #{C_D8 + 16 * i}]")
++    e("lsr w6, w3, #8")
++    e(f"str x6, [sp, #{C_STEPS}]")
++    e("lsr x6, x3, #32")
++    e(f"str w6, [sp, #{C_STRIDE}]")
++    e(f"str x5, [sp, #{C_BASE}]")
++    e("mov x29, xzr")  # NULL selects strided counter synthesis
++    e(f"b {common_lbl}")
++
++    L.extend([
++        f".globl _{name}",
++        f".globl {name}",
++        ".p2align 4",
++        f"_{name}:",
++        f"{name}:",
++    ])
+     e(f"cbz x1, {done_lbl}")
+     e("lsr x6, x3, #32")
+     e(f"cbz x6, {done_lbl}")
+-
+     e(f"sub sp, sp, #{C_FRAME}")
+     for i, r in enumerate(range(19, 31, 2)):
+         e(f"stp x{r}, x{r + 1}, [sp, #{C_X19 + 16 * i}]")
+     for i, r in enumerate(range(8, 16, 2)):
+         e(f"stp d{r}, d{r + 1}, [sp, #{C_D8 + 16 * i}]")
++    e("lsr x6, x3, #32")
++    e(f"str x6, [sp, #{C_STEPS}]")
++    e("mov x29, x5")  # non-NULL counters pointer
+ 
++    L.append(f"{common_lbl}:")
+     e("mov x30, x0")   # inputs
+     e(f"str x1, [sp, #{C_GROUPS}]")
+     e("mov x26, x2")   # key
+     e("and w27, w3, #0xff")  # flags
+-    e("lsr x6, x3, #32")
+-    e(f"str x6, [sp, #{C_STEPS}]")
+     e("mov x25, x4")   # out
+-    e("mov x29, x5")   # counters/addrs
+ 
+     lo = sum(ROT8_TABLE[i] << (8 * i) for i in range(8))
+     hi = sum(ROT8_TABLE[8 + i] << (8 * i) for i in range(8))
+@@ -593,17 +701,40 @@ def emit_neon_tweak_chain16(name):
+     for s in range(3):
+         e(f"ldp x6, x7, [x30, #{16 * s}]")
+         e(f"stp x6, x7, [sp, #{C_SC + 32 * s}]")
+-        e(f"ldp w6, w7, [x29, #{8 * s}]")
+-        e(f"stp w6, w7, [sp, #{C_SC + 32 * s + 16}]")
+     L.extend(neon_transpose_quad(u0_slots, 16, C_MSG0, 4))
+     L.extend(neon_transpose_quad(u1_slots, 16, C_MSG1, 4))
++
++    e(f"cbz x29, {strided_ctr_lbl}")
++    for s in range(3):
++        e(f"ldp w6, w7, [x29, #{8 * s}]")
++        e(f"stp w6, w7, [sp, #{C_SC + 32 * s + 16}]")
+     e("add x6, x29, #24")
+     e("ldp q0, q1, [x6]")
+     e(f"stp q0, q1, [sp, #{C_CTRU0}]")
+     e("add x6, x29, #56")
+     e("ldp q0, q1, [x6]")
+     e(f"stp q0, q1, [sp, #{C_CTRU1}]")
++    e("add x29, x29, #88")
++    e(f"b {after_ctr_lbl}")
++
++    L.append(f"{strided_ctr_lbl}:")
++    e(f"ldr w6, [sp, #{C_BASE}]")
++    e(f"ldr w8, [sp, #{C_BASE + 4}]")
++    e(f"ldr w7, [sp, #{C_STRIDE}]")
++    e("mov w9, #11")
++    e("mul w9, w7, w9")
++    e("add w9, w6, w9")
++    e(f"str w9, [sp, #{C_BASE}]")
++    for s in range(3):
++        e(f"stp w6, w8, [sp, #{C_SC + 32 * s + 16}]")
++        e("add w6, w6, w7")
++    e(f"add x10, sp, #{C_CTRU0}")
++    for j in range(8):
++        e(f"stp w6, w8, [x10, #{8 * j}]")
++        if j < 7:
++            e("add w6, w6, w7")
+ 
++    L.append(f"{after_ctr_lbl}:")
+     e(f"ldr x6, [sp, #{C_STEPS}]")
+     e(f"str x6, [sp, #{C_SREM}]")
+ 
+@@ -658,9 +789,6 @@ def emit_neon_tweak_chain16(name):
+             scalar_stream.append(f"    eor {st[i]}, {st[i]}, {st[8 + i]}")
+         scalar_stream.append(f"    stp {st[0]}, {st[1]}, [sp, #{boff}]")
+         scalar_stream.append(f"    stp {st[2]}, {st[3]}, [sp, #{boff + 8}]")
+-        scalar_stream.append(f"    ldr x6, [sp, #{boff + 16}]")
+-        scalar_stream.append("    add x6, x6, #1")
+-        scalar_stream.append(f"    str x6, [sp, #{boff + 16}]")
+ 
+     L.extend(interleave(neon_stream, scalar_stream))
+ 
+@@ -673,9 +801,17 @@ def emit_neon_tweak_chain16(name):
+     e(f"stp q16, q17, [sp, #{C_MSG1}]")
+     e(f"stp q18, q19, [sp, #{C_MSG1 + 32}]")
+ 
+-    # Exact 64-bit counter increment for u0 & u1 via NEON add.2d!
++    # Counter step: 64-bit carry (`x29 != 0`) vs 32-bit wrapping `t_lo` with constant `t_hi` (`x29 == 0`).
++    inc_strided_lbl = f"L_{name}_inc_strided"
++    after_inc_lbl = f"L_{name}_after_inc"
+     e("mov x6, #1")
+     e("dup v30.2d, x6")
++    e(f"cbz x29, {inc_strided_lbl}")
++    for s in range(3):
++        boff = C_SC + 32 * s + 16
++        e(f"ldr x6, [sp, #{boff}]")
++        e("add x6, x6, #1")
++        e(f"str x6, [sp, #{boff}]")
+     e(f"ldp q28, q29, [sp, #{C_CTRU0}]")
+     e("add v28.2d, v28.2d, v30.2d")
+     e("add v29.2d, v29.2d, v30.2d")
+@@ -684,6 +820,23 @@ def emit_neon_tweak_chain16(name):
+     e("add v28.2d, v28.2d, v30.2d")
+     e("add v29.2d, v29.2d, v30.2d")
+     e(f"stp q28, q29, [sp, #{C_CTRU1}]")
++    e(f"b {after_inc_lbl}")
++
++    L.append(f"{inc_strided_lbl}:")
++    for s in range(3):
++        boff = C_SC + 32 * s + 16
++        e(f"ldr w6, [sp, #{boff}]")
++        e("add w6, w6, #1")
++        e(f"str w6, [sp, #{boff}]")
++    e(f"ldp q28, q29, [sp, #{C_CTRU0}]")
++    e("add v28.4s, v28.4s, v30.4s")
++    e("add v29.4s, v29.4s, v30.4s")
++    e(f"stp q28, q29, [sp, #{C_CTRU0}]")
++    e(f"ldp q28, q29, [sp, #{C_CTRU1}]")
++    e("add v28.4s, v28.4s, v30.4s")
++    e("add v29.4s, v29.4s, v30.4s")
++    e(f"stp q28, q29, [sp, #{C_CTRU1}]")
++    L.append(f"{after_inc_lbl}:")
+ 
+     e(f"ldr x6, [sp, #{C_SREM}]")
+     e("subs x6, x6, #1")
+@@ -709,7 +862,6 @@ def emit_neon_tweak_chain16(name):
+             e(f"str q{t[4 + j]}, [x25, #{16 * slots[j]}]")
+     e("add x25, x25, #176")
+     e("add x30, x30, #176")
+-    e("add x29, x29, #88")
+ 
+     e(f"ldr x6, [sp, #{C_GROUPS}]")
+     e("subs x6, x6, #1")
+@@ -723,19 +875,22 @@ def emit_neon_tweak_chain16(name):
+     e(f"add sp, sp, #{C_FRAME}")
+     L.append(f"{done_lbl}:")
+     e("ret")
+-    L.append(f".globl _{name}_end")
+-    L.append(f".globl {name}_end")
+-    L.append(f"_{name}_end:")
+-    L.append(f"{name}_end:")
++    for end_sym in (strided_name, name):
++        L.append(f".globl _{end_sym}_end")
++        L.append(f".globl {end_sym}_end")
++        L.append(f"_{end_sym}_end:")
++        L.append(f"{end_sym}_end:")
+     return "\n".join(L)
+ 
+ 
+-def emit_neon_xof0(name, range0=False):
+-    """11-lane (8 NEON + 3 zero-spill scalar) sequential 0-byte kernel (704 B/group XOF when
+-    range0=False, or 352 B/176 B folded outputs when range0=True).
++def emit_neon_xof0_pair(xof_name, range0_name):
++    """11-lane (8 NEON + 3 zero-spill scalar) sequential 0-byte kernels sharing a
++    single ~3,850-line interleaved 7-round body:
++    - `xof_name`: 704 B/group XOF blocks (sets internal bit 9 = 0x200).
++    - `range0_name`: 352 B/group (or 176 B/group when bit 8 = 0x100) folded outputs.
+     ABI: fn(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8)
+     Round-0 Cols 1, 2, AND 3 all hoisted once in prologue; zero message adds."""
+-    R_SC = 0       # 192 B: 3 scalar 64 B XOF blocks (max off 184 <= 252)
++    R_SC = 0       # 192 B: 3 scalar 64 B blocks (+0..31 lo32, +32..63 raw s[8..15])
+     R_R0 = 192     # 64 B: hoisted S0[0..15] (max off 248 <= 252)
+     R_ROT8 = 256   # 16 B
+     R_X19 = 272    # 96 B (max off 352 <= 504)
+@@ -748,10 +903,31 @@ def emit_neon_xof0(name, range0=False):
+     R_U0HI = 800   # 128 B: save u0 s[8..15] during lo32 transpose
+     R_FRAME = 944
+ 
+-    L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
++    done_lbl = f"L_{xof_name}_done"
++    body_lbl = f"L_{xof_name}_body"
++    loop_lbl = f"L_{xof_name}_loop"
++    xof_store_lbl = f"L_{xof_name}_xof64"
++    t16_lbl = f"L_{xof_name}_t16"
++    next_lbl = f"L_{xof_name}_next"
++
++    L = [
++        f".globl _{xof_name}",
++        f".globl {xof_name}",
++        ".p2align 4",
++        f"_{xof_name}:",
++        f"{xof_name}:",
++        "    and w3, w3, #0xff",
++        "    orr w3, w3, #0x200",
++        f"    b {body_lbl}",
++        f".globl _{range0_name}",
++        f".globl {range0_name}",
++        ".p2align 4",
++        f"_{range0_name}:",
++        f"{range0_name}:",
++        "    and w3, w3, #0x1ff",
++        f"{body_lbl}:",
++    ]
+     e = lambda inst: L.append(f"    {inst}")
+-    done_lbl = f"L_{name}_done"
+-    loop_lbl = f"L_{name}_loop"
+ 
+     e(f"cbz x1, {done_lbl}")
+     e(f"sub sp, sp, #{R_FRAME}")
+@@ -764,7 +940,7 @@ def emit_neon_xof0(name, range0=False):
+     e("lsr x24, x0, #32")  # t_hi (w24)
+     e(f"str x1, [sp, #{R_GROUPS}]")
+     e("mov x26, x2")       # key
+-    e("mov w28, w3")       # flags | (t16 << 8)
++    e("mov w28, w3")       # flags | (t16 << 8) | (xof64 << 9)
+     e("and w27, w3, #0xff")
+     e("mov x25, x4")       # out
+ 
+@@ -846,487 +1022,23 @@ def emit_neon_xof0(name, range0=False):
+                         scalar_stream.append(f"    ror {b}, {b}, #{r2}")
+         for i in range(8):
+             scalar_stream.append(f"    eor {st[i]}, {st[i]}, {st[i + 8]}")
+-        if not range0:
+-            off = R_SC + 64 * slot
+-            for i in range(0, 8, 2):
+-                scalar_stream.append(f"    stp {st[i]}, {st[i + 1]}, [sp, #{off + 4 * i}]")
+-            for i in range(0, 8, 2):
+-                scalar_stream.append(f"    ldp {st[0]}, {st[1]}, [x26, #{4 * i}]")
+-                scalar_stream.append(f"    eor {st[8 + i]}, {st[8 + i]}, {st[0]}")
+-                scalar_stream.append(f"    eor {st[9 + i]}, {st[9 + i]}, {st[1]}")
+-                scalar_stream.append(f"    stp {st[8 + i]}, {st[9 + i]}, [sp, #{off + 32 + 4 * i}]")
+-        else:
+-            off = R_SC + 32 * slot
+-            for i in range(0, 8, 2):
+-                scalar_stream.append(f"    stp {st[i]}, {st[i + 1]}, [sp, #{off + 4 * i}]")
+-
+-    L.extend(interleave(neon_stream, scalar_stream))
+-
+-    if not range0:
+-        for s in range(3):
+-            e(f"ldp q28, q29, [sp, #{R_SC + 64 * s}]")
+-            e(f"stp q28, q29, [x25, #{64 * s}]")
+-            e(f"ldp q28, q29, [sp, #{R_SC + 64 * s + 32}]")
+-            e(f"stp q28, q29, [x25, #{64 * s + 32}]")
++        off = R_SC + 64 * slot
+         for i in range(0, 8, 2):
+-            e(f"stp q{8 + i}, q{9 + i}, [sp, #{R_U0HI + 16 * i}]")
+-        for i in range(8):
+-            e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+-        L.extend(neon_store_quad(0, u0_slots, stride=64, base_off=0))
++            scalar_stream.append(f"    stp {st[i]}, {st[i + 1]}, [sp, #{off + 4 * i}]")
+         for i in range(0, 8, 2):
+-            e(f"ldp q{i}, q{i + 1}, [sp, #{R_U0HI + 16 * i}]")
+-        for i in range(8):
+-            e(f"ldr w6, [x26, #{4 * i}]")
+-            e("dup v8.4s, w6")
+-            e(f"eor v{i}.16b, v{i}.16b, v8.16b")
+-        L.extend(neon_store_quad(0, u0_slots, stride=64, base_off=32))
+-        for i in range(4):
+-            e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
+-        for i in range(0, 4, 2):
+-            e(f"ldp q{8 + i}, q{9 + i}, [sp, #{R_DSPILL + 16 * i}]")
+-        for i in range(4):
+-            e(f"eor v{20 + i}.16b, v{20 + i}.16b, v{8 + i}.16b")
+-        L.extend(neon_store_quad(16, u1_slots, stride=64, base_off=0))
+-        for i in range(4):
+-            e(f"ldr w6, [x26, #{4 * i}]")
+-            e("dup v0.4s, w6")
+-            e(f"eor v{16 + i}.16b, v{24 + i}.16b, v0.16b")
+-        for i in range(4):
+-            e(f"ldr w6, [x26, #{16 + 4 * i}]")
+-            e("dup v0.4s, w6")
+-            e(f"eor v{20 + i}.16b, v{8 + i}.16b, v0.16b")
+-        L.extend(neon_store_quad(16, u1_slots, stride=64, base_off=32))
+-        e("add x25, x25, #704")
+-    else:
+-        for i in range(4):
+-            e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+-            e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
+-        e(f"tbnz w28, #8, L_{name}_t16")
+-        for s in range(3):
+-            e(f"ldp q28, q29, [sp, #{R_SC + 32 * s}]")
+-            e(f"stp q28, q29, [x25, #{32 * s}]")
+-        for i in range(4, 8):
+-            e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+-        L.extend(neon_store_quad(0, u0_slots))
+-        for i in range(4):
+-            e(f"ldr q28, [sp, #{R_DSPILL + 16 * i}]")
+-            e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
+-        L.extend(neon_store_quad(16, u1_slots))
+-        e("add x25, x25, #352")
+-        e(f"b L_{name}_next")
+-
+-        L.append(f"L_{name}_t16:")
+-        for s in range(3):
+-            e(f"ldr q28, [sp, #{R_SC + 32 * s}]")
+-            e(f"str q28, [x25, #{16 * s}]")
+-        for base_reg, slots in ((0, u0_slots), (16, u1_slots)):
+-            h = [base_reg + i for i in range(4)]
+-            t = [8, 9, 10, 11, 12, 13, 14, 15] if base_reg == 0 else [0, 1, 2, 3, 4, 5, 6, 7]
+-            e(f"trn1 v{t[0]}.4s, v{h[0]}.4s, v{h[1]}.4s")
+-            e(f"trn2 v{t[1]}.4s, v{h[0]}.4s, v{h[1]}.4s")
+-            e(f"trn1 v{t[2]}.4s, v{h[2]}.4s, v{h[3]}.4s")
+-            e(f"trn2 v{t[3]}.4s, v{h[2]}.4s, v{h[3]}.4s")
+-            e(f"trn1 v{t[4]}.2d, v{t[0]}.2d, v{t[2]}.2d")
+-            e(f"trn1 v{t[5]}.2d, v{t[1]}.2d, v{t[3]}.2d")
+-            e(f"trn2 v{t[6]}.2d, v{t[0]}.2d, v{t[2]}.2d")
+-            e(f"trn2 v{t[7]}.2d, v{t[1]}.2d, v{t[3]}.2d")
+-            for j in range(4):
+-                e(f"str q{t[4 + j]}, [x25, #{16 * slots[j]}]")
+-        e("add x25, x25, #176")
+-        L.append(f"L_{name}_next:")
+-    e("add w29, w29, #11")
+-    e("mov w6, #11")
+-    e("dup v30.4s, w6")
+-    e(f"ldp q28, q29, [sp, #{R_U0LO}]")
+-    e("add v28.4s, v28.4s, v30.4s")
+-    e("add v29.4s, v29.4s, v30.4s")
+-    e(f"stp q28, q29, [sp, #{R_U0LO}]")
+-    e(f"ldr x6, [sp, #{R_GROUPS}]")
+-    e("subs x6, x6, #1")
+-    e(f"str x6, [sp, #{R_GROUPS}]")
+-    e(f"b.ne {loop_lbl}")
+-
+-    for i, r in enumerate(range(8, 16, 2)):
+-        e(f"ldp d{r}, d{r + 1}, [sp, #{R_D8 + 16 * i}]")
+-    for i, r in enumerate(range(19, 31, 2)):
+-        e(f"ldp x{r}, x{r + 1}, [sp, #{R_X19 + 16 * i}]")
+-    e(f"add sp, sp, #{R_FRAME}")
+-    L.append(f"{done_lbl}:")
+-    e("ret")
+-    L.append(f".globl _{name}_end")
+-    L.append(f".globl {name}_end")
+-    L.append(f"_{name}_end:")
+-    L.append(f"{name}_end:")
+-    return "\n".join(L)
+-
+-
+-def emit_neon_tweak_chain16_strided(name):
+-    """11-lane (8 NEON + 3 zero-spill scalar) fused multi-step 16-byte counter-tweak chain
+-    with arithmetic-strided initial counters (`start_ctr + lane * stride`, constant `t_hi`,
+-    zero counter array, zero 64-bit carry!).
+-    ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64)
+-    flags_steps_stride = flags_u8 | (steps_u24 << 8) | (stride_u32 << 32)."""
+-    C_SC = 0        # 3 * 32 B = 96 B (slot s: +0..15 state, +16 t_lo)
+-    C_R0 = 96       # 64 B hoisted S0[0..15] (max off 156 <= 252!)
+-    C_ROT8 = 160    # 16 B
+-    C_X19 = 176     # 96 B
+-    C_D8 = 272      # 64 B
+-    C_DSPILL = 336  # 64 B
+-    C_MSG0 = 400    # 64 B
+-    C_MSG1 = 464    # 64 B
+-    C_U0BASE = 528  # 16 B group base t_lo for u0
+-    C_U1BASE = 544  # 16 B group base t_lo for u1
+-    C_U0CUR = 560   # 16 B current step t_lo for u0
+-    C_U1CUR = 576   # 16 B current step t_lo for u1
+-    C_R0V = 592     # 256 B hoisted S0[0..15] as 16 x 16 B vectors
+-    C_GROUPS = 848  # 8 B
+-    C_STEPS = 856   # 8 B
+-    C_SREM = 864    # 8 B
+-    C_STRIDE = 872  # 8 B (stride_u32 in low 32, 11*stride in high 32)
+-    C_FRAME = 880
+-
+-    L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
+-    e = lambda inst: L.append(f"    {inst}")
+-    done_lbl = f"L_{name}_done"
+-    grp_lbl = f"L_{name}_grp"
+-    step_lbl = f"L_{name}_step"
+-
+-    e(f"cbz x1, {done_lbl}")
+-    e("lsr w6, w3, #8")
+-    e(f"cbz w6, {done_lbl}")
+-
+-    e(f"sub sp, sp, #{C_FRAME}")
+-    for i, r in enumerate(range(19, 31, 2)):
+-        e(f"stp x{r}, x{r + 1}, [sp, #{C_X19 + 16 * i}]")
+-    for i, r in enumerate(range(8, 16, 2)):
+-        e(f"stp d{r}, d{r + 1}, [sp, #{C_D8 + 16 * i}]")
+-
+-    e("mov x30, x0")        # inputs
+-    e(f"str x1, [sp, #{C_GROUPS}]")
+-    e("mov x26, x2")        # key
+-    e("and w27, w3, #0xff") # flags
+-    e("lsr w6, w3, #8")
+-    e(f"str x6, [sp, #{C_STEPS}]")
+-    e("mov x25, x4")        # out
+-    e("mov w29, w5")        # base_lo (group start)
+-    e("lsr x24, x5, #32")   # constant t_hi (w24)
+-    e("lsr x28, x3, #32")   # stride (w28)
+-    e("mov w6, #11")
+-    e("mul w7, w28, w6")    # 11 * stride
+-    e(f"str w28, [sp, #{C_STRIDE}]")
+-    e(f"str w7, [sp, #{C_STRIDE + 4}]")
+-
+-    lo = sum(ROT8_TABLE[i] << (8 * i) for i in range(8))
+-    hi = sum(ROT8_TABLE[8 + i] << (8 * i) for i in range(8))
+-    for reg, val in (("x6", lo), ("x7", hi)):
+-        e(f"mov {reg}, #{val & 0xffff}")
+-        for sh in range(1, 4):
+-            e(f"movk {reg}, #{(val >> (16 * sh)) & 0xffff}, lsl #{16 * sh}")
+-    e(f"stp x6, x7, [sp, #{C_ROT8}]")
+-    e(f"ldr q31, [sp, #{C_ROT8}]")
+-
+-    # Precompute hoisted R0 S0[0..15] (Cols 2 & 3 finished, constant t_hi in slot 13!).
+-    for i, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
+-        e(f"ldr w6, [x26, #{off}]")
+-        e(f"str w6, [sp, #{C_R0 + 4 * i}]")
+-    for i in (0, 1):
+-        e(f"mov w6, #{IV[i] & 0xffff}")
+-        e(f"movk w6, #{IV[i] >> 16}, lsl #16")
+-        e(f"str w6, [sp, #{C_R0 + 4 * (8 + i)}]")
+-    e(f"stp wzr, w24, [sp, #{C_R0 + 48}]")
+-    emit_neon_scalar_col_hoist(L, 2, "x26", ["mov w8, #16"], dst_off=C_R0)
+-    emit_neon_scalar_col_hoist(L, 3, "x26", ["mov w8, w27"], dst_off=C_R0)
+-    for i in range(16):
+-        e(f"ldr w6, [sp, #{C_R0 + 4 * i}]")
+-        e("dup v0.4s, w6")
+-        e(f"str q0, [sp, #{C_R0V + 16 * i}]")
+-
+-    # Initialize u0_base = base_lo + {3,4,5,6}*stride and u1_base = base_lo + {7,8,9,10}*stride.
+-    e("add w6, w29, w28")
+-    e("add w6, w6, w28")
+-    e("add w6, w6, w28")   # base + 3*stride
+-    for off_mem in (C_U0BASE, C_U1BASE):
+-        for j in range(4):
+-            e(f"str w6, [sp, #{off_mem + 4 * j}]")
+-            e("add w6, w6, w28")
+-
+-    u0_slots = [3, 4, 5, 6]
+-    u1_slots = [7, 8, 9, 10]
+-
+-    L.append(f"{grp_lbl}:")
+-    e("mov w6, w29")
+-    for s in range(3):
+-        e(f"ldp x8, x9, [x30, #{16 * s}]")
+-        e(f"stp x8, x9, [sp, #{C_SC + 32 * s}]")
+-        e(f"str w6, [sp, #{C_SC + 32 * s + 16}]")
+-        if s < 2:
+-            e("add w6, w6, w28")
+-    L.extend(neon_transpose_quad(u0_slots, 16, C_MSG0, 4))
+-    L.extend(neon_transpose_quad(u1_slots, 16, C_MSG1, 4))
+-    e(f"ldp q0, q1, [sp, #{C_U0BASE}]")
+-    e(f"stp q0, q1, [sp, #{C_U0CUR}]")
+-
+-    e(f"ldr x6, [sp, #{C_STEPS}]")
+-    e(f"str x6, [sp, #{C_SREM}]")
+-
+-    L.append(f"{step_lbl}:")
+-    for i in range(0, 12, 2):
+-        e(f"ldp q{i}, q{i + 1}, [sp, #{C_R0V + 16 * i}]")
+-        e(f"mov v{16 + i}.16b, v{i}.16b")
+-        e(f"mov v{17 + i}.16b, v{i + 1}.16b")
+-    e(f"ldr q12, [sp, #{C_U0CUR}]")
+-    e(f"ldr q13, [sp, #{C_R0V + 16 * 13}]")
+-    e(f"ldp q14, q15, [sp, #{C_R0V + 16 * 14}]")
+-    e(f"ldr q28, [sp, #{C_U1CUR}]")
+-    e(f"stp q28, q13, [sp, #{C_DSPILL}]")
+-    e(f"stp q14, q15, [sp, #{C_DSPILL + 32}]")
+-
+-    neon_stream = []
+-    for r in range(7):
+-        sched = SCHEDULE[r]
+-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+-            active = quads[:2] if (r == 0 and base == 0) else quads
+-            neon_stream.extend(neon_quad_half_step_subset(0, False, active, sched, base, C_MSG0, 4, dspill_off=C_DSPILL))
+-            neon_stream.extend(neon_quad_half_step_subset(16, True, active, sched, base, C_MSG1, 4, dspill_off=C_DSPILL))
+-
+-    scalar_stream = []
+-    st = SC_REGS
+-    for slot in range(3):
+-        boff = C_SC + 32 * slot
+-        for i in range(0, 16, 2):
+-            scalar_stream.append(f"    ldp {st[i]}, {st[i + 1]}, [sp, #{C_R0 + 4 * i}]")
+-        scalar_stream.append(f"    ldr {st[12]}, [sp, #{boff + 16}]")
+-        for r in range(7):
+-            sched = SCHEDULE[r]
+-            for quads, base in ((COLS, 0), (DIAGS, 8)):
+-                active = quads[:2] if (r == 0 and base == 0) else quads
+-                for half, (r1, r2) in ((0, (16, 12)), (1, (8, 7))):
+-                    for (ai, bi, ci, di), q in zip(active, range(len(active))):
+-                        a, b, c, d = st[ai], st[bi], st[ci], st[di]
+-                        word = sched[base + 2 * q + half]
+-                        if word < 4:
+-                            scalar_stream.append(f"    ldr w23, [sp, #{boff + 4 * word}]")
+-                            scalar_stream.append(f"    add {a}, {a}, w23")
+-                        scalar_stream.append(f"    add {a}, {a}, {b}")
+-                        scalar_stream.append(f"    eor {d}, {d}, {a}")
+-                        scalar_stream.append(f"    ror {d}, {d}, #{r1}")
+-                        scalar_stream.append(f"    add {c}, {c}, {d}")
+-                        scalar_stream.append(f"    eor {b}, {b}, {c}")
+-                        scalar_stream.append(f"    ror {b}, {b}, #{r2}")
+-        for i in range(4):
+-            scalar_stream.append(f"    eor {st[i]}, {st[i]}, {st[8 + i]}")
+-        scalar_stream.append(f"    stp {st[0]}, {st[1]}, [sp, #{boff}]")
+-        scalar_stream.append(f"    stp {st[2]}, {st[3]}, [sp, #{boff + 8}]")
+-        scalar_stream.append(f"    ldr w6, [sp, #{boff + 16}]")
+-        scalar_stream.append("    add w6, w6, #1")
+-        scalar_stream.append(f"    str w6, [sp, #{boff + 16}]")
++            scalar_stream.append(f"    stp {st[8 + i]}, {st[9 + i]}, [sp, #{off + 32 + 4 * i}]")
+ 
+     L.extend(interleave(neon_stream, scalar_stream))
+ 
+-    for i in range(4):
+-        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+-        e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
+-    e(f"stp q0, q1, [sp, #{C_MSG0}]")
+-    e(f"stp q2, q3, [sp, #{C_MSG0 + 32}]")
+-    e(f"stp q16, q17, [sp, #{C_MSG1}]")
+-    e(f"stp q18, q19, [sp, #{C_MSG1 + 32}]")
+-
+-    e("mov w6, #1")
+-    e("dup v30.4s, w6")
+-    e(f"ldp q28, q29, [sp, #{C_U0CUR}]")
+-    e("add v28.4s, v28.4s, v30.4s")
+-    e("add v29.4s, v29.4s, v30.4s")
+-    e(f"stp q28, q29, [sp, #{C_U0CUR}]")
+-
+-    e(f"ldr x6, [sp, #{C_SREM}]")
+-    e("subs x6, x6, #1")
+-    e(f"str x6, [sp, #{C_SREM}]")
+-    e(f"b.ne {step_lbl}")
+-
+-    for s in range(3):
+-        e(f"ldr q28, [sp, #{C_SC + 32 * s}]")
+-        e(f"str q28, [x25, #{16 * s}]")
+-    for base_reg, slots in ((0, u0_slots), (16, u1_slots)):
+-        h = [base_reg + i for i in range(4)]
+-        t = [8, 9, 10, 11, 12, 13, 14, 15] if base_reg == 0 else [0, 1, 2, 3, 4, 5, 6, 7]
+-        e(f"trn1 v{t[0]}.4s, v{h[0]}.4s, v{h[1]}.4s")
+-        e(f"trn2 v{t[1]}.4s, v{h[0]}.4s, v{h[1]}.4s")
+-        e(f"trn1 v{t[2]}.4s, v{h[2]}.4s, v{h[3]}.4s")
+-        e(f"trn2 v{t[3]}.4s, v{h[2]}.4s, v{h[3]}.4s")
+-        e(f"trn1 v{t[4]}.2d, v{t[0]}.2d, v{t[2]}.2d")
+-        e(f"trn1 v{t[5]}.2d, v{t[1]}.2d, v{t[3]}.2d")
+-        e(f"trn2 v{t[6]}.2d, v{t[0]}.2d, v{t[2]}.2d")
+-        e(f"trn2 v{t[7]}.2d, v{t[1]}.2d, v{t[3]}.2d")
+-        for j in range(4):
+-            e(f"str q{t[4 + j]}, [x25, #{16 * slots[j]}]")
+-    e("add x25, x25, #176")
+-    e("add x30, x30, #176")
+-    e(f"ldr w7, [sp, #{C_STRIDE + 4}]")  # 11 * stride
+-    e("add w29, w29, w7")
+-    e("dup v30.4s, w7")
+-    e(f"ldp q28, q29, [sp, #{C_U0BASE}]")
+-    e("add v28.4s, v28.4s, v30.4s")
+-    e("add v29.4s, v29.4s, v30.4s")
+-    e(f"stp q28, q29, [sp, #{C_U0BASE}]")
+-
+-    e(f"ldr x6, [sp, #{C_GROUPS}]")
+-    e("subs x6, x6, #1")
+-    e(f"str x6, [sp, #{C_GROUPS}]")
+-    e(f"b.ne {grp_lbl}")
+-
+-    for i, r in enumerate(range(8, 16, 2)):
+-        e(f"ldp d{r}, d{r + 1}, [sp, #{C_D8 + 16 * i}]")
+-    for i, r in enumerate(range(19, 31, 2)):
+-        e(f"ldp x{r}, x{r + 1}, [sp, #{C_X19 + 16 * i}]")
+-    e(f"add sp, sp, #{C_FRAME}")
+-    L.append(f"{done_lbl}:")
+-    e("ret")
+-    L.append(f".globl _{name}_end")
+-    L.append(f".globl {name}_end")
+-    L.append(f"_{name}_end:")
+-    L.append(f"{name}_end:")
+-    return "\n".join(L)
+-
+-
+-def emit_neon_tweak_range16(name):
+-    """11-lane (8 NEON + 3 zero-spill scalar) constant-16B-input sequential counter-range kernel.
+-    ABI: fn(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8)
+-    Bit 8 of flags selects 16-byte truncated output (176 B/group vs 352 B/group).
+-    Round-0 Cols 1, 2, AND 3 all hoisted once in prologue."""
+-    R_SC = 0       # 96 B: 3 scalar 32 B digests
+-    R_R0 = 96      # 64 B: hoisted S0[0..15] (max off 156 <= 252)
+-    R_ROT8 = 160   # 16 B
+-    R_X19 = 176    # 96 B
+-    R_D8 = 272     # 64 B
+-    R_DSPILL = 336 # 64 B
+-    R_MSG = 400    # 64 B: shared broadcast input16[0..3]
+-    R_R0V = 464    # 256 B: hoisted S0[0..15] as 16 x 16 B vectors
+-    R_U0LO = 720   # 16 B: u0 t_lo = base + {3,4,5,6}
+-    R_U1LO = 736   # 16 B: u1 t_lo = base + {7,8,9,10}
+-    R_GROUPS = 752 # 8 B
+-    R_FRAME = 768
+-
+-    L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
+-    e = lambda inst: L.append(f"    {inst}")
+-    done_lbl = f"L_{name}_done"
+-    loop_lbl = f"L_{name}_loop"
+-
+-    e(f"cbz x2, {done_lbl}")
+-    e(f"sub sp, sp, #{R_FRAME}")
+-    for i, r in enumerate(range(19, 31, 2)):
+-        e(f"stp x{r}, x{r + 1}, [sp, #{R_X19 + 16 * i}]")
+-    for i, r in enumerate(range(8, 16, 2)):
+-        e(f"stp d{r}, d{r + 1}, [sp, #{R_D8 + 16 * i}]")
+-
+-    e("mov x30, x0")       # input16
+-    e("mov w29, w1")       # base_lo (u32)
+-    e("lsr x24, x1, #32")  # t_hi (w24)
+-    e(f"str x2, [sp, #{R_GROUPS}]")
+-    e("mov x26, x3")       # key
+-    e("mov w28, w4")       # flags | (t16 << 8)
+-    e("and w27, w4, #0xff")
+-    e("mov x25, x5")       # out
+-
+-    lo = sum(ROT8_TABLE[i] << (8 * i) for i in range(8))
+-    hi = sum(ROT8_TABLE[8 + i] << (8 * i) for i in range(8))
+-    for reg, val in (("x6", lo), ("x7", hi)):
+-        e(f"mov {reg}, #{val & 0xffff}")
+-        for sh in range(1, 4):
+-            e(f"movk {reg}, #{(val >> (16 * sh)) & 0xffff}, lsl #{16 * sh}")
+-    e(f"stp x6, x7, [sp, #{R_ROT8}]")
+-    e(f"ldr q31, [sp, #{R_ROT8}]")
+-
+-    for i in range(4):
+-        e(f"ldr w6, [x30, #{4 * i}]")
+-        e("dup v0.4s, w6")
+-        e(f"str q0, [sp, #{R_MSG + 16 * i}]")
+-
+-    # Precompute hoisted S0[0..15] (Cols 1, 2, AND 3 finished!).
+-    e("ldr w6, [x26, #0]")
+-    e(f"str w6, [sp, #{R_R0}]")
+-    e("ldr w6, [x26, #16]")
+-    e(f"str w6, [sp, #{R_R0 + 16}]")
+-    e(f"mov w6, #{IV[0] & 0xffff}")
+-    e(f"movk w6, #{IV[0] >> 16}, lsl #16")
+-    e(f"str w6, [sp, #{R_R0 + 32}]")
+-    e(f"str wzr, [sp, #{R_R0 + 48}]")
+-    emit_neon_scalar_col_hoist(L, 1, "x26", ["mov w8, w24"], mx_insn="ldr w9, [x30, #8]", my_insn="ldr w10, [x30, #12]", dst_off=R_R0)
+-    emit_neon_scalar_col_hoist(L, 2, "x26", ["mov w8, #16"], dst_off=R_R0)
+-    emit_neon_scalar_col_hoist(L, 3, "x26", ["mov w8, w27"], dst_off=R_R0)
+-    for i in range(16):
+-        e(f"ldr w6, [sp, #{R_R0 + 4 * i}]")
+-        e("dup v0.4s, w6")
+-        e(f"str q0, [sp, #{R_R0V + 16 * i}]")
+-
+-    for off_mem, start in ((R_U0LO, 3), (R_U1LO, 7)):
+-        for j in range(4):
+-            e(f"add w6, w29, #{start + j}")
+-            e(f"str w6, [sp, #{off_mem + 4 * j}]")
+-
+-    u0_slots = [3, 4, 5, 6]
+-    u1_slots = [7, 8, 9, 10]
+-
+-    L.append(f"{loop_lbl}:")
+-    for i in range(0, 12, 2):
+-        e(f"ldp q{i}, q{i + 1}, [sp, #{R_R0V + 16 * i}]")
+-        e(f"mov v{16 + i}.16b, v{i}.16b")
+-        e(f"mov v{17 + i}.16b, v{i + 1}.16b")
+-    e(f"ldr q12, [sp, #{R_U0LO}]")
+-    e(f"ldr q13, [sp, #{R_R0V + 16 * 13}]")
+-    e(f"ldp q14, q15, [sp, #{R_R0V + 16 * 14}]")
+-    e(f"ldr q28, [sp, #{R_U1LO}]")
+-    e(f"stp q28, q13, [sp, #{R_DSPILL}]")
+-    e(f"stp q14, q15, [sp, #{R_DSPILL + 32}]")
+-
+-    neon_stream = []
+-    for r in range(7):
+-        sched = SCHEDULE[r]
+-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+-            active = quads[:1] if (r == 0 and base == 0) else quads
+-            neon_stream.extend(neon_quad_half_step_subset(0, False, active, sched, base, R_MSG, 4, dspill_off=R_DSPILL))
+-            neon_stream.extend(neon_quad_half_step_subset(16, True, active, sched, base, R_MSG, 4, dspill_off=R_DSPILL))
+-
+-    scalar_stream = []
+-    st = SC_REGS
+-    for slot in range(3):
+-        for i in range(0, 16, 2):
+-            scalar_stream.append(f"    ldp {st[i]}, {st[i + 1]}, [sp, #{R_R0 + 4 * i}]")
+-        if slot == 0:
+-            scalar_stream.append(f"    mov {st[12]}, w29")
+-        else:
+-            scalar_stream.append(f"    add {st[12]}, w29, #{slot}")
+-        for r in range(7):
+-            sched = SCHEDULE[r]
+-            for quads, base in ((COLS, 0), (DIAGS, 8)):
+-                active = quads[:1] if (r == 0 and base == 0) else quads
+-                for half, (r1, r2) in ((0, (16, 12)), (1, (8, 7))):
+-                    for (ai, bi, ci, di), q in zip(active, range(len(active))):
+-                        a, b, c, d = st[ai], st[bi], st[ci], st[di]
+-                        word = sched[base + 2 * q + half]
+-                        if word < 4:
+-                            scalar_stream.append(f"    ldr w23, [x30, #{4 * word}]")
+-                            scalar_stream.append(f"    add {a}, {a}, w23")
+-                        scalar_stream.append(f"    add {a}, {a}, {b}")
+-                        scalar_stream.append(f"    eor {d}, {d}, {a}")
+-                        scalar_stream.append(f"    ror {d}, {d}, #{r1}")
+-                        scalar_stream.append(f"    add {c}, {c}, {d}")
+-                        scalar_stream.append(f"    eor {b}, {b}, {c}")
+-                        scalar_stream.append(f"    ror {b}, {b}, #{r2}")
+-        for i in range(8):
+-            scalar_stream.append(f"    eor {st[i]}, {st[i]}, {st[i + 8]}")
+-        off = R_SC + 32 * slot
+-        for i in range(0, 8, 2):
+-            scalar_stream.append(f"    stp {st[i]}, {st[i + 1]}, [sp, #{off + 4 * i}]")
+-
+-    L.extend(interleave(neon_stream, scalar_stream))
++    e(f"tbnz w28, #9, {xof_store_lbl}")
+ 
++    # range0 path: 32 B/lane (352 B/group) or 16 B/lane when bit 8 is set (176 B/group).
+     for i in range(4):
+         e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+         e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
+-
+-    e(f"tbnz w28, #8, L_{name}_t16")
++    e(f"tbnz w28, #8, {t16_lbl}")
+     for s in range(3):
+-        e(f"ldp q28, q29, [sp, #{R_SC + 32 * s}]")
++        e(f"ldp q28, q29, [sp, #{R_SC + 64 * s}]")
+         e(f"stp q28, q29, [x25, #{32 * s}]")
+     for i in range(4, 8):
+         e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+@@ -1336,11 +1048,11 @@ def emit_neon_tweak_range16(name):
+         e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
+     L.extend(neon_store_quad(16, u1_slots))
+     e("add x25, x25, #352")
+-    e(f"b L_{name}_next")
++    e(f"b {next_lbl}")
+ 
+-    L.append(f"L_{name}_t16:")
++    L.append(f"{t16_lbl}:")
+     for s in range(3):
+-        e(f"ldr q28, [sp, #{R_SC + 32 * s}]")
++        e(f"ldr q28, [sp, #{R_SC + 64 * s}]")
+         e(f"str q28, [x25, #{16 * s}]")
+     for base_reg, slots in ((0, u0_slots), (16, u1_slots)):
+         h = [base_reg + i for i in range(4)]
+@@ -1356,8 +1068,53 @@ def emit_neon_tweak_range16(name):
+         for j in range(4):
+             e(f"str q{t[4 + j]}, [x25, #{16 * slots[j]}]")
+     e("add x25, x25, #176")
++    e(f"b {next_lbl}")
+ 
+-    L.append(f"L_{name}_next:")
++    # xof0 path: 64 B/lane XOF blocks (704 B/group).
++    L.append(f"{xof_store_lbl}:")
++    e("ldr q30, [x26]")
++    for s in range(3):
++        e(f"ldp q28, q29, [sp, #{R_SC + 64 * s}]")
++        e(f"stp q28, q29, [x25, #{64 * s}]")
++        e(f"ldr q28, [sp, #{R_SC + 64 * s + 32}]")
++        e("eor v28.16b, v28.16b, v30.16b")
++        e(f"str q28, [x25, #{64 * s + 32}]")
++    e("ldr q30, [x26, #16]")
++    for s in range(3):
++        e(f"ldr q29, [sp, #{R_SC + 64 * s + 48}]")
++        e("eor v29.16b, v29.16b, v30.16b")
++        e(f"str q29, [x25, #{64 * s + 48}]")
++    for i in range(0, 8, 2):
++        e(f"stp q{8 + i}, q{9 + i}, [sp, #{R_U0HI + 16 * i}]")
++    for i in range(8):
++        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
++    L.extend(neon_store_quad(0, u0_slots, stride=64, base_off=0))
++    for i in range(0, 8, 2):
++        e(f"ldp q{i}, q{i + 1}, [sp, #{R_U0HI + 16 * i}]")
++    for i in range(8):
++        e(f"ldr w6, [x26, #{4 * i}]")
++        e("dup v8.4s, w6")
++        e(f"eor v{i}.16b, v{i}.16b, v8.16b")
++    L.extend(neon_store_quad(0, u0_slots, stride=64, base_off=32))
++    for i in range(4):
++        e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
++    for i in range(0, 4, 2):
++        e(f"ldp q{8 + i}, q{9 + i}, [sp, #{R_DSPILL + 16 * i}]")
++    for i in range(4):
++        e(f"eor v{20 + i}.16b, v{20 + i}.16b, v{8 + i}.16b")
++    L.extend(neon_store_quad(16, u1_slots, stride=64, base_off=0))
++    for i in range(4):
++        e(f"ldr w6, [x26, #{4 * i}]")
++        e("dup v0.4s, w6")
++        e(f"eor v{16 + i}.16b, v{24 + i}.16b, v0.16b")
++    for i in range(4):
++        e(f"ldr w6, [x26, #{16 + 4 * i}]")
++        e("dup v0.4s, w6")
++        e(f"eor v{20 + i}.16b, v{8 + i}.16b, v0.16b")
++    L.extend(neon_store_quad(16, u1_slots, stride=64, base_off=32))
++    e("add x25, x25, #704")
++
++    L.append(f"{next_lbl}:")
+     e("add w29, w29, #11")
+     e("mov w6, #11")
+     e("dup v30.4s, w6")
+@@ -1377,30 +1134,31 @@ def emit_neon_tweak_range16(name):
+     e(f"add sp, sp, #{R_FRAME}")
+     L.append(f"{done_lbl}:")
+     e("ret")
+-    L.append(f".globl _{name}_end")
+-    L.append(f".globl {name}_end")
+-    L.append(f"_{name}_end:")
+-    L.append(f"{name}_end:")
++    for end_sym in (xof_name, range0_name):
++        L.append(f".globl _{end_sym}_end")
++        L.append(f".globl {end_sym}_end")
++        L.append(f"_{end_sym}_end:")
++        L.append(f"{end_sym}_end:")
+     return "\n".join(L)
+ 
+ 
+-def emit_neon_tweak_seq32(name):
+-    """11-lane (8 NEON + 3 zero-spill scalar) sequential-counter 32-byte message kernel
+-    (zero counter array, constant t_hi, bit 8 of flags selects 16-byte truncated output).
+-    ABI: fn(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8)"""
+-    S_SC = 0        # 3 * 32 B = 96 B scalar outputs
+-    S_R0 = 96       # 64 B S0[0..15] (max off 156 <= 252)
+-    S_ROT8 = 160    # 16 B
+-    S_X19 = 176     # 96 B
+-    S_D8 = 272      # 64 B
+-    S_DSPILL = 336  # 64 B
+-    S_MSG0 = 400    # 128 B (8 x 16 B)
+-    S_MSG1 = 528    # 128 B (8 x 16 B)
+-    S_U0LO = 656    # 16 B
+-    S_U1LO = 672    # 16 B
+-    S_R0V = 688     # 256 B (16 x 16 B)
+-    S_GROUPS = 944  # 8 B
+-    S_FRAME = 960
++def emit_neon_tweak_range16(name):
++    """11-lane (8 NEON + 3 zero-spill scalar) constant-16B-input sequential counter-range kernel.
++    ABI: fn(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8)
++    Bit 8 of flags selects 16-byte truncated output (176 B/group vs 352 B/group).
++    Round-0 Cols 1, 2, AND 3 all hoisted once in prologue."""
++    R_SC = 0       # 96 B: 3 scalar 32 B digests
++    R_R0 = 96      # 64 B: hoisted S0[0..15] (max off 156 <= 252)
++    R_ROT8 = 160   # 16 B
++    R_X19 = 176    # 96 B
++    R_D8 = 272     # 64 B
++    R_DSPILL = 336 # 64 B
++    R_MSG = 400    # 64 B: shared broadcast input16[0..3]
++    R_R0V = 464    # 256 B: hoisted S0[0..15] as 16 x 16 B vectors
++    R_U0LO = 720   # 16 B: u0 t_lo = base + {3,4,5,6}
++    R_U1LO = 736   # 16 B: u1 t_lo = base + {7,8,9,10}
++    R_GROUPS = 752 # 8 B
++    R_FRAME = 768
+ 
+     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
+     e = lambda inst: L.append(f"    {inst}")
+@@ -1408,47 +1166,53 @@ def emit_neon_tweak_seq32(name):
+     loop_lbl = f"L_{name}_loop"
+ 
+     e(f"cbz x2, {done_lbl}")
+-    e(f"sub sp, sp, #{S_FRAME}")
++    e(f"sub sp, sp, #{R_FRAME}")
+     for i, r in enumerate(range(19, 31, 2)):
+-        e(f"stp x{r}, x{r + 1}, [sp, #{S_X19 + 16 * i}]")
++        e(f"stp x{r}, x{r + 1}, [sp, #{R_X19 + 16 * i}]")
+     for i, r in enumerate(range(8, 16, 2)):
+-        e(f"stp d{r}, d{r + 1}, [sp, #{S_D8 + 16 * i}]")
+-
+-    e("mov x30, x0")              # inputs ptr
+-    e("mov w29, w1")              # scalar lane 0 running t_lo
+-    e(f"str x2, [sp, #{S_GROUPS}]")
+-    e("mov w28, w4")              # flags | (trunc16 << 8)
+-    e("mov x25, x5")              # out ptr
+-
+-    for i in range(8):
+-        e(f"ldr w6, [x3, #{4 * i}]")
+-        e(f"str w6, [sp, #{S_R0 + 4 * i}]")
+-    for i in range(4):
+-        e(f"mov w6, #{IV[i] & 0xffff}")
+-        e(f"movk w6, #{IV[i] >> 16}, lsl #16")
+-        e(f"str w6, [sp, #{S_R0 + 4 * (8 + i)}]")
+-    e(f"str wzr, [sp, #{S_R0 + 48}]")
+-    e("lsr x6, x1, #32")
+-    e(f"str w6, [sp, #{S_R0 + 52}]")
+-    e("mov w6, #32")
+-    e(f"str w6, [sp, #{S_R0 + 56}]")
+-    e("and w6, w4, #0xff")
+-    e(f"str w6, [sp, #{S_R0 + 60}]")
++        e(f"stp d{r}, d{r + 1}, [sp, #{R_D8 + 16 * i}]")
+ 
+-    for i in range(16):
+-        e(f"ldr w6, [sp, #{S_R0 + 4 * i}]")
+-        e("dup v0.4s, w6")
+-        e(f"str q0, [sp, #{S_R0V + 16 * i}]")
++    e("mov x30, x0")       # input16
++    e("mov w29, w1")       # base_lo (u32)
++    e("lsr x24, x1, #32")  # t_hi (w24)
++    e(f"str x2, [sp, #{R_GROUPS}]")
++    e("mov x26, x3")       # key
++    e("mov w28, w4")       # flags | (t16 << 8)
++    e("and w27, w4, #0xff")
++    e("mov x25, x5")       # out
+ 
+-    lo, hi = 0x0407060500030201, 0x0C0F0E0D080B0A09
++    lo = sum(ROT8_TABLE[i] << (8 * i) for i in range(8))
++    hi = sum(ROT8_TABLE[8 + i] << (8 * i) for i in range(8))
+     for reg, val in (("x6", lo), ("x7", hi)):
+         e(f"mov {reg}, #{val & 0xffff}")
+         for sh in range(1, 4):
+             e(f"movk {reg}, #{(val >> (16 * sh)) & 0xffff}, lsl #{16 * sh}")
+-    e(f"stp x6, x7, [sp, #{S_ROT8}]")
+-    e(f"ldr q31, [sp, #{S_ROT8}]")
++    e(f"stp x6, x7, [sp, #{R_ROT8}]")
++    e(f"ldr q31, [sp, #{R_ROT8}]")
++
++    for i in range(4):
++        e(f"ldr w6, [x30, #{4 * i}]")
++        e("dup v0.4s, w6")
++        e(f"str q0, [sp, #{R_MSG + 16 * i}]")
++
++    # Precompute hoisted S0[0..15] (Cols 1, 2, AND 3 finished!).
++    e("ldr w6, [x26, #0]")
++    e(f"str w6, [sp, #{R_R0}]")
++    e("ldr w6, [x26, #16]")
++    e(f"str w6, [sp, #{R_R0 + 16}]")
++    e(f"mov w6, #{IV[0] & 0xffff}")
++    e(f"movk w6, #{IV[0] >> 16}, lsl #16")
++    e(f"str w6, [sp, #{R_R0 + 32}]")
++    e(f"str wzr, [sp, #{R_R0 + 48}]")
++    emit_neon_scalar_col_hoist(L, 1, "x26", ["mov w8, w24"], mx_insn="ldr w9, [x30, #8]", my_insn="ldr w10, [x30, #12]", dst_off=R_R0)
++    emit_neon_scalar_col_hoist(L, 2, "x26", ["mov w8, #16"], dst_off=R_R0)
++    emit_neon_scalar_col_hoist(L, 3, "x26", ["mov w8, w27"], dst_off=R_R0)
++    for i in range(16):
++        e(f"ldr w6, [sp, #{R_R0 + 4 * i}]")
++        e("dup v0.4s, w6")
++        e(f"str q0, [sp, #{R_R0V + 16 * i}]")
+ 
+-    for off_mem, start in ((S_U0LO, 3), (S_U1LO, 7)):
++    for off_mem, start in ((R_U0LO, 3), (R_U1LO, 7)):
+         for j in range(4):
+             e(f"add w6, w29, #{start + j}")
+             e(f"str w6, [sp, #{off_mem + 4 * j}]")
+@@ -1457,32 +1221,30 @@ def emit_neon_tweak_seq32(name):
+     u1_slots = [7, 8, 9, 10]
+ 
+     L.append(f"{loop_lbl}:")
+-    L.extend(neon_transpose_quad(u0_slots, 32, S_MSG0, 8))
+-    L.extend(neon_transpose_quad(u1_slots, 32, S_MSG1, 8))
+-
+     for i in range(0, 12, 2):
+-        e(f"ldp q{i}, q{i + 1}, [sp, #{S_R0V + 16 * i}]")
++        e(f"ldp q{i}, q{i + 1}, [sp, #{R_R0V + 16 * i}]")
+         e(f"mov v{16 + i}.16b, v{i}.16b")
+         e(f"mov v{17 + i}.16b, v{i + 1}.16b")
+-    e(f"ldr q12, [sp, #{S_U0LO}]")
+-    e(f"ldr q13, [sp, #{S_R0V + 16 * 13}]")
+-    e(f"ldp q14, q15, [sp, #{S_R0V + 16 * 14}]")
+-    e(f"ldr q28, [sp, #{S_U1LO}]")
+-    e(f"stp q28, q13, [sp, #{S_DSPILL}]")
+-    e(f"stp q14, q15, [sp, #{S_DSPILL + 32}]")
++    e(f"ldr q12, [sp, #{R_U0LO}]")
++    e(f"ldr q13, [sp, #{R_R0V + 16 * 13}]")
++    e(f"ldp q14, q15, [sp, #{R_R0V + 16 * 14}]")
++    e(f"ldr q28, [sp, #{R_U1LO}]")
++    e(f"stp q28, q13, [sp, #{R_DSPILL}]")
++    e(f"stp q14, q15, [sp, #{R_DSPILL + 32}]")
+ 
+     neon_stream = []
+     for r in range(7):
+         sched = SCHEDULE[r]
+         for quads, base in ((COLS, 0), (DIAGS, 8)):
+-            neon_stream.extend(neon_quad_half_step_subset(0, False, quads, sched, base, S_MSG0, 8, dspill_off=S_DSPILL))
+-            neon_stream.extend(neon_quad_half_step_subset(16, True, quads, sched, base, S_MSG1, 8, dspill_off=S_DSPILL))
++            active = quads[:1] if (r == 0 and base == 0) else quads
++            neon_stream.extend(neon_quad_half_step_subset(0, False, active, sched, base, R_MSG, 4, dspill_off=R_DSPILL))
++            neon_stream.extend(neon_quad_half_step_subset(16, True, active, sched, base, R_MSG, 4, dspill_off=R_DSPILL))
+ 
+     scalar_stream = []
+     st = SC_REGS
+     for slot in range(3):
+         for i in range(0, 16, 2):
+-            scalar_stream.append(f"    ldp {st[i]}, {st[i + 1]}, [sp, #{S_R0 + 4 * i}]")
++            scalar_stream.append(f"    ldp {st[i]}, {st[i + 1]}, [sp, #{R_R0 + 4 * i}]")
+         if slot == 0:
+             scalar_stream.append(f"    mov {st[12]}, w29")
+         else:
+@@ -1490,12 +1252,13 @@ def emit_neon_tweak_seq32(name):
+         for r in range(7):
+             sched = SCHEDULE[r]
+             for quads, base in ((COLS, 0), (DIAGS, 8)):
++                active = quads[:1] if (r == 0 and base == 0) else quads
+                 for half, (r1, r2) in ((0, (16, 12)), (1, (8, 7))):
+-                    for (ai, bi, ci, di), q in zip(quads, range(4)):
++                    for (ai, bi, ci, di), q in zip(active, range(len(active))):
+                         a, b, c, d = st[ai], st[bi], st[ci], st[di]
+                         word = sched[base + 2 * q + half]
+-                        if word < 8:
+-                            scalar_stream.append(f"    ldr w23, [x30, #{32 * slot + 4 * word}]")
++                        if word < 4:
++                            scalar_stream.append(f"    ldr w23, [x30, #{4 * word}]")
+                             scalar_stream.append(f"    add {a}, {a}, w23")
+                         scalar_stream.append(f"    add {a}, {a}, {b}")
+                         scalar_stream.append(f"    eor {d}, {d}, {a}")
+@@ -1505,7 +1268,7 @@ def emit_neon_tweak_seq32(name):
+                         scalar_stream.append(f"    ror {b}, {b}, #{r2}")
+         for i in range(8):
+             scalar_stream.append(f"    eor {st[i]}, {st[i]}, {st[i + 8]}")
+-        off = S_SC + 32 * slot
++        off = R_SC + 32 * slot
+         for i in range(0, 8, 2):
+             scalar_stream.append(f"    stp {st[i]}, {st[i + 1]}, [sp, #{off + 4 * i}]")
+ 
+@@ -1517,13 +1280,13 @@ def emit_neon_tweak_seq32(name):
+ 
+     e(f"tbnz w28, #8, L_{name}_t16")
+     for s in range(3):
+-        e(f"ldp q28, q29, [sp, #{S_SC + 32 * s}]")
++        e(f"ldp q28, q29, [sp, #{R_SC + 32 * s}]")
+         e(f"stp q28, q29, [x25, #{32 * s}]")
+     for i in range(4, 8):
+         e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+     L.extend(neon_store_quad(0, u0_slots))
+     for i in range(4):
+-        e(f"ldr q28, [sp, #{S_DSPILL + 16 * i}]")
++        e(f"ldr q28, [sp, #{R_DSPILL + 16 * i}]")
+         e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
+     L.extend(neon_store_quad(16, u1_slots))
+     e("add x25, x25, #352")
+@@ -1531,7 +1294,7 @@ def emit_neon_tweak_seq32(name):
+ 
+     L.append(f"L_{name}_t16:")
+     for s in range(3):
+-        e(f"ldr q28, [sp, #{S_SC + 32 * s}]")
++        e(f"ldr q28, [sp, #{R_SC + 32 * s}]")
+         e(f"str q28, [x25, #{16 * s}]")
+     for base_reg, slots in ((0, u0_slots), (16, u1_slots)):
+         h = [base_reg + i for i in range(4)]
+@@ -1549,24 +1312,23 @@ def emit_neon_tweak_seq32(name):
+     e("add x25, x25, #176")
+ 
+     L.append(f"L_{name}_next:")
+-    e("add x30, x30, #352")
+     e("add w29, w29, #11")
+     e("mov w6, #11")
+     e("dup v30.4s, w6")
+-    e(f"ldp q28, q29, [sp, #{S_U0LO}]")
++    e(f"ldp q28, q29, [sp, #{R_U0LO}]")
+     e("add v28.4s, v28.4s, v30.4s")
+     e("add v29.4s, v29.4s, v30.4s")
+-    e(f"stp q28, q29, [sp, #{S_U0LO}]")
+-    e(f"ldr x6, [sp, #{S_GROUPS}]")
++    e(f"stp q28, q29, [sp, #{R_U0LO}]")
++    e(f"ldr x6, [sp, #{R_GROUPS}]")
+     e("subs x6, x6, #1")
+-    e(f"str x6, [sp, #{S_GROUPS}]")
++    e(f"str x6, [sp, #{R_GROUPS}]")
+     e(f"b.ne {loop_lbl}")
+ 
+     for i, r in enumerate(range(8, 16, 2)):
+-        e(f"ldp d{r}, d{r + 1}, [sp, #{S_D8 + 16 * i}]")
++        e(f"ldp d{r}, d{r + 1}, [sp, #{R_D8 + 16 * i}]")
+     for i, r in enumerate(range(19, 31, 2)):
+-        e(f"ldp x{r}, x{r + 1}, [sp, #{S_X19 + 16 * i}]")
+-    e(f"add sp, sp, #{S_FRAME}")
++        e(f"ldp x{r}, x{r + 1}, [sp, #{R_X19 + 16 * i}]")
++    e(f"add sp, sp, #{R_FRAME}")
+     L.append(f"{done_lbl}:")
+     e("ret")
+     L.append(f".globl _{name}_end")
+@@ -1576,8 +1338,6 @@ def emit_neon_tweak_seq32(name):
+     return "\n".join(L)
+ 
+ 
+-
+-
+ def emit_aarch64_merkle_path(name):
+     """1-lane fused AArch64 integer binary Merkle authentication-path walker:
+     fn(leaf_out: *mut u8, auth_path: *const u8, height: u64, leaf_index: u32,
+@@ -2167,7 +1927,7 @@ def emit_neon_x4_unified():
+         e("b L_neon_x4_common")
+ 
+     ob = "blake3_servil_neon_x4_one_block"
+-    L.extend([f".globl _{ob}", f".globl {ob}", ".p2align 4", f"_{ob}:", f"{ob}:"])
++    L.extend([f".globl _{ob}", f".globl {ob}", ".p2align 6", f"_{ob}:", f"{ob}:"])
+     e("mov x5, xzr")
+     e("mov w9, #64")
+     e("ubfx w10, w3, #16, #8")
+@@ -2422,26 +2182,407 @@ def emit_neon_x4_unified():
+     return "\n".join(L)
+ 
+ 
++def emit_neon_x3_sha3_one_block():
++    """Compact (~1.45 KiB) rolled 7-round 3-lane AArch64 FEAT_SHA3 hybrid engine
++    (1 zero-spill scalar lane + 2 `xar` dup-layout NEON lanes) for contiguous
++    64-byte one-block `ManyMessages` batches (`counter = 0`):
++      `blake3_servil_neon_x3_sha3_one_block(input=x0, groups=x1, key=x2, flags_len=w3, out=x4)`
++
++    Caller must verify `FEAT_SHA3` (`neon_hybrid::sha3_detected()`).
++    Zero prologue STLF stalls: NEON `IV[0..3]` and `(blen, flags)` duplicate
++    directly from scalar state registers (`w17, w19..w21, w24, w25`). All 16
++    scalar state words stay in `w9..w17, w19..w25` (zero state spills, `x18`
++    untouched); NEON keeps `m[0..14]` in `v16..v30` with only `m[15]` at
++    `[sp, #128]` and `v31` as permute/load scratch.
++    """
++    f_x19 = 0
++    f_d8 = 64
++    f_m15 = 128
++    frame = 144
++
++    sc = [
++        "w9", "w10", "w11", "w12", "w13", "w14", "w15", "w16",
++        "w17", "w19", "w20", "w21", "w22", "w23", "w24", "w25",
++    ]
++    name = "blake3_servil_neon_x3_sha3_one_block"
++    L = [
++        ".arch armv8.2-a+sha3",
++        f".globl _{name}",
++        f".globl {name}",
++        ".p2align 4",
++        f"_{name}:",
++        f"{name}:",
++    ]
++    e = lambda inst: L.append(f"    {inst}")
++
++    e("cbz x1, L_x3s_done")
++    e(f"sub sp, sp, #{frame}")
++    for i, r in enumerate(range(19, 27, 2)):
++        e(f"stp x{r}, x{r + 1}, [sp, #{f_x19 + 16 * i}]")
++    for i, r in enumerate(range(8, 16, 2)):
++        e(f"stp d{r}, d{r + 1}, [sp, #{f_d8 + 16 * i}]")
++    e("adr x6, L_x3s_sched_end")
++
++    L.append("L_x3s_loop:")
++    # Transpose lane 1 ([x0, #64..128)) and lane 2 ([x0, #128..192)) into dup layout:
++    # v_{16+w} = [lane1_w, lane1_w, lane2_w, lane2_w] for w = 0..14; m[15] at [sp, #128].
++    for q in range(4):
++        e(f"ldr q0, [x0, #{64 + 16 * q}]")
++        e(f"ldr q1, [x0, #{128 + 16 * q}]")
++        e("zip1 v2.4s, v0.4s, v1.4s")
++        e("zip2 v3.4s, v0.4s, v1.4s")
++        if q < 3:
++            dst = 16 + 4 * q
++            e(f"zip1 v{dst + 0}.4s, v2.4s, v2.4s")
++            e(f"zip2 v{dst + 1}.4s, v2.4s, v2.4s")
++            e(f"zip1 v{dst + 2}.4s, v3.4s, v3.4s")
++            e(f"zip2 v{dst + 3}.4s, v3.4s, v3.4s")
++        else:
++            e("zip1 v28.4s, v2.4s, v2.4s")
++            e("zip2 v29.4s, v2.4s, v2.4s")
++            e("zip1 v30.4s, v3.4s, v3.4s")
++            e("zip2 v31.4s, v3.4s, v3.4s")
++            e(f"str q31, [sp, #{f_m15}]")
++
++    # Initialize scalar state (lane 0) and NEON state (lanes 1, 2) with zero stack STLF.
++    e("ldp q0, q1, [x2]")
++    e("ldp w9, w10, [x2, #0]")
++    e("ldp w11, w12, [x2, #8]")
++    e("ldp w13, w14, [x2, #16]")
++    e("ldp w15, w16, [x2, #24]")
++    for k in range(3, -1, -1):
++        e(f"dup v{4 + k}.4s, v1.s[{k}]")
++    for k in range(3, -1, -1):
++        e(f"dup v{k}.4s, v0.s[{k}]")
++
++    for i in range(4):
++        reg = sc[8 + i]
++        e(f"mov {reg}, #{IV[i] & 0xffff}")
++        e(f"movk {reg}, #{IV[i] >> 16}, lsl #16")
++        e(f"dup v{8 + i}.4s, {reg}")
++
++    e("mov w22, wzr")
++    e("mov w23, wzr")
++    e("ubfx w24, w3, #16, #8")
++    e("and w25, w3, #0xff")
++    e("movi v12.4s, #0")
++    e("movi v13.4s, #0")
++    e("dup v14.4s, w24")
++    e("dup v15.4s, w25")
++
++    e("adr x5, L_x3s_sched")
++    L.append("L_x3s_rnd:")
++
++    def sc_half(quads, base):
++        out = []
++        cols = [(sc[ai], sc[bi], sc[ci], sc[di], base + 2 * k, base + 2 * k + 1)
++                for k, (ai, bi, ci, di) in enumerate(quads)]
++        tmps = ("w7", "w8")
++        for j, (a, _, _, _, mx_off, _) in enumerate(cols):
++            t = tmps[j & 1]
++            tx = "x" + t[1:]
++            out += [f"ldrb {t}, [x5, #{mx_off}]", f"ldr {t}, [x0, {tx}]", f"add {a}, {a}, {t}"]
++        for a, b, _, _, _, _ in cols:
++            out.append(f"add {a}, {a}, {b}")
++        for a, _, _, d, _, _ in cols:
++            out.append(f"eor {d}, {d}, {a}")
++        for _, _, _, d, _, _ in cols:
++            out.append(f"ror {d}, {d}, #16")
++        for _, _, c, d, _, _ in cols:
++            out.append(f"add {c}, {c}, {d}")
++        for _, b, c, _, _, _ in cols:
++            out.append(f"eor {b}, {b}, {c}")
++        for _, b, _, _, _, _ in cols:
++            out.append(f"ror {b}, {b}, #12")
++        for j, (a, _, _, _, _, my_off) in enumerate(cols):
++            t = tmps[j & 1]
++            tx = "x" + t[1:]
++            out += [f"ldrb {t}, [x5, #{my_off}]", f"ldr {t}, [x0, {tx}]", f"add {a}, {a}, {t}"]
++        for a, b, _, _, _, _ in cols:
++            out.append(f"add {a}, {a}, {b}")
++        for a, _, _, d, _, _ in cols:
++            out.append(f"eor {d}, {d}, {a}")
++        for _, _, _, d, _, _ in cols:
++            out.append(f"ror {d}, {d}, #8")
++        for _, _, c, d, _, _ in cols:
++            out.append(f"add {c}, {c}, {d}")
++        for _, b, c, _, _, _ in cols:
++            out.append(f"eor {b}, {b}, {c}")
++        for _, b, _, _, _, _ in cols:
++            out.append(f"ror {b}, {b}, #7")
++        return out
++
++    def neon_half(quads, base):
++        out = []
++        cols = [(f"v{ai}", f"v{bi}", f"v{ci}", f"v{di}", base + 2 * k, base + 2 * k + 1)
++                for k, (ai, bi, ci, di) in enumerate(quads)]
++        for a, _, _, _, mx, _ in cols:
++            out.append(f"add {a}.4s, {a}.4s, v{16 + mx}.4s")
++        for a, b, _, _, _, _ in cols:
++            out.append(f"add {a}.4s, {a}.4s, {b}.4s")
++        for a, _, _, d, _, _ in cols:
++            out.append(f"xar {d}.2d, {d}.2d, {a}.2d, #16")
++        for _, _, c, d, _, _ in cols:
++            out.append(f"add {c}.4s, {c}.4s, {d}.4s")
++        for _, b, c, _, _, _ in cols:
++            out.append(f"xar {b}.2d, {b}.2d, {c}.2d, #12")
++        for _, _, _, _, _, my in cols:
++            if my == 15:
++                out.append(f"ldr q31, [sp, #{f_m15}]")
++        for a, _, _, _, _, my in cols:
++            src = "v31" if my == 15 else f"v{16 + my}"
++            out.append(f"add {a}.4s, {a}.4s, {src}.4s")
++        for a, b, _, _, _, _ in cols:
++            out.append(f"add {a}.4s, {a}.4s, {b}.4s")
++        for a, _, _, d, _, _ in cols:
++            out.append(f"xar {d}.2d, {d}.2d, {a}.2d, #8")
++        for _, _, c, d, _, _ in cols:
++            out.append(f"add {c}.4s, {c}.4s, {d}.4s")
++        for _, b, c, _, _, _ in cols:
++            out.append(f"xar {b}.2d, {b}.2d, {c}.2d, #7")
++        return out
++
++    for inst in interleave(sc_half(COLS, 0), neon_half(COLS, 0)):
++        e(inst)
++    for inst in interleave(sc_half(DIAGS, 8), neon_half(DIAGS, 8)):
++        e(inst)
++
++    e("add x5, x5, #16")
++    e("cmp x5, x6")
++    e("b.eq L_x3s_out")
++
++    # BLAKE3 message permutation for NEON v16..v30 + [sp, #128] (two disjoint 8-cycles):
++    # Cycle 1: 0 <- 2 <- 3 <- 10 <- 12 <- 9 <- 11 <- 5 <- 0
++    e("mov v31.16b, v16.16b")
++    e("mov v16.16b, v18.16b")
++    e("mov v18.16b, v19.16b")
++    e("mov v19.16b, v26.16b")
++    e("mov v26.16b, v28.16b")
++    e("mov v28.16b, v25.16b")
++    e("mov v25.16b, v27.16b")
++    e("mov v27.16b, v21.16b")
++    e("mov v21.16b, v31.16b")
++    # Cycle 2: 15 <- 8 <- 1 <- 6 <- 4 <- 7 <- 13 <- 14 <- 15
++    e(f"ldr q31, [sp, #{f_m15}]")
++    e(f"str q24, [sp, #{f_m15}]")
++    e("mov v24.16b, v17.16b")
++    e("mov v17.16b, v22.16b")
++    e("mov v22.16b, v20.16b")
++    e("mov v20.16b, v23.16b")
++    e("mov v23.16b, v29.16b")
++    e("mov v29.16b, v30.16b")
++    e("mov v30.16b, v31.16b")
++    e("b L_x3s_rnd")
++
++    L.append("L_x3s_out:")
++    # Lane 0 (scalar): 32 bytes to [x4, #0..32)
++    for i in range(8):
++        e(f"eor {sc[i]}, {sc[i]}, {sc[8 + i]}")
++    for i in range(0, 8, 2):
++        e(f"stp {sc[i]}, {sc[i + 1]}, [x4, #{4 * i}]")
++
++    # Lanes 1 & 2 (NEON dup): 32 bytes each to [x4, #32..64) and [x4, #64..96)
++    for i in range(8):
++        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
++    e("zip1 v16.2d, v0.2d, v1.2d")
++    e("zip1 v17.2d, v2.2d, v3.2d")
++    e("zip2 v18.2d, v0.2d, v1.2d")
++    e("zip2 v19.2d, v2.2d, v3.2d")
++    e("uzp1 v16.4s, v16.4s, v17.4s")
++    e("uzp1 v18.4s, v18.4s, v19.4s")
++    e("zip1 v20.2d, v4.2d, v5.2d")
++    e("zip1 v21.2d, v6.2d, v7.2d")
++    e("zip2 v22.2d, v4.2d, v5.2d")
++    e("zip2 v23.2d, v6.2d, v7.2d")
++    e("uzp1 v20.4s, v20.4s, v21.4s")
++    e("uzp1 v22.4s, v22.4s, v23.4s")
++    e("stp q16, q20, [x4, #32]")
++    e("stp q18, q22, [x4, #64]")
++
++    e("add x0, x0, #192")
++    e("add x4, x4, #96")
++    e("subs x1, x1, #1")
++    e("b.ne L_x3s_loop")
++
++    for i, r in enumerate(range(8, 16, 2)):
++        e(f"ldp d{r}, d{r + 1}, [sp, #{f_d8 + 16 * i}]")
++    for i, r in enumerate(range(19, 27, 2)):
++        e(f"ldp x{r}, x{r + 1}, [sp, #{f_x19 + 16 * i}]")
++    e(f"add sp, sp, #{frame}")
++    L.append("L_x3s_done:")
++    e("ret")
++
++    L.append(".p2align 4")
++    L.append("L_x3s_sched:")
++    for row in SCHEDULE:
++        L.append("    .byte " + ", ".join(str(4 * w) for w in row))
++    L.append("L_x3s_sched_end:")
++    L.extend([
++        f".globl _{name}_end",
++        f".globl {name}_end",
++        f"_{name}_end:",
++        f"{name}_end:",
++    ])
++    return "\n".join(L)
++
++
++
++
++def emit_neon_x2_sha3_one_block():
++    """Compact (~0.76 KiB) rolled 7-round 2-lane AArch64 FEAT_SHA3 NEON engine
++    (`xar` dup layout, all 16 message words resident in `v16..v31`, 80 B stack
++    frame, zero GP callee spills) for contiguous 64-byte one-block 2-message
++    batches (`counter = 0`):
++      `blake3_servil_neon_x2_sha3_one_block(input=x0, key=x1, flags_len=w2, out=x3)`
++
++    ABI:
++      x0 = input (`128` bytes, 2 x 64 B zero-padded blocks)
++      x1 = key (8 x u32)
++      w2 = flags (bits 0..7) | (block_len << 16) (bits 16..23)
++      x3 = out (`64` bytes, 2 x 32 B digests)
++    """
++    name = "blake3_servil_neon_x2_sha3_one_block"
++    L = [
++        f".globl _{name}",
++        f".globl {name}",
++        ".p2align 6",
++        f"_{name}:",
++        f"{name}:",
++    ]
++    e = lambda inst: L.append(f"    {inst}")
++
++    e("sub sp, sp, #80")
++    for i, r in enumerate(range(8, 16, 2)):
++        e(f"stp d{r}, d{r + 1}, [sp, #{16 * i}]")
++
++    for q in range(4):
++        e(f"ldr q0, [x0, #{16 * q}]")
++        e(f"ldr q1, [x0, #{64 + 16 * q}]")
++        e("zip1 v2.4s, v0.4s, v1.4s")
++        e("zip2 v3.4s, v0.4s, v1.4s")
++        dst = 16 + 4 * q
++        e(f"zip1 v{dst + 0}.4s, v2.4s, v2.4s")
++        e(f"zip2 v{dst + 1}.4s, v2.4s, v2.4s")
++        e(f"zip1 v{dst + 2}.4s, v3.4s, v3.4s")
++        e(f"zip2 v{dst + 3}.4s, v3.4s, v3.4s")
++
++    e("ldp q0, q1, [x1]")
++    for k in range(3, -1, -1):
++        e(f"dup v{4 + k}.4s, v1.s[{k}]")
++    for k in range(3, -1, -1):
++        e(f"dup v{k}.4s, v0.s[{k}]")
++    for i in range(4):
++        e(f"mov w8, #{IV[i] & 0xffff}")
++        e(f"movk w8, #{IV[i] >> 16}, lsl #16")
++        e(f"dup v{8 + i}.4s, w8")
++    e("movi v12.4s, #0")
++    e("movi v13.4s, #0")
++    e("ubfx w8, w2, #16, #8")
++    e("and w9, w2, #0xff")
++    e("dup v14.4s, w8")
++    e("dup v15.4s, w9")
++
++    e("mov w8, #7")
++    L.append("L_x2s_rnd:")
++    for quads, base in ((COLS, 0), (DIAGS, 8)):
++        cols = [(ai, bi, ci, di, base + 2 * k, base + 2 * k + 1)
++                for k, (ai, bi, ci, di) in enumerate(quads)]
++        for ai, _, _, _, mx, _ in cols:
++            e(f"add v{ai}.4s, v{ai}.4s, v{16 + mx}.4s")
++        for ai, bi, _, _, _, _ in cols:
++            e(f"add v{ai}.4s, v{ai}.4s, v{bi}.4s")
++        for ai, _, _, di, _, _ in cols:
++            e(f"xar v{di}.2d, v{di}.2d, v{ai}.2d, #16")
++        for _, _, ci, di, _, _ in cols:
++            e(f"add v{ci}.4s, v{ci}.4s, v{di}.4s")
++        for _, bi, ci, _, _, _ in cols:
++            e(f"xar v{bi}.2d, v{bi}.2d, v{ci}.2d, #12")
++        for ai, _, _, _, _, my in cols:
++            e(f"add v{ai}.4s, v{ai}.4s, v{16 + my}.4s")
++        for ai, bi, _, _, _, _ in cols:
++            e(f"add v{ai}.4s, v{ai}.4s, v{bi}.4s")
++        for ai, _, _, di, _, _ in cols:
++            e(f"xar v{di}.2d, v{di}.2d, v{ai}.2d, #8")
++        for _, _, ci, di, _, _ in cols:
++            e(f"add v{ci}.4s, v{ci}.4s, v{di}.4s")
++        for _, bi, ci, _, _, _ in cols:
++            e(f"xar v{bi}.2d, v{bi}.2d, v{ci}.2d, #7")
++
++    e("subs w8, w8, #1")
++    e("b.eq L_x2s_out")
++
++    # BLAKE3 message schedule permutation via two disjoint 8-cycles:
++    # Cycle 1: 0 <- 2 <- 3 <- 10 <- 12 <- 9 <- 11 <- 5 <- 0
++    e("str q16, [sp, #64]")
++    e("mov v16.16b, v18.16b")
++    e("mov v18.16b, v19.16b")
++    e("mov v19.16b, v26.16b")
++    e("mov v26.16b, v28.16b")
++    e("mov v28.16b, v25.16b")
++    e("mov v25.16b, v27.16b")
++    e("mov v27.16b, v21.16b")
++    e("ldr q21, [sp, #64]")
++    # Cycle 2: 15 <- 8 <- 1 <- 6 <- 4 <- 7 <- 13 <- 14 <- 15
++    e("str q31, [sp, #64]")
++    e("mov v31.16b, v24.16b")
++    e("mov v24.16b, v17.16b")
++    e("mov v17.16b, v22.16b")
++    e("mov v22.16b, v20.16b")
++    e("mov v20.16b, v23.16b")
++    e("mov v23.16b, v29.16b")
++    e("mov v29.16b, v30.16b")
++    e("ldr q30, [sp, #64]")
++    e("b L_x2s_rnd")
++
++    L.append("L_x2s_out:")
++    for i in range(8):
++        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
++    e("zip1 v16.2d, v0.2d, v1.2d")
++    e("zip1 v17.2d, v2.2d, v3.2d")
++    e("zip2 v18.2d, v0.2d, v1.2d")
++    e("zip2 v19.2d, v2.2d, v3.2d")
++    e("uzp1 v16.4s, v16.4s, v17.4s")
++    e("uzp1 v18.4s, v18.4s, v19.4s")
++    e("zip1 v20.2d, v4.2d, v5.2d")
++    e("zip1 v21.2d, v6.2d, v7.2d")
++    e("zip2 v22.2d, v4.2d, v5.2d")
++    e("zip2 v23.2d, v6.2d, v7.2d")
++    e("uzp1 v20.4s, v20.4s, v21.4s")
++    e("uzp1 v22.4s, v22.4s, v23.4s")
++    e("stp q16, q20, [x3, #0]")
++    e("stp q18, q22, [x3, #32]")
++
++    for i, r in enumerate(range(8, 16, 2)):
++        e(f"ldp d{r}, d{r + 1}, [sp, #{16 * i}]")
++    e("add sp, sp, #80")
++    e("ret")
++    L.extend([
++        f".globl _{name}_end",
++        f".globl {name}_end",
++        f"_{name}_end:",
++        f"{name}_end:",
++    ])
++    return "\n".join(L)
++
++
+ def main():
+     parts = [
+         "// Generated by tools/gen_packed_neon.py; direct-load NEON 8+3 Packed<16/32/64>, PackedTweak<16/32/64>, compress_at<16/32>, compact rolled x4 (PackedTweak<16/32/64> + one_block), xof0, and tweak_{chain16,chain16_strided,range0,range16,seq32,merkle8} contracts in its header.",
+         ".text",
+     ]
+     for n in (16, 32, 64):
+-        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed{n}", n))
+-    for n in (16, 32, 64):
+-        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed_tweak{n}", n, tweak=True))
++        seq_name = "blake3_servil_neon_p11_tweak_seq32" if n == 32 else None
++        parts.append(emit_kernel(f"blake3_servil_neon_p11_packed_tweak{n}", n, seq32_name=seq_name))
+     parts.append(emit_compress_at("blake3_servil_aarch64_compress_at16", 16, reg_msg=True))
+     parts.append(emit_compress_at("blake3_servil_aarch64_compress_at32", 32, reg_msg=False))
+     parts.append(emit_neon_x4_unified())
+-    parts.append(emit_neon_tweak_chain16("blake3_servil_neon_p11_tweak_chain16"))
+-    parts.append(emit_neon_tweak_chain16_strided("blake3_servil_neon_p11_tweak_chain16_strided"))
+-    parts.append(emit_neon_xof0("blake3_servil_neon_p11_xof0"))
+-    parts.append(emit_neon_xof0("blake3_servil_neon_p11_tweak_range0", range0=True))
++    parts.append(emit_neon_tweak_chain16_pair("blake3_servil_neon_p11_tweak_chain16_strided", "blake3_servil_neon_p11_tweak_chain16"))
++    parts.append(emit_neon_xof0_pair("blake3_servil_neon_p11_xof0", "blake3_servil_neon_p11_tweak_range0"))
+     parts.append(emit_neon_tweak_range16("blake3_servil_neon_p11_tweak_range16"))
+-    parts.append(emit_neon_tweak_seq32("blake3_servil_neon_p11_tweak_seq32"))
+     parts.append(emit_aarch64_merkle_path("blake3_servil_aarch64_merkle_path"))
+     parts.append(emit_neon_tweak_merkle8("blake3_servil_neon_tweak_merkle8"))
++    parts.append(emit_neon_x3_sha3_one_block())
++    parts.append(emit_neon_x2_sha3_one_block())
+     parts.append('#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif')
+     print("\n\n".join(parts))
+ 
+

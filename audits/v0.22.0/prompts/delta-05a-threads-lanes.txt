@@ -1,0 +1,1478 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-05a-threads-lanes`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/threads/src/lanes.rs b/threads/src/lanes.rs
+index fdb4208f..5dc74e93 100644
+--- a/threads/src/lanes.rs
++++ b/threads/src/lanes.rs
+@@ -329,7 +329,7 @@ fn spare_pool() -> Option<(&'static Pool, Caller<'static>)> {
+ /// second borrow is a bug and stops (RefCell).
+ struct Scratch {
+     pieces: Vec<Piece>,
+-    cvs: Vec<ChainingValue>,
++    cvs: Vec<core::mem::MaybeUninit<ChainingValue>>,
+ }
+ 
+ /// The pieces a thread's scratch holds after [`initialize`]: a 64 MiB
+@@ -358,16 +358,12 @@ pub(crate) fn prepare_thread() {
+         s.cvs.reserve(PREPARED_PIECES);
+     });
+     let _ = sources::try_job_source();
+-    #[cfg(target_arch = "aarch64")]
+-    if crate::has_sme2() {
+-        blake3_servil_core::__private::prepare_sme2_scratch();
+-    }
+ }
+ 
+ /// `cut` fills this thread's scratch with a job's pieces; `job` runs with
+ /// what `cut` returned, the pieces, and this thread's reusable chaining-value
+ /// vector (left untouched for non-tree jobs that do not need CVs).
+-fn with_scratch<C, T>(cut: impl FnOnce(&mut Vec<Piece>) -> C, job: impl FnOnce(C, &[Piece], &mut Vec<ChainingValue>) -> T) -> T {
++fn with_scratch<C, T>(cut: impl FnOnce(&mut Vec<Piece>) -> C, job: impl FnOnce(C, &[Piece], &mut Vec<core::mem::MaybeUninit<ChainingValue>>) -> T) -> T {
+     SCRATCH.with(|s| {
+         let mut s = s.try_borrow_mut().expect("one pool call at a time on a thread");
+         let Scratch { pieces, cvs } = &mut *s;
+@@ -377,6 +373,12 @@ fn with_scratch<C, T>(cut: impl FnOnce(&mut Vec<Piece>) -> C, job: impl FnOnce(C
+     })
+ }
+ 
++/// Minimum message size for switching all-core non-`near` Zen 5 `Work::Tree`
++/// pieces from 32-way `k32` to 16-way AVX-512 (`BLAKE3 #185`): at 32 MiB+
++/// across all SMT siblings, two 32-way siblings contend for 16 ways of Zen 5's
++/// 12-way 48 KiB L1D (`2 * 8 > 12`), whereas 16-way uses `2 * 4 = 8 <= 12`.
++const NARROW_AVX512_MIN_LEN: usize = 32 * 1024 * 1024;
++
+ /// The subtree pieces of `input` at chunk `counter` and their chaining
+ /// values, hashed over the pool (the SME2 thread's prefix first, where it
+ /// takes one), handed to `merge`: the whole pieces' values (every piece
+@@ -392,16 +394,27 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
+         |pieces| cut_with_prefix(pieces, input.len(), threads, prefix),
+         |own, pieces, cvs| {
+             cvs.clear();
+-            cvs.resize(pieces.len(), ChainingValue::unset());
++            cvs.resize(pieces.len(), core::mem::MaybeUninit::uninit());
+             let own_core = tree.clone().on_this_core();
+             let mut last = None;
+-            let work =
+-                Work::Tree { input, pieces, cvs: cvs.as_mut_ptr(), last: &mut last, tree: own_core.clone(), own_tree: tree.clone(), own_turn: &turn, counter };
++            let work = Work::Tree {
++                input,
++                pieces,
++                cvs: cvs.as_mut_ptr().cast(),
++                last: &mut last,
++                tree: own_core.clone(),
++                own_tree: tree.clone(),
++                own_turn: &turn,
++                counter,
++                narrow: !plan.near() && input.len() >= NARROW_AVX512_MIN_LEN,
++            };
+             pool.run_job(work, pieces.len(), own, threads, plan.near());
+             plan.done();
+             drop(turn);
+             let whole = pieces.len() - 1;
+-            merge(pieces, &mut cvs[..whole], last.expect("the job hashed its last piece"), &own_core)
++            // Sound: `pool.run_job` ran every piece `0..whole`, initializing each `cvs[i]`.
++            let whole_cvs = unsafe { core::slice::from_raw_parts_mut(cvs.as_mut_ptr().cast::<ChainingValue>(), whole) };
++            merge(pieces, whole_cvs, last.expect("the job hashed its last piece"), &own_core)
+         },
+     )
+ }
+@@ -465,10 +478,12 @@ fn run_ranges(
+ /// or more, in `tree`'s mode, over the machine's threads (a smaller batch
+ /// is the caller's, on its own thread: the public call's short path).
+ pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::Part, outputs: &mut [[u8; crate::OUT_LEN]]) {
++    let batch = batch.as_part();
+     let (input, slot) = (batch.bytes(), batch.slot());
+     assert_eq!(Some(input.len()), slot.checked_mul(outputs.len()), "input holds one slot per output");
+     let count = outputs.len();
+-    run_ranges(tree, places::Kind::Messages, input.len(), RangeInput::Messages(batch), outputs, |pieces, threads| cut_messages(pieces, count, slot, threads));
++    let footprint = input.len().saturating_add(count.saturating_mul(crate::OUT_LEN));
++    run_ranges(tree, places::Kind::Messages, footprint, RangeInput::Messages(batch), outputs, |pieces, threads| cut_messages(pieces, count, slot, threads));
+ }
+ 
+ /// [`crate::throughput::hash_each_multithreaded`]'s pool job: the items under
+@@ -538,22 +553,17 @@ fn cut_messages(pieces: &mut Vec<Piece>, count: usize, message_len: usize, threa
+ /// published by then, and a panic on the spawning worker alone would
+ /// leave calls waiting on workers that never start.
+ fn started<T>(spawned: std::io::Result<T>) -> T {
+-    spawned.unwrap_or_else(|error| stop(&format!("BLAKE3: start a worker thread: {error}\n")))
++    spawned.unwrap_or_else(|_| stop())
+ }
+ 
+-/// Say why, and end the process, from a thread the pool's callers may be
+-/// waiting on. Delegates to `blake3_servil_core::__private::fail_stop`
+-/// (see `self_test::fail_stop_bytes` for the best-effort `alarm(1)`/`poll(0)`/
+-/// `write(2)`/`alarm(0)` + `abort()` sequence and its signal/socket caveats).
++/// End the process immediately with zero I/O, from a thread the pool's callers
++/// may be waiting on. Delegates to `blake3_servil_core::__private::fail_stop`.
+ ///
+ /// A panic is not this: it goes through the process's panic hook before
+-/// anything here runs. The standard hook ordinarily writes its message to
+-/// descriptor 2 without asking first, and a hook of the program's does what it
+-/// does, for as long as it takes. The stops that follow a panic on a pool
+-/// thread (`AbortOnUnwind`, a worker's own) say their words that way.
++/// anything here runs (`AbortOnUnwind`, a worker's own).
+ #[cold]
+-pub(crate) fn stop(why: &str) -> ! {
+-    blake3_servil_core::__private::fail_stop(why)
++pub(crate) fn stop() -> ! {
++    blake3_servil_core::__private::fail_stop()
+ }
+ 
+ #[cfg(all(test, unix))]
+@@ -561,37 +571,6 @@ pub(crate) fn fail_worker_start_for_test() {
+     started::<()>(Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)));
+ }
+ 
+-/// For the tests: descriptor 2 becomes the writing end of a pipe that is
+-/// full and that nobody reads, as a caller's stderr is while its reader
+-/// waits for the caller.
+-#[cfg(all(test, unix))]
+-pub(crate) fn fill_stderr_for_test() {
+-    unsafe extern "C" {
+-        fn pipe(ends: *mut i32) -> i32;
+-        fn dup2(from: i32, to: i32) -> i32;
+-        fn fcntl(fd: i32, command: i32, ...) -> i32;
+-        fn write(fd: i32, bytes: *const core::ffi::c_void, len: usize) -> isize;
+-    }
+-    const F_SETFL: i32 = 4;
+-    #[cfg(target_os = "linux")]
+-    const O_NONBLOCK: i32 = 0o4000;
+-    #[cfg(not(target_os = "linux"))]
+-    const O_NONBLOCK: i32 = 4;
+-    let mut ends = [0i32; 2];
+-    let block = [0u8; 4096];
+-    // Sound: pipe writes two descriptors, which this process then owns;
+-    // each write reads bytes of `block`.
+-    unsafe {
+-        assert_eq!(pipe(ends.as_mut_ptr()), 0);
+-        assert_eq!(fcntl(ends[1], F_SETFL, O_NONBLOCK), 0);
+-        // Whole pages, then single bytes, until it takes no more.
+-        while write(ends[1], block.as_ptr().cast(), block.len()) > 0 {}
+-        while write(ends[1], block.as_ptr().cast(), 1) > 0 {}
+-        assert_eq!(fcntl(ends[1], F_SETFL, 0), 0);
+-        assert_eq!(dup2(ends[1], 2), 2);
+-    }
+-}
+-
+ /// Ends the process if dropped: held while a job is published, or while a
+ /// stream's body runs, and forgotten once the workers are done, so it drops
+ /// only when the caller unwinds with workers possibly still reading its
+@@ -600,7 +579,7 @@ struct AbortOnUnwind;
+ 
+ impl Drop for AbortOnUnwind {
+     fn drop(&mut self) {
+-        std::process::abort()
++        stop()
+     }
+ }
+ 
+@@ -649,6 +628,9 @@ enum Work<'a> {
+         own_turn: &'a Sme2Turn,
+         /// The chunk counter at `input`'s first byte.
+         counter: u64,
++        /// Whether this job spans all places (non-`near`), where Zen 5 SMT
++        /// siblings share a 12-way L1D and prefer 16-way over 32-way AVX-512.
++        narrow: bool,
+     },
+     /// Ranges of a batch of messages of one length, each in its slot of
+     /// whole blocks in `input` (`offset` and `len` count messages); one
+@@ -667,7 +649,7 @@ impl Job<'_> {
+     /// first (a tree's prefix), which run on the kernels its turn gave it.
+     unsafe fn hash_piece(&self, index: usize, own: bool) {
+         match &self.work {
+-            Work::Tree { input, pieces, cvs, last, tree, own_tree, own_turn, counter } => {
++            Work::Tree { input, pieces, cvs, last, tree, own_tree, own_turn, counter, narrow } => {
+                 let piece = pieces[index];
+                 let bytes = &input[piece.offset..][..piece.len];
+                 let chunk = counter + (piece.offset / CHUNK_LEN) as u64;
+@@ -686,6 +668,8 @@ impl Job<'_> {
+                 assert!(place << level == chunk, "a piece of {} bytes at chunk {chunk}", piece.len);
+                 let cv = if own {
+                     blake3_servil_core::__private::tree_subtree_cv_under(&own_tree, own_turn, level, place, bytes)
++                } else if *narrow {
++                    blake3_servil_core::__private::tree_subtree_cv_narrow(&tree, level, place, bytes)
+                 } else {
+                     tree.subtree_cv(level, place, bytes)
+                 };
+@@ -801,6 +785,73 @@ fn prefix_for(turn: &Sme2Turn, len: usize, threads: usize) -> usize {
+ /// subtree, which it hashes on SME2 alone.
+ const MAX_PREFIX_PIECE_LEN: usize = 1 << 20;
+ 
++/// Map raw `hw.nperflevels`, `hw.perflevel0.physicalcpu`, and
++/// `hw.perflevel1.physicalcpu` counts into `(p0, mid)`.
++///
++/// On 3-tier Apple Silicon (`nlevels >= 3`, e.g., Apple M6: 2 Super + 4 Mid +
++/// 6 E), `perflevel1` is the Mid tier. On 2-tier Apple Silicon (`nlevels == 2`,
++/// e.g., base Apple M4: 4 P + 6 E; M4 Max: 12 P + 4 E), there is no Mid tier
++/// so `perflevel1` holds E-cores and `mid` is `0`.
++#[cfg_attr(not(any(all(target_arch = "aarch64", target_os = "macos"), test)), allow(dead_code))]
++fn classify_macos_perflevels(nlevels: usize, p0: usize, p1: usize) -> (usize, usize) {
++    (p0, if nlevels >= 3 { p1 } else { 0 })
++}
++
++/// Cached macOS heterogeneous core-tier counts `(p0, mid)` queried once via
++/// `sysctlbyname` (`hw.nperflevels`, `hw.perflevel0.physicalcpu`,
++/// `hw.perflevel1.physicalcpu`).
++#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
++fn macos_perflevels() -> (usize, usize) {
++    static LEVELS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
++    *LEVELS.get_or_init(|| {
++        unsafe extern "C" {
++            fn sysctlbyname(
++                name: *const core::ffi::c_char,
++                oldp: *mut core::ffi::c_void,
++                oldlenp: *mut usize,
++                newp: *const core::ffi::c_void,
++                newlen: usize,
++            ) -> core::ffi::c_int;
++        }
++        let read_u32 = |name: &core::ffi::CStr| -> usize {
++            let mut val: u32 = 0;
++            let mut len = core::mem::size_of::<u32>();
++            // Sound: `name` is NUL-terminated; `val` is writable for `len` bytes; `newp` is null.
++            let rc = unsafe { sysctlbyname(name.as_ptr(), (&raw mut val).cast(), &raw mut len, core::ptr::null(), 0) };
++            if rc == 0 && len == core::mem::size_of::<u32>() { val as usize } else { 0 }
++        };
++        let nlevels = read_u32(c"hw.nperflevels");
++        let p0 = read_u32(c"hw.perflevel0.physicalcpu");
++        let p1 = if nlevels >= 3 { read_u32(c"hw.perflevel1.physicalcpu") } else { 0 };
++        classify_macos_perflevels(nlevels, p0, p1)
++    })
++}
++
++/// Pure share computation for `sme2_prefix`, parameterized by detected macOS
++/// core-tier counts `(p0, mid)` (`(0, 0)` on non-macOS targets; `mid == 0` on
++/// 2-tier Apple Silicon such as base M4 / M4 Max).
++/// On heterogeneous Apple Silicon where P/Super cores are a minority
++/// (`p0 * 2 < threads` — e.g., Apple M6's 2 Super + 4 Mid + 6 E = 12 cores,
++/// or base Apple M4's 4 P + 0 Mid + 6 E = 10 cores), the non-SME2 workers
++/// average below a P/Super core, so weighting each remaining tier (`100`
++/// P/Super / `85` Mid / `60` E against `185` for SME2, ~18.8% share on M6)
++/// balances SME2 against the NEON workers while leaving P-core-majority
++/// machines (M4 Max: 12 P + 4 E = 16 cores) unchanged.
++#[cfg_attr(not(any(target_arch = "aarch64", test)), allow(dead_code))]
++fn sme2_prefix_for_levels(len: usize, threads: usize, p0: usize, mid_cores: usize) -> usize {
++    let share = if p0 > 0 && p0 * 2 < threads {
++        let p0_rest = p0.saturating_sub(1).min(threads - 1);
++        let mid = mid_cores.min(threads - 1 - p0_rest);
++        let eff = threads - 1 - p0_rest - mid;
++        let other_x100 = p0_rest * 100 + mid * 85 + eff * 60;
++        let sme2_x100 = 185usize;
++        (len / (sme2_x100 + other_x100)) * sme2_x100
++    } else {
++        len / (100 + (threads - 1) * 10000 / 165) * 100
++    };
++    if share >= MAX_PIECE_LEN { share } else { 0 }
++}
++
+ /// The SME2 thread's share of an input that `threads` threads hash,
+ /// itself included: its speed over theirs, about 1.65 NEON threads' worth
+ /// (M4 Max and the VM on it: the best split of 1 to 64 MiB put 62% on SME2
+@@ -811,8 +862,11 @@ const MAX_PREFIX_PIECE_LEN: usize = 1 << 20;
+ /// sixteen threads, a 24 KiB prefix: +18-20%).
+ #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+ fn sme2_prefix(len: usize, threads: usize) -> usize {
+-    let share = len / (100 + (threads - 1) * 10000 / 165) * 100;
+-    if share >= MAX_PIECE_LEN { share } else { 0 }
++    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
++    let (p0, p1) = macos_perflevels();
++    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
++    let (p0, p1) = (0, 0);
++    sme2_prefix_for_levels(len, threads, p0, p1)
+ }
+ 
+ /// The hash of the message of `len` bytes that `pieces` tile from zero,
+@@ -840,7 +894,7 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
+     let mut count = cvs.len();
+     let mut width = MIN_PIECE_LEN;
+     const MAX_PARENTS: usize = 32;
+-    let mut out = [ChainingValue::unset(); MAX_PARENTS];
++    let mut out = [core::mem::MaybeUninit::uninit(); MAX_PARENTS];
+     while count > 1 {
+         let prefix = whole.partition_point(|p| p.len > width);
+         // Debug-only: pieces longer than `width` carried forward from earlier rounds always stay within the live `count` entries.
+@@ -853,8 +907,8 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
+             // The inner loop's variant: each call merges at least one pair.
+             assert!(children >= 2, "a parents call with under two children");
+             let parents = children / 2;
+-            tree.parent_cvs(&cvs[read..read + children], &mut out[..parents]);
+-            cvs[write..write + parents].copy_from_slice(&out[..parents]);
++            let written = tree.parent_cvs(&cvs[read..read + children], &mut out[..parents]);
++            cvs[write..write + parents].copy_from_slice(written);
+             read += children;
+             write += parents;
+         }
+@@ -870,12 +924,10 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
+     (cvs[0], last)
+ }
+ 
+-/// The tests' way to the pool: the public call, the bytes in blocks.
++/// The tests' way to the pool: the public call directly on `&[u8]`.
+ #[cfg(test)]
+ fn hash_mt(input: &[u8], mode: crate::Mode) -> Hash {
+-    let mut blocks = std::vec![crate::throughput::Block([0; 64]); input.len().div_ceil(64)];
+-    crate::throughput::Block::bytes_mut(&mut blocks)[..input.len()].copy_from_slice(input);
+-    crate::throughput::hash_multithreaded(mode, crate::throughput::Blocks::from_mut(&mut blocks, input.len()))
++    crate::throughput::hash_multithreaded(mode, input)
+ }
+ 
+ /// The tests' way to the pool for a batch: the public call, on `input`'s
+@@ -921,23 +973,6 @@ fn cut_items_vec(items: &[&[u8]], threads: usize) -> Vec<Piece> {
+ /// The chaining value of the subtree covering `pieces` (in offset order,
+ /// tiling one subtree): the piece's own value for one piece, else the
+ /// parent of its two halves, cut at the subtree's left-subtree boundary.
+-#[cfg(test)]
+-fn subtree_cv(pieces: &[Piece], cvs: &[[u8; crate::OUT_LEN]], mode: crate::Mode) -> [u8; crate::OUT_LEN] {
+-    // Debug-only: recursive internal helper; caller allocates one CV per piece.
+-    debug_assert_eq!(pieces.len(), cvs.len());
+-    if pieces.len() == 1 {
+-        return cvs[0];
+-    }
+-    let offset = pieces[0].offset;
+-    let len: usize = pieces.iter().map(|p| p.len).sum();
+-    let boundary = offset + crate::throughput::left_len(len as u64) as usize;
+-    let split = pieces.partition_point(|p| p.offset < boundary);
+-    assert!(split > 0 && split < pieces.len() && pieces[split].offset == boundary, "pieces do not tile the tree");
+-    let left = subtree_cv(&pieces[..split], &cvs[..split], mode);
+-    let right = subtree_cv(&pieces[split..], &cvs[split..], mode);
+-    crate::test::official::parent(mode, &left, &right, false)
+-}
+-
+ /// The pool: threads - 1 workers (the calling thread hashes too) taking from the registered sources
+ /// ([`sources`]), the SME2 thread beside them where the CPU has SME2, and
+ /// the record of which workers are parked.
+@@ -951,6 +986,10 @@ struct Pool {
+     /// Which workers are parked, how one parks without missing work, and
+     /// how a publisher wakes one (crate::park, which Shuttle checks).
+     park: crate::park::Park,
++    /// Last physical core observed for each worker before parking on Linux SMT
++    /// hosts (`places::NO_CORE` when unset; BLAKE3 #237).
++    #[cfg(target_os = "linux")]
++    worker_cores: Box<[Aligned128<core::sync::atomic::AtomicU16>]>,
+ }
+ 
+ /// Create the pool and start its threads in the background, once per
+@@ -971,7 +1010,15 @@ pub(crate) fn initialize(requested: Option<core::num::NonZeroUsize>) -> usize {
+     );
+     // With one thread, none beside the caller: no SME2 thread either.
+     let sme2 = threads > 1 && cfg!(target_arch = "aarch64") && crate::has_sme2();
+-    let pool = Pool { callers: AtomicUsize::new(0), threads, sme2, park: crate::park::Park::new(Pool::workers_of(threads), crate::park::FANOUT) };
++    let workers = Pool::workers_of(threads);
++    let pool = Pool {
++        callers: AtomicUsize::new(0),
++        threads,
++        sme2,
++        park: crate::park::Park::new(workers, crate::park::FANOUT),
++        #[cfg(target_os = "linux")]
++        worker_cores: (0..workers).map(|_| Aligned128(core::sync::atomic::AtomicU16::new(places::NO_CORE))).collect(),
++    };
+     #[cfg(unix)]
+     if threads > 1 {
+         // Before any thread starts: a child forked from here on has none
+@@ -1251,6 +1298,9 @@ pub(crate) mod places {
+         };
+         /// The thread's last learning job: its kind and class, and when it ended.
+         static LAST: core::cell::Cell<Option<(Kind, usize, std::time::Instant)>> = const { core::cell::Cell::new(None) };
++        /// Whether the thread's previous `Kind::Messages` job on a known-L3
++        /// multi-CCX place ran across every place (`Reach::All`).
++        static LAST_MESSAGES_ALL: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+     }
+ 
+     /// What a job cost, for learning, in nanoseconds: `job` is its own
+@@ -1298,17 +1348,25 @@ pub(crate) mod places {
+         /// threads: all of them, where the workers have no places, where
+         /// the caller's place has none, and from FAR_LEN up. On well-staffed
+         /// multi-CCX places (`>= 8` threads sharing one L3), single-message
+-        /// trees fitting inside `L3 / 4` stay local (`Reach::Near`), avoiding
+-        /// cross-CCX coherence bounce on caller-written buffers after gaps
+-        /// where `Learned` cannot observe the caller's write time.
++        /// trees fitting inside `L3 / 4` and message batches whose combined
++        /// input-and-output working set (`len`) fits inside `3 * L3 / 4` stay
++        /// local (`Reach::Near`), avoiding cross-CCX coherence bounce and
++        /// cross-workload `Learned` interference between small-leaf Merkle
++        /// trees and batch calls.
+         pub(crate) fn new(kind: Kind, len: usize, all: usize) -> Plan {
+             let Some((near, near_tree_cap)) = near_info() else {
+                 return Plan { threads: all, in_flight: 1, near: false, learning: None };
+             };
++            if near_tree_cap != 0 && kind == Kind::Messages {
++                let stay = stays_near(kind, len, near_tree_cap, LAST_MESSAGES_ALL.get());
++                LAST_MESSAGES_ALL.set(!stay);
++                let threads = if stay { (near + 1).min(all) } else { all };
++                return Plan { threads, in_flight: 1, near: stay, learning: None };
++            }
+             if len >= FAR_LEN {
+                 return Plan { threads: all, in_flight: 1, near: false, learning: None };
+             }
+-            if kind == Kind::Tree && near_tree_cap != 0 && len <= near_tree_cap {
++            if stays_near(kind, len, near_tree_cap, false) {
+                 return Plan { threads: (near + 1).min(all), in_flight: 1, near: true, learning: None };
+             }
+             let reach = LEARNED.with(|l| l[kind as usize][class(len)].get().choose());
+@@ -1413,6 +1471,29 @@ pub(crate) mod places {
+         digits.parse::<usize>().ok()?.checked_mul(mult)
+     }
+ 
++    /// Whether a job of `kind` and working-set size `len` stays on the caller's
++    /// place directly without consulting `Learned`. Single-message trees stay
++    /// local up to `L3 / 4` (`near_tree_cap`). On known-L3 multi-CCX places,
++    /// equal-length message batches (where `len` counts input plus output
++    /// bytes) decide directly with `L3 / 4`..`3 * L3 / 4` hysteresis: fresh
++    /// batches stay local up to `3 * L3 / 4` (`3 * near_tree_cap`), larger
++    /// batches run across all CCXs without trialing `Reach::Near`, and
++    /// shrinking layers following an all-CCX batch stay across all CCXs until
++    /// their working set drops to `L3 / 4` (`near_tree_cap`).
++    pub(super) const fn stays_near(kind: Kind, len: usize, near_tree_cap: usize, prev_messages_all: bool) -> bool {
++        if near_tree_cap == 0 {
++            return false;
++        }
++        match kind {
++            Kind::Tree => len <= near_tree_cap,
++            Kind::Messages => {
++                let limit = if prev_messages_all { near_tree_cap } else { near_tree_cap.saturating_mul(3) };
++                len <= limit
++            }
++            Kind::Each | Kind::PipelineBatch => false,
++        }
++    }
++
+     /// Single-message tree length threshold kept on a place directly (`L3 / 4`,
+     /// leaving room for both source and destination buffers inside half of one
+     /// CCX L3) when the place has at least 7 workers (`>= 8` threads with the
+@@ -1426,6 +1507,38 @@ pub(crate) mod places {
+     /// Set once `settle` has run, with places or without.
+     static SETTLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+ 
++    /// Physical-core map for Linux SMT hosts (BLAKE3 #237): lets a worker on an
++    /// active `Pipeline` producer's SMT sibling yield to another core and park
++    /// quietly instead of contending with the producer's room copies.
++    #[cfg(target_os = "linux")]
++    struct Smt {
++        core_of_cpu: Box<[u16]>,
++    }
++
++    #[cfg(target_os = "linux")]
++    static SMT: OnceLock<Smt> = OnceLock::new();
++
++    /// Sentinel meaning "no active SMT core".
++    #[cfg(target_os = "linux")]
++    pub(crate) const NO_CORE: u16 = u16::MAX;
++
++    /// Physical core index of the calling thread on Linux SMT hosts, or `NO_CORE`
++    /// when SMT sibling avoidance is inactive (non-SMT hosts or single-core masks).
++    #[cfg(target_os = "linux")]
++    #[inline(always)]
++    pub(crate) fn current_smt_core() -> u16 {
++        if let Some(smt) = SMT.get() {
++            // Sound: sched_getcpu takes no arguments and accesses no caller memory.
++            let cpu = unsafe { sched_getcpu() };
++            if let Ok(c) = usize::try_from(cpu)
++                && let Some(&core) = smt.core_of_cpu.get(c)
++            {
++                return core;
++            }
++        }
++        NO_CORE
++    }
++
+     /// The places for `cpus` (in any order) and `workers` workers, started
+     /// by a thread on CPU `starter`: None with fewer than two caches, or
+     /// more than 256. The places are numbered from the starter's, its
+@@ -1756,7 +1869,57 @@ pub(crate) mod places {
+     /// its place when it next finds nothing to do (`take`), and every
+     /// parked worker is woken once so that it does; until the places are
+     /// set, wakes and jobs are as on a machine without them.
++    #[cfg(target_os = "linux")]
++    fn read_smt() -> Option<Smt> {
++        #[cfg(test)]
++        if test::PRETENDED.get().is_some() {
++            return None;
++        }
++        let allowed = affinity().ok()?;
++        let cpus: Vec<usize> = (0..CPUS).filter(|&c| has(&allowed, c)).collect();
++        let mut core_of_cpu = std::vec![NO_CORE; CPUS].into_boxed_slice();
++        let mut cores = 0u16;
++        let mut any_smt = false;
++        for &cpu in &cpus {
++            if core_of_cpu[cpu] != NO_CORE {
++                continue;
++            }
++            let text = std::fs::read_to_string(std::format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")).ok()?;
++            let sibs = cpu_set(&text)?;
++            let mut in_allowed = [0u64; CPUS / 64];
++            let mut count = 0usize;
++            for (i, w) in in_allowed.iter_mut().enumerate() {
++                *w = sibs[i] & allowed[i];
++                count += w.count_ones() as usize;
++            }
++            if count == 0 {
++                return None;
++            }
++            if count >= 2 {
++                any_smt = true;
++            }
++            if cores == NO_CORE {
++                return None;
++            }
++            let core_id = cores;
++            cores += 1;
++            for c in 0..CPUS {
++                if has(&in_allowed, c) {
++                    core_of_cpu[c] = core_id;
++                }
++            }
++        }
++        if !any_smt || cores < 2 {
++            return None;
++        }
++        Some(Smt { core_of_cpu })
++    }
++
+     pub(crate) fn settle(workers: usize) {
++        #[cfg(target_os = "linux")]
++        if let Some(smt) = read_smt() {
++            let _ = SMT.set(smt);
++        }
+         #[cfg(target_os = "linux")]
+         if let Some(cpus) = read()
+             // Sound: no arguments, no memory.
+@@ -1887,7 +2050,7 @@ pub(crate) mod places {
+                     Err(_) => false,
+                 }
+             };
+-            crate::initialize();
++            crate::initialize_multithreaded(None);
+             let has_workers = crate::lanes::pool_has_workers();
+             if has_workers {
+                 while !settled() {
+@@ -2927,6 +3090,18 @@ pub(crate) mod places {
+             assert_eq!(near_tree_cap_for(6, 32 * 1024 * 1024), 0, "places under 8 threads keep learning");
+             assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN - 1), 0, "undersized L3 keeps learning");
+             assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN), MIN_SPLIT_LEN);
++            let cap = near_tree_cap_for(15, 32 * 1024 * 1024);
++            assert!(stays_near(Kind::Tree, cap, cap, false));
++            assert!(!stays_near(Kind::Tree, cap + 1, cap, false));
++            assert!(stays_near(Kind::Messages, 24 * 1024 * 1024, cap, false), "16 MiB + 8 MiB digests fits 3/4 of 32 MiB L3");
++            assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024 + 1, cap, false));
++            assert!(stays_near(Kind::Messages, 8 * 1024 * 1024, cap, true), "after an all-CCX layer, <= L3/4 returns near");
++            assert!(!stays_near(Kind::Messages, 12 * 1024 * 1024, cap, true), "after an all-CCX layer, 12 MiB stays all-CCX");
++            assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024, cap, true), "after an all-CCX layer, 24 MiB stays all-CCX");
++            assert!(!stays_near(Kind::Messages, 48 * 1024 * 1024, cap, false), "1M x 16 B leaves + 32 MiB digests exceeds L3");
++            assert!(!stays_near(Kind::Messages, 4 * 1024 * 1024, 0, false));
++            assert!(!stays_near(Kind::Each, 4 * 1024 * 1024, cap, false));
++            assert!(!stays_near(Kind::PipelineBatch, 4 * 1024 * 1024, cap, false));
+         }
+ 
+         /// On every system the pool settles (with places or without), and
+@@ -3209,18 +3384,13 @@ fn pool() -> &'static Pool {
+ }
+ 
+ /// A multithreaded call before `initialize_multithreaded`: the caller broke
+-/// the contract. The crate's own unit tests, many small programs in one,
+-/// initialize here instead.
++/// the contract. Unit tests go through the same checked door as production.
+ #[cold]
+ #[inline(never)]
+ fn no_pool() -> &'static Pool {
+-    #[cfg(test)]
+-    {
+-        crate::initialize_multithreaded(None);
+-        POOL.get().expect("initialize_multithreaded created the pool")
+-    }
+-    #[cfg(not(test))]
+-    panic!("blake3-servil: call blake3_servil::initialize_multithreaded(None) once, before any multithreaded call or stream: it starts the threads they use")
++    panic!(
++        "blake3-servil: call blake3_servil_multithreaded::initialize_multithreaded(None) once, before any multithreaded call or stream: it starts the threads they use"
++    )
+ }
+ 
+ #[cfg(test)]
+@@ -3320,6 +3490,30 @@ impl Pool {
+         let mut placed = false;
+         let mut turn = sources::Turn::default();
+         loop {
++            #[cfg(target_os = "linux")]
++            match sources::run_one_for(me, &mut turn) {
++                sources::Step::Ran => continue,
++                sources::Step::SkippedSibling(skipped_src, core) => {
++                    // Running on an active Pipeline producer's SMT sibling while
++                    // holding `skipped_src`'s exclusive deferral slot: park
++                    // quietly without spinning so the producer gets 100% of its
++                    // physical core, then release the slot upon waking.
++                    if self.worker_cores[me].load(Ordering::Relaxed) != core {
++                        self.worker_cores[me].store(core, Ordering::Relaxed);
++                    }
++                    if !placed {
++                        placed = places::take(me);
++                    }
++                    let woke = self.park.park_unless(me, || stays_avoiding(placed, me, skipped_src));
++                    skipped_src.release_sibling_slot(me);
++                    if woke {
++                        self.park.pay_owed();
++                    }
++                    continue;
++                }
++                sources::Step::Empty => {}
++            }
++            #[cfg(not(target_os = "linux"))]
+             if sources::run_one(&mut turn) {
+                 continue;
+             }
+@@ -3350,6 +3544,14 @@ fn stays(placed: bool) -> bool {
+     sources::visible(false) || (!placed && places::settled())
+ }
+ 
++/// Like [`stays`], ignoring only `skipped_src` (for which `me` holds the
++/// exclusive single-worker deferral slot) so `me` parks cleanly while every
++/// other worker remains unconditionally eligible to serve `skipped_src`.
++#[cfg(target_os = "linux")]
++fn stays_avoiding(placed: bool, me: usize, skipped_src: &'static sources::Source) -> bool {
++    sources::visible_except(me, skipped_src) || (!placed && places::settled())
++}
++
+ /// How long a worker that finds nothing keeps looking while a stream is
+ /// open (more is coming) before it parks: 5 us. i7-12700K, against the
+ /// stream on the earlier pool: none cost small messages 9-12% (a park and
+@@ -3428,6 +3630,16 @@ pub(crate) mod sources {
+         /// Whether the current job stays with the workers of its caller's
+         /// place (a job under FAR_LEN, where workers have places).
+         near: core::sync::atomic::AtomicBool,
++        /// Physical core of the active pipeline publisher on Linux SMT hosts
++        /// (`places::NO_CORE` when inactive; BLAKE3 #237), isolated on its own
++        /// 128-byte line to prevent false sharing with `finish.published`.
++        #[cfg(target_os = "linux")]
++        producer_core: Aligned128<core::sync::atomic::AtomicU16>,
++        /// At most one worker ID currently deferring this source while parked
++        /// on `producer_core` (`usize::MAX` = none). Bounding deferrals to one
++        /// worker guarantees at least `workers - 1 >= 1` workers always serve.
++        #[cfg(target_os = "linux")]
++        sibling_parked: Aligned128<AtomicUsize>,
+         /// What is published and what is finished, and the handshake
+         /// between the waiting caller and the worker finishing its last
+         /// piece (crate::finish, which Loom checks).
+@@ -3459,6 +3671,10 @@ pub(crate) mod sources {
+                 job: AtomicPtr::new(core::ptr::null_mut()),
+                 base: AtomicUsize::new(0),
+                 near: core::sync::atomic::AtomicBool::new(false),
++                #[cfg(target_os = "linux")]
++                producer_core: Aligned128(core::sync::atomic::AtomicU16::new(places::NO_CORE)),
++                #[cfg(target_os = "linux")]
++                sibling_parked: Aligned128(AtomicUsize::new(usize::MAX)),
+                 finish: crate::finish::Finish::new(),
+             }
+         }
+@@ -3491,6 +3707,25 @@ pub(crate) mod sources {
+             REGISTERED[slot].store(core::ptr::null_mut(), Ordering::SeqCst);
+         }
+ 
++        /// Record whether the publishing `Pipeline` thread is currently copying
++        /// full `ROOM_LEN` (`64 KiB`) caller buffers into rooms (`RoomPiece`
++        /// and full copied `Group`; `false` for `< 64 KiB` rooms, zero-copy
++        /// lent slices, and batches) so SMT-sibling avoidance only activates
++        /// when the producer actually contends on its physical core's copy
++        /// throughput (#237).
++        #[inline(always)]
++        pub(crate) fn set_producer_copying(&self, copying: bool) {
++            #[cfg(target_os = "linux")]
++            {
++                let pc = if copying { places::current_smt_core() } else { places::NO_CORE };
++                if self.producer_core.load(Ordering::Relaxed) != pc {
++                    self.producer_core.store(pc, Ordering::Relaxed);
++                }
++            }
++            #[cfg(not(target_os = "linux"))]
++            let _ = copying;
++        }
++
+         /// Publish one or more pipeline actions in order with one Release
+         /// store and one fence, then wake parked workers only where awake
+         /// workers fall short of the items waiting.
+@@ -3629,6 +3864,18 @@ pub(crate) mod sources {
+             let pool = pool();
+             if self.waiting() > 0 {
+                 noted(Noted::WakeTry);
++                #[cfg(target_os = "linux")]
++                {
++                    let pc = self.producer_core.load(Ordering::Relaxed);
++                    if pc != places::NO_CORE {
++                        let cores = &pool.worker_cores;
++                        let all_asleep = pool.park.parked_count() == pool.workers();
++                        if !pool.park.wake_one_filtered(false, all_asleep, |w| cores[w].load(Ordering::Relaxed) != pc) && all_asleep {
++                            pool.park.wake_one();
++                        }
++                        return;
++                    }
++                }
+                 pool.park.wake_one();
+             }
+         }
+@@ -3793,12 +4040,103 @@ pub(crate) mod sources {
+     /// and goes round. One source alone is served as before, and several
+     /// each get a share of every worker that their slot does not decide
+     /// (the same message then took about 1 ms).
++    #[cfg(target_os = "linux")]
++    pub(crate) enum Step {
++        Ran,
++        SkippedSibling(&'static Source, u16),
++        Empty,
++    }
++
++    #[cfg(target_os = "linux")]
++    impl Source {
++        /// Release the exclusive single-worker SMT deferral slot held by `me`.
++        pub(crate) fn release_sibling_slot(&self, me: usize) {
++            let _ = self.sibling_parked.compare_exchange(me, usize::MAX, Ordering::SeqCst, Ordering::Relaxed);
++        }
++    }
++
++    /// Try to claim `source`'s exclusive single-worker SMT deferral slot for
++    /// worker `me` when `me` is running on `source`'s active producer core.
++    /// Returns `Some(my_core)` if deferred; `None` otherwise (including zero
++    /// `sched_getcpu()` overhead for non-action sources and when another worker
++    /// already holds the deferral slot).
++    #[cfg(target_os = "linux")]
++    fn try_skip_sibling(me: usize, source: &Source) -> Option<u16> {
++        if !source.carries_tasks() {
++            return None;
++        }
++        let pc = source.producer_core.load(Ordering::Relaxed);
++        if pc == places::NO_CORE {
++            return None;
++        }
++        // Fast path: if another worker already holds this source's deferral slot
++        // or nothing is waiting, skip `sched_getcpu()` entirely.
++        if source.sibling_parked.load(Ordering::Relaxed) != usize::MAX || source.waiting() == 0 {
++            return None;
++        }
++        let my_core = places::current_smt_core();
++        if my_core != pc {
++            return None;
++        }
++        let pool = pool();
++        if pool.workers() < 2 {
++            return None;
++        }
++        if source.sibling_parked.compare_exchange(usize::MAX, me, Ordering::SeqCst, Ordering::Relaxed).is_err() {
++            return None;
++        }
++        if !pool.park.has_other_awake(me) {
++            let woke = pool.park.wake_one_filtered(false, true, |w| w != me && pool.worker_cores[w].load(Ordering::Relaxed) != my_core)
++                || pool.park.wake_one_filtered(false, true, |w| w != me);
++            if !woke && !pool.park.has_other_awake(me) {
++                source.release_sibling_slot(me);
++                return None;
++            }
++        }
++        Some(my_core)
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(crate) fn run_one_for(me: usize, turn: &mut Turn) -> Step {
++        let in_turn = turn.taken >= TURN;
++        let start = if in_turn { turn.cursor as usize } else { 0 };
++        let mut skipped: Option<(&'static Source, u16)> = None;
++        let taken_from = find_from(start, |source| {
++            if skipped.is_none()
++                && let Some(core) = try_skip_sibling(me, source)
++            {
++                skipped = Some((source, core));
++                return false;
++            }
++            let Some(item) = source.take() else { return false };
++            if let Some((prev, _)) = skipped.take() {
++                prev.release_sibling_slot(me);
++            }
++            serve(source, item);
++            true
++        });
++        let Some(slot) = taken_from else {
++            return match skipped {
++                Some((src, core)) => Step::SkippedSibling(src, core),
++                None => Step::Empty,
++            };
++        };
++        if in_turn {
++            *turn = Turn { taken: 0, cursor: u32::try_from(slot + 1).expect("slot + 1 fits in u32") };
++        } else {
++            turn.taken += 1;
++        }
++        Step::Ran
++    }
++
++    #[cfg(not(target_os = "linux"))]
+     pub(crate) fn run_one(turn: &mut Turn) -> bool {
+         run_one_from(turn, serve)
+     }
+ 
+     /// [`run_one`]'s walk, with `serve` what is done with the item taken
+     /// (the test's way in: a recording `serve`).
++    #[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
+     fn run_one_from(turn: &mut Turn, mut serve: impl FnMut(&'static Source, Item)) -> bool {
+         let in_turn = turn.taken >= TURN;
+         let start = if in_turn { turn.cursor as usize } else { 0 };
+@@ -3825,6 +4163,19 @@ pub(crate) mod sources {
+     /// behind a remote worker (BLAKE3 #556).
+     fn wake_on_publish(park: &crate::park::Park, source: &Source) {
+         let waiting = source.waiting();
++        #[cfg(target_os = "linux")]
++        if waiting >= 2 {
++            wake_speculative_avoiding(park, source.front_action_near(), waiting >= 12, source.producer_core.load(Ordering::Relaxed));
++        } else if waiting == 1 {
++            let pc = source.producer_core.load(Ordering::Relaxed);
++            if pc != places::NO_CORE {
++                let cores = &pool().worker_cores;
++                park.wake_if_place_asleep_filtered(|w| cores[w].load(Ordering::Relaxed) != pc);
++            } else {
++                park.wake_if_place_asleep();
++            }
++        }
++        #[cfg(not(target_os = "linux"))]
+         if waiting >= 2 {
+             wake_speculative(park, source.front_action_near());
+         } else if waiting == 1 {
+@@ -3836,6 +4187,7 @@ pub(crate) mod sources {
+     /// place when `near` is set without spilling to remote caches; spills
+     /// across places when `near` is false. Progress waits (`wake_for_waiting`)
+     /// never call this and always call `Park::wake_one()`.
++    #[cfg(any(not(target_os = "linux"), test))]
+     fn wake_speculative(park: &crate::park::Park, near: bool) {
+         noted(Noted::WakeTry);
+         if near {
+@@ -3845,15 +4197,42 @@ pub(crate) mod sources {
+         }
+     }
+ 
++    #[cfg(target_os = "linux")]
++    fn wake_speculative_avoiding(park: &crate::park::Park, near: bool, spill_past_skipped: bool, avoid_core: u16) {
++        noted(Noted::WakeTry);
++        if avoid_core != places::NO_CORE {
++            let cores = &pool().worker_cores;
++            park.wake_one_filtered(near, spill_past_skipped, |w| cores[w].load(Ordering::Relaxed) != avoid_core);
++            return;
++        }
++        if near {
++            park.wake_one_near();
++        } else {
++            park.wake_one();
++        }
++    }
++
+     /// Hash `item` of `source` on this thread, waking the next worker first
+     /// when two or more wait and one is parked.
+     fn serve(source: &'static Source, item: Item) {
+-        if source.waiting() >= 2 {
+-            let near = match item {
+-                Item::Action { .. } => source.front_action_near(),
+-                Item::Pieces(..) => source.near.load(Ordering::Relaxed),
+-            };
+-            wake_speculative(&pool().park, near);
++        let waiting = source.waiting();
++        if waiting >= 2 {
++            #[cfg(target_os = "linux")]
++            {
++                let (near, avoid_core) = match item {
++                    Item::Action { .. } => (source.front_action_near(), source.producer_core.load(Ordering::Relaxed)),
++                    Item::Pieces(..) => (source.near.load(Ordering::Relaxed), places::NO_CORE),
++                };
++                wake_speculative_avoiding(&pool().park, near, waiting >= 12, avoid_core);
++            }
++            #[cfg(not(target_os = "linux"))]
++            {
++                let near = match item {
++                    Item::Action { .. } => source.front_action_near(),
++                    Item::Pieces(..) => source.near.load(Ordering::Relaxed),
++                };
++                wake_speculative(&pool().park, near);
++            }
+         }
+         match item {
+             Item::Action { run, context, arg } => {
+@@ -3886,6 +4265,26 @@ pub(crate) mod sources {
+         find(|source| (!streams || source.carries_tasks()) && source.waiting() > 0)
+     }
+ 
++    /// Like [`visible(false)`], ignoring only `skipped_src` while `me` holds
++    /// its exclusive single-worker deferral slot (and waking another worker if
++    /// all other workers raced to park).
++    #[cfg(target_os = "linux")]
++    pub(crate) fn visible_except(me: usize, skipped_src: &'static Source) -> bool {
++        find(|source| {
++            if source.waiting() == 0 {
++                return false;
++            }
++            if core::ptr::eq(source, skipped_src) {
++                let pool = pool();
++                if !pool.park.has_other_awake(me) {
++                    let _ = pool.park.wake_one_filtered(false, true, |w| w != me);
++                }
++                return false;
++            }
++            true
++        })
++    }
++
+     #[cfg(test)]
+     mod test {
+         use super::*;
+@@ -3971,6 +4370,7 @@ pub(crate) mod sources {
+         #[test]
+         #[cfg(not(shuttle))]
+         fn action_near_hint_is_per_ticket_across_mixed_publications() {
++            crate::initialize_multithreaded(None);
+             unsafe fn noop(_: *const (), _: u64, _: bool) {}
+             let _ = pool();
+             let source = Source::with_actions(8, noop);
+@@ -4050,6 +4450,7 @@ pub(crate) mod sources {
+         #[test]
+         #[cfg(not(shuttle))]
+         fn wake_on_publish_wakes_asleep_place_at_one_waiting_and_never_at_zero() {
++            crate::initialize_multithreaded(None);
+             unsafe fn noop(_: *const (), _: u64, _: bool) {}
+             std::thread_local! {
+                 static PLACE_HERE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+@@ -4084,6 +4485,7 @@ pub(crate) mod sources {
+ 
+         #[test]
+         fn actions_len_and_run_waiting_action_execute_queued_action() {
++            crate::initialize_multithreaded(None);
+             unsafe fn set_val(ctx: *const (), arg: u64, _: bool) {
+                 unsafe { (*(ctx as *const AtomicU64)).store(arg, Ordering::SeqCst) };
+             }
+@@ -4425,9 +4827,15 @@ impl Task {
+             // Sound: each member has its own output, kept until completion.
+             unsafe { members[i].out.cast::<[u8; crate::OUT_LEN]>().write(digest) };
+         };
+-        if members.len() >= 2 && blake3_servil_core::__private::tree_try_hash_group(tree, members.len(), input, output) {
+-            crate::ran(crate::Ran::EqualMembers);
+-            return;
++        if members.len() >= 2 {
++            if blake3_servil_core::__private::tree_try_hash_group(tree, members.len(), input, output) {
++                crate::ran(crate::Ran::EqualMembers);
++                return;
++            }
++            if blake3_servil_core::__private::tree_try_hash_group_each(tree, members.len(), input, output) {
++                crate::ran(crate::Ran::GroupedMembers);
++                return;
++            }
+         }
+         crate::ran(crate::Ran::MemberAlone);
+         for i in 0..members.len() {
+@@ -4444,17 +4852,14 @@ impl Task {
+ /// publish wakes it first.
+ fn sme2_main() {
+     // As for a worker: a panic here ends the process rather than hanging
+-    // the callers waiting on it.
+-    let _ = std::panic::catch_unwind(sme2_serve);
+-    std::process::abort()
++    // the callers waiting on it (`AbortOnUnwind` calls `stop()` after the
++    // panic hook runs; `sme2_serve` diverges so normal return is unreachable).
++    let _abort = AbortOnUnwind;
++    sme2_serve()
+ }
+ 
+ fn sme2_serve() -> ! {
+     assert!(SME2_THREAD.set(std::thread::current()).is_ok(), "one SME2 thread");
+-    // Prepare the flat-walk scratch before reporting parked, so the
+-    // first task on this worker allocates nothing.
+-    #[cfg(target_arch = "aarch64")]
+-    blake3_servil_core::__private::prepare_sme2_scratch();
+     loop {
+         if let Some(item) = sources::take_stream_item() {
+             match item {
+@@ -4504,14 +4909,12 @@ pub(crate) fn assert_past_the_split(what: &str) {
+ 
+ fn worker_main(me: usize) {
+     // A worker that panicked would die quietly while callers wait for its
+-    // piece forever (their stacks are the work); the process ends instead,
+-    // the panic's message printed first by the panic hook.
+-    let _ = std::panic::catch_unwind(move || {
+-        let pool = pool();
+-        pool.park.register(me);
+-        pool.serve(me)
+-    });
+-    std::process::abort()
++    // piece forever (their stacks are the work); `AbortOnUnwind` ends the
++    // process via `stop()` after the panic hook runs (`pool.serve` diverges).
++    let _abort = AbortOnUnwind;
++    let pool = pool();
++    pool.park.register(me);
++    pool.serve(me)
+ }
+ 
+ #[cfg(test)]
+@@ -4529,6 +4932,16 @@ mod test {
+         assert!(!at_rest(2, 3, false, false));
+     }
+ 
++    /// Unit tests go through the exact same `initialize_multithreaded` door as
++    /// production: calling `pool()` before initialization panics rather than
++    /// silently spawning workers (each test runs in its own fresh process under
++    /// cargo-nextest, enforced by `aaa_require_nextest`).
++    #[test]
++    #[should_panic(expected = "call blake3_servil_multithreaded::initialize_multithreaded(None) once")]
++    fn multithreaded_call_before_initialize_panics_in_unit_tests() {
++        let _ = pool();
++    }
++
+     /// A call gives its place among the pool's callers back: alone in its
+     /// process, as each test is, the count is zero again after one call
+     /// that went to the pool (a place kept would leave the pool "busy" for
+@@ -4543,35 +4956,30 @@ mod test {
+         crate::initialize();
+         let key = [93u8; KEY_LEN];
+         let context_key = crate::throughput::context_key("parallel merge test");
++        let mut golden = crate::test::Golden::new("threads_lanes_simd_merge");
+         for (threads, len) in [(3, MIN_SPLIT_LEN + 1025), (2, (64 << 20) + 1)] {
+             let pieces = cut_subtrees(len, threads);
+             let mut cvs = vec![[0u8; crate::OUT_LEN]; pieces.len()];
+             crate::test::paint_test_input(cvs.as_flattened_mut());
+-            // Each piece's painted bytes, labelled with the piece's place.
+             let (end, whole) = pieces.split_last().unwrap();
+             let placed: Vec<ChainingValue> =
+                 whole.iter().zip(&cvs).map(|(p, bytes)| ChainingValue::at(level_of(p.len as u64), (p.offset / p.len) as u64, *bytes)).collect();
+             let last = LastCv::at((end.offset / CHUNK_LEN) as u64, end.len as u64, cvs[whole.len()]);
+-            let split = pieces.partition_point(|p| p.offset < crate::throughput::left_len(len as u64) as usize);
+             for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKeyWith(&context_key)] {
+-                let left = subtree_cv(&pieces[..split], &cvs[..split], mode);
+-                let right = subtree_cv(&pieces[split..], &cvs[split..], mode);
+-                let want = Hash::from_bytes(crate::test::official::parent(mode, &left, &right, true));
+-                assert_eq!(want, merge_root(&pieces, &mut placed.clone(), last, &TreeHasher::new(mode), len), "len={len}, threads={threads}");
++                let got = merge_root(&pieces, &mut placed.clone(), last, &TreeHasher::new(mode), len);
++                golden.add(got.as_bytes());
+             }
+         }
++        golden.check(0xe8d7c722c6049d7b);
+     }
+ 
+     #[test]
+     fn test_a_caller_gives_its_place_back() {
++        crate::initialize_multithreaded(None);
+         let pool = pool();
+         let input = std::vec![0x3Cu8; MIN_SPLIT_LEN];
+         crate::RAN.with(|r| r.set(0));
+-        let input_blocks = crate::test::message(&input);
+-        assert_eq!(
+-            crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from_zero_padded(&input_blocks, input.len()).unwrap()),
+-            crate::convenience::hash(&input)
+-        );
++        assert_eq!(crate::throughput::hash_multithreaded(crate::Mode::Plain, &input), crate::convenience::hash(&input));
+         assert_past_the_split("the call");
+         assert_eq!(pool.callers.load(Ordering::SeqCst), 0, "the caller's place given back");
+     }
+@@ -4583,6 +4991,7 @@ mod test {
+     /// (tools/mutants/timeouts-x86_64.txt).
+     #[test]
+     fn test_a_parked_caller_is_woken_by_the_last_piece() {
++        crate::initialize_multithreaded(None);
+         // The pool, and with it the startup self-test, on this thread
+         // first: a failure there fails the test here, where on the worker
+         // thread below it would end that thread alone and leave the wait
+@@ -4642,9 +5051,7 @@ mod test {
+                             let base_tree = TreeHasher::new(api_mode);
+                             let expected: Vec<[u8; crate::OUT_LEN]> =
+                                 inputs.iter().map(|input| *crate::convenience::hash_with(api_mode, &input[offset..]).as_bytes()).collect();
+-                            golden.add(expected.as_flattened(), || {
+-                                inputs.iter().flat_map(|input| crate::test::official::hash(api_mode, &input[offset..])).collect()
+-                            });
++                            golden.add(expected.as_flattened());
+                             for &on_this_core in own_core_variants {
+                                 let tree = if on_this_core { base_tree.clone().on_this_core() } else { base_tree.clone() };
+                                 let mut out = vec![[0xAA; crate::OUT_LEN]; count + 2];
+@@ -4658,9 +5065,10 @@ mod test {
+                                 }
+                                 crate::RAN.with(|r| r.set(0));
+                                 unsafe { task.run_members(&tree) };
+-                                // Which path (BLAKE3 #219): one length, two
+-                                // members or more, a power-of-two block length
+-                                // (64 B to 1 KiB): side by side; else one at a time.
++                                // Which path: exact power-of-two equal-length groups (64..=1024 B)
++                                // take `EqualMembers`; other groups with SIMD-eligible `<= 1 KiB`
++                                // or `>= 4` two-chunk items take `GroupedMembers`; remaining groups
++                                // run `MemberAlone`.
+                                 let side_by_side = !mixed && count >= 2 && matches!(len, 64 | 128 | 256 | 512 | 1024);
+                                 let ran = crate::RAN.with(|r| r.get());
+                                 assert_eq!(
+@@ -4669,9 +5077,9 @@ mod test {
+                                     "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: side by side"
+                                 );
+                                 assert_eq!(
+-                                    ran & crate::Ran::MemberAlone as u32 != 0,
++                                    ran & (crate::Ran::GroupedMembers as u32 | crate::Ran::MemberAlone as u32) != 0,
+                                     !side_by_side,
+-                                    "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: one at a time"
++                                    "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: non-equal path"
+                                 );
+                                 assert_eq!(
+                                     &out[1..count + 1],
+@@ -4689,6 +5097,53 @@ mod test {
+         golden.check(0xd9842e3410d3c4ae);
+     }
+ 
++    #[test]
++    fn grouped_variable_members_dispatch_and_match_reference() {
++        crate::initialize();
++        let key = [0x42u8; 32];
++        let modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("grouped variable members")];
++        let cases: &[(&str, &[usize], bool)] = &[
++            ("32B x 16", &[32; 16], true),
++            ("100B x 8", &[100; 8], true),
++            ("1500B x 11 (two-chunk)", &[1500; 11], true),
++            ("3839B x 5 (four-chunk stays alone)", &[3839; 5], false),
++            ("4KiB x 4 (four-chunk stays alone)", &[4096; 4], false),
++            ("mixed small + two-chunk + large", &[0, 32, 100, 1500, 1500, 1500, 1500, 3839, 4096, 20000], true),
++            ("mixed small + large (no two-chunk wave)", &[17, 100, 700, 3839, 8192], true),
++        ];
++        for &(name, lens, expect_grouped) in cases {
++            let inputs: Vec<Vec<u8>> = lens.iter().enumerate().map(|(m, &l)| (0..l).map(|i| ((m * 97 + i * 13) & 0xff) as u8).collect()).collect();
++            for &mode in &modes {
++                let tree = TreeHasher::new(mode);
++                let expected: Vec<[u8; crate::OUT_LEN]> = inputs.iter().map(|buf| *crate::convenience::hash_with(mode, buf).as_bytes()).collect();
++                let mut out = vec![[0xAAu8; crate::OUT_LEN]; lens.len() + 2];
++                let mut task = Task::members(None);
++                task.members = lens.len();
++                let base = out.as_mut_ptr();
++                for (m, buf) in inputs.iter().enumerate() {
++                    let dst = unsafe { base.add(m + 1) }.cast::<u8>();
++                    task.member[m] = Member { input: buf.as_ptr(), len: buf.len(), out: dst };
++                }
++                crate::RAN.with(|r| r.set(0));
++                unsafe { task.run_members(&tree) };
++                assert_eq!(&out[1..lens.len() + 1], &expected[..], "{name}");
++                assert_eq!(out[0], [0xAA; crate::OUT_LEN]);
++                assert_eq!(out[lens.len() + 1], [0xAA; crate::OUT_LEN]);
++                let ran = crate::RAN.with(|r| r.get());
++                #[cfg(target_arch = "x86_64")]
++                let simd_host = is_x86_feature_detected!("avx2");
++                #[cfg(target_arch = "aarch64")]
++                let simd_host = !name.starts_with("32B");
++                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++                let simd_host = false;
++                if simd_host {
++                    assert_eq!(ran & crate::Ran::GroupedMembers as u32 != 0, expect_grouped, "{name}: GroupedMembers");
++                    assert_eq!(ran & crate::Ran::MemberAlone as u32 != 0, !expect_grouped, "{name}: MemberAlone");
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn test_tree_thread_budget() {
+         let enabled = cfg!(target_arch = "x86_64");
+@@ -4799,7 +5254,7 @@ mod test {
+         // them, to 384 KiB left), then 64 KiB x3 (to 192 KiB), 32 KiB x3
+         // (to 96 KiB), 16 KiB x3 (to 48 KiB), 8 KiB x5 (to 8 KiB), and
+         // the 8 KiB left.
+-        let prefix = sme2_prefix(4 << 20, 4);
++        let prefix = sme2_prefix_for_levels(4 << 20, 4, 0, 0);
+         assert_eq!(prefix, 1_492_600);
+         assert_eq!(
+             cut_with_prefix_vec(4 << 20, 4, prefix),
+@@ -4811,7 +5266,7 @@ mod test {
+         // (own = 2). Then 1900544 B over 16: 64 KiB pieces while a share is
+         // 64 KiB or more (14, to 960 KiB left), 32 KiB x15 (to 480 KiB),
+         // 16 KiB x15 (to 240 KiB), 8 KiB x29 (to 8 KiB), and the 8 KiB left.
+-        let prefix = sme2_prefix(2 << 20, 16);
++        let prefix = sme2_prefix_for_levels(2 << 20, 16, 0, 0);
+         assert_eq!(prefix, 207_800);
+         assert_eq!(cut_with_prefix_vec(2 << 20, 16, prefix), (tiling(&[(1, 128 * K), (1, 64 * K), (14, 64 * K), (15, 32 * K), (15, 16 * K), (30, 8 * K)]), 2));
+     }
+@@ -4821,15 +5276,15 @@ mod test {
+     #[test]
+     fn test_sme2_prefix_exactly() {
+         // 64 MiB over 2 threads: 67108864 / 160 = 419430, x100.
+-        assert_eq!(sme2_prefix(64 << 20, 2), 41_943_000);
++        assert_eq!(sme2_prefix_for_levels(64 << 20, 2, 0, 0), 41_943_000);
+         // 4 MiB over 4: 4194304 / 281 = 14926, x100 (test_cut_with_prefix_exactly).
+-        assert_eq!(sme2_prefix(4 << 20, 4), 1_492_600);
++        assert_eq!(sme2_prefix_for_levels(4 << 20, 4, 0, 0), 1_492_600);
+         // 1 MiB over 16: 1048576 / 1009 = 1039, x100 = 103900, under 128 KiB: none.
+-        assert_eq!(sme2_prefix(1 << 20, 16), 0);
++        assert_eq!(sme2_prefix_for_levels(1 << 20, 16, 0, 0), 0);
+         // 2 MiB over 16: 2097152 / 1009 = 2078, x100 = 207800, over 128 KiB.
+-        assert_eq!(sme2_prefix(2 << 20, 16), 207_800);
++        assert_eq!(sme2_prefix_for_levels(2 << 20, 16, 0, 0), 207_800);
+         // 256 KiB over 2: 262144 / 160 = 1638, x100 = 163800, over 128 KiB.
+-        assert_eq!(sme2_prefix(256 * 1024, 2), 163_800);
++        assert_eq!(sme2_prefix_for_levels(256 * 1024, 2, 0, 0), 163_800);
+     }
+ 
+     /// The exact cut of a collection's items: each range takes items until
+@@ -4837,6 +5292,7 @@ mod test {
+     /// item at least.
+     #[test]
+     fn test_cut_items_exactly() {
++        crate::initialize_multithreaded(None);
+         let item = |n: usize| std::vec![0u8; n];
+         // Ten items of 5000 B over 2 threads: 50000 / 2 = 25000 rounds to
+         // 16384, four items (20000 B); 30000 left, 15000 rounds to 8192,
+@@ -4906,12 +5362,12 @@ mod test {
+             let blocks = std::vec![crate::throughput::Block([7u8; 64]); (1 << 20) / 64];
+             let bytes: std::vec::Vec<u8> = blocks.iter().flat_map(|b| b.0).collect();
+             let want = crate::convenience::hash(&bytes);
+-            assert_eq!(crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&blocks[..])), want);
++            assert_eq!(crate::throughput::hash_multithreaded(crate::Mode::Plain, &bytes), want);
+             assert!(!is_forked());
+             let _fork_guard = mark_forked_for_test();
+             assert!(is_forked());
+             assert_eq!(crate::convenience::hash(&bytes), want, "single-threaded hash must work when FORKED is set");
+-            let err = std::panic::catch_unwind(|| crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&blocks[..])))
++            let err = std::panic::catch_unwind(|| crate::throughput::hash_multithreaded(crate::Mode::Plain, &bytes))
+                 .expect_err("multithreaded hash must panic when FORKED is set");
+             let msg = err.downcast_ref::<&str>().copied().or_else(|| err.downcast_ref::<std::string::String>().map(|s| s.as_str())).unwrap_or("");
+             assert!(msg.contains("forked"), "unexpected fork panic message: {msg}");
+@@ -4938,6 +5394,7 @@ mod test {
+     /// output; hash_with_key goes from MIN_SPLIT_LEN.
+     #[test]
+     fn test_the_pool_begins_at_min_split_len() {
++        crate::initialize_multithreaded(None);
+         let _ = pool();
+         if pool().threads == 1 {
+             return;
+@@ -5059,6 +5516,7 @@ mod test {
+     /// the workers see none of it.
+     #[test]
+     fn test_a_wake_is_tried_for_the_second_task_waiting() {
++        crate::initialize_multithreaded(None);
+         let _ = pool();
+         unsafe fn noop(_: *const (), _: u64, _: bool) {}
+         let source: &'static sources::Source = Box::leak(Box::new(sources::Source::with_actions(8, noop)));
+@@ -5113,6 +5571,7 @@ mod test {
+     /// 1000 us, so an elapsed time that read the clock itself would show.
+     #[test]
+     fn test_a_worker_spins_for_spin_while_a_stream_is_open() {
++        crate::initialize_multithreaded(None);
+         let _ = pool();
+         counts();
+         clock(1000, 1);
+@@ -5242,6 +5701,7 @@ mod test {
+     /// The pool's workers are every thread but the calling one.
+     #[test]
+     fn test_the_workers_are_every_thread_but_the_caller() {
++        crate::initialize_multithreaded(None);
+         for threads in [1, 2, 16, 20, 112] {
+             assert_eq!(Pool::workers_of(threads), threads - 1);
+         }
+@@ -5336,6 +5796,7 @@ mod test {
+     /// seven; a 1 MiB tree asks for every other thread, or the budget.
+     #[test]
+     fn test_a_job_wakes_one_worker_a_piece_past_its_own() {
++        crate::initialize_multithreaded(None);
+         let pool = pool();
+         if pool.threads < 9 {
+             return;
+@@ -5368,25 +5829,28 @@ mod test {
+         // wide kernel, whose 24 KiB tree is two threads' (tree_threads).
+         let (pieces, own) = cut_with_prefix_vec(24 * 1024, 2, 0);
+         assert_eq!((pieces.len(), own), (3, 0));
+-        let mut cvs = std::vec![ChainingValue::unset(); 3];
++        let mut cvs = [core::mem::MaybeUninit::<ChainingValue>::uninit(); 3];
+         let mut last = None;
+         let own_turn = Sme2Turn::acquire();
+         let work = Work::Tree {
+             input: &input[..24 * 1024],
+             pieces: &pieces,
+-            cvs: cvs.as_mut_ptr(),
++            cvs: cvs.as_mut_ptr().cast(),
+             last: &mut last,
+             tree: TreeHasher::new(crate::Mode::Plain).on_this_core(),
+             own_tree: TreeHasher::new(crate::Mode::Plain),
+             own_turn: &own_turn,
+             counter: 0,
++            narrow: false,
+         };
+         let budget = tree_threads(24 * 1024, pool.threads, degree) - 1;
+         pool.run_job(work, 3, 0, budget + 1, false);
+         drop(own_turn);
+         assert_eq!(wanted(), Some(2.min(budget)), "three pieces: two workers, or the budget");
++        // Sound: `pool.run_job` initialized `cvs[0]` and `cvs[1]` above.
++        let whole_cvs = unsafe { core::slice::from_raw_parts_mut(cvs.as_mut_ptr().cast::<ChainingValue>(), 2) };
+         assert_eq!(
+-            merge_root(&pieces, &mut cvs[..2], last.unwrap(), &TreeHasher::new(crate::Mode::Plain), 24 * 1024),
++            merge_root(&pieces, whole_cvs, last.unwrap(), &TreeHasher::new(crate::Mode::Plain), 24 * 1024),
+             crate::convenience::hash(&input[..24 * 1024])
+         );
+         // A call the pool never sees asks for nothing (run_job clears the
+@@ -5493,11 +5957,39 @@ mod test {
+     #[test]
+     fn the_prefix_cut_keeps_a_prefix_that_already_fits() {
+         let len = 2176 * 1024;
+-        let (pieces, own) = cut_with_prefix_vec(len, 16, sme2_prefix(len, 16));
++        let (pieces, own) = cut_with_prefix_vec(len, 16, sme2_prefix_for_levels(len, 16, 12, 4));
+         assert_eq!(own, 2);
+         assert_eq!((pieces[0].len, pieces[1].len), (128 * 1024, 64 * 1024));
+     }
+ 
++    #[test]
++    fn sme2_prefix_for_levels_weights_heterogeneous_m6_and_preserves_m4_max() {
++        // Verify raw sysctl classification across 3-tier, 2-tier, and failed/0 reads.
++        assert_eq!(classify_macos_perflevels(3, 2, 4), (2, 4), "3-tier Apple M6 keeps perflevel1 as Mid");
++        assert_eq!(classify_macos_perflevels(2, 4, 6), (4, 0), "2-tier base M4 drops perflevel1 (E-cores, not Mid)");
++        assert_eq!(classify_macos_perflevels(2, 12, 4), (12, 0), "2-tier M4 Max drops perflevel1");
++        assert_eq!(classify_macos_perflevels(0, 0, 0), (0, 0), "failed sysctl falls back to uniform");
++        assert_eq!(classify_macos_perflevels(1, 8, 4), (8, 0), "single-tier host reports zero Mid cores");
++
++        let (m4_p0, m4_mid) = classify_macos_perflevels(2, 12, 4);
++        let m4_32m = sme2_prefix_for_levels(32 << 20, 16, m4_p0, m4_mid);
++        assert_eq!(m4_32m, sme2_prefix_for_levels(32 << 20, 16, 0, 0), "M4 Max (12 P + 4 E) unchanged");
++        let (m6_p0, m6_mid) = classify_macos_perflevels(3, 2, 4);
++        let m6_32m = sme2_prefix_for_levels(32 << 20, 12, m6_p0, m6_mid);
++        let pct = (m6_32m as u64) * 1000 / (32 << 20);
++        assert!((185..=190).contains(&pct), "M6 (2 Super + 4 Mid + 6 E) share should be ~18.8%, got {pct}/1000");
++        assert_eq!(sme2_prefix_for_levels(512 << 10, 12, m6_p0, m6_mid), 0, "512 KiB stays below MAX_PIECE_LEN");
++        assert!(sme2_prefix_for_levels(2 << 20, 12, m6_p0, m6_mid) >= 384 << 10, "2 MiB scales SME2 prefix on M6");
++        // 2-tier base Apple M4 (4 P + 6 E): `classify_macos_perflevels(2, 4, 6)`
++        // yields `(4, 0)` so the 6 E-cores are weighted at 60
++        // (185 / (185 + 3*100 + 6*60) = 185/845 ~= 21.9%), NOT misclassified
++        // as Mid-cores at 85 (185/995 ~= 18.6%).
++        let (base_p0, base_mid) = classify_macos_perflevels(2, 4, 6);
++        let base_m4_32m = sme2_prefix_for_levels(32 << 20, 10, base_p0, base_mid);
++        let base_m4_pct = (base_m4_32m as u64) * 1000 / (32 << 20);
++        assert!((217..=221).contains(&base_m4_pct), "base M4 (4 P + 6 E, 2-tier) share should be ~21.9%, got {base_m4_pct}/1000");
++    }
++
+     /// The first share rounds down to leave a larger piece. Rounding to
+     /// that piece's size must keep the aligned portion of the prefix.
+     #[test]
+@@ -5521,14 +6013,17 @@ mod test {
+         // Include a length that once crossed the wrong piece boundary.
+         let mut input = vec![0u8; 576 * CHUNK_LEN];
+         crate::test::paint_test_input(&mut input);
++        let mut golden = crate::test::Golden::new("threads_lanes_hash_mt_plain");
+         for len in [MIN_SPLIT_LEN, MIN_SPLIT_LEN + 1, MIN_SPLIT_LEN + CHUNK_LEN + 1, input.len()] {
+             let bytes = &input[..len];
+-            assert_eq!(hash_mt(bytes, crate::Mode::Plain).as_bytes(), blake3::hash(bytes).as_bytes(), "{len} bytes");
++            golden.add(hash_mt(bytes, crate::Mode::Plain).as_bytes());
+         }
++        golden.check(0x9b037553fb4ee48f);
+     }
+ 
+     #[test]
+     fn test_hash_matches_serial() {
++        crate::initialize_multithreaded(None);
+         // The core's own tests initialize on their first call; a test here says so.
+         crate::initialize();
+         let mut input = vec![0u8; (3 << 20) + 12345];
+@@ -5558,7 +6053,7 @@ mod test {
+             let context_key = crate::throughput::context_key("lanes test");
+             assert_eq!(
+                 *{
+-                    let mut hasher = Hasher::new(crate::Mode::DeriveKeyWith(&context_key), None);
++                    let mut hasher = Hasher::new(crate::Mode::DeriveKeyWith(&context_key));
+                     hasher.update(&input[..len]);
+                     hasher.finalize()
+                 }
+@@ -5574,6 +6069,7 @@ mod test {
+     /// (so `update` shrinks the subtrees it hands the pool), keyed too.
+     #[test]
+     fn test_update_multithreaded_matches_hash() {
++        crate::initialize_multithreaded(None);
+         // The core's own tests initialize on their first call; a test here says so.
+         crate::initialize();
+         let mut input = vec![0u8; (5 * MIN_SPLIT_LEN + 1025).max(3 << 20) + 12345];
+@@ -5583,8 +6079,8 @@ mod test {
+             for first in [0, 1, 1024, 3000, MIN_SPLIT_LEN] {
+                 for piece in [1000, MIN_SPLIT_LEN, 4 * MIN_SPLIT_LEN, 1 << 20, usize::MAX] {
+                     let first = first.min(len);
+-                    let mut hasher = Hasher::new(crate::Mode::Plain, None);
+-                    let mut keyed = Hasher::new(crate::Mode::Keyed(&key), None);
++                    let mut hasher = Hasher::new(crate::Mode::Plain);
++                    let mut keyed = Hasher::new(crate::Mode::Keyed(&key));
+                     crate::throughput::update_multithreaded(&mut hasher, &input[..first]);
+                     crate::throughput::update_multithreaded(&mut keyed, &input[..first]);
+                     for part in input[first..len].chunks(piece.min(len.max(1))) {
+@@ -5603,6 +6099,7 @@ mod test {
+     /// each call waits for its workers and leaves every result complete.
+     #[test]
+     fn test_concurrent_callers_agree() {
++        crate::initialize_multithreaded(None);
+         // The core's own tests initialize on their first call; a test here says so.
+         crate::initialize();
+         let mut input = vec![0u8; 8 * MIN_SPLIT_LEN + 1];
+@@ -5648,6 +6145,7 @@ mod test {
+     /// (tools/mutants/timeouts-x86_64.txt).
+     #[test]
+     fn test_hash_many_pool_agrees() {
++        crate::initialize_multithreaded(None);
+         // The core's own tests initialize on their first call; a test here says so.
+         crate::initialize();
+         let mut buffer = vec![0u8; 4 * MIN_SPLIT_LEN];
+@@ -5678,6 +6176,7 @@ mod test {
+     /// Concurrent batch callers beside tree callers: every digest right.
+     #[test]
+     fn test_concurrent_batch_callers_agree() {
++        crate::initialize_multithreaded(None);
+         // The core's own tests initialize on their first call; a test here says so.
+         crate::initialize();
+         let mut buffer = vec![0u8; 8 * MIN_SPLIT_LEN];
+@@ -5727,6 +6226,7 @@ mod test {
+ 
+     #[test]
+     fn test_idle_workers_park_while_a_stream_is_open() {
++        crate::initialize_multithreaded(None);
+         use crate::throughput::{Limits, Pipeline};
+         let pool = pool();
+         let workers = pool.threads - 1;
+@@ -5754,18 +6254,17 @@ mod test {
+                 self.ran.store(true, Ordering::SeqCst);
+                 crate::initialize_multithreaded(None);
+                 let data = vec![crate::throughput::Block([0x5Au8; 64]); (MIN_SPLIT_LEN + 1024) / 64];
+-                let bytes = crate::throughput::Block::bytes(&data);
+-                let expected = *blake3::hash(bytes).as_bytes();
+-                let got_whole = crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&data[..]));
++                let expected = crate::test::from_hex("a770befa08c42a03f874e799a23886f71fb9e7910b84b083783201c07e73b5b3");
++                let got_whole = crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Block::bytes(&data));
+                 let batch = crate::throughput::Batch::from_blocks(&data, 64);
+                 let mut batch_out = vec![[0u8; 32]; batch.len()];
+                 crate::throughput::hash_many_multithreaded(crate::Mode::Plain, &batch, &mut batch_out);
+-                let expected_block = *blake3::hash(&[0x5Au8; 64]).as_bytes();
++                let expected_block = crate::test::from_hex("79feec55b606024eb02ae9e304fc0176f3d8c4a85fc7fc94a4abff08c96e3e8a");
+                 let item_blocks = vec![crate::throughput::Block([0x3Cu8; 64]); 32];
+                 let items = vec![crate::throughput::Blocks::from(&item_blocks[..]); 300];
+                 let mut each_out = vec![[0u8; 32]; items.len()];
+                 crate::throughput::hash_each_multithreaded(crate::Mode::Plain, &items, &mut each_out);
+-                let expected_item = *blake3::hash(&[0x3Cu8; 2048]).as_bytes();
++                let expected_item = crate::test::from_hex("2b38a058602544e3595a80c796857089807d8d1d7f67d418e51aa4c7bed8e546");
+                 if *got_whole.as_bytes() == expected && batch_out[0] == expected_block && each_out[0] == expected_item {
+                     self.ok.store(true, Ordering::SeqCst);
+                 }
+@@ -5777,12 +6276,12 @@ mod test {
+         let ran_c = std::sync::Arc::clone(&ran);
+         let ok_c = std::sync::Arc::clone(&ok);
+         std::thread::spawn(move || {
+-            // Initialize EARLIER first so LIFO TLS teardown destroys SCRATCH,
+-            // MINE, and any SME2 scratch TLS before EARLIER's Drop runs.
++            // Initialize EARLIER first so LIFO TLS teardown destroys SCRATCH
++            // and MINE before EARLIER's Drop runs.
+             EARLIER.with(|slot| *slot.borrow_mut() = Some(OnExit { ran: ran_c, ok: ok_c }));
+             crate::initialize_multithreaded(None);
+-            let warmup = vec![crate::throughput::Block([0x11u8; 64]); (MIN_SPLIT_LEN + 1024) / 64];
+-            let _ = crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&warmup[..]));
++            let warmup = vec![0x11u8; MIN_SPLIT_LEN + 1024];
++            let _ = crate::throughput::hash_multithreaded(crate::Mode::Plain, &warmup);
+         })
+         .join()
+         .expect("pool calls during TLS teardown must not panic");
+

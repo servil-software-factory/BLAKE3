@@ -1,0 +1,1486 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-08-ci-supply-chain-docs`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 18bb47db..dfc8c696 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -64,17 +64,17 @@ jobs:
+             emit(True, True, "fail-closed: could not determine diff base")
+             raise SystemExit(0)
+ 
+-        r = subprocess.run(["git", "diff", "--name-only", f"{diff_base}..HEAD"], capture_output=True, text=True)
++        r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{diff_base}..HEAD"], capture_output=True)
+         if r.returncode != 0:
+             emit(True, True, "fail-closed: git diff failed")
+             raise SystemExit(0)
+ 
+-        paths = [p.strip() for p in r.stdout.splitlines() if p.strip()]
++        paths = [os.fsdecode(p) for p in r.stdout.split(b"\0") if p]
+         if not paths:
+             emit(True, True, "fail-closed: empty diff")
+             raise SystemExit(0)
+ 
+-        core_prefixes = ("src/", "c/", "build/", "c2sp/", "tools/verify/", "tools/release/", ".config/")
++        core_prefixes = ("src/", "c/", "build/", "c2sp/", "spec/", "version/", "tools/verify/", "tools/release/", ".config/")
+         core_exact = {"Cargo.toml", "Cargo.lock", "build.rs", ".github/workflows/ci.yml"}
+         core_isa = any(
+             p in core_exact
+@@ -174,9 +174,26 @@ jobs:
+     # The release profile, for the optimizer's own behavior (default profile
+     # already ran above).
+     - run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --release
++    # Crash-only contract audit: verify release `--lib` compiles cleanly under
++    # both `panic = "abort"` and default `panic = "unwind"` (no downstream
++    # Cargo.toml edits required) and compiler-resolved MIR contains only
++    # crash-only `Drop` impls (`Sme2Turn` and `self_test::Failed`).
++    - name: crash-only MIR Drop audit
++      shell: bash
++      run: |
++        sh tools/ci-locked.sh build -p blake3-servil-core --release --lib
++        RUSTFLAGS="-D warnings -C panic=unwind" sh tools/ci-locked.sh build -p blake3-servil-core --release --lib
++        sh tools/ci-locked.sh doc -p blake3-servil-core --release --lib --no-deps
++        # Compiler-resolved MIR Drop audit across all 18 target_arch × target_os × MVE
++        # configurations accepted by build/target.rs (14 standard targets on both
++        # stable & nightly; 4 `-Zbuild-std=core` BSD targets on nightly).
++        python3 -I -B tools/verify/check_mir_drops.py --group standard --install-targets
++    - name: crash-only MIR Drop audit (-Zbuild-std=core targets)
++      if: matrix.channel == 'nightly'
++      run: python3 -I -B tools/verify/check_mir_drops.py --group build-std --install-targets
+     # The crate with the pool and the stream (threads/).
+     - name: threads
+-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast && sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release && sh tools/ci-locked.sh test --doc -p blake3-servil
++      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast && sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --release && sh tools/ci-locked.sh test --doc -p blake3-servil-multithreaded
+ 
+     # Test vectors.
+     - name: test vectors
+@@ -228,9 +245,9 @@ jobs:
+     - run: sh tools/ci-locked.sh test --doc -p blake3-servil-core
+     - name: threads
+       run: |
+-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast
+-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release
+-        sh tools/ci-locked.sh test --doc -p blake3-servil
++        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast
++        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --release
++        sh tools/ci-locked.sh test --doc -p blake3-servil-multithreaded
+     - name: test vectors
+       run: sh tools/ci-locked.sh nextest run -p test_vectors
+ 
+@@ -277,8 +294,8 @@ jobs:
+       run: |
+         sh tools/ci-rust.sh stable
+         rustup target add x86_64-unknown-netbsd
+-        sh tools/ci-locked.sh check -p blake3-servil-core -p blake3-servil --lib --target x86_64-unknown-netbsd
+-        sh tools/ci-locked.sh build -p blake3-servil-core -p blake3-servil --release --lib --target x86_64-unknown-netbsd
++        sh tools/ci-locked.sh check -p blake3-servil-core -p blake3-servil-multithreaded --lib --target x86_64-unknown-netbsd
++        sh tools/ci-locked.sh build -p blake3-servil-core -p blake3-servil-multithreaded --release --lib --target x86_64-unknown-netbsd
+     - name: AArch64 BSDs and OpenBSD x86-64 (the core, -Zbuild-std=core)
+       run: |
+         sh tools/ci-rust.sh nightly rust-src
+@@ -287,11 +304,10 @@ jobs:
+         done
+ 
+   windows_tier2:
+-    # Tier 2: Windows x86-64 MSVC full native test suite (core + threads +
++    # Tier 1 Windows x86-64 MSVC full native test suite (core + threads +
+     # test_vectors + doctests + Windows guard pages + Windows fail-stop), plus
+-    # zero-C-compiler cross-compile checks for x86_64-pc-windows-gnu and
+-    # aarch64-pc-windows-msvc. Same proved assembly kernels and correctness bar
+-    # as Tier 1; best-effort speed (no native Windows timing gate).
++    # zero-C-compiler cross-compile checks for Tier 1 x86_64-pc-windows-gnu and
++    # Tier 2 aarch64-pc-windows-msvc. (Job key/name kept stable for CI checks.)
+     name: "Windows Tier 2 (x86-64 MSVC + GNU/Arm64 build)"
+     needs: scope
+     if: needs.scope.outputs.threads_isa == 'true'
+@@ -310,9 +326,9 @@ jobs:
+     - run: sh tools/ci-locked.sh test --doc -p blake3-servil-core
+     - name: threads
+       run: |
+-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast
+-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release
+-        sh tools/ci-locked.sh test --doc -p blake3-servil
++        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast
++        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --release
++        sh tools/ci-locked.sh test --doc -p blake3-servil-multithreaded
+     - name: test vectors
+       run: sh tools/ci-locked.sh nextest run -p test_vectors
+     - name: cross-target zero-CC build (x86_64-pc-windows-gnu, aarch64-pc-windows-msvc)
+@@ -320,7 +336,7 @@ jobs:
+         rustup target add x86_64-pc-windows-gnu aarch64-pc-windows-msvc
+         for target in x86_64-pc-windows-gnu aarch64-pc-windows-msvc; do
+           CC=/nonexistent/cc sh tools/ci-locked.sh build -p blake3-servil-core --release --lib --target "$target"
+-          CC=/nonexistent/cc sh tools/ci-locked.sh build -p blake3-servil --release --lib --target "$target"
++          CC=/nonexistent/cc sh tools/ci-locked.sh build -p blake3-servil-multithreaded --release --lib --target "$target"
+         done
+ 
+   riscv64_tier2:
+@@ -348,26 +364,27 @@ jobs:
+         ar x qemu-user_11.1.2+ds-3_amd64.deb data.tar.xz && tar xJf data.tar.xz ./usr/bin/qemu-riscv64
+         sudo install usr/bin/qemu-riscv64 /usr/local/bin/qemu-riscv64 && qemu-riscv64 --version
+     - run: rustup target add riscv64gc-unknown-linux-musl riscv64imac-unknown-none-elf
+-    # The self_test::stops subprocess tests re-exec the test binary directly
+-    # (Command::new(current_exe)), which an x86-64 host cannot do for a riscv64
+-    # ELF without binfmt; that stop behavior is architecture-independent and is
+-    # exercised natively by the x86-64 and AArch64 jobs, so it is filtered here.
++    # Subprocess fail-stop tests (`self_test::stops`, `test_a_waiting_thread_takes_the_verdict`,
++    # and `*_aborts_fail_stop`) re-exec the test binary directly
++    # (`Command::new(current_exe)`), which an x86-64 host cannot do for a
++    # riscv64 ELF without binfmt; that stop behavior is architecture-independent
++    # and is exercised natively by the x86-64 and AArch64 jobs, so it is filtered here.
+     - name: core lib tests, as rv64 scalar (QEMU)
+-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
++      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict) and not test(_aborts_fail_stop)'
+       env:
+         RUSTFLAGS: "-C target-feature=+crt-static"
+         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64"
+         BLAKE3_EMULATED: 1
+     - name: core lib tests, as rv64 Zve32x VLEN=128 (QEMU, integer-only RVV 1.0)
+-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
++      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict) and not test(_aborts_fail_stop)'
+       env:
+         RUSTFLAGS: "-C target-feature=+crt-static"
+         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64,zve32x=true,vlen=128"
+         BLAKE3_EMULATED: 1
+     - name: core lib tests, as RVA23 Zve32x+Zvkb VLEN=256 (QEMU)
+-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
++      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict) and not test(_aborts_fail_stop)'
+       env:
+         RUSTFLAGS: "-C target-feature=+crt-static"
+         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+@@ -502,7 +519,7 @@ jobs:
+     - run: sh tools/ci-locked.sh check -p blake3-servil-core --lib
+     - run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests
+     - name: threads
+-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --lib --tests --no-fail-fast
++      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --lib --tests --no-fail-fast
+     # Assembly is built directly by rustc's LLVM assembler via global_asm! (#487),
+     # so every AArch64 build always includes both NEON and SME2 kernels and selects
+     # NEON vs SME2 at runtime on the CPU (exercised natively on this non-SME2 runner).
+@@ -523,7 +540,7 @@ jobs:
+         # emulator's scheduling decides: it skips (#213).
+         BLAKE3_EMULATED: 1
+     - name: threads, as a Cortex-A72
+-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --lib --tests
++      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --lib --tests
+       env:
+         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu cortex-a72
+         BLAKE3_EMULATED: 1
+@@ -581,13 +598,11 @@ jobs:
+         set -e
+         echo "$out"
+         test "$rc" -eq 134
+-        echo "$out" | grep -q "self-test failed: case 2,"
+-        echo "$out" | grep -q "(platform SME2)"
+       env:
+         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
+         BLAKE3_EMULATED: 1
+     - name: threads, as Linux SME2 (512-bit SVL)
+-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --lib --tests --no-fail-fast
++      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --lib --tests --no-fail-fast
+       env:
+         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
+         BLAKE3_EMULATED: 1
+@@ -625,9 +640,11 @@ jobs:
+           chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain "$(sed -n "s/^rustc //p" /work/tools/release.toolchain)" && rm /tmp/rustup-init
+           sh tools/ci-tools.sh nextest
+           export CARGO=~/.cargo/bin/cargo
+-          sh tools/ci-locked.sh nextest run -p blake3-servil-core
++          # The default Docker seccomp filter disallows transitioning to SECCOMP_MODE_STRICT;
++          # native Linux jobs enforce strict seccomp, while gcc12 still runs the full deterministic smoke test.
++          sh tools/ci-locked.sh nextest run -p blake3-servil-core -E "not test(post_initialize_hashing_makes_zero_syscalls_under_seccomp_strict)"
+           sh tools/ci-locked.sh test --doc -p blake3-servil-core
+-          sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast'
++          sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast'
+ 
+   # x86-64's three kernel widths, whichever CPU this runner is: the suites
+   # as an AVX-512 CPU (Ice Lake server), as one with AVX2 and no AVX-512
+@@ -684,10 +701,10 @@ jobs:
+     # runner's dynamic loader (chosen for the real CPU) ran an AVX
+     # instruction before any test did.
+     - if: matrix.cpu.suite != 'threads'
+-      run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil-core -P emulated --release --lib --tests
++      run: BLAKE3_EMULATED=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil-core -P emulated --release --lib --tests
+     - name: threads, emulated
+       if: matrix.cpu.suite != 'core'
+-      run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil -P emulated --release --lib --tests
++      run: BLAKE3_EMULATED=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P emulated --release --lib --tests
+ 
+   x86_model:
+     name: "the x86-64 proofs' model against the CPU"
+@@ -828,6 +845,8 @@ jobs:
+         echo "=== tools/verify ==="
+         PYTHONPATH="$RUNNER_TEMP/z3" ${{ matrix.python }} -W default -m unittest discover -s tools/verify -t tools/verify -p 'test_*.py' -v
+         ${{ matrix.python }} -W default tools/unsafe_reasons.py
++        ${{ matrix.python }} -W default -I -B tools/verify/scorecard.py --check
++        ${{ matrix.python }} -W default tools/verify/api/check_public_coverage.py
+ 
+   # Zero-Rust C99 + Z3-proved ASM SUPERCOP export hygiene: deterministic bundle
+   # layout, KATs, overlap safety, zero IFUNC/constructors/namespace leaks, and
+@@ -870,9 +889,13 @@ jobs:
+         restore-keys: |
+           api-verify-v1-${{ runner.os }}-${{ runner.arch }}-
+     - *z3_wheel
+-    - name: Run Rust-to-C2SP proofs, Arm64 Darwin chunk handoff and x86-64 Linux chunk kernels
++    - name: Run Rust-to-C2SP proofs, Arm64 Darwin chunk handoff, x86-64 Linux chunk kernels, and public API coverage gate
+       run: |
+         python3 -m venv --without-pip "$RUNNER_TEMP/env"
+         py="$RUNNER_TEMP/env/bin/python"
+         echo "$RUNNER_TEMP/z3" > "$("$py" -c 'import sysconfig;print(sysconfig.get_path("purelib"))')/solver.pth"
+-        "$py" -I -B tools/verify/api/run.py --suite all --jobs 1 --arm-chunk --guarantee ${{ github.event_name == 'schedule' && '--controls' || '' }}
++        "$py" -I -B tools/verify/api/run.py --suite all --jobs 1 --arm-chunk --guarantee --coverage ${{ github.event_name == 'schedule' && '--controls' || '' }}
++    - name: Verify standalone blake3-servil-core Lean 4 API specification (#371)
++      run: |
++        python3 -B spec/lean/check.py
++        python3 -B -m unittest -v spec/lean/test_check.py
+diff --git a/.github/workflows/docs.yml b/.github/workflows/docs.yml
+index 856de1d2..d2823ade 100644
+--- a/.github/workflows/docs.yml
++++ b/.github/workflows/docs.yml
+@@ -36,8 +36,10 @@ jobs:
+           cargo doc --no-deps --lib --target-dir target
+           cargo doc --no-deps --lib --manifest-path threads/Cargo.toml --target-dir target
+           test -f target/doc/blake3_servil_core/index.html
+-          test -f target/doc/blake3_servil/index.html
+-          echo '<meta http-equiv="refresh" content="0; url=blake3_servil/index.html">' > target/doc/index.html
++          test -f target/doc/blake3_servil_multithreaded/index.html
++          echo '<meta http-equiv="refresh" content="0; url=blake3_servil_core/index.html">' > target/doc/index.html
++          mkdir -p target/doc/blake3_servil
++          echo '<meta http-equiv="refresh" content="0; url=../blake3_servil_multithreaded/index.html">' > target/doc/blake3_servil/index.html
+       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
+         with:
+           path: target/doc
+diff --git a/.github/workflows/release-artifacts.yml b/.github/workflows/release-artifacts.yml
+index 0124d8d6..5499d949 100644
+--- a/.github/workflows/release-artifacts.yml
++++ b/.github/workflows/release-artifacts.yml
+@@ -134,6 +134,9 @@ jobs:
+       run: sh tools/ci-rust.sh stable
+     - name: Package library crates (library-only release)
+       if: needs.verify-tag.outputs.has_b3sum != 'true'
++      # verify-tag already strictly checked the version commit, parent, and git-bolt stamp.
++      env:
++        RELEASE_ANY_COMMIT: "1"
+       run: sh tools/crates-release.sh --no-verify
+     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+       with:
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9fec9829..1459fba7 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,3 +1,33 @@
++# blake3-servil 0.21.0+dev, against blake3-servil 0.21.0
++
++## Faster
++
++- **Route short `throughput::hash_multithreaded` (`< MIN_SPLIT_LEN`) through `convenience::hash` / `hash_with` on x86-64:**
++  - Gains: removes the divergent `TreeHasher::new(mode).hash(input)` path below `MIN_SPLIT_LEN` on x86-64 so `hash_multithreaded` tail-calls `convenience::hash` (`Mode::Plain`) / `hash_with` without copying `Domain` or duplicating inlined `chunk_root` code, cutting instructions by `-3.2%..-3.6%` and speeding up `LentMessages|64 B` by `-11.4%..-12.1%` on 2× EPYC 7443, `-5.4%` on Xeon Gold 6330, and `-2.8%..-2.9%` on EPYC 9255 / Ryzen 7 9700X (matching `blake3-servil-st`).
++  - Trade-off: none (`0` instructions changed on AArch64; net simplification of `hash_multithreaded`).
++- **Linux SMT-sibling avoidance for copying `Pipeline` producers (`BLAKE3#237`):**
++  - Gains: detects physical-core SMT sibling topology once on Linux SMT hosts (zero `sched_setaffinity`, zero oversubscription), activates SMT-sibling worker deferral strictly when a `Pipeline` producer is copying full `64 KiB` rooms (`RoomPiece` and copied `Group >= ROOM_LEN`, leaving `< 64 KiB` rooms, zero-copy `ContinuousLentMessages`, batches, one-shots, and non-Linux/non-SMT hosts untouched), lets at most one worker on the producer's physical core yield via an exclusive `Aligned128` deferral slot, and prefers non-sibling cores in `Pipeline` wakes with unconditional progress fallback (`0` slower across full `--cells all` gates on all 4 x86-64 hosts; EPYC 9255 `solo|64 KiB -7.4%`, `shared-one-cache|16 MiB -8.4%`, `shared-two-caches|64 KiB..16 MiB -8.0%..-10.5%`, `pin0 1 MiB` median `+19.3%`; EPYC 7443 `shared-two-caches|64 KiB -19.2%`, `4–16 MiB -13.0%..-13.6%`; 9700X `pin0 1 MiB` `12/12` cliff-free).
++  - Trade-off: adds one `Aligned128<AtomicU16>` per worker plus two `Aligned128` fields per `Source` and one `vDSO` `sched_getcpu()` on Linux SMT `>= 64 KiB` copied-room publishes.
++- **AArch64 SME2 non-overlapping single-session tail in `blake3_servil_sme2_packed64` for `n > 16` one-block batches and parent runs:**
++  - Gains: encodes an optional tail count (`tail_rem in 0..=15`) in `flags[15:12]`, reuses `L_preload` + `L_last` (`2.3 KiB` cold I-cache vs `4.9 KiB`), and stores only the `tail_rem` new lanes via `st1w za1h.s[w12, 0]` (never overwriting group `G - 1`'s output cache lines inside the same streaming session). Replaces both the `12 KiB` indirect-pointer `hash_run_padded` → `hash16_messages` detour (`many::hash_run`, deleting `ONE_BLOCK_PAD_AFTER_GROUPS`) and the second `smstart`/`smstop` + `512 B` stack copy (`sme2::hash_block_run`, `rem >= 5`), speeding up `ManyMessages|24` by `-11.8%` on Apple M6 (`cycles -8.9%`, `insns -7.0%`) and `-6.3%` on Apple M4 (`cycles -4.2%`, `insns -7.6%`), and `IdleManyMessages|24` by `-8.4%` (`61/64` pairs, `cycles -5.9%`, `insns -7.4%`) on M4 (`0` slower across full `--cells all` gates on both M6 and M4).
++  - Trade-off: adds `25` instructions (`100 B`) to `blake3_servil_sme2_packed64` (`0` extra instructions inside `L_loop`, `2` untaken checks on `tail_rem == 0`, net reduction in Rust dispatch code).
++- **SIMD-batch variable and `<= 2 KiB` `Pipeline` member groups (`TreeHasher::try_hash_group_each`):**
++  - Gains: reuses zero-allocation `each::hash_by_blocks` (`<= 1 KiB` cohorts) and `each::hash_each_on` (`>= 4` two-chunk `1025..=2048 B` items) in `Pipeline::run_members` instead of falling back to serial `TreeHasher::hash` whenever a group is not uniform `{64, 128, 256, 512, 1024}` B, keeping `> 2 KiB` messages on their direct intra-message SIMD path. Passes full `--cells all` with `0` slower across all 6 dedicated timing machines: Apple M6 (`solo|ContinuousMessages|1500 B -39.9%` `4/4`, `insns -41.7%`), Apple M4 (`solo|1500 B -39.0%` `4/4`, `insns -41.2%`), AMD EPYC 9255 (`solo|1500 B -40.6%` `4/4`, `shared-one-cache|1500 B -36.6%`, `shared-two-caches|32 B -35.7%`, `100 B -30.3%`, `solo` CPU `-44.5%..-67.0%`), Ryzen 7 9700X (`shared-one-cache|1500 B -44.4%`, `32 B -18.3%`, `100 B -17.9%`), EPYC 7443 Zen 3 (`shared-two-caches|32 B -43.5%`, `shared-one-cache|1500 B -27.2%`, `solo|1500 B -21.2%`), and Xeon Gold 6330 Ice Lake (`0` slower, `0` insn drift).
++  - Trade-off: adds one out-of-line `try_hash_group_each` fallback in `blake3-servil-core` (zero new assembly or kernels; exact `{64, 128, 256, 512, 1024}` B `try_hash_group` path untouched).
++- **AArch64 `FEAT_SHA3` compact rolled 2-lane kernel (`x2_sha3_one_block`) for `ManyMessages` `n = 2`:**
++  - Gains: replaces the `1,088 B`-frame pointer-table `p2` path on 2-message one-block batches with a compact `0.76 KiB` (`194` instructions, `80 B` stack frame, zero GP callee spills) rolled `xar` kernel holding all 16 message words in `v16..v31`, speeding up `ManyMessages|2` by `-41.6%` on Apple M6 (`64/64` pairs, `cycles -28.4%`, `instructions -1.9%`) and `-38.4%` on Apple M4 (`64/64` pairs, `cycles -28.5%`, `instructions -2.0%`), `IdleManyMessages|2` by `-21.2%` (`cycles -10.0%`, `instructions -2.0%`) on M4, and `BriefIdleManyMessages|2` by `-11.6%` (`cycles -3.2%`, `instructions -1.9%`) on M4 (`0` cells slower across full `--cells all` gates on both M6 and M4).
++  - Trade-off: adds `~0.76 KiB` (`194` instructions) of `.text` in `c/blake3_packed_neon_aarch64.S` (leaving `n >= 3` and non-`FEAT_SHA3` CPUs untouched).
++
++- **Delegate `Hasher::update_with` (`throughput::update_multithreaded`) below `min_len` to `Hasher::update`:**
++  - Gains: removes the divergent serial path below `MIN_SPLIT_LEN` (`512 KiB`) so `update_multithreaded` shares `Hasher::update`'s AArch64 fresh-hasher code prefetch (`-31.3%` on Apple M6 and `-27.8%` on Apple M4 `IncrementalMessage|4 KiB`), x86-64 `PaddedFirstBlock` fast path (`-13.6%` on Ryzen 7 9700X `IncrementalMessage|64 B`, `-11.2%` instructions on `LentIncrementalMessage|64 B`), and `#782` framed prefix+body bridge.
++  - Trade-off: brings `blake3-servil-mt` `LentIncrementalMessage|4 KiB` to parity with `blake3-servil-st`'s existing AArch64 `prefetch_cold` cost (`+1.3%` on Apple M4, `+1.9%` on Apple M6; `0` slower across all 4 full `--cells all` gates).
++- **AArch64 `throughput::hash_multithreaded` kernel-code prefetch for `1025 B .. 32 KiB`:**
++  - Gains: eliminates cold I-cache misses on occasional multi-chunk `blake3-servil-mt` calls (`OneMessage`) by routing `(CHUNK_LEN + 1..32 * 1024)` through `convenience::hash_with`, speeding up `OneMessage|3 KiB .. 16 KiB` by `-20.8%` to `-48.6%` on Apple M6 and `-19.0%` to `-47.5%` on Apple M4 (`0` cells slower on full `--cells all` gates).
++  - Trade-off: adds one range check on AArch64 below `MIN_SPLIT_LEN` (`0` instructions changed on x86-64 or single-chunk inputs `<= 1 KiB`).
++- **AArch64 `FEAT_SHA3` compact rolled 3-lane hybrid (`x3_sha3_one_block`) for `ManyMessages` `n = 3..=15` (`n % 4 != 0`):**
++  - Gains: recovers warm `BriefIdleManyMessages|3, 6` by `-40.3%` to `-41.2%` on Apple M6 and `-35.6%` to `-36.8%` on Apple M4 Max, cold `ManyMessages|3, 6` by `-11.2%` to `-15.8%` on M6, `IdleManyMessages|6` by `-5.1%` on M4 Max, and `BriefIdleManyMessages|4` by `-5.3%` on M4 Max via an out-of-line non-multiple-of-4 dispatch split (`0` cells slower across full `--cells all` gates on M6 and M4 Max).
++  - Trade-off: adds `~1.6 KiB` (`373` instructions + `112 B` round schedule) of cold `.text` in `c/blake3_packed_neon_aarch64.S` (leaving `x4_one_block` untouched for `n in {4, 8, 12}` and non-`FEAT_SHA3` CPUs).
++
+ # blake3-servil 0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph, against blake3-servil 0.20.0
+ 
+ Pre-1.0 release with breaking API refinements in batch and counter-tweak calls
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index d7d8113d..1cff62af 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -16,7 +16,7 @@ BLAKE3-Servil, a fork of BLAKE3 1.8.7, aims at the fastest BLAKE3 in
+ every situation a program meets: alone, beside other work, beside other
+ hashing threads, natively and in virtual machines. It is two crates:
+ `blake3-servil-core`, which hashes on the thread that calls it, and
+-`blake3-servil`, which is the core with a pool of threads. This file holds what you need to change it and to cooperate
++`blake3-servil-multithreaded`, which is the core with a pool of threads. This file holds what you need to change it and to cooperate
+ with its maintainers. Questions about BLAKE3 itself, or about the
+ official crate, belong upstream at
+ [BLAKE3-team/BLAKE3](https://github.com/BLAKE3-team/BLAKE3).
+@@ -41,8 +41,9 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
+   crate): strictly `#![no_std]` with zero `alloc` and zero Cargo features.
+   It starts no thread and takes no lock; what its calls share is small
+   atomics that record what startup found (the platform, the CPU's features,
+-  the self-test's state) and, on AArch64 Linux/macOS with 512-bit SME2, a
+-  per-thread 64 KiB `mmap`/`pthread_key` flat-walk scratch mapping.
++  the self-test's state) and, on AArch64 with 512-bit SME2, a single
++  4 KiB-aligned 64 KiB `.bss` static flat-walk workspace leased via a
++  non-blocking atomic flag (zero post-init syscalls, zero `mmap`/`pthread`).
+   `convenience.rs` and `throughput.rs` (the two kinds of call,
+   their contracts at the top), `incremental.rs` (the `Hasher`),
+   `block.rs` (`Block`, borrowed `Batch`, `Part`, `Prepared`), `lib.rs`
+@@ -52,22 +53,22 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
+   `each.rs` (stack-waved collections, `update_each`),
+   `self_test.rs` (the startup self-test), `hasher.rs` (the Hasher's
+   stack, loop, and chunk state), and `tree.rs` (the tree walk).
+-- `threads/`: `blake3-servil`, the crate most `std` programs use. It wraps
++- `threads/`: `blake3-servil-multithreaded`, the crate most `std` programs use. It wraps
+   the core with `std::io` adapters (`io.rs`, `wrappers.rs`), owning
+   `Batch::new` / `Packed<N>` (`block.rs`), and the pool + multithreaded
+   calls: `lanes.rs` (the pool), `action_ring.rs` (the lock-free action
+   ring), `waker.rs`, `park.rs`, and `finish.rs` (its wait handshakes),
+   `pipeline.rs` (the shipped async/sync `Pipeline` API), and `lib.rs`.
+-  It hashes through the core's checked calls, and takes its scheduling and
+-  SME2 scratch setup from `thread_support`, a hidden module of the core
+-  that changes with the two crates.
++  It hashes through the core's checked calls, and takes its scheduling
++  helpers from `__private`, a hidden module of the core that changes with
++  the two crates.
+ - `version/`: `blake3-servil-version`, the build's version string, in a
+   crate of its own so that the kernels are not rebuilt for every edit.
+ - The command-line tool `b3sum` lives in its own repository:
+   [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum).
+ - `tools/verify/`: the proofs (docs/quality-manual.md, "Proofs");
+   `cargo-causal`: Causal Testing red→green split commit check
+-  ([Servil Software Factory Manual, Chapter 2](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
++  ([Servil Software Factory Manual, Chapter 4](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md)).
+ 
+ Each part's design, the measurements behind it, and the ideas tried and
+ set aside sit in its own documentation: the module's, the generator's
+@@ -75,7 +76,7 @@ header, the tool's README.
+ 
+ ## Build and test
+ 
+-The Rust library crates (`blake3-servil-core` and `blake3-servil`) assemble all
++The Rust library crates (`blake3-servil-core` and `blake3-servil-multithreaded`) assemble all
+ x86-64, AArch64 (including NEON SHA-3 and SME2), RISC-V, and Arm Cortex-M
+ (Thumb-2 scalar and Helium MVE) kernels directly via `rustc`'s
+ `core::arch::global_asm!`, with zero third-party runtime or build dependencies
+@@ -95,18 +96,18 @@ under `cargo test --doc`.
+ ```sh
+ cargo nextest run --release --lib --tests          # the core
+ cargo test --release --doc
+-cargo nextest run --release -p blake3-servil       # the crate with the pool
+-cargo test --release -p blake3-servil --doc
+-cargo nextest run --release -p blake3-servil -P machine   # the pool's shares timed with the machine to itself (pool_fairness)
++cargo nextest run --release -p blake3-servil-multithreaded       # the crate with the pool
++cargo test --release -p blake3-servil-multithreaded --doc
++cargo nextest run --release -p blake3-servil-multithreaded -P machine   # the pool's shares timed with the machine to itself (pool_fairness)
+ cargo nextest run --release -p test_vectors
+ sh tools/check-builds.sh            # the builds the suites leave out
+-RUSTFLAGS="--cfg shuttle" cargo test --release -p blake3-servil --test shuttle_finish --test shuttle_park   # the pool's handshakes, every schedule a model checker tries
++RUSTFLAGS="--cfg shuttle" cargo test --release -p blake3-servil-multithreaded --test shuttle_finish --test shuttle_park   # the pool's handshakes, every schedule a model checker tries
+ cargo-causal --base origin/next                    # Causal Testing: verify changed tests flip RED on BASE -> GREEN on HEAD (~10-20 s)
+ python3 tools/verify/api/run.py                    # Rust-to-C2SP Lean 4 source proofs (AArch64 + x86-64, dev + release + leanchecker; same runner as CI)
+ ```
+ 
+ The root `Cargo.toml` defines the single 4-crate workspace
+-(`blake3-servil-core`, `blake3-servil`, `blake3-servil-version`, and
++(`blake3-servil-core`, `blake3-servil-multithreaded`, `blake3-servil-version`, and
+ `test_vectors`), pinned by `tools/release/Cargo.lock` for `--locked` CI
+ and release builds.
+ 
+@@ -133,7 +134,7 @@ and runs only the affected tests to verify they fail (**RED**) on `origin/next`
+ and flip **GREEN** on `HEAD`. For pure refactors or pure speedups (where
+ behavior is intentionally unchanged), declare `Causal-Mode: refactor` or
+ `Causal-Mode: perf` in the commit message instead of writing fake tests. See
+-[Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)
++[Chapter 4: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/04-causal-testing.md)
+ for the five TDD blind-spot rules and cross-family semantic fault planting.
+ 
+ A survivor no test can kill is first a line to consider removing: an
+@@ -254,6 +255,40 @@ before they are pushed, each against its parent, and a run of them also
+ last against first, which sees slowdowns each step kept under the
+ margin.
+ 
++### Evaluating performance and simplicity trade-offs
++
++When a change speeds up some workloads while slowing others, evaluate it along
++three dimensions of simplicity together — **API simplicity**, **implementation
++simplicity**, and **simplicity of the performance mental model** (smooth,
++predictable curves across neighboring sizes and closely related APIs):
++
++1. **Smooth mental model:** Favor changes that remove cliffs or surprises
++   between neighboring sizes or equivalent APIs (for example,
++   `update_multithreaded` matching `update` below the parallel split
++   threshold). Treat single-size magic exceptions with skepticism, since
++   programmers benchmark one size and expect nearby sizes to behave similarly.
++2. **Real-program cost, not raw percentage ratios:** Weigh absolute wall time,
++   cycles, instruction and energy cost, duty cycle (a tight nonstop loop vs. a
++   5 ms deep-sleep wakeup), and whether the change simplifies or complicates
++   the implementation. Avoid arbitrary percentage ceilings: a larger slowdown
++   in a rare or tiny-cost corner can still earn its place when the upside is
++   clearly worth it, and a smaller percentage loss can still be a reject when
++   absolute time, energy, or complexity gets worse.
++3. **Preserve clean API escape hatches:** Where cold-call latency and hot-loop
++   throughput genuinely conflict, keep separate, predictable paths (such as
++   `convenience` for occasional cold calls with kernel-code prefetch, and
++   `throughput::hash_blocks` / `Pipeline` for tight nonstop loops without it).
++4. **Pareto for autonomous landing; explicit judgment for trade-offs:**
++   - **0 slower cells:** land autonomously.
++   - **Clear non-winners** (the win vanishes across link layouts, or complexity
++     and sustained throughput both get worse): discard and record the evidence.
++   - **Real trade-offs with a genuine win:** never silently discard a candidate
++     solely because a strict-Pareto gate flags a slower cell. Finish Stage 2
++     (64-pair) confirmation and bring the exact table (`%`, absolute
++     nanoseconds, cycles, instructions, workload regime, and code-complexity
++     delta) to Zooko or the maintainer for an explicit keep-or-drop call,
++     recording any accepted cost in `CHANGELOG.md`.
++
+ ## Branches and changes
+ 
+ Before opening a pull request or kicking the landing gates, run through
+@@ -285,7 +320,7 @@ found complete. A candidate lands once:
+ - every suite above passes, and `sh tools/check-builds.sh`;
+ - CI passes on it, started by hand (`workflow_dispatch`) when it changes
+   code for targets the VM and Mac do not run (x86-64, AArch64 without
+-  SME2). Shared GitHub Actions runners run `blake3-servil` under
++  SME2). Shared GitHub Actions runners run `blake3-servil-multithreaded` under
+   `[profile.ci]` (`.config/nextest.toml`), which skips the 2-second
+   wall-clock `two_callers_share_the_pool` ratio test that flaked under
+   multi-tenant vCPU scheduling while keeping clockless fairness tests
+@@ -366,7 +401,7 @@ driver's contents. A commit with matching inputs reuses a passed run
+ the proofs. Each run's logs stay in `tmp/long-proofs/COMMIT-INPUTS/`, so
+ another driver checking the same commit does not overwrite them. A failure there is fixed first, before the next change
+ to a kernel. After a candidate lands, bench-hashes pins its contender to
+-the new tip (`blake3-servil`'s `rev` in `Cargo.toml`, the full hash).
++the new tip (`blake3-servil-multithreaded`'s `rev` in `Cargo.toml`, the full hash).
+ The instrument, `clocks`, is bench-hashes' own, so a result's bench
+ commit names it on both sides of a comparison. Pull requests are welcome against `next`; say in yours
+ which machines you measured on.
+@@ -439,7 +474,7 @@ it takes and ticks each step:
+    - the crates: publish all three from the same staged checkout and lock
+      used for the dry-run, one at a time, each dependency first, stopping
+      at the first that fails: `blake3-servil-version` (`version/`),
+-     `blake3-servil-core` (the repository root), `blake3-servil`
++     `blake3-servil-core` (the repository root), `blake3-servil-multithreaded`
+      (`threads/`). The command-line tool (`b3sums`) is released from
+      [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum). Each is `cargo publish --locked --no-verify` with the
+      dry-run's `--manifest-path` and `--target-dir` and the one `-p` name.
+diff --git a/README.md b/README.md
+index cf26e0a1..214157f9 100644
+--- a/README.md
++++ b/README.md
+@@ -1,16 +1,52 @@
+-# blake3-servil
++# BLAKE3-Servil
+ 
+-A fast [BLAKE3](https://blake3.io) implementation with machine-checked assembly kernels for
+-AArch64 (macOS, Linux, Windows, bare-metal), x86-64 (Linux, Windows, bare-metal), RISC-V 64
+-(Tier 2: RVV 1.0 + Zvkb), and Arm Cortex-M (Tier 2: Armv8-M / Helium MVE), from the
++A fast implementation of the [BLAKE3](https://c2sp.org/BLAKE3) cryptographic hash function, with
++machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm Cortex-M, from the
+ [Servil Software Factory](https://github.com/servil-software-factory).
+ 
++Two crates live in this repository:
++- **`blake3-servil-core`** — the single-threaded, strictly `#![no_std]` library with every proved
++  assembly kernel and zero `alloc` or background threads.
++- **`blake3-servil-multithreaded`** — re-exports `blake3-servil-core` and adds a shared worker pool,
++  `std::io` adapters, owning batches, and the streaming `Pipeline`.
++
+ **Before 1.0.** The Servil Software Factory aims at software that serves its users reliably
+ and loyally; [its page](https://github.com/servil-software-factory) says how, and what it
+ promises for a project it supports. It counts a project as supported from version 1.0.
+ [SECURITY.md](SECURITY.md) says what we do
+ about a vulnerability today, and the API may still change between minor versions.
+ 
++## Contract
++
++What callers may rely on — and what stays internal. Full crate-level contracts live under
++`# Contract` in [`blake3-servil-core`](src/lib.rs) ([docs.rs](https://docs.rs/blake3-servil-core/#contract))
++and [`blake3-servil-multithreaded`](threads/src/lib.rs) ([docs.rs](https://docs.rs/blake3-servil-multithreaded/#contract)).
++
++- **BLAKE3 specification:** every call computes the BLAKE3 hash and XOF function as defined
++  mathematically in the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) (formalized in
++  Lean 4 in [`c2sp/BLAKE3/`](c2sp/BLAKE3/)), with zero third-party runtime or C-compiler build
++  dependencies.
++- **Explicit initialization (no silent lazy init):** call `initialize()` once before single-threaded
++  hashing, or `initialize_multithreaded(...)` once before hashing (which initializes both
++  single-threaded and multithreaded paths). Calling hashing APIs before initialization completes
++  panics loudly in every build.
++- **Strict `#![no_std]` / zero-`alloc` / zero-thread core:** `blake3-servil-core` never links
++  `std` or `alloc`, starts zero threads, and has zero Cargo feature flags. The worker pool,
++  `std::io` adapters, and owning batch helpers live in `blake3-servil-multithreaded`.
++- **Software-level key-independent timing:** secret key bytes (including derived keys) select
++  neither branches, memory-access addresses, nor kernels.
++- **Crash-only fail-stop & no memory wiping:** a startup self-test mismatch or internal pool
++  invariant failure terminates the process immediately with zero fail-stop I/O, threads, or timers
++  (`abort()` on Unix, `TerminateProcess` on Windows, architectural trap on bare-metal). Neither
++  crate wipes memory or provides `Zeroize`.
++- **Supported platforms:** Tier 1 (proved and native-tuned: x86-64 Linux/Windows, AArch64
++  Linux/macOS, plus bare-metal) and Tier 2 (proved and CI/emulated, without dedicated-hardware
++  tuning: Intel macOS, Windows AArch64, FreeBSD/OpenBSD/NetBSD, 64-bit RISC-V, and Arm Cortex-M;
++  see the full target list below). Unsupported targets fail at build time.
++- **What stays internal:** pre-1.0 Rust APIs may change between minor versions; internal kernel
++  selection, scratch mechanics, and panic message prose are internal implementation details rather
++  than compatibility guarantees.
++
+ ## How fast
+ 
+ <img src="docs/images/hash-epyc-128mib.svg" alt="Hashing one 128 MiB message on an AMD EPYC 9255: BLAKE3 on every core and on one core, beside SHA-256, SHA-1 and SHA3-256, in GB/s" width="720">
+@@ -47,48 +83,16 @@ reads no topology and binds nothing.)
+ 
+ ## How it is checked
+ 
+-**It is new.** AIs wrote it under Zooko's direction, and no human has reviewed it line
+-by line or audited it. You would be among its first users.
+-
+-Its checks go further than most:
+-
+-- **Symbolic Z3 proofs** check assembly kernels. **Lean 4 source proofs** check parts of
+-  the Rust tree, dispatch, scalar compression, streaming hash and XOF against the C2SP
+-  specification. On Arm64 macOS and x86-64 Linux and macOS, you can [prepare a
+-  context once and reuse it](tools/verify/api/README.md#reusing-a-derive-key-context).
+-  For every message length the proof checks `TreeHasher::hash` and
+-  `convenience::hash_with` against the same C2SP bytes, including the hash of
+-  the context itself. It assumes startup and the stated native worker contracts.
+-  On [Arm64 macOS](tools/verify/api/README.md#whole-messages-on-aarch64),
+-  for messages up to 1,024 bytes an existing hasher needs only successful
+-  startup and a scalar kernel. For `convenience::hash` and `hash_with` the
+-  [startup proof](tools/verify/api/README.md#from-initialization-to-a-short-hash-on-arm64-macos)
+-  follows the first uncontended `initialize()` through to those short
+-  results, assuming self-test and atomic replies. Add
+-  [--arm-chunk](tools/verify/api/README.md#checking-the-arm64-macos-chunk-call)
+-  to check the compiled scalar handoff and the kernels in a fresh release library.
+-  Longer messages rely on child values or batch operations,
+-  parent compression and, above 2,048 bytes, successful platform acquisition.
+-  On **0–64 bytes** the result also agrees with `compress_at(input, 0)`
+-  under [its separate contract](tools/verify/api/README.md#short-messages-on-aarch64).
+-  (x86-64 Aeneas source suites were retired per #748; all x86-64 assembly
+-  kernels remain checked by Z3.)
+-  The proofs also cover batch layout and [streaming I/O](tools/verify/api/README.md#owning-batches-stdio-adapters-and-streaming-reads).
+-  Under the core contracts, `Hasher::update_reader` keeps bytes delivered
+-  before a read error, and any finite sequence of `OutputReader` seeks and
+-  reads returns the requested XOF windows. A refused seek leaves the cursor
+-  alone, and a seek past the end stops at EOF rather than wrapping.
+-  Run `python3 tools/verify/api/run.py`
+-  to extract and replay both `dev` and `release` proofs as CI does (Rust `nightly-2026-11-25`,
+-  Charon `0.1.341`, Aeneas `nightly-2026.12.12-b89ab1e`, Lean `4.36.0` with
+-  `leanchecker` and `leanchecker-paranoid`). Add `--suite all-targets` for Intel macOS.
+-  [QUALITY.md](QUALITY.md) explains the assumptions and limits.
++BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.21.0/`](audits/v0.21.0/), [`audits/v0.21.0-addendum/`](audits/v0.21.0-addendum/), and [`QUALITY.md`](QUALITY.md)):
++
++- **Assembly kernels:** Z3 checks assembled machine code against our Lean 4 formalization of the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) across AArch64 (NEON/hybrid and SME2), x86-64 (SSE4.1, AVX2, AVX-512, and AMD Zen 5), Arm Cortex-M (Thumb-2 and Helium MVE), and covered RISC-V 64 shapes (RV64I scalar and RVV `Zve32x`/optional `Zvkb` at VLEN 128/256). For the inputs and preconditions stated by each harness, the proofs check functional equivalence, buffer bounds, calling-convention preservation, and secret-independent control flow and memory addresses.
++- **Rust interfaces:** Lean 4 proofs (`tools/verify/api/run.py`; live coverage in [`docs/verification-scorecard.md`](docs/verification-scorecard.md)) check `blake3-servil-core`'s public Rust entry points and `blake3-servil-multithreaded`'s `std::io`, owning-batch, and lane/wire/fold wrappers in both `dev` and `release` builds; the multithreaded thread pool and `Pipeline` concurrency layer are tested separately under Shuttle and planted-fault controls.
++- **Reproduce locally (no containers):** From a checkout, run `python3 tools/verify/local.py --doctor` to inspect local prerequisites without running proofs, then run `python3 tools/verify/local.py --profile fast`. See [Run the formal proofs locally](QUALITY.md#run-the-formal-proofs-locally) for setup, full-proof commands, and timings, and [What we check, and where each check stops](QUALITY.md#what-we-check-and-where-each-check-stops) for boundaries and assumptions.
+ - **Causal Testing and planted-fault controls:** every landing verifies red→green
+   test causality (`cargo-causal`) alongside cross-family AI semantic
+   fault planting and handcrafted fault controls for the concurrency model,
+   assembly proof harnesses, and dependency policy.
+-- Digests are checked against the official test vectors and fixed answers from official
+-  BLAKE3, and each process checks its active hardware paths before its first hash.
++- Digests are checked against the published [C2SP BLAKE3](https://c2sp.org/BLAKE3) test vectors and fixed golden vectors (`tests/common/golden.rs`), and each process checks its active hardware paths before its first hash.
+ - Memory use is checked with guard pages that catch a kernel reading one byte too far.
+ 
+ Details: [`QUALITY.md`](QUALITY.md). The practices every Servil Software Factory project is
+@@ -98,38 +102,48 @@ to share: [the Factory's page](https://github.com/servil-software-factory).
+ 
+ ```toml
+ [dependencies]
+-# A release by its full version and its commit's full hash: Cargo fetches
+-# exactly that commit (and reads the version up to the "+" today).
+-blake3-servil = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
++# Single-threaded, strictly #![no_std] core library:
++blake3-servil-core = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
++# Or, with multithreading, std::io adapters, and streaming Pipeline:
++# blake3-servil-multithreaded = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
+ ```
+ 
+ In a clone with the [release](https://github.com/servil-software-factory/BLAKE3/releases)
+ tag, replace `TAG` with its full name. Use `git rev-parse 'TAG^{commit}'`
+-for `rev` and the package version in `git show TAG:threads/Cargo.toml`
++for `rev` and the package version in `git show TAG:Cargo.toml`
+ for `version`. The 40 hex digits after `+` in the crate
+ version identify its parent, the code before the version stamp. The release
+ tag uses a different hash: see [Checking what you downloaded](SECURITY.md#checking-what-you-downloaded).
+ 
+-`blake3_servil::BUILD_VERSION` reports the full version. Development builds
++`blake3_servil_core::BUILD_VERSION` (also re-exported as `blake3_servil_multithreaded::BUILD_VERSION`) reports the full version. Development builds
+ include the commit, and builds with local changes also include the Git tree
+ ID: `X.Y.Z+dev.<commit>.dirty.<tree>`.
+ 
+ ```rust
+-blake3_servil::initialize(); // once, before any other call
+-let hash = blake3_servil::convenience::hash(b"foobarbaz");
++// With `blake3-servil-core` (or substitute `blake3_servil_multithreaded` when depending on `blake3-servil-multithreaded`):
++blake3_servil_core::initialize(); // once during startup, before any other call
++let hash = blake3_servil_core::convenience::hash(b"foobarbaz");
+ ```
+ 
+-`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `hash_many` on packed `&[[u8; N]]` slices (`N` = 16, 32, or 64), single-block compression with 64-bit counters, chain and Merkle path operations, extended output (`OutputReader::fill`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, and stack-waved `hash_each` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I` + `RVV 1.0 Zve32x/Zvkb`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux, macOS (Tier 1 AArch64 and Tier 2 Intel `x86_64-apple-darwin`), Tier 1 Windows x86-64 (`x86_64-pc-windows-msvc`/`gnu`), and Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc`/`gnu`). `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `OwnedBatch::new` and 128-byte-aligned `Packed<N>` for the same three widths, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::new` + `Pipeline::owned`, fixed-length `OwnedBatch` and `Packed<N>` batches via `Pipeline::batch`, and per-message `Mode` via `Pipeline::message_with`).
++### Initialization and crash-only contract (no `catch_unwind`)
++
++**Startup coordination:** call `blake3_servil_core::initialize()` once during single-threaded process startup (or under caller-side synchronization) before constructing `Hasher`/`TreeHasher`/`Compressor`, hashing, spawning hashing threads, or calling `fork()`. Once `initialize()` has completed, later calls from any thread are idempotent no-ops; calling `initialize()` concurrently while the initial self-test is still running violates this contract and fails-stop immediately. Multithreaded applications that prefer library-managed concurrent startup coordination can call `blake3_servil_multithreaded::initialize_multithreaded(...)` (which synchronizes via `std::sync::OnceLock`).
++
++In order to make `blake3-servil-core` as secure as possible, we support *only* abort/crash on fault or panic, and disallow any recovery or catch functionality. The benefits include preventing cryptographically-dangerous re-use or disclosure of data after a fault, supporting our goal of achieving full formal verification of `blake3-servil-core`'s public API, and simplifying the code base so that our security and correctness auditing can focus on remaining risks.
++
++`blake3-servil-core` builds out of the box under both `panic = "abort"` and Cargo's default `panic = "unwind"` (without requiring downstream `Cargo.toml` edits): it contains zero unwind-cleanup logic and wraps post-preflight mutating paths with a fail-stop abort guard so any panic after mutation begins terminates the process immediately even under `catch_unwind`. If you require `catch_unwind` recovery behavior, be advised that `blake3-servil-core` does not currently support that use case. Your options include using a different implementation of BLAKE3 (see our list of alternative implementations in [About BLAKE3](#about-blake3)), or forking the source code to add support for `catch_unwind` yourself.
++
++`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `hash_many` on packed `&[[u8; N]]` slices (`N` = 16, 32, or 64), single-block compression with 64-bit counters, chain and Merkle path operations, extended output (`OutputReader::fill`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, and stack-waved `hash_each` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I` + `RVV 1.0 Zve32x/Zvkb`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux, macOS (Tier 1 AArch64 and Tier 2 Intel `x86_64-apple-darwin`), Tier 1 Windows x86-64 (`x86_64-pc-windows-msvc`/`gnu`), and Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc`/`gnu`). `blake3-servil-multithreaded` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `OwnedBatch::new` and 128-byte-aligned `Packed<N>` for the same three widths, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::new` + `Pipeline::owned`, fixed-length `OwnedBatch` and `Packed<N>` batches via `Pipeline::batch`, and per-message `Mode` via `Pipeline::message_with`).
+ 
+-The [crate documentation](https://servil-software-factory.github.io/BLAKE3/blake3_servil/) covers the
+-calls for programs that hash a lot.
++The crate documentation covers [`blake3-servil-core`](https://servil-software-factory.github.io/BLAKE3/blake3_servil_core/)
++and [`blake3-servil-multithreaded`](https://servil-software-factory.github.io/BLAKE3/blake3_servil_multithreaded/).
+ The command-line tool `b3sum` lives in its own repository,
+ [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum),
+ and the deprecated/experimental C API wrapper was split out into
+ [`servil-software-factory/blake3-servil-c`](https://github.com/servil-software-factory/blake3-servil-c)
+ (not supported).
+ 
+-`blake3-servil-core` runs on Tier 1 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl, Windows `x86_64-pc-windows-msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, on a CPU with SSSE3 and SSE4.1: Intel since 2008, AMD since 2011 — using the exact same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 assembly via `core::arch::global_asm!` with zero C compiler required, Win64 COFF `.pdata`/`.xdata` SEH unwind tables for every non-leaf assembly frame, guard-page allocation tests, and native Windows 11 hardware benchmarks), plus Tier 2 Intel macOS (`x86_64-apple-darwin`, same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 Mach-O assembly via `core::arch::global_asm!` with zero C compiler, natively CI-tested on GitHub Actions Intel macOS), Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc` and `aarch64-pc-windows-gnu`, build-verified AArch64 NEON assembly via `core::arch::global_asm!`), Tier 2 FreeBSD, OpenBSD, and NetBSD (the Linux targets' System V ELF assembly; FreeBSD x86-64 natively CI-tested in a virtual machine, the others build-verified), Tier 2 64-bit RISC-V (`riscv64gc-unknown-linux-gnu` and bare-metal `riscv64gc-unknown-none-elf`), and Tier 2 Arm Cortex-M (`thumbv8m.main-none-eabi` and `thumbv8m.main-none-eabihf`: Thumb-2 scalar by default for Cortex-M33 and up, plus 4-lane Helium MVE when built with `-C target-cpu=cortex-m55`, `cortex-m85`, `cortex-m52`, or `+mve`; firmware targeting Helium MVE must enable `SCB->CPACR` CP10/CP11 before calling `initialize()`). Tier 2 targets meet the same formal-proof, cross-check, and CI-test correctness bar as Tier 1, with best-effort speed and no physical-board timing claims (silicon errata and board-specific quirks rely on community hardware reports). Builds use the latest stable Rust; `blake3-servil` runs on the OS-backed targets (Linux GNU/musl, macOS, Tier 1 Windows x86-64, Tier 2 Windows AArch64, and Tier 2 FreeBSD/OpenBSD/NetBSD); [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) serves other platforms and portable Rust.
++`blake3-servil-core` runs on Tier 1 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl, Windows `x86_64-pc-windows-msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, on a CPU with SSSE3 and SSE4.1: Intel since 2008, AMD since 2011 — using the exact same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 assembly via `core::arch::global_asm!` with zero C compiler required, Win64 COFF `.pdata`/`.xdata` SEH unwind tables for every non-leaf assembly frame, guard-page allocation tests, and native Windows 11 hardware benchmarks), plus Tier 2 Intel macOS (`x86_64-apple-darwin`, same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 Mach-O assembly via `core::arch::global_asm!` with zero C compiler, natively CI-tested on GitHub Actions Intel macOS), Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc` and `aarch64-pc-windows-gnu`, build-verified AArch64 NEON assembly via `core::arch::global_asm!`), Tier 2 FreeBSD, OpenBSD, and NetBSD (the Linux targets' System V ELF assembly; FreeBSD x86-64 natively CI-tested in a virtual machine, the others build-verified), Tier 2 64-bit RISC-V (`riscv64gc-unknown-linux-gnu` and bare-metal `riscv64gc-unknown-none-elf`), and Tier 2 Arm Cortex-M (`thumbv8m.main-none-eabi` and `thumbv8m.main-none-eabihf`: Thumb-2 scalar by default for Cortex-M33 and up, plus 4-lane Helium MVE when built with `-C target-cpu=cortex-m55`, `cortex-m85`, `cortex-m52`, or `+mve`; firmware targeting Helium MVE must enable `SCB->CPACR` CP10/CP11 before calling `initialize()`). Tier 2 targets meet the same formal-proof, cross-check, and CI-test correctness bar as Tier 1, without dedicated-hardware tuning or physical-board timing claims (silicon errata and board-specific quirks rely on community hardware reports). Builds use the latest stable Rust; `blake3-servil-multithreaded` runs on the OS-backed targets (Linux GNU/musl, macOS, Tier 1 Windows x86-64, Tier 2 Windows AArch64, and Tier 2 FreeBSD/OpenBSD/NetBSD); [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3) serves other platforms and portable Rust.
+ 
+ ## About BLAKE3
+ 
+@@ -139,13 +153,14 @@ and Zooko; the [paper](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/b
+ gives the design and [C2SP](https://c2sp.org/BLAKE3) the specification. It is not a
+ password hash; for passwords, use [Argon2](https://github.com/P-H-C/phc-winner-argon2).
+ 
+-Other implementations: [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) in Rust
+-and C, and its [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs),
+-the clearest place to see how BLAKE3 works.
++Other implementations:
++- [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3) in Rust and C (and its [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs), the clearest place to see how BLAKE3 works)
++- [Commonware](https://github.com/commonwarexyz/monorepo) (`commonware-cryptography-blake3`) in Rust
++- [lukechampine.com/blake3](https://github.com/lukechampine/blake3) in Go and [zeebo/blake3](https://github.com/zeebo/blake3) in Go
+ 
+-## What comes from official BLAKE3
++## What comes from `BLAKE3-team/BLAKE3`
+ 
+-BLAKE3-Servil builds on official BLAKE3 1.8.7. On
++BLAKE3-Servil began as a fork of `BLAKE3-team/BLAKE3` 1.8.7. On
+ x86-64, compression runs Samuel Neves' SSE4.1, AVX2 and AVX-512 assembly, renamed and
+ with one fix, except where BLAKE3-Servil's own kernels below take over; the speed of a single
+ message there is his, except on AMD Zen 5 and later. The API (`Hasher`, `update`,
+@@ -161,7 +176,7 @@ Pipeline, the tree API, the proofs, and the tests of the tests.
+ 
+ ## Thanks to our contributors
+ 
+-Thank you to the external contributors who sent fixes, caught proof-tooling bugs, or reviewed designs and implementations on BLAKE3-Servil (in addition to the official BLAKE3 authors credited above):
++Thank you to the external contributors who sent fixes, caught proof-tooling bugs, or reviewed designs and implementations on BLAKE3-Servil (in addition to the `BLAKE3-team/BLAKE3` authors credited above):
+ 
+ - [@kobizk](https://github.com/kobizk) — `clocks` polling fix (`70ddb676`) and Apple Silicon Metal CPU/GPU hashing ([#170](https://github.com/servil-software-factory/BLAKE3/pull/170)).
+ - [@lcp2077](https://github.com/lcp2077) — independent Rust review and `ZAPITRA` audit against the streaming `Pipeline` API ([#356](https://github.com/servil-software-factory/BLAKE3/issues/356)).
+diff --git a/SECURITY.md b/SECURITY.md
+index bb4f62c9..eba8f26a 100644
+--- a/SECURITY.md
++++ b/SECURITY.md
+@@ -25,7 +25,7 @@ The latest release. Fixes are not carried back to earlier ones.
+ 
+ ## What is in scope
+ 
+-The two libraries (`blake3-servil-core`, `blake3-servil`), the C
++The two libraries (`blake3-servil-core`, `blake3-servil-multithreaded`), the C
+ library, and the release tools that decide what users download
+ (`tools/release_artifacts.py`, `tools/crates-release.sh`, and the workflows
+ that run them). The `b3sum` CLI lives in
+diff --git a/docs/core-api.md b/docs/core-api.md
+index 2e783458..6fc09689 100644
+--- a/docs/core-api.md
++++ b/docs/core-api.md
+@@ -2,275 +2,23 @@
+ 
+ *An overview. The full rustdoc of the latest release is at <https://servil-software-factory.github.io/BLAKE3/>; signatures below reflect the code at this commit.*
+ 
+-`blake3-servil-core` is a fast, single-threaded, strictly `#![no_std]` BLAKE3 library (zero `std`, zero `alloc`, zero Cargo features) supporting Tier 1 native-tuned targets (64-bit little-endian Arm on Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`; x86-64 on Linux GNU/musl and bare-metal `x86_64-unknown-none`, requiring SSSE3 + SSE4.1 at run time) and Tier 2 formally proved targets (Windows x86-64/Arm64, 64-bit RISC-V RVV/Zvkb, and Arm Cortex-M4 plus Helium MVE-enabled Cortex-M55/M85). Every call runs on the calling thread, spawns zero background threads, allocates zero bytes from a Rust allocator, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is tested.
++`blake3-servil-core` is a fast, single-threaded, strictly `#![no_std]` implementation of the [BLAKE3] cryptographic hash function (zero `std`, zero `alloc`, zero Cargo features) with machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm Cortex-M (see [`README.md`](../README.md) for the full supported-target list). Every call runs on the calling thread, spawns zero background threads, allocates zero bytes from a Rust allocator, and computes BLAKE3 per the mathematical [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) (formalized in Lean 4 in `c2sp/BLAKE3/`). Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is checked by Lean 4 API proofs and causal tests.
++
++## Crash-only contract
++
++`blake3-servil-core` is crash-only: it compiles out of the box under both `panic = "abort"` and Cargo's default `panic = "unwind"` (no downstream `Cargo.toml` changes required), carries zero unwind-cleanup logic, does not support `catch_unwind` recovery, and wraps post-preflight mutating paths with a fail-stop abort guard so any panic after mutation begins terminates the process immediately regardless of panic strategy. See the crate root documentation for rationale and alternative BLAKE3 implementations.
+ 
+ ## Using the API
+ 
+ Call `initialize()` once at startup before hashing. Hashing functions live in two modules:
+ 
+ - `convenience` takes ordinary `&[u8]` slices and is tuned for occasional calls amid other work.
+-- `throughput` is tuned for sustained back-to-back calls, writing into caller-supplied buffers and taking 64-byte-aligned `Block`s / borrowed `Batch`es (`Batch::from_blocks`, `Batch::from_blocks_with`), plain `&[u8]` slices on `TreeHasher::hash`, `update_each`, and `&[[u8; N]]` slices.
++- `throughput` is tuned for sustained back-to-back calls, writing into caller-supplied buffers and taking 64-byte-aligned `Block`s / `Blocks` / borrowed `Batch`es (`Batch::from_blocks`, `Batch::from_blocks_with`), plain `&[u8]` slices on `TreeHasher::hash`, `TreeHasher::hash_slices`, `update_each`, and `&[[u8; N]]` slices.
+ 
+ This crate is strictly `#![no_std]` with zero `alloc` and zero Cargo features. The crate does not wipe what it held from memory.
+ 
+-`blake3-servil` wraps this crate with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), heap-allocated `OwnedBatch::new` and `Packed<N>`, and multithreading via a shared thread pool.
+-
+-```rust
+-const BUILD_VERSION  (from `blake3_servil_version`)
+-const OUT_LEN: usize
+-const KEY_LEN: usize
+-const BLOCK_LEN: usize
+-const CHUNK_LEN: usize
+-```
+-
+-
+-- `fn initialize()`  
+-  Run the startup self-test and detect the CPU.
+-
+-
+-### `struct Hash`
+-
+-An output of the default size, 32 bytes, which provides constant-time equality checking.
+-
+-```rust
+-const fn as_bytes(&self) -> &[u8; 32]
+-const fn from_bytes(bytes: [u8; 32]) -> Self
+-const fn as_slice(&self) -> &[u8]
+-fn from_slice(bytes: &[u8]) -> Result<Self, TryFromSliceError>
+-fn to_hex(&self) -> HexHash
+-fn from_hex(hex: impl AsRef<[u8]>) -> Result<Self, HexError>
+-```
+-
+-Implements: `Clone`, `Copy`, `Debug`, `Display`, `Eq`, `From`, `FromStr`, `Hash`, `PartialEq`.
+-
+-
+-### `struct HexHash`
+-
+-The 64 lowercase hexadecimal characters of a `Hash`, held inline with no heap allocation.
+-
+-```rust
+-fn as_str(&self) -> &str
+-fn as_bytes(&self) -> &[u8; 64]
+-```
+-
+-Implements: `AsRef`, `Borrow`, `Clone`, `Copy`, `Debug`, `Deref`, `Display`, `Eq`, `Hash`, `Ord`, `PartialEq`, `PartialOrd`.
+-
+-
+-### `struct HexError`
+-
+-The error type for `Hash::from_hex`.
+-
+-Implements: `Clone`, `Debug`, `Display`, `Error`.
+-
+-
+-### `struct ContextKey`
+-
+-A hashed key-derivation context returned by `throughput::context_key`, for passing to `Mode::DeriveKeyWith`.
+-
+-```rust
+-const fn as_bytes(&self) -> &[u8; 32]
+-```
+-
+-Implements: `Clone`, `Copy`, `Debug`, `Eq`, `PartialEq`.
+-
+-
+-### `enum Mode<'a>`
+-
+-Which of BLAKE3's three functions a call computes.
+-
+-```rust
+-Plain
+-Keyed(&'a [u8; 32])
+-DeriveKey(&'a str)
+-DeriveKeyWith(&'a ContextKey)
+-```
+-
+-Implements: `Clone`, `Copy`.
+-
+-
+-### `struct OutputReader`
+-
+-An incremental reader for extended output, returned by `Hasher::finalize_xof`.
+-
+-```rust
+-fn fill(&mut self, buf: &mut [u8])
+-fn position(&self) -> u64
+-fn set_position(&mut self, position: u64)
+-```
+-
+-Implements: `Clone`, `Debug`.
+-
+-
+-## Module `convenience`
+-
+-The convenience API.
+-
+-
+-- `fn hash(input: &[u8]) -> Hash`  
+-  The hash of `input`, on the calling thread.
+-- `fn hash_with(mode: Mode<'_>, input: &[u8]) -> Hash`  
+-  `hash` in any `Mode`.
+-- `fn hash_xof(mode: Mode<'_>, input: &[u8]) -> OutputReader`  
+-  The extended output of `input` in `mode`.
+-
+-
+-### `struct Hasher`
+-
+-A message's hash, fed in pieces.
++`blake3-servil-multithreaded` wraps this crate with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), heap-allocated `OwnedBatch::new` and `Packed<N>`, and multithreading via a shared thread pool.
+ 
+-```rust
+-fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self
+-fn update(&mut self, input: &[u8]) -> &mut Self
+-fn finalize(&self) -> Hash
+-fn finalize_xof(&self) -> OutputReader
+-```
+-
+-Implements: `Clone`, `Debug`.
+-
+-
+-## Module `throughput`
+-
+-The throughput API, for power users.
+-
+-
+-- `fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; 32]])`  
+-  The hash of each message `which` names.
+-- `fn hash_each(mode: Mode<'_>, items: &[(&[Block], usize)], out: &mut [[u8; 32]])`  
+-  The hash of each message, of any lengths, on the calling thread.
+-- `fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])])`  
+-  Feed each piece to its hasher.
+-- `fn hash_blocks(mode: Mode<'_>, input: &[Block], len: usize) -> Hash`  
+-  The hash in `mode` of the message of `len` bytes that starts `input`.
+-- `fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 32]])`  
+-  The hashes of a `Batch`'s messages, in `mode`, on the calling thread.
+-- `fn hash_many_keyed_one(keys: &[[u8; 32]], input: &[u8], out: &mut [[u8; 32]])`  
+-  Hash one `input` slice under `keys.len()` independent 32-byte keys (`Mode::Keyed(&keys[i])`), writing one 32-byte digest per key into `out`.
+-- `fn context_key(context: &str) -> ContextKey`  
+-  Hash a key-derivation context string and return a `ContextKey`.
+-- `const fn level_of(len: u64) -> u32`  
+-  The level of whole subtrees of `len` bytes.
+-- `const fn left_len(len: u64) -> u64`  
+-  The bytes of the left subtree of a message, or of a subtree, of `len` bytes.
+-
+-
+-### `struct Batch<'a>`
+-
+-Messages of one length borrowed in `Block`s, the batch calls' block-aligned input.
+-
+-```rust
+-fn from_blocks(blocks: &'a [Block], message_len: usize) -> Self
+-fn from_blocks_with(blocks: &'a mut [Block], message_len: usize, write_message: impl FnMut(usize, &mut [u8])) -> Self
+-fn message_len(&self) -> usize
+-fn len(&self) -> usize
+-fn is_empty(&self) -> bool
+-fn blocks(&self) -> &'a [Block]
+-```
+-
+-Implements: `Clone`, `Copy`, `Prepared`.
+-
+-
+-### `struct Block`
+-
+-64 bytes on a 64-byte boundary.
+-
+-```rust
+-const ZERO
+-fn bytes(blocks: &[Block]) -> &[u8]
+-fn bytes_mut(blocks: &mut [Block]) -> &mut [u8]
+-fn from_bytes(bytes: &[u8]) -> Option<&[Block]>
+-```
+-
+-Implements: `Clone`, `Copy`, `Debug`, `Eq`, `PartialEq`.
+-
+-
+-### `struct Part<'a>`
+-
+-Some of a batch's messages, in place.
+-
+-Implements: `Clone`, `Copy`, `Prepared`.
+-
+-
+-### `trait Prepared`
+-
+-The batch calls' input.
+-
+-```rust
+-fn part(&self, messages: Range<usize>) -> Part<'_>
+-```
+-
+-
+-### `struct Cv`
+-
+-The chaining value of a **whole** subtree, with its place.
+-
+-```rust
+-const fn unset() -> Self
+-const fn at(level: u32, index: u64, bytes: [u8; 32]) -> Self
+-const fn as_bytes(&self) -> &[u8; 32]
+-const fn level(&self) -> u32
+-const fn index(&self) -> u64
+-```
+-
+-Implements: `Clone`, `Copy`, `Debug`, `Eq`, `PartialEq`.
+-
+-
+-### `struct LastCv`
+-
+-The chaining value of a message's **last** subtree, with its place and length.
+-
+-```rust
+-const fn at(first_chunk: u64, len: u64, bytes: [u8; 32]) -> Self
+-const fn as_bytes(&self) -> &[u8; 32]
+-const fn first_chunk(&self) -> u64
+-const fn len(&self) -> u64
+-```
+-
+-Implements: `Clone`, `Copy`, `Debug`, `Eq`, `From`, `PartialEq`.
+-
+-
+-### `struct TreeHasher`
+-
+-A `Mode` prepared for a program that builds or verifies a BLAKE3 tree itself (verified streaming, an outboard, a tree hashed in parts on other machines).
+-
+-```rust
+-fn new(mode: Mode<'_>) -> Self
+-fn on_this_core(self) -> Self
+-fn hash(&self, input: &[u8]) -> Hash
+-fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
+-fn compressor(&self) -> Compressor
+-fn hash_each(&self, items: &[(&[Block], usize)], out: &mut [[u8; 32]])
+-fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
+-fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv
+-fn parent_cv(&self, left: &Cv, right: &Cv) -> Cv
+-fn last_parent_cv(&self, left: &Cv, right: &LastCv) -> LastCv
+-fn parent_cvs(&self, children: &[Cv], out: &mut [Cv])
+-fn root_hash(&self, left: &Cv, right: &LastCv, len: u64) -> Hash
+-```
+-
+-Implements: `Clone`.
+-
+-
+-### `struct Compressor`
+-
+-A prepared single-block (`<= 64 B`) 64-bit counter-tweak BLAKE3 compressor, separated cleanly from `TreeHasher`'s multi-chunk Merkle-tree API (used by BLINCS and other hash-based signature, PRF, and Merkle constructions).
+-
+-```rust
+-fn new(mode: Mode<'_>) -> Self
+-fn on_this_core(self) -> Self
+-fn compress_at(&self, input: &[u8], counter: u64) -> Hash
+-fn compress_many_at<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 32]])
+-fn compress_many_at_trunc16<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 16]])
+-fn compress_many_32_sequential(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 32]])
+-fn compress_many_32_sequential_trunc16(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 16]])
+-fn compress_counter_range(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 32]])
+-fn compress_counter_range_trunc16(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 16]])
+-fn compress_chains_16_trunc16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
+-fn compress_chains_16_strided_trunc16(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
+-fn compress_merkle_path_trunc16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16]
+-fn compress_merkle_paths_trunc16(&self, records: &[[u8; 16]], record_stride: usize, height: usize, indices: &[u32], leaf_counters: Option<&[u64]>, node_base_counters: &[u64], level_stride: u64, out: &mut [[u8; 16]])
+-```
+-
+-Implements: `Clone`.
+ ## Crate root
+ 
+ ```rust
+@@ -295,30 +43,9 @@ const fn as_bytes(&self) -> &[u8; 32]
+ const fn from_bytes(bytes: [u8; 32]) -> Self
+ const fn as_slice(&self) -> &[u8]
+ fn from_slice(bytes: &[u8]) -> Result<Self, TryFromSliceError>
+-fn to_hex(&self) -> HexHash
+-fn from_hex(hex: impl AsRef<[u8]>) -> Result<Self, HexError>
+-```
+-
+-Implements: `Clone`, `Copy`, `Debug`, `Display`, `Eq`, `From`, `FromStr`, `Hash`, `PartialEq`.
+-
+-
+-### `struct HexHash`
+-
+-The 64 lowercase hexadecimal characters of a `Hash`, held inline with no heap allocation.
+-
+-```rust
+-fn as_str(&self) -> &str
+-fn as_bytes(&self) -> &[u8; 64]
+ ```
+ 
+-Implements: `AsRef`, `Borrow`, `Clone`, `Copy`, `Debug`, `Deref`, `Display`, `Eq`, `Hash`, `Ord`, `PartialEq`, `PartialOrd`.
+-
+-
+-### `struct HexError`
+-
+-The error type for `Hash::from_hex`.
+-
+-Implements: `Clone`, `Debug`, `Display`, `Error`.
++Implements: `Clone`, `Copy`, `Debug`, `Eq`, `From`, `Hash`, `PartialEq`.
+ 
+ 
+ ### `struct ContextKey`
+@@ -377,7 +104,8 @@ The convenience API.
+ A message's hash, fed in pieces.
+ 
+ ```rust
+-fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self
++fn new(mode: Mode<'_>) -> Self
++fn on_this_core(self) -> Self
+ fn update(&mut self, input: &[u8]) -> &mut Self
+ fn finalize(&self) -> Hash
+ fn finalize_xof(&self) -> OutputReader
+@@ -391,14 +119,14 @@ Implements: `Clone`, `Debug`.
+ The throughput API, for power users.
+ 
+ 
+-- `fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; 32]])`  
+-  The hash of each message `which` names.
++- `fn finalize_each<H: BorrowMut<Hasher>>(hashers: &mut [H], out: &mut [[u8; 32]])`  
++  The hash of each hasher in `hashers`.
+ - `fn hash_each(mode: Mode<'_>, items: &[Blocks<'_>], out: &mut [[u8; 32]])`  
+   The hash of each message, of any lengths, on the calling thread.
+ - `fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])])`  
+   Feed each piece to its hasher.
+ - `fn hash_blocks(mode: Mode<'_>, input: Blocks<'_>) -> Hash`  
+-  The hash in `mode` of the message of `len` bytes that starts `input`.
++  The hash in `mode` of a block-aligned, zero-padded `Blocks` message.
+ - `fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 32]])`  
+   The hashes of a `Batch`'s messages, in `mode`, on the calling thread.
+ - `fn hash_many_keyed_one(keys: &[[u8; 32]], input: &[u8], out: &mut [[u8; 32]])`  
+@@ -423,6 +151,7 @@ fn len(&self) -> usize
+ fn is_empty(&self) -> bool
+ fn blocks(&self) -> &'a [Block]
+ fn message_blocks(&self, i: usize) -> Blocks<'a>
++fn as_part(&self) -> Part<'a>
+ ```
+ 
+ Implements: `Clone`, `Copy`, `Prepared`.
+@@ -462,16 +191,26 @@ Implements: `Clone`, `Copy`, `Debug`, `Eq`, `From`, `PartialEq`, `Send`, `Sync`.
+ 
+ ### `struct Part<'a>`
+ 
+-Some of a batch's messages, in place.
++Checked borrowed view of a batch's messages, in place.
++
++```rust
++fn bytes(&self) -> &'a [u8]
++fn message_len(&self) -> usize
++fn slot(&self) -> usize
++fn len(&self) -> usize
++fn is_empty(&self) -> bool
++fn part(&self, messages: Range<usize>) -> Part<'a>
++```
+ 
+ Implements: `Clone`, `Copy`, `Prepared`.
+ 
+ 
+ ### `trait Prepared`
+ 
+-The batch calls' input.
++A batch of messages ready to borrow as a checked `Part` view for `hash_many` and `TreeHasher::hash_many`.
+ 
+ ```rust
++fn as_part(&self) -> Part<'_>
+ fn part(&self, messages: Range<usize>) -> Part<'_>
+ ```
+ 
+@@ -481,7 +220,6 @@ fn part(&self, messages: Range<usize>) -> Part<'_>
+ The chaining value of a **whole** subtree, with its place.
+ 
+ ```rust
+-const fn unset() -> Self
+ const fn at(level: u32, index: u64, bytes: [u8; 32]) -> Self
+ const fn as_bytes(&self) -> &[u8; 32]
+ const fn level(&self) -> u32
+@@ -513,38 +251,54 @@ A `Mode` prepared for a program that builds or verifies a BLAKE3 tree itself (ve
+ fn new(mode: Mode<'_>) -> Self
+ fn on_this_core(self) -> Self
+ fn hash(&self, input: &[u8]) -> Hash
++fn hash_slices(&self, slices: &[&[u8]]) -> Hash
+ fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
++fn hasher(&self) -> Hasher
+ fn compressor(&self) -> Compressor
+ fn hash_each(&self, items: &[Blocks<'_>], out: &mut [[u8; 32]])
++fn hash_blocks(&self, input: Blocks<'_>) -> Hash
+ fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
+ fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv
+ fn parent_cv(&self, left: &Cv, right: &Cv) -> Cv
+ fn last_parent_cv(&self, left: &Cv, right: &LastCv) -> LastCv
+-fn parent_cvs(&self, children: &[Cv], out: &mut [Cv])
++fn parent_cvs<'a>(&self, children: &[Cv], out: &'a mut [MaybeUninit<Cv>]) -> &'a mut [Cv]
+ fn root_hash(&self, left: &Cv, right: &LastCv, len: u64) -> Hash
+ ```
+ 
+-Implements: `Clone`.
++Implements: `Clone`, `Debug`.
++
++
++### `struct MerklePaths<'a>`
++
++Checked borrowed descriptor of parallel binary Merkle authentication paths of uniform height for `Compressor::compress_merkle_paths_16`.
++
++```rust
++fn from_nodes(records: &'a [[u8; 16]], record_stride: usize, height: usize, indices: &'a [u32], node_base_counters: &'a [u64], level_stride: u64) -> Self
++fn from_leaves(records: &'a [[u8; 16]], record_stride: usize, height: usize, indices: &'a [u32], leaf_counters: &'a [u64], node_base_counters: &'a [u64], level_stride: u64) -> Self
++const fn len(&self) -> usize
++const fn is_empty(&self) -> bool
++const fn height(&self) -> usize
++```
++
++Implements: `Clone`, `Copy`, `Debug`.
+ 
+ 
+ ### `struct Compressor`
+ 
+-A prepared single-block (`<= 64 B`) 64-bit counter-tweak BLAKE3 compressor, separated cleanly from `TreeHasher`'s multi-chunk Merkle-tree API (used by BLINCS and other hash-based signature, PRF, and Merkle constructions).
++A prepared single-block (`<= 64 B`) 64-bit counter-tweak BLAKE3 compressor, separated cleanly from `TreeHasher`'s multi-chunk Merkle-tree API (useful for hash-based signatures, PRFs, hash chains, and Merkle-path constructions).
+ 
+ ```rust
+ fn new(mode: Mode<'_>) -> Self
+ fn on_this_core(self) -> Self
+ fn compress_at(&self, input: &[u8], counter: u64) -> Hash
+-fn compress_many_at<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 32]])
+-fn compress_many_at_trunc16<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 16]])
+-fn compress_many_32_sequential(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 32]])
+-fn compress_many_32_sequential_trunc16(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 16]])
+-fn compress_counter_range(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 32]])
+-fn compress_counter_range_trunc16(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 16]])
+-fn compress_chains_16_trunc16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
+-fn compress_chains_16_strided_trunc16(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
+-fn compress_merkle_path_trunc16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16]
+-fn compress_merkle_paths_trunc16(&self, records: &[[u8; 16]], record_stride: usize, height: usize, indices: &[u32], leaf_counters: Option<&[u64]>, node_base_counters: &[u64], level_stride: u64, out: &mut [[u8; 16]])
++fn compress_at_16(&self, input: &[u8], counter: u64) -> [u8; 16]
++fn compress_many_at<const N: usize, const OUT: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; OUT]])
++fn compress_many_32_sequential<const OUT: usize>(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; OUT]])
++fn compress_counter_range<const OUT: usize>(&self, input: &[u8], start_counter: u64, out: &mut [[u8; OUT]])
++fn compress_chains_16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
++fn compress_chains_16_strided(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
++fn compress_merkle_path_16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16]
++fn compress_merkle_paths_16(&self, paths: MerklePaths<'_>, out: &mut [[u8; 16]])
+ ```
+ 
+-Implements: `Clone`.
++Implements: `Clone`, `Debug`.
+diff --git a/tools/api.py b/tools/api.py
+index b253876f..5338f2a6 100644
+--- a/tools/api.py
++++ b/tools/api.py
+@@ -43,7 +43,7 @@ from pathlib import Path
+ 
+ LIFECYCLES = {
+     "blake3_servil_core": ("tests/lifecycle.rs", {"Hasher", "OutputReader"}),
+-    "blake3_servil": ("threads/tests/lifecycle.rs", {"Pipeline", "Room", "Message", "Lent"}),
++    "blake3_servil_multithreaded": ("threads/tests/lifecycle.rs", {"Pipeline", "Room", "Message", "Lent"}),
+ }
+ 
+ 
+@@ -323,6 +323,28 @@ def walk(mid, path, depth):
+         walk(it["id"], path + "::" + name, depth)
+ 
+ 
++def check_page(page_path, page, listed):
++    """Verify the markdown API overview has one clean preamble, one `## Crate root`,
++    and exact parity with rustdoc's generated listing."""
++    import difflib
++
++    matches = list(re.finditer(r"(?m)^## Crate root\n\n", page))
++    if len(matches) != 1:
++        raise ValueError(f'{page_path}: expected one "## Crate root" heading, found {len(matches)}')
++    preamble = page[: matches[0].start()]
++    shown = page[matches[0].end() :]
++    if re.search(r"(?m)^(### |```rust$)", preamble):
++        raise ValueError(
++            f'{page_path}: found generated API heading or rust code block before "## Crate root" '
++            "(stale duplicated API listing in preamble)"
++        )
++    if shown != listed:
++        diff = "".join(difflib.unified_diff(shown.splitlines(True), listed.splitlines(True), str(page_path), "the crate"))
++        raise ValueError(
++            f"{diff}{page_path}: its list differs from the crate's; write the list again (python3 tools/api.py DOC.json)"
++        )
++
++
+ def main():
+     global ix, covered, checking, operations
+     doc = json.loads(Path(sys.argv[1]).read_text())
+@@ -340,15 +362,7 @@ def main():
+     check_walk(test, operations, (Path(__file__).resolve().parents[1] / test).read_text())
+     if len(sys.argv) == 3:
+         return
+-    import difflib
+-
+-    page = open(sys.argv[3]).read()
+-    start = "## Crate root\n\n"
+-    assert start in page, f'{sys.argv[3]}: no line "## Crate root" to start its list'
+-    shown = page[page.index(start) + len(start):]
+-    if shown != listed:
+-        sys.stdout.writelines(difflib.unified_diff(shown.splitlines(True), listed.splitlines(True), sys.argv[3], "the crate"))
+-        sys.exit(f"{sys.argv[3]}: its list differs from the crate's; write the list again (python3 tools/api.py DOC.json)")
++    check_page(sys.argv[3], Path(sys.argv[3]).read_text(), listed)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tools/check-waker-order.py b/tools/check-waker-order.py
+index 1ddbd9ae..01197c3f 100644
+--- a/tools/check-waker-order.py
++++ b/tools/check-waker-order.py
+@@ -39,6 +39,8 @@ mod waker_sync {
+     #[inline(always)]
+     pub fn spin() { core::hint::spin_loop(); }
+     #[inline(always)]
++    pub fn fail_stop() -> ! { std::process::abort() }
++    #[inline(always)]
+     pub unsafe fn with_mut<T, R>(cell: &UnsafeCell<T>, f: impl FnOnce(&mut T) -> R) -> R {
+         f(unsafe { &mut *cell.get() })
+     }
+diff --git a/tools/dependency_policy.py b/tools/dependency_policy.py
+index b8602761..d0cb9c58 100644
+--- a/tools/dependency_policy.py
++++ b/tools/dependency_policy.py
+@@ -9,7 +9,7 @@
+ What is checked is the locked release workspace (root `Cargo.toml`
+ and `tools/release/Cargo.lock`), under every feature, covering all four crates
+ in the workspace (`blake3-servil-version`, `blake3-servil-core`,
+-`blake3-servil`, and `test_vectors`).
++`blake3-servil-multithreaded`, and `test_vectors`).
+ 
+ Each invocation stages its own private temporary directory under target/ (cleaned up on exit), holding a
+ copy of the tracked files as the working tree has them, so concurrent runs never collide and a planted
+@@ -37,7 +37,7 @@ AUDITS = Path("tools") / "release" / "supply-chain"
+ OURS = {
+     "blake3-servil-version": "version",
+     "blake3-servil-core": ".",
+-    "blake3-servil": "threads",
++    "blake3-servil-multithreaded": "threads",
+     "test_vectors": "test_vectors",
+ }
+ 
+@@ -238,7 +238,7 @@ def _write_path_crate(crate_dir, name, licence):
+ 
+ def a_vulnerable_version(stage):
+     # RUSTSEC-2026-0007 (vulnerability advisory on bytes 1.11.0, zero transitive deps).
+-    # Plant it as a dev-dependency of blake3-servil in the release lock and exempt it at
++    # Plant it as a dev-dependency of blake3-servil-multithreaded in the release lock and exempt it at
+     # safe-to-run so the vulnerability advisory is the sole failure.
+     pkg_block = (
+         '\n[[package]]\nname = "bytes"\nversion = "1.11.0"\n'
+@@ -247,7 +247,7 @@ def a_vulnerable_version(stage):
+     )
+     checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
+     add_section_dep(checkout / "threads" / "Cargo.toml", "dev-dependencies", 'bytes = "=1.11.0"')
+-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "bytes",\n')
++    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "bytes",\n')
+     with open(lock, "a") as f:
+         f.write(pkg_block)
+     strip_audit_evidence(stage, "bytes", replace_with=[("1.11.0", "agent-safe-to-run")])
+@@ -262,7 +262,7 @@ def a_crate_by_path_inside(stage):
+     checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
+     _write_path_crate(checkout / "copied", "copied", "MIT")
+     add_section_dep(checkout / "threads" / "Cargo.toml", "dev-dependencies", 'copied = { path = "../copied" }')
+-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "copied",\n')
++    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "copied",\n')
+     with open(lock, "a") as f:
+         f.write('\n[[package]]\nname = "copied"\nversion = "0.1.0"\n')
+ 
+@@ -274,7 +274,7 @@ def a_dev_only_gpl_crate_outside(stage):
+     _write_path_crate(outside, "dev_gpl", "GPL-3.0-only")
+     manifest, lock = stage / "release" / "checkout" / "threads" / "Cargo.toml", stage / "release" / "checkout" / "Cargo.lock"
+     add_section_dep(manifest, "dev-dependencies", 'dev_gpl = { path = "../../../outside/dev_gpl" }')
+-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "dev_gpl",\n')
++    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "dev_gpl",\n')
+     with open(lock, "a") as f:
+         f.write('\n[[package]]\nname = "dev_gpl"\nversion = "0.1.0"\n')
+ 
+@@ -298,28 +298,28 @@ def no_audit_record_libc(stage):
+ 
+ 
+ def optional_feature_only_safe_to_run(stage):
+-    """Plant an optional feature depending on safe-to-run-only arrayvec: default builds ignore it, so ONLY
++    """Plant an optional feature depending on safe-to-run-only hex: default builds ignore it, so ONLY
+     deploy-strength checking under --all-features catches it."""
+-    ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "arrayvec")
+-    strip_audit_evidence(stage, "arrayvec", replace_with=[(ver, "agent-safe-to-run")])
++    ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "hex")
++    strip_audit_evidence(stage, "hex", replace_with=[(ver, "agent-safe-to-run")])
+     add_section_dep(stage / "release" / "checkout" / "Cargo.toml", "dependencies",
+-                    f'arrayvec = {{ version = "={ver}", default-features = false, optional = true }}')
++                    f'hex = {{ version = "={ver}", default-features = false, optional = true }}')
+     edit(stage / "release" / "checkout" / "Cargo.lock", r'(name = "blake3-servil-core"\nversion = "[^"]*"\ndependencies = \[\n)',
+-         r'\g<1> "arrayvec",\n')
++         r'\g<1> "hex",\n')
+ 
+ 
+-def arrayvec_in_what_ships(stage):
+-    """arrayvec is safe-to-run only (tests); adding it to blake3-servil's normal dependencies must fail audits."""
+-    pkg = locked_package(stage / "release" / "checkout" / "Cargo.lock", "arrayvec")
++def hex_in_what_ships(stage):
++    """hex is safe-to-run only (tests); adding it to blake3-servil-multithreaded's normal dependencies must fail audits."""
++    pkg = locked_package(stage / "release" / "checkout" / "Cargo.lock", "hex")
+     ver = pkg["version"]
+-    strip_audit_evidence(stage, "arrayvec", replace_with=[(ver, "agent-safe-to-run")])
++    strip_audit_evidence(stage, "hex", replace_with=[(ver, "agent-safe-to-run")])
+     checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
+-    add_section_dep(checkout / "threads" / "Cargo.toml", "dependencies", f'arrayvec = "{ver}"')
+-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "arrayvec",\n')
++    add_section_dep(checkout / "threads" / "Cargo.toml", "dependencies", f'hex = "{ver}"')
++    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "hex",\n')
+ 
+ 
+ def libc_in_what_ships(stage):
+-    """libc is exempted at safe-to-run only (dev/test); promoting it to blake3-servil's
++    """libc is exempted at safe-to-run only (dev/test); promoting it to blake3-servil-multithreaded's
+     normal [dependencies] must fail audits without changing the audit store."""
+     ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "libc")
+     checkout = stage / "release" / "checkout"
+@@ -355,10 +355,10 @@ CONTROLS = [
+      an_optional_feature_gpl_crate, {"release": ["by path", "licenses"]}),
+     ("a shipped crate with all audit evidence stripped",
+      no_audit_record_libc, {"release": ["audits"]}),
+-    ("optional feature depending on safe-to-run-only arrayvec (tests deploy check under all-features)",
++    ("optional feature depending on safe-to-run-only hex (tests deploy check under all-features)",
+      optional_feature_only_safe_to_run, {"release": ["audits"]}),
+-    ("arrayvec (safe-to-run only) reintroduced into what ships",
+-     arrayvec_in_what_ships, {"release": ["audits"]}),
++    ("hex (safe-to-run only) reintroduced into what ships",
++     hex_in_what_ships, {"release": ["audits"]}),
+     ("libc (test-only safe-to-run exemption) promoted to shipped dependencies",
+      libc_in_what_ships, {"release": ["audits"]}),
+     ("versions whose yank status cannot be read",
+@@ -396,7 +396,7 @@ def main(arguments):
+     with staged() as stage:
+         if arguments[:1] == ["vet"]:
+             # cargo-vet 0.10.4 takes these two options after a subcommand, and refuses them before it.
+-            return subprocess.run(["cargo", "vet", *arguments[1:], "--manifest-path", stage / "release" / "Cargo.toml",
++            return subprocess.run(["cargo", "vet", *arguments[1:], "--manifest-path", stage / "release" / "checkout" / "Cargo.toml",
+                                    "--store-path", ROOT / AUDITS]).returncode
+         if arguments:
+             sys.exit(__doc__)
+diff --git a/tools/release/supply-chain/config.toml b/tools/release/supply-chain/config.toml
+index 93dadce0..94ed7638 100644
+--- a/tools/release/supply-chain/config.toml
++++ b/tools/release/supply-chain/config.toml
+@@ -46,12 +46,12 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
+ safe-to-deploy = ["safe-to-deploy", "agent-safe-to-deploy"]
+ safe-to-run = ["safe-to-run", "agent-safe-to-run"]
+ 
+-[policy.blake3-servil]
++[policy.blake3-servil-core]
+ audit-as-crates-io = false
+ criteria = "agent-safe-to-deploy"
+ dev-criteria = "agent-safe-to-run"
+ 
+-[policy.blake3-servil-core]
++[policy.blake3-servil-multithreaded]
+ audit-as-crates-io = false
+ criteria = "agent-safe-to-deploy"
+ dev-criteria = "agent-safe-to-run"
+@@ -69,14 +69,6 @@ dev-criteria = "agent-safe-to-run"
+ version = "1.1.1"
+ criteria = "agent-safe-to-run"
+ 
+-[[exemptions.blake3]]
+-version = "1.8.7"
+-criteria = "agent-safe-to-run"
+-
+-[[exemptions.cc]]
+-version = "1.4.3"
+-criteria = "agent-safe-to-run"
+-
+ [[exemptions.generator]]
+ version = "0.8.13"
+ criteria = "agent-safe-to-run"
+diff --git a/tools/stack_budget.py b/tools/stack_budget.py
+index 2a71346f..99096f5f 100644
+--- a/tools/stack_budget.py
++++ b/tools/stack_budget.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """Enforce single-frame release stack budgets via ELF `.stack_sizes`.
+ 
+-Builds `blake3-servil-core` and `blake3-servil` (`threads/`) with
++Builds `blake3-servil-core` and `blake3-servil-multithreaded` (`threads/`) with
+ `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Z emit-stack-sizes"` into a dedicated target
+ subdirectory so it never invalidates the main Cargo cache, parses
+ `llvm-readobj --stack-sizes` over both `.rlib` archives, resolves Rust v0
+@@ -12,7 +12,7 @@ instantiating crate), and enforces the caps approved for #499:
+ 
+ - `blake3_servil_core`: <= 128 KiB (131,072 bytes)
+ - `blake3_servil_core` `Hasher` non-update methods: <= 32 KiB (32,768 bytes)
+-- `blake3_servil` (`threads/`): <= 16 KiB (16,384 bytes)
++- `blake3_servil_multithreaded` (`threads/`): <= 16 KiB (16,384 bytes)
+ """
+ 
+ from __future__ import annotations
+@@ -30,7 +30,7 @@ CAP_CORE_B3SUM = 128 * 1024  # 131,072 B
+ CAP_HASHER = 32 * 1024       #  32,768 B
+ CAP_THREADS = 16 * 1024      #  16,384 B
+ 
+-SHIPPED_CRATES = frozenset({"blake3_servil_core", "blake3_servil", "stack_budget_probe"})
++SHIPPED_CRATES = frozenset({"blake3_servil_core", "blake3_servil_multithreaded", "stack_budget_probe"})
+ EXPECTED_BUCKETS = frozenset({"core", "core::Hasher", "threads"})
+ EXPECTED_PROBE_WRAPPERS = (
+     "probe_threads_initialize",
+@@ -75,9 +75,9 @@ _LEGACY_ESCAPES = {
+ }
+ _LEGACY_U_ESC_RE = re.compile(r"\$u([0-9a-fA-F]+)\$")
+ _LEGACY_HASH_SEG_RE = re.compile(r"^h[0-9a-f]{16}$")
+-_SHIPPED_TOKEN_RE = re.compile(r"(?:blake3_servil_core|blake3_servil|stack_budget_probe)")
++_SHIPPED_TOKEN_RE = re.compile(r"(?:blake3_servil_core|blake3_servil_multithreaded|stack_budget_probe)")
+ _DEMANGLED_SHIPPED_CRATE_RE = re.compile(
+-    r"\b(blake3_servil_core|blake3_servil|stack_budget_probe)(?:\[[0-9a-f]+\])?::([A-Za-z_][A-Za-z0-9_]*)?"
++    r"\b(blake3_servil_core|blake3_servil_multithreaded|stack_budget_probe)(?:\[[0-9a-f]+\])?::([A-Za-z_][A-Za-z0-9_]*)?"
+ )
+ 
+ 
+@@ -537,7 +537,7 @@ def _bucket_for(owner_crate: str | None, receiver: str, method: str) -> tuple[st
+         if receiver == "Hasher" and not (method == "update" or method.startswith("update_")):
+             return ("core::Hasher", CAP_HASHER)
+         return ("core", CAP_CORE_B3SUM)
+-    if owner_crate == "blake3_servil":
++    if owner_crate == "blake3_servil_multithreaded":
+         return ("threads", CAP_THREADS)
+     if owner_crate == "stack_budget_probe":
+         if method.startswith("probe_threads_"):
+@@ -811,7 +811,7 @@ def collect_build_artifacts(cargo_json_stdout: str) -> list[Path]:
+     """Extract the exact object files produced by the current Cargo build from
+     `cargo build --message-format=json`: the linked `stack_budget_probe`
+     executable (carrying monomorphized library generics such as
+-    `Pipeline<T, B, P>::new`) plus the `blake3-servil-core` and `blake3-servil`
++    `Pipeline<T, B, P>::new`) plus the `blake3-servil-core` and `blake3-servil-multithreaded`
+     `.rlib` archives. Reading Cargo's artifact messages guarantees stale files
+     left in a persistent target directory are never inspected."""
+     probe_exe: Path | None = None
+@@ -830,14 +830,14 @@ def collect_build_artifacts(cargo_json_stdout: str) -> list[Path]:
+         kinds = set(target.get("kind") or [])
+         if name == "stack_budget_probe" and "example" in kinds and msg.get("executable"):
+             probe_exe = Path(msg["executable"])
+-        elif name in ("blake3_servil_core", "blake3_servil") and "lib" in kinds:
++        elif name in ("blake3_servil_core", "blake3_servil_multithreaded") and "lib" in kinds:
+             for fn in msg.get("filenames") or []:
+                 if fn.endswith(".rlib"):
+                     rlibs[name] = Path(fn)
+     artifacts: list[Path] = []
+     if probe_exe is not None:
+         artifacts.append(probe_exe)
+-    for key in ("blake3_servil_core", "blake3_servil"):
++    for key in ("blake3_servil_core", "blake3_servil_multithreaded"):
+         if key in rlibs:
+             artifacts.append(rlibs[key])
+     return artifacts
+@@ -867,7 +867,7 @@ def main() -> int:
+             "--quiet",
+             "--release",
+             "-p",
+-            "blake3-servil",
++            "blake3-servil-multithreaded",
+             "--example",
+             "stack_budget_probe",
+             "--message-format=json",
+

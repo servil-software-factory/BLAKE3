@@ -1,0 +1,326 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "v0.22.0",
+  "repository": "https://github.com/servil-software-factory/BLAKE3",
+  "base_ref": "v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1",
+  "candidate_commit": "72a025047c0db92479f854808f11ed97b78b000b",
+  "candidate_bolt_id": "b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1",
+  "models": [
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "effort": "high"
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": null
+      }
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "max_tokens": 64000
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": null
+      }
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 65536,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "effort": "high"
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": 65536
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "name": "delta-01a-platform-and-build",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/platform.rs",
+        "src/os.rs",
+        "build/stage.rs",
+        "Cargo.toml",
+        "threads/Cargo.toml",
+        "version/Cargo.toml",
+        "version/src/lib.rs"
+      ],
+      "bytes": 75903,
+      "lines": 1635,
+      "sha256": "9a1eb81b346fca7d33c3f06e0618858ec460f7d0ab83a409f50304536db1c6f7",
+      "blake3": "14b1bd3300c8458a27a8f4a6b837116e4dc04b59fa74b120029a7501939422b7"
+    },
+    {
+      "name": "delta-01b-self-test",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/self_test.rs"
+      ],
+      "bytes": 61730,
+      "lines": 1158,
+      "sha256": "584bf7cab21140058b498138d253d5c83e41ddbc4cf3485d385c56fe5c82a37a",
+      "blake3": "7bcfeff05c52a892c7948f687e5cdd2df5fc24cb3e16d20582a6f07820afc62d"
+    },
+    {
+      "name": "delta-01c-core-lib-hasher-block",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/lib.rs",
+        "src/hasher.rs",
+        "src/block.rs",
+        "src/convenience.rs"
+      ],
+      "bytes": 94675,
+      "lines": 1918,
+      "sha256": "6f6389be5c0f53269f381943bb225f90e09a5cd5afefb5aa54bf5ea4fdd5ecfe",
+      "blake3": "7ae83f30231d0121c2f26a52261377e3580da22f313a332351d1589198420b2b"
+    },
+    {
+      "name": "delta-02a-throughput",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/throughput.rs"
+      ],
+      "bytes": 106155,
+      "lines": 1991,
+      "sha256": "a6e8f72bbaf18758c73e0c91070cb932f25753167efbe45bd0335a8d79d5da18",
+      "blake3": "2cc0b6676210027752d598689162f6452d008c637bba891451d4efd17ec46052"
+    },
+    {
+      "name": "delta-02b-incremental-and-tree",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/incremental.rs",
+        "src/tree.rs",
+        "src/output_common.rs"
+      ],
+      "bytes": 94243,
+      "lines": 1871,
+      "sha256": "dbbd912bf832d44becb82e974e8d494df428ee8fe620d763f365d89d684462b7",
+      "blake3": "16de2520ea1329a2194f30f6b790377ff069baaf42fc7259311b1f967ba25042"
+    },
+    {
+      "name": "delta-02c-each",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/each.rs"
+      ],
+      "bytes": 105225,
+      "lines": 1940,
+      "sha256": "3f61ce5489c25da1600cb83f67d77efef2482592731f3efd8fceb32aeaf941cc",
+      "blake3": "addc44b2849f278b08699d137419392340746583be4fa5d6c3ec504e7ad60797"
+    },
+    {
+      "name": "delta-02d-many",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/many.rs"
+      ],
+      "bytes": 47841,
+      "lines": 812,
+      "sha256": "0e773a7354c1bff9c6f2a56e1031fdff1eb553f36444e6dddc1440f703b7cdd8",
+      "blake3": "e5d31950e8367099a3e156c378e3fe30c0c6b74ed75cfbe78a1266bc7b2ecfa6"
+    },
+    {
+      "name": "delta-03a-ffi-packed",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/ffi_packed.rs"
+      ],
+      "bytes": 92179,
+      "lines": 1547,
+      "sha256": "823a0bf2386949f2bbefbf6ff354f6503b64422517d33c135ad85d4f685d97e4",
+      "blake3": "043d6abd6c90d698a6d3ff6276d3d264b15fa590de2e15a8193ef622693700e4"
+    },
+    {
+      "name": "delta-03b-ffi-output-and-tweak",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/ffi_output.rs",
+        "src/ffi_tweak.rs"
+      ],
+      "bytes": 71532,
+      "lines": 1286,
+      "sha256": "6cc01085ddd59ec67167c1df197f473d91143566a1d272ab5942a6e835a9e3be",
+      "blake3": "bc1a0c2ab3d87542e8064d3a533dfa2d519935e775ea7c1e95572ee5b5637663"
+    },
+    {
+      "name": "delta-03c-ffi-x86-arch-and-tier2",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/ffi_avx512.rs",
+        "src/ffi_avx512_32.rs",
+        "src/ffi_partial.rs",
+        "src/ffi_chunk_root.rs",
+        "src/ffi_riscv.rs",
+        "src/ffi_cortex_m.rs"
+      ],
+      "bytes": 58388,
+      "lines": 1077,
+      "sha256": "e5a9bc7d414c8fab68e9368ad63987fcde661a0c27794e5f78c9965a651cfadf",
+      "blake3": "4e707fb24d72f48316dd43ab1a15362e95a0a90b2dc20bb0b60e04b972befd38"
+    },
+    {
+      "name": "delta-04-ffi-aarch64-sme2-neon",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/ffi_sme2.rs",
+        "src/ffi_neon_hybrid.rs",
+        "src/ffi_output_aarch64.rs"
+      ],
+      "bytes": 110736,
+      "lines": 2243,
+      "sha256": "d328d9746d6dc59abef21ba47fab93ebc9abe3f98665a8ff31fd078ff2afc9c5",
+      "blake3": "bf6f9dea70d7a6c57aecfd32f3d0420898dafb3b7f7ad808b5ab3cf86982f6ef"
+    },
+    {
+      "name": "delta-05a-threads-lanes",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "threads/src/lanes.rs"
+      ],
+      "bytes": 77643,
+      "lines": 1478,
+      "sha256": "e4758c9e9ba012183155dd6382481124fadd0d5d12d46d7aa7b30ff5bce320cc",
+      "blake3": "1c9a090a61ff628d5af4c6f63e1c6325b7ca96f35b512d52568e4731971f7ff5"
+    },
+    {
+      "name": "delta-05b-threads-pipeline-sync-api",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "threads/src/pipeline.rs",
+        "threads/src/waker.rs",
+        "threads/src/park.rs",
+        "threads/src/sync.rs",
+        "threads/src/lib.rs",
+        "threads/src/wrappers.rs",
+        "threads/src/block.rs",
+        "threads/src/io.rs",
+        "threads/src/pipeline_wire.rs"
+      ],
+      "bytes": 108035,
+      "lines": 2182,
+      "sha256": "0d601d9a4f1aee1e7fc9fe1d1ab90c3e90a6fd4205894478da257426b9af8ad9",
+      "blake3": "091d2002672e99fd94de7c1355845715defcccf7656c7670e63149d8aa59d55b"
+    },
+    {
+      "name": "tcb-06-fv-specs-guarantees-gates",
+      "mode": "git-files",
+      "template": "tcb-template.txt",
+      "paths": [
+        "docs/verification-scorecard.md",
+        "tools/verify/api/Guarantee.lean",
+        "spec/lean/Blake3ServilCore.lean",
+        "spec/lean/AxiomCheck.lean",
+        "tools/verify/check_mir_drops.py",
+        "tools/verify/scorecard.py"
+      ],
+      "bytes": 93135,
+      "lines": 1830,
+      "sha256": "a80d58c8a670c95038396ab6a074869bf9e49e34bc001301d8665cc6506a88eb",
+      "blake3": "253cb43cd518a780a57ca198986844392bd9b82dc993ea585441b214944b91ac"
+    },
+    {
+      "name": "tcb-07a-fv-z3-verifiers",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "tools/verify/check_mir_drops.py",
+        "tools/verify/prove_hybrid_loop.py",
+        "tools/verify/prove_packed_aarch64.py",
+        "tools/verify/prove_packed_x86.py",
+        "tools/verify/prove_thumb.py",
+        "tools/verify/prove_x86.py"
+      ],
+      "bytes": 48391,
+      "lines": 994,
+      "sha256": "f468b632ae6aeef444ba6c63bed69ea36b7164b69911c3f909572ba9e0dd7f25",
+      "blake3": "787ec33bdae5942c2b64bd0d62da5eb66844c705a38ae3dd891e30417ccf518e"
+    },
+    {
+      "name": "tcb-07b-asm-generators",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "tools/gen_mve.py",
+        "tools/gen_neon_hybrid.py",
+        "tools/gen_output_sme2.py",
+        "tools/gen_packed_sme2.py",
+        "tools/gen_packed_x86.py",
+        "tools/gen_sme2_hybrid.py",
+        "tools/gen_thumb_scalar.py",
+        "tools/gen_zen5_scalar.py"
+      ],
+      "bytes": 88864,
+      "lines": 2049,
+      "sha256": "3b6e1cbcc7e3a7a242f9fc7e6bd7dc0c776910a2ded4ad9e231b2761a53619d4",
+      "blake3": "22b9aa140e72f8e04fab18a24564b5c14b6e1ffe5a488db0452a1828c6c3f58e"
+    },
+    {
+      "name": "tcb-07c-gen-packed-neon",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "tools/gen_packed_neon.py"
+      ],
+      "bytes": 72925,
+      "lines": 1781,
+      "sha256": "e07ba5540b3515f5cff28e27aed7f3634307758e260ea2f3596ab6884d428fd4",
+      "blake3": "d2b258a4f5d4546d70f10a0825904d039caf9b28fd9ab8e67641a4d80a6ecc5a"
+    },
+    {
+      "name": "delta-08-ci-supply-chain-docs",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/docs.yml",
+        ".github/workflows/release-artifacts.yml",
+        "tools/dependency_policy.py",
+        "tools/release/supply-chain/config.toml",
+        "tools/api.py",
+        "tools/check-waker-order.py",
+        "tools/stack_budget.py",
+        "docs/core-api.md",
+        "README.md",
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "CHANGELOG.md"
+      ],
+      "bytes": 100634,
+      "lines": 1486,
+      "sha256": "d70630f7482f3ab19ee5003b26b48c0443c391819a9906df2f8e2e532e8f9f08",
+      "blake3": "c310f47f184d6ef7c30a644c588724d40ba1a6a8522d73ab6853735b7c262855"
+    }
+  ]
+}

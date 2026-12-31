@@ -1,0 +1,1077 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-03c-ffi-x86-arch-and-tier2`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/src/ffi_avx512.rs b/src/ffi_avx512.rs
+index b64b93b0..cd91a58c 100644
+--- a/src/ffi_avx512.rs
++++ b/src/ffi_avx512.rs
+@@ -78,6 +78,31 @@ pub unsafe fn hash_many<const N: usize>(
+             };
+             (&inputs[done..], counter.wrapping_add(if increment_counter.yes() { done as u64 } else { 0 }), &mut out[done * OUT_LEN..])
+         };
++        hash_many_16(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out)
++    }
++}
++
++/// 16-way AVX-512 `hash_many` directly, bypassing Zen 5's 32-way `k32` kernel.
++/// Used by all-core multi-CCX `Work::Tree` pieces where both SMT siblings share
++/// a 12-way L1D cache (`2 * 4 = 8 <= 12` ways vs `2 * 8 = 16 > 12` on `k32`).
++///
++/// # Safety
++///
++/// Caller verified AVX-512F + AVX-512VL support.
++pub unsafe fn hash_many_16<const N: usize>(
++    inputs: &[&[u8; N]],
++    key: &CVWords,
++    counter: u64,
++    increment_counter: IncrementCounter,
++    flags: u8,
++    flags_start: u8,
++    flags_end: u8,
++    out: &mut [u8],
++) {
++    const { assert!(N > 0 && N % BLOCK_LEN == 0, "hash_many_16 inputs are whole blocks") };
++    assert!(inputs.len() <= out.len() / OUT_LEN);
++    // Sound: caller verified AVX-512F+VL; `inputs`, `key`, and `out` satisfy the assembly ABI.
++    unsafe {
+         crate::ran_kernel_width(ffi::blake3_servil_hash_many_avx512 as *const (), inputs.len());
+         ffi::blake3_servil_hash_many_avx512(
+             inputs.as_ptr() as *const *const u8,
+@@ -155,6 +180,7 @@ mod test {
+ 
+     #[test]
+     fn test_xof_many32_matches_reference_including_counter_wrap() {
++        crate::initialize();
+         let Some(crate::platform::Platform::AVX512) = crate::platform::Platform::avx512() else {
+             return;
+         };
+@@ -163,6 +189,7 @@ mod test {
+         for (i, b) in block.iter_mut().enumerate() {
+             *b = (i as u8).wrapping_mul(17).wrapping_add(3);
+         }
++        let mut golden = crate::test::Golden::new("avx512_xof_many32");
+         for counter in [0u64, 1, (u32::MAX as u64) - 17, (u32::MAX as u64) - 1, u64::MAX - 5] {
+             for nblocks in [32usize, 33, 64, 65, 96] {
+                 let mut got = vec![0u8; nblocks * BLOCK_LEN];
+@@ -176,22 +203,15 @@ mod test {
+                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                     assert!(ran.contains(&xof32), "nblocks={nblocks} must dispatch through blake3_servil_xof_many32_avx512");
+                 }
+-                for b in 0..nblocks {
+-                    let want = crate::test_support::official::compress_xof(
+-                        &cv,
+-                        &block,
+-                        47,
+-                        counter.wrapping_add(b as u64),
+-                        crate::CHUNK_START | crate::CHUNK_END | crate::ROOT,
+-                    );
+-                    assert_eq!(&got[b * BLOCK_LEN..(b + 1) * BLOCK_LEN], &want[..], "counter={counter:#x} nblocks={nblocks} b={b}");
+-                }
++                golden.add(&got);
+             }
+         }
++        golden.check(0x763b39950b1c2f72);
+     }
+ 
+     #[test]
+     fn test_wide_dispatch_groups_tails_and_bounds() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+@@ -268,6 +288,7 @@ mod test {
+ 
+     #[test]
+     fn test_parent16_dispatch_and_legacy_incrementing_route() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+@@ -317,6 +338,7 @@ mod test {
+ 
+     #[test]
+     fn test_xof_many() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+diff --git a/src/ffi_avx512_32.rs b/src/ffi_avx512_32.rs
+index 5f95b4fe..55021ab2 100644
+--- a/src/ffi_avx512_32.rs
++++ b/src/ffi_avx512_32.rs
+@@ -9,6 +9,11 @@ unsafe extern "sysv64" {
+     fn blake3_servil_avx512_p16(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
+ }
+ 
++#[inline(always)]
++const fn pack_wide_flags(flags: u8, start: u8, end: u8, extra: u64) -> u64 {
++    flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | extra
++}
++
+ /// Raw-pointer 32-input entry supporting `.Lindices32` table `0..=3`
+ /// (`0` = `0..31`, `1` = `i % 2`, `2` = `i % 4`, `3` = `i % 8`).
+ ///
+@@ -32,7 +37,7 @@ pub(crate) unsafe fn hash32_raw(
+     assert!((1..=16).contains(&blocks) && table <= 3, "hash32_raw: blocks must be 1..=16 and table <= 3");
+     type Kernel = unsafe extern "sysv64" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8);
+     let kernel: Kernel = if increment.yes() { blake3_servil_avx512_k32 } else { blake3_servil_avx512_p32 };
+-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
++    let packed = pack_wide_flags(flags, start, end, (table as u64) << 32);
+     crate::ran_kernel_width(kernel as *const (), 32);
+     // Sound: invariants documented on `hash32_raw`.
+     unsafe { kernel(inputs, blocks, key.as_ptr(), counter, packed, out) };
+@@ -51,7 +56,7 @@ pub(crate) unsafe fn hash32_raw(
+ pub(crate) unsafe fn hash16_raw(inputs: *const *const u8, blocks: u64, key: &CVWords, counter: u64, table: u8, flags: u8, start: u8, end: u8, out: *mut u8) {
+     // Enforce `counter == 0` for `table > 0` in release builds too (p16's 32-bit lane-offset add omits high-word carry; compile-time folded at constant `counter = 0` call sites).
+     assert!((1..=16).contains(&blocks) && table <= 3 && (table == 0 || counter == 0), "hash16_raw: invalid blocks/table/counter");
+-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
++    let packed = pack_wide_flags(flags, start, end, (table as u64) << 32);
+     crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
+     // Sound: invariants documented on `hash16_raw`.
+     unsafe { blake3_servil_avx512_p16(inputs, blocks, key.as_ptr(), counter, packed, out) };
+@@ -79,7 +84,7 @@ pub(crate) unsafe fn hash32<const N: usize>(
+     // Non-faulting stream-position heuristic (not a next-tile readability
+     // precondition): enable cross-tile `prefetcht0` once past the first 64 KiB.
+     let cross_tile_pf = u64::from(N == crate::CHUNK_LEN && increment.yes() && counter >= 64) << 34;
+-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | cross_tile_pf;
++    let packed = pack_wide_flags(flags, start, end, cross_tile_pf);
+     crate::ran_kernel_width(kernel as *const (), 32);
+     // Sound: every input points at N readable bytes, the key has 8 words,
+     // and the bounds above provide 32 outputs. The caller detected AVX-512.
+@@ -95,11 +100,9 @@ pub(crate) unsafe fn hash16<const N: usize>(inputs: &[&[u8; N]], key: &CVWords,
+     }
+     assert_eq!(inputs.len(), 16);
+     assert!(out.len() >= 16 * OUT_LEN);
+-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24;
+-    crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
+     // Sound: exactly sixteen readable inputs and room for sixteen CVs;
+-    // the caller supplies the ISA and the key's eight words.
+-    unsafe { blake3_servil_avx512_p16(inputs.as_ptr().cast(), (N / BLOCK_LEN) as u64, key.as_ptr(), counter, packed, out.as_mut_ptr()) };
++    // `table == 0` requires no counter restriction and caller verified AVX-512F.
++    unsafe { hash16_raw(inputs.as_ptr().cast(), (N / BLOCK_LEN) as u64, key, counter, 0, flags, start, end, out.as_mut_ptr()) };
+ }
+ 
+ #[cfg(test)]
+@@ -171,6 +174,7 @@ mod tests {
+ 
+     #[test]
+     fn randomized_counters_flags_and_block_counts() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+@@ -194,6 +198,7 @@ mod tests {
+ 
+     #[test]
+     fn parent16_unaligned_overlapping_output() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+@@ -240,6 +245,7 @@ mod tests {
+ 
+     #[test]
+     fn short_last_blocks_unaligned_and_overlapping_output() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+@@ -292,6 +298,7 @@ mod tests {
+ 
+     #[test]
+     fn k32_cross_tile_prefetch_bit_matches_reference() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+@@ -334,6 +341,7 @@ mod tests {
+ 
+     #[test]
+     fn k32_mod_tables_match_reference() {
++        crate::initialize();
+         if !crate::platform::avx512_detected() {
+             return;
+         }
+diff --git a/src/ffi_chunk_root.rs b/src/ffi_chunk_root.rs
+index 0e21a2b8..8b8a9faa 100644
+--- a/src/ffi_chunk_root.rs
++++ b/src/ffi_chunk_root.rs
+@@ -119,17 +119,53 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
+     }
+ }
+ 
++/// Compress `prefix` whole blocks (`64 B` each, `0..=16`) followed by an
++/// optional trailing block (`last`, `last_len`, `last_flags`) into `cv` using
++/// the Z3-proved Zen 5 rolled-scalar + AVX-512 `vpermd` assembly kernel
++/// (`c/blake3_zen5_scalar_x86-64_unix.S`).
++///
++/// # Safety
++/// Caller must have verified AVX-512F support (`Platform::AVX512`).
++#[inline(always)]
++pub(crate) unsafe fn zen5_scalar_run(
++    cv: &mut CVWords,
++    prefix: &[[u8; BLOCK_LEN]],
++    last: Option<(&[u8; BLOCK_LEN], u8, u8)>,
++    counter: u64,
++    flags: u8,
++    flags_start: u8,
++) {
++    assert!(prefix.len() <= CHUNK_LEN / BLOCK_LEN, "prefix blocks fit in one chunk");
++    let (last_ptr, last_len, last_flags) = match last {
++        Some((blk, len, lf)) => {
++            assert!(usize::from(len) <= BLOCK_LEN, "last block length <= 64");
++            (blk.as_ptr(), len, lf)
++        }
++        None => (core::ptr::null(), 0, 0),
++    };
++    let packed = u64::from(flags) | (u64::from(flags_start) << 8) | (u64::from(last_len) << 16) | (u64::from(last_flags) << 24);
++    let prefix_ptr = if prefix.is_empty() { core::ptr::null() } else { prefix.as_ptr().cast::<u8>() };
++    crate::ran_kernel(ffi::blake3_servil_zen5_scalar_run as *const ());
++    // Sound: caller verified AVX-512F; `cv` holds 8 mutable u32s, `prefix_ptr`
++    // holds `prefix.len() * 64` readable bytes when `prefix.len() > 0`, and
++    // `last_ptr` is either null or points to 64 readable bytes.
++    unsafe {
++        ffi::blake3_servil_zen5_scalar_run(cv.as_mut_ptr(), prefix_ptr, prefix.len() as u64, last_ptr, counter, packed);
++    }
++}
++
+ /// Multi-block single-chunk entry (`1..=15` prefix blocks + final block, i.e.
+ /// `65..=1024 B`) for `Platform::AVX512`, matching `blake3_servil_avx512_chunk_root`'s
+ /// exact 5-argument `sysv64` ABI so the 1-block (`<= 64 B`) hot path in
+ /// `hash_serial_on` carries zero extra register saves, zero `DETECTED` load,
+ /// and zero stack frame growth.
+ ///
+-/// On AMD Zen 5 (`wide_avx512()`), runs the compact rolled-scalar + `vpermd`
+-/// kernel for `2..=15` prefix blocks (`129..=1024 B`) and tail-calls the
+-/// compact `576 B` `blake3_servil_avx512_chunk_root` for `1` prefix block
+-/// (`65..=128 B`, #801); on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4),
+-/// tail-calls `blake3_servil_avx512_chunk_root` for all multi-block chunks.
++/// On AMD Zen 5 (`wide_avx512()`), runs the Z3-proved compact rolled-scalar +
++/// `vpermd` assembly kernel (`blake3_servil_zen5_scalar_run`) for `2..=15`
++/// prefix blocks (`129..=1024 B`) and tail-calls the compact `576 B`
++/// `blake3_servil_avx512_chunk_root` for `1` prefix block (`65..=128 B`, #801);
++/// on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4), tail-calls
++/// `blake3_servil_avx512_chunk_root` for all multi-block chunks.
+ ///
+ /// # Safety
+ /// Caller must have verified `Platform::AVX512`; `input` holds `(packed >> 16) * 64`
+@@ -137,7 +173,6 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
+ /// `out` holds 32 writable bytes.
+ #[inline(never)]
+ unsafe extern "sysv64" fn chunk_root_avx512_multi(input: *const u8, key: *const u32, last: *const u8, packed: u64, out: *mut u8) {
+-    #[cfg(not(target_os = "none"))]
+     if (packed >> 16) > 1 && crate::platform::wide_avx512() {
+         crate::ran_kernel(chunk_root_avx512_multi as *const ());
+         let flags = packed as u8;
+@@ -149,7 +184,7 @@ unsafe extern "sysv64" fn chunk_root_avx512_multi(input: *const u8, key: *const
+             let mut cv = *(key as *const CVWords);
+             let prefix = core::slice::from_raw_parts(input.cast::<[u8; BLOCK_LEN]>(), prefix_blocks);
+             let last_ref = &*(last.cast::<[u8; BLOCK_LEN]>());
+-            Platform::compress_x86_zen5_scalar_run(&mut cv, prefix, Some((last_ref, last_len, crate::CHUNK_END | crate::ROOT)), 0, flags, crate::CHUNK_START);
++            zen5_scalar_run(&mut cv, prefix, Some((last_ref, last_len, crate::CHUNK_END | crate::ROOT)), 0, flags, crate::CHUNK_START);
+             let bytes = crate::hasher::le_bytes(&cv);
+             core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, OUT_LEN);
+         }
+@@ -172,15 +207,19 @@ fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u
+         // Sound: `platform` verified SSE4.1 / AVX2 / AVX-512F+VL; `last` holds 64
+         // readable bytes (hence 32), `key` holds 8 u32s, `out` has 32 writable bytes.
+         unsafe {
+-            if matches!(platform, Platform::AVX512) {
+-                crate::ran_kernel(ffi::blake3_servil_avx512_root32 as *const ());
+-                ffi::blake3_servil_avx512_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+-            } else if matches!(platform, Platform::AVX2) {
+-                crate::ran_kernel(ffi::blake3_servil_avx2_root32 as *const ());
+-                ffi::blake3_servil_avx2_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+-            } else {
+-                crate::ran_kernel(ffi::blake3_servil_sse41_root32 as *const ());
+-                ffi::blake3_servil_sse41_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
++            match platform {
++                Platform::AVX512 => {
++                    crate::ran_kernel(ffi::blake3_servil_avx512_root32 as *const ());
++                    ffi::blake3_servil_avx512_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
++                }
++                Platform::AVX2 => {
++                    crate::ran_kernel(ffi::blake3_servil_avx2_root32 as *const ());
++                    ffi::blake3_servil_avx2_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
++                }
++                Platform::SSE41 => {
++                    crate::ran_kernel(ffi::blake3_servil_sse41_root32 as *const ());
++                    ffi::blake3_servil_sse41_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
++                }
+             }
+             return out.assume_init();
+         }
+@@ -190,19 +229,23 @@ fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u
+     // `prefix` holds `prefix.len() * BLOCK_LEN` readable bytes,
+     // `last` holds 64 readable bytes, and `out` has 32 writable bytes.
+     unsafe {
+-        if matches!(platform, Platform::AVX512) {
+-            if prefix.is_empty() {
+-                crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
+-                ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+-            } else {
+-                chunk_root_avx512_multi(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
++        match platform {
++            Platform::AVX512 => {
++                if prefix.is_empty() {
++                    crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
++                    ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
++                } else {
++                    chunk_root_avx512_multi(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
++                }
++            }
++            Platform::AVX2 => {
++                crate::ran_kernel(ffi::blake3_servil_avx2_chunk_root as *const ());
++                ffi::blake3_servil_avx2_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
++            }
++            Platform::SSE41 => {
++                crate::ran_kernel(ffi::blake3_servil_sse41_chunk_root as *const ());
++                ffi::blake3_servil_sse41_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+             }
+-        } else if matches!(platform, Platform::AVX2) {
+-            crate::ran_kernel(ffi::blake3_servil_avx2_chunk_root as *const ());
+-            ffi::blake3_servil_avx2_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+-        } else {
+-            crate::ran_kernel(ffi::blake3_servil_sse41_chunk_root as *const ());
+-            ffi::blake3_servil_sse41_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+         }
+         out.assume_init()
+     }
+@@ -216,6 +259,7 @@ pub(crate) mod ffi {
+         pub fn blake3_servil_sse41_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
+         pub fn blake3_servil_avx2_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
+         pub fn blake3_servil_avx512_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
++        pub fn blake3_servil_zen5_scalar_run(cv: *mut u32, prefix: *const u8, prefix_blocks: u64, last: *const u8, counter: u64, packed: u64);
+     }
+ }
+ 
+@@ -248,6 +292,7 @@ mod test {
+     /// modes, on each kernel this CPU runs, against `ChunkState` on SSE4.1.
+     #[test]
+     fn test_chunk_root_matches_chunk_state() {
++        crate::initialize();
+         let variants = variants();
+         // SSE4.1 itself, not merely some kernel: on AVX-512 machines the AVX-512
+         // variant alone would keep the list nonempty (a mutant hiding SSE4.1
+@@ -281,6 +326,7 @@ mod test {
+     /// them), from a 64-byte-aligned buffer.
+     #[test]
+     fn test_chunk_root_line_placements() {
++        crate::initialize();
+         #[repr(C, align(64))]
+         struct Lines([u8; 2 * CHUNK_LEN]);
+         let variants = variants();
+diff --git a/src/ffi_cortex_m.rs b/src/ffi_cortex_m.rs
+index ce45c3bb..81b435ac 100644
+--- a/src/ffi_cortex_m.rs
++++ b/src/ffi_cortex_m.rs
+@@ -13,16 +13,13 @@ use crate::{BLOCK_LEN, CVWords, IncrementCounter, OUT_LEN};
+ 
+ mod asm {
+     unsafe extern "C" {
+-        pub fn blake3_servil_compress16a_thumbv8m(cv: *const u32, block: *const u32, meta: *const u32, out: *mut u32);
++        pub fn blake3_servil_compress16a_thumbv8m(cv: *mut u32, block: *const u32, meta: *const u32, out: *mut u32);
+         pub fn blake3_servil_compress8_w16a_thumbv8m(cv: *mut u32, msg4: *const u32, meta: *const u32);
+         pub fn blake3_servil_compress8_w36a_thumbv8m(cv: *mut u32, msg9: *const u32, meta: *const u32);
+         pub fn blake3_servil_compress8_w48a_thumbv8m(cv: *mut u32, msg12: *const u32, meta: *const u32);
+-        pub fn blake3_servil_compress8_w64a_thumbv8m(cv: *mut u32, msg16: *const u32, meta: *const u32);
+         pub fn blake3_servil_unpack16_thumbv8m(src: *const u8, dst: *mut u32);
+         #[cfg(blake3_cortex_m_mve)]
+-        pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
+-        #[cfg(blake3_cortex_m_mve)]
+-        pub fn blake3_servil_compress4_xof_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
++        pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32, out_hi4: *mut u32);
+         #[cfg(blake3_cortex_m_mve)]
+         pub fn blake3_servil_compress4_w4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
+         #[cfg(blake3_cortex_m_mve)]
+@@ -63,53 +60,47 @@ fn aligned_block_words<'a>(block: &'a [u8; BLOCK_LEN], scratch: &'a mut MaybeUni
+ /// both soft-float (`thumbv8m.main-none-eabi`) and hard-float
+ /// (`thumbv8m.main-none-eabihf`) targets.
+ fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u32; 16] {
+-    let cbytes = counter.to_le_bytes();
+-    let counter_lo = u32::from_le_bytes([cbytes[0], cbytes[1], cbytes[2], cbytes[3]]);
+-    let counter_hi = u32::from_le_bytes([cbytes[4], cbytes[5], cbytes[6], cbytes[7]]);
+-    let meta = [counter_lo, counter_hi, u32::from(block_len), u32::from(flags)];
++    let meta = [counter as u32, (counter >> 32) as u32, u32::from(block_len), u32::from(flags)];
+     let mut out = [0u32; 16];
+     let mut scratch = MaybeUninit::<[u32; 16]>::uninit();
+     let block_words = aligned_block_words(block, &mut scratch);
+-    // Sound: `cv` is 8 readable u32 words, `block_words` is 16 readable
+-    // 4-byte-aligned u32 words, `meta` is 4 readable u32 words, and `out` is
+-    // 16 writable u32 words; kernel proved by `prove_thumb.py`, Rust wrapper
+-    // tested by `cortex_m_test`.
++    // Sound: `cv` is 8 readable u32 words (never written when `out` is non-null,
++    // Z3-proved with read-only `cv` region by `prove_thumb.py`), `block_words`
++    // is 16 readable 4-byte-aligned u32 words, `meta` is 4 readable u32 words,
++    // and `out` is 16 writable u32 words; Rust wrapper tested by `cortex_m_test`.
+     unsafe {
+-        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr(), block_words.as_ptr(), meta.as_ptr(), out.as_mut_ptr());
++        asm::blake3_servil_compress16a_thumbv8m(cv.as_ptr().cast_mut(), block_words.as_ptr(), meta.as_ptr(), out.as_mut_ptr());
+     }
+     out
+ }
+ 
+ /// In-place 8-word compression on Cortex-M: dispatches to the narrowest
+ /// Z3-proved zero-word-pruned 8-word Thumb-2 kernel whose trailing words are
+-/// verified zero (`w16a`: 652 insns, `w36a`: 732 insns, `w48a`: 780 insns,
+-/// `w64a`: 844 insns — eliminating output words 8..15 and the 64 B copy).
++/// verified zero (`w16a`: 652 insns, `w36a`: 732 insns, `w48a`: 780 insns),
++/// or falls back to unified `compress16a(..., NULL)` for full 64-byte blocks.
+ fn compress_in_place_asm(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+-    let cbytes = counter.to_le_bytes();
+-    let counter_lo = u32::from_le_bytes([cbytes[0], cbytes[1], cbytes[2], cbytes[3]]);
+-    let counter_hi = u32::from_le_bytes([cbytes[4], cbytes[5], cbytes[6], cbytes[7]]);
+-    let meta = [counter_lo, counter_hi, u32::from(block_len), u32::from(flags)];
++    let meta = [counter as u32, (counter >> 32) as u32, u32::from(block_len), u32::from(flags)];
+     let mut scratch = MaybeUninit::<[u32; 16]>::uninit();
+     let block_words = aligned_block_words(block, &mut scratch);
+     // For spec-conforming zero-padded callers (`block[block_len..64] == 0`),
+     // tier choice depends solely on public `block_len`. Checking trailing words
+     // keeps dispatch bit-exact with `compress16a` even if a non-conforming
+     // caller supplies non-zero trailing words.
+-    let kernel: unsafe extern "C" fn(*mut u32, *const u32, *const u32) = if block_len <= 16 && block_words[4..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
+-        asm::blake3_servil_compress8_w16a_thumbv8m
+-    } else if block_len <= 36 && block_words[9..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
+-        asm::blake3_servil_compress8_w36a_thumbv8m
+-    } else if block_len <= 48 && block_words[12..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
+-        asm::blake3_servil_compress8_w48a_thumbv8m
+-    } else {
+-        asm::blake3_servil_compress8_w64a_thumbv8m
+-    };
+     // Sound: `cv` is 8 readable/writable u32 words, `block_words` holds 16
+     // readable 4-byte-aligned u32 words with all pruned trailing words verified
+-    // zero, and `meta` holds 4 readable u32 words; every kernel is Z3-proved
+-    // against BLAKE3's Lean spec by `prove_thumb.py`.
++    // zero, and `meta` holds 4 readable u32 words; every kernel (including
++    // `compress16a` with `out == NULL`) is Z3-proved against BLAKE3's Lean spec
++    // by `prove_thumb.py`.
+     unsafe {
+-        kernel(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
++        if block_len <= 16 && block_words[4..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
++            asm::blake3_servil_compress8_w16a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
++        } else if block_len <= 36 && block_words[9..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
++            asm::blake3_servil_compress8_w36a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
++        } else if block_len <= 48 && block_words[12..].iter().fold(0u32, |acc, &w| acc | w) == 0 {
++            asm::blake3_servil_compress8_w48a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr());
++        } else {
++            asm::blake3_servil_compress16a_thumbv8m(cv.as_mut_ptr(), block_words.as_ptr(), meta.as_ptr(), core::ptr::null_mut());
++        }
+     }
+ }
+ 
+@@ -150,10 +141,9 @@ unsafe fn write_le_u32_unalign(ptr: *mut u8, word: u32) {
+ }
+ 
+ /// Run the narrowest Z3-proved 4-lane Helium MVE kernel (`w4`/`w8`/`w12`/`w16`)
+-/// on four pre-transposed single-block messages (`msg4[word][lane]`, trailing
+-/// Compress 4 single-block messages in `msg4[word][lane]` (unused high message
+-/// words zero) with shared `key`, `block_len`, per-lane 64-bit `counters`, and
+-/// `root_flags`, returning `cv4[word][lane]`.
++/// on four pre-transposed single-block messages (`msg4[word][lane]`, unused
++/// high message words zero) with shared `key`, `block_len`, per-lane 64-bit
++/// `counters`, and `root_flags`, returning `cv4[word][lane]`.
+ #[cfg(blake3_cortex_m_mve)]
+ #[inline]
+ fn compress4_short_mve_at(msg4: &[[u32; 4]; 16], block_len: u32, counters: [u64; 4], key: &CVWords, root_flags: u8) -> [[u32; 4]; 8] {
+@@ -161,30 +151,28 @@ fn compress4_short_mve_at(msg4: &[[u32; 4]; 16], block_len: u32, counters: [u64;
+     for w in 0..8 {
+         cv4[w] = [key[w]; 4];
+     }
+-    let lo = |c: u64| u32::try_from(c & u64::from(u32::MAX)).expect("masked to u32");
+-    let hi = |c: u64| u32::try_from(c >> 32).expect("shifted to u32");
+     let meta4 = [
+-        [lo(counters[0]), lo(counters[1]), lo(counters[2]), lo(counters[3])],
+-        [hi(counters[0]), hi(counters[1]), hi(counters[2]), hi(counters[3])],
++        [counters[0] as u32, counters[1] as u32, counters[2] as u32, counters[3] as u32],
++        [(counters[0] >> 32) as u32, (counters[1] >> 32) as u32, (counters[2] >> 32) as u32, (counters[3] >> 32) as u32],
+         [block_len; 4],
+         [u32::from(root_flags); 4],
+     ];
+-    let kernel: unsafe extern "C" fn(*mut u32, *const u32, *const u32) = if block_len <= 16 {
+-        asm::blake3_servil_compress4_w4_mve
+-    } else if block_len <= 32 {
+-        asm::blake3_servil_compress4_w8_mve
+-    } else if block_len <= 48 {
+-        asm::blake3_servil_compress4_w12_mve
+-    } else {
+-        asm::blake3_servil_compress4_mve
+-    };
+     // Sound: `cv4` is 32 writable 4-byte-aligned u32 words (128 B), `msg4` is
+     // 64 readable 4-byte-aligned u32 words (256 B) with words past `block_len`
+     // zeroed by caller, and `meta4` is 16 readable 4-byte-aligned u32 words
+-    // (64 B). Every variant is Z3-proved against BLAKE3's Lean spec by
+-    // `prove_thumb.py` and preserves r4..r11, q4..q7, sp.
++    // (64 B). Every variant (including `compress4_mve` with `out_hi4 == NULL`)
++    // is Z3-proved against BLAKE3's Lean spec by `prove_thumb.py` and preserves
++    // r4..r11, q4..q7, sp.
+     unsafe {
+-        kernel(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
++        if block_len <= 16 {
++            asm::blake3_servil_compress4_w4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
++        } else if block_len <= 32 {
++            asm::blake3_servil_compress4_w8_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
++        } else if block_len <= 48 {
++            asm::blake3_servil_compress4_w12_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
++        } else {
++            asm::blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast(), core::ptr::null_mut());
++        }
+     }
+     cv4
+ }
+@@ -338,8 +326,7 @@ pub(crate) fn compress_merkle_paths_mve(
+         crate::ran_kernel(compress_merkle_paths_mve as *const ());
+     }
+     while out.len() - done >= 3 {
+-        let take = (out.len() - done).min(4);
+-        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
++        let (take, idxs) = mve_quad_indices(done, out.len());
+         for lane in 0..4 {
+             let base = records[idxs[lane] * record_stride].as_ptr();
+             for w in 0..4 {
+@@ -381,13 +368,7 @@ pub(crate) fn compress_merkle_paths_mve(
+             let cv4 = compress4_short_mve_at(&msg4, 32, c4, key, root_flags);
+             cur4.copy_from_slice(&cv4[..4]);
+         }
+-        for lane in 0..take {
+-            let dst = out[done + lane].as_mut_ptr();
+-            for w in 0..4 {
+-                // Sound: `out[done + lane]` is `[u8; 16]` and `w * 4 + 4 <= 16`.
+-                unsafe { write_le_u32_unalign(dst.add(w * 4), cur4[w][lane]) };
+-            }
+-        }
++        store_mve_lanes(&cur4, done, take, out);
+         done += take;
+     }
+     done
+@@ -412,8 +393,7 @@ pub(crate) fn hash_one_block_mve(messages: &[u8], outputs: &mut [[u8; OUT_LEN]],
+         crate::ran_kernel(hash_one_block_mve as *const ());
+     }
+     while outputs.len() - done >= 3 {
+-        let take = (outputs.len() - done).min(4);
+-        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
++        let (take, idxs) = mve_quad_indices(done, outputs.len());
+         for lane in 0..4 {
+             let slot = &messages[idxs[lane] * BLOCK_LEN..][..BLOCK_LEN];
+             let base = slot.as_ptr();
+@@ -424,13 +404,7 @@ pub(crate) fn hash_one_block_mve(messages: &[u8], outputs: &mut [[u8; OUT_LEN]],
+             msg4[words - 1][lane] &= tail_mask;
+         }
+         let cv4 = compress4_short_mve(&msg4, last_len_u32, key, root_flags);
+-        for lane in 0..take {
+-            let dst = outputs[done + lane].as_mut_ptr();
+-            for w in 0..8 {
+-                // Sound: `w * 4 + 4 <= OUT_LEN`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT_LEN]`.
+-                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
+-            }
+-        }
++        store_mve_lanes(&cv4, done, take, outputs);
+         done += take;
+     }
+     done
+@@ -457,9 +431,8 @@ fn hash4_mve<const N: usize>(
+     let mut c_hi = [0u32; 4];
+     for lane in 0..4 {
+         let lane_counter = if increment_counter.yes() { counter.wrapping_add(lane as u64) } else { counter };
+-        let cb = lane_counter.to_le_bytes();
+-        c_lo[lane] = u32::from_le_bytes([cb[0], cb[1], cb[2], cb[3]]);
+-        c_hi[lane] = u32::from_le_bytes([cb[4], cb[5], cb[6], cb[7]]);
++        c_lo[lane] = lane_counter as u32;
++        c_hi[lane] = (lane_counter >> 32) as u32;
+     }
+ 
+     let mut msg4 = [[0u32; 4]; 16];
+@@ -489,10 +462,11 @@ fn hash4_mve<const N: usize>(
+         // Sound: `cv4` is 32 writable 4-byte-aligned u32 words (128 B),
+         // `msg4` is 64 readable 4-byte-aligned u32 words (256 B), and
+         // `meta4` is 16 readable 4-byte-aligned u32 words (64 B);
+-        // `blake3_servil_compress4_mve` reads/writes only those bounds and
+-        // preserves r4..r11, q4..q7 (d8..d15), and sp (proved by prove_thumb.py).
++        // `blake3_servil_compress4_mve` with `out_hi4 == NULL` reads/writes
++        // only those bounds and preserves r4..r11, q4..q7 (d8..d15), and sp
++        // (proved by prove_thumb.py).
+         unsafe {
+-            asm::blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
++            asm::blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast(), core::ptr::null_mut());
+         }
+     }
+ 
+@@ -507,11 +481,11 @@ fn hash4_mve<const N: usize>(
+ }
+ 
+ /// Extend output blocks 4 at a time on Cortex-M55/M85 Helium MVE
+-/// (`blake3_servil_compress4_xof_mve`, Z3-proved across all 16 output words and
+-/// 4 lanes by `prove_thumb.py`). Handles full 4-block groups and 2..=3 block
+-/// tails, returning bytes written (leaving at most 1 trailing block for scalar
+-/// `compress_xof`), while preserving `CCR.UNALIGN_TRP = 1` safety on
+-/// arbitrarily aligned `block` and `out`.
++/// (`blake3_servil_compress4_mve` with non-null `out_hi4`, Z3-proved across
++/// all 16 output words and 4 lanes by `prove_thumb.py`). Handles full 4-block
++/// groups and 2..=3 block tails, returning bytes written (leaving at most 1
++/// trailing block for scalar `compress_xof`), while preserving
++/// `CCR.UNALIGN_TRP = 1` safety on arbitrarily aligned `block` and `out`.
+ #[cfg(blake3_cortex_m_mve)]
+ pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut counter: u64, flags: u8, out: &mut [u8]) -> usize {
+     assert_eq!(0, out.len() % BLOCK_LEN, "whole blocks only");
+@@ -525,8 +499,6 @@ pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut
+         let word = unsafe { read_le_u32_unalign(bp.add(w * 4)) };
+         msg4[w] = [word; 4];
+     }
+-    let lo = |c: u64| u32::try_from(c & u64::from(u32::MAX)).expect("masked to u32");
+-    let hi = |c: u64| u32::try_from(c >> 32).expect("shifted to u32");
+     let blen4 = [u32::from(block_len); 4];
+     let flags4 = [u32::from(flags); 4];
+     let mut done = 0usize;
+@@ -540,14 +512,16 @@ pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut
+         for w in 0..8 {
+             cv4[w] = [cv[w]; 4];
+         }
+-        let meta4 = [[lo(c0), lo(c1), lo(c2), lo(c3)], [hi(c0), hi(c1), hi(c2), hi(c3)], blen4, flags4];
+-        // Sound: `cv4` is 64 writable 4-byte-aligned u32 words (256 B), `msg4`
+-        // is 64 readable 4-byte-aligned u32 words (256 B), and `meta4` is 16
+-        // readable 4-byte-aligned u32 words (64 B). `blake3_servil_compress4_xof_mve`
+-        // reads/writes only those bounds and preserves r4..r11, q4..q7, and sp
++        let meta4 = [[c0 as u32, c1 as u32, c2 as u32, c3 as u32], [(c0 >> 32) as u32, (c1 >> 32) as u32, (c2 >> 32) as u32, (c3 >> 32) as u32], blen4, flags4];
++        // Sound: `cv4` is 64 writable 4-byte-aligned u32 words (256 B; `cv4[0..8]`
++        // and `cv4[8..16]` are disjoint 128 B halves), `msg4` is 64 readable
++        // 4-byte-aligned u32 words (256 B), and `meta4` is 16 readable
++        // 4-byte-aligned u32 words (64 B). `blake3_servil_compress4_mve` reads
++        // and writes only those bounds and preserves r4..r11, q4..q7, and sp
+         // (Z3-proved by `prove_thumb.py` and QEMU-checked by `cross_check_thumb.py`).
+         unsafe {
+-            asm::blake3_servil_compress4_xof_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
++            let base: *mut u32 = cv4.as_mut_ptr().cast();
++            asm::blake3_servil_compress4_mve(base, msg4.as_ptr().cast(), meta4.as_ptr().cast(), base.add(32));
+         }
+         for lane in 0..take {
+             let dest = &mut out[done + lane * BLOCK_LEN..done + (lane + 1) * BLOCK_LEN];
+diff --git a/src/ffi_partial.rs b/src/ffi_partial.rs
+index 6140a4b3..cb7db35e 100644
+--- a/src/ffi_partial.rs
++++ b/src/ffi_partial.rs
+@@ -174,6 +174,7 @@ unsafe fn readback_params_raw(w: usize, h: *const u32, snap: *const u32, n: usiz
+ /// fit in `u64` (checked in debug builds); unused lanes past `whole.len()`
+ /// wrap harmlessly and their outputs are discarded.
+ /// Unsafe: caller guarantees CPU support for `kernel`.
++#[inline(never)]
+ unsafe fn hash_chunks_with_partial<const W: usize>(
+     kernel: unsafe extern "sysv64" fn(*mut Params<W>),
+     whole: &[&[u8; CHUNK_LEN]],
+@@ -274,57 +275,17 @@ pub(crate) fn try_hash_chunks_with_partial(
+     // supplies the matching SSE4.1, AVX2, or AVX-512F+VL instructions.
+     unsafe {
+         match (platform, lanes) {
+-            (Platform::AVX512, 4) => hash_chunks_with_partial_avx512_4(whole, partial, key, counter, flags, out),
+-            (Platform::AVX512, 8) => hash_chunks_with_partial_avx512_8(whole, partial, key, counter, flags, out),
+-            (Platform::AVX512, 16) => hash_chunks_with_partial_avx512_16(whole, partial, key, counter, flags, out),
+-            (Platform::SSE41 | Platform::AVX2, 4) => hash_chunks_with_partial_sse41(whole, partial, key, counter, flags, out),
+-            (Platform::AVX2, 8) => hash_chunks_with_partial_avx2(whole, partial, key, counter, flags, out),
++            (Platform::AVX512, 4) => hash_chunks_with_partial::<4>(blake3_servil_partial_avx512_4, whole, partial, key, counter, flags, out),
++            (Platform::AVX512, 8) => hash_chunks_with_partial::<8>(blake3_servil_partial_avx512_8, whole, partial, key, counter, flags, out),
++            (Platform::AVX512, 16) => hash_chunks_with_partial::<16>(blake3_servil_partial_avx512_16, whole, partial, key, counter, flags, out),
++            (Platform::SSE41 | Platform::AVX2, 4) => hash_chunks_with_partial::<4>(blake3_servil_partial_sse41, whole, partial, key, counter, flags, out),
++            (Platform::AVX2, 8) => hash_chunks_with_partial::<8>(blake3_servil_partial_avx2, whole, partial, key, counter, flags, out),
+             _ => unreachable!("spare_lane returned unexpected ({platform:?}, {lanes})"),
+         }
+     }
+     true
+ }
+ 
+-/// [`hash_chunks_with_partial`] on four lanes: 1 to 3 whole chunks.
+-/// Unsafe: the CPU must have SSE4.1.
+-#[inline(never)]
+-pub unsafe fn hash_chunks_with_partial_sse41(whole: &[&[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+-    // Sound: caller guarantees SSE4.1 support.
+-    unsafe { hash_chunks_with_partial::<4>(blake3_servil_partial_sse41, whole, partial, key, counter, flags, out) }
+-}
+-
+-/// [`hash_chunks_with_partial`] on eight lanes: 1 to 7 whole chunks.
+-/// Unsafe: the CPU must have AVX2.
+-#[inline(never)]
+-pub unsafe fn hash_chunks_with_partial_avx2(whole: &[&[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+-    // Sound: caller guarantees AVX2 support.
+-    unsafe { hash_chunks_with_partial::<8>(blake3_servil_partial_avx2, whole, partial, key, counter, flags, out) }
+-}
+-
+-/// [`hash_chunks_with_partial`] on four EVEX AVX-512VL lanes: 1 to 3 whole chunks.
+-/// Unsafe: the CPU must have AVX-512F and AVX-512VL.
+-#[inline(never)]
+-pub unsafe fn hash_chunks_with_partial_avx512_4(whole: &[&[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+-    // Sound: caller guarantees AVX-512F+VL support.
+-    unsafe { hash_chunks_with_partial::<4>(blake3_servil_partial_avx512_4, whole, partial, key, counter, flags, out) }
+-}
+-
+-/// [`hash_chunks_with_partial`] on eight EVEX AVX-512VL lanes: 1 to 7 whole chunks.
+-/// Unsafe: the CPU must have AVX-512F and AVX-512VL.
+-#[inline(never)]
+-pub unsafe fn hash_chunks_with_partial_avx512_8(whole: &[&[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+-    // Sound: caller guarantees AVX-512F+VL support.
+-    unsafe { hash_chunks_with_partial::<8>(blake3_servil_partial_avx512_8, whole, partial, key, counter, flags, out) }
+-}
+-
+-/// [`hash_chunks_with_partial`] on sixteen EVEX AVX-512F lanes: 1 to 15 whole chunks.
+-/// Unsafe: the CPU must have AVX-512F and AVX-512VL.
+-#[inline(never)]
+-pub unsafe fn hash_chunks_with_partial_avx512_16(whole: &[&[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+-    // Sound: caller guarantees AVX-512F+VL support.
+-    unsafe { hash_chunks_with_partial::<16>(blake3_servil_partial_avx512_16, whole, partial, key, counter, flags, out) }
+-}
+-
+ /// Exported entry point of the 4-lane SSE4.1 partial-chunk kernel for tests
+ /// checking non-AVX-512 `compress_chunks_parallel` dispatch.
+ #[cfg(test)]
+@@ -394,14 +355,27 @@ mod test {
+     /// word carries, against the portable chunk values.
+     #[test]
+     fn test_partial_kernels_against_portable() {
++        crate::initialize();
+         let mut input = [0u8; 16 * CHUNK_LEN];
+         crate::test::paint_test_input(&mut input);
+         let kernels: &[(usize, unsafe fn(&[&[u8; CHUNK_LEN]], &[u8], &CVWords, u64, u8, &mut [u8]), bool)] = &[
+-            (4, hash_chunks_with_partial_sse41, crate::platform::sse41_detected()),
+-            (8, hash_chunks_with_partial_avx2, crate::platform::avx2_detected()),
+-            (4, hash_chunks_with_partial_avx512_4, crate::platform::avx512_detected()),
+-            (8, hash_chunks_with_partial_avx512_8, crate::platform::avx512_detected()),
+-            (16, hash_chunks_with_partial_avx512_16, crate::platform::avx512_detected()),
++            (4, |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<4>(blake3_servil_partial_sse41, w, p, k, c, f, o) }, crate::platform::sse41_detected()),
++            (8, |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<8>(blake3_servil_partial_avx2, w, p, k, c, f, o) }, crate::platform::avx2_detected()),
++            (
++                4,
++                |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<4>(blake3_servil_partial_avx512_4, w, p, k, c, f, o) },
++                crate::platform::avx512_detected(),
++            ),
++            (
++                8,
++                |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<8>(blake3_servil_partial_avx512_8, w, p, k, c, f, o) },
++                crate::platform::avx512_detected(),
++            ),
++            (
++                16,
++                |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<16>(blake3_servil_partial_avx512_16, w, p, k, c, f, o) },
++                crate::platform::avx512_detected(),
++            ),
+         ];
+         for &(w, kernel, present) in kernels {
+             if !present {
+@@ -439,14 +413,27 @@ mod test {
+     /// live chunk counters fit in `u64` (`counter + whole <= u64::MAX`).
+     #[test]
+     fn test_partial_kernels_near_u64_max_no_dummy_lane_overflow() {
++        crate::initialize();
+         let mut input = [0u8; 16 * CHUNK_LEN];
+         crate::test::paint_test_input(&mut input);
+         let kernels: &[(usize, unsafe fn(&[&[u8; CHUNK_LEN]], &[u8], &CVWords, u64, u8, &mut [u8]), bool)] = &[
+-            (4, hash_chunks_with_partial_sse41, crate::platform::sse41_detected()),
+-            (8, hash_chunks_with_partial_avx2, crate::platform::avx2_detected()),
+-            (4, hash_chunks_with_partial_avx512_4, crate::platform::avx512_detected()),
+-            (8, hash_chunks_with_partial_avx512_8, crate::platform::avx512_detected()),
+-            (16, hash_chunks_with_partial_avx512_16, crate::platform::avx512_detected()),
++            (4, |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<4>(blake3_servil_partial_sse41, w, p, k, c, f, o) }, crate::platform::sse41_detected()),
++            (8, |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<8>(blake3_servil_partial_avx2, w, p, k, c, f, o) }, crate::platform::avx2_detected()),
++            (
++                4,
++                |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<4>(blake3_servil_partial_avx512_4, w, p, k, c, f, o) },
++                crate::platform::avx512_detected(),
++            ),
++            (
++                8,
++                |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<8>(blake3_servil_partial_avx512_8, w, p, k, c, f, o) },
++                crate::platform::avx512_detected(),
++            ),
++            (
++                16,
++                |w, p, k, c, f, o| unsafe { hash_chunks_with_partial::<16>(blake3_servil_partial_avx512_16, w, p, k, c, f, o) },
++                crate::platform::avx512_detected(),
++            ),
+         ];
+         for &(w, kernel, present) in kernels {
+             if !present {
+diff --git a/src/ffi_riscv.rs b/src/ffi_riscv.rs
+index 85f33124..b4b74196 100644
+--- a/src/ffi_riscv.rs
++++ b/src/ffi_riscv.rs
+@@ -28,83 +28,6 @@ pub(crate) fn rvv_lanes() -> usize {
+     RVV_LANES.load(Ordering::Acquire)
+ }
+ 
+-#[cfg(test)]
+-const MSG_PERMUTATION: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+-
+-#[cfg(test)]
+-#[inline(always)]
+-fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(mx);
+-    state[d] = (state[d] ^ state[a]).rotate_right(16);
+-    state[c] = state[c].wrapping_add(state[d]);
+-    state[b] = (state[b] ^ state[c]).rotate_right(12);
+-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(my);
+-    state[d] = (state[d] ^ state[a]).rotate_right(8);
+-    state[c] = state[c].wrapping_add(state[d]);
+-    state[b] = (state[b] ^ state[c]).rotate_right(7);
+-}
+-
+-#[cfg(test)]
+-#[inline(always)]
+-fn round_fn(state: &mut [u32; 16], m: &[u32; 16]) {
+-    g(state, 0, 4, 8, 12, m[0], m[1]);
+-    g(state, 1, 5, 9, 13, m[2], m[3]);
+-    g(state, 2, 6, 10, 14, m[4], m[5]);
+-    g(state, 3, 7, 11, 15, m[6], m[7]);
+-    g(state, 0, 5, 10, 15, m[8], m[9]);
+-    g(state, 1, 6, 11, 12, m[10], m[11]);
+-    g(state, 2, 7, 8, 13, m[12], m[13]);
+-    g(state, 3, 4, 9, 14, m[14], m[15]);
+-}
+-
+-#[cfg(test)]
+-#[inline(always)]
+-fn permute(m: &mut [u32; 16]) {
+-    let old = *m;
+-    for i in 0..16 {
+-        m[i] = old[MSG_PERMUTATION[i]];
+-    }
+-}
+-
+-/// The BLAKE3 compression function: returns all 16 output words (the
+-/// chaining value is words 0..8; the XOF block is all 16 words).
+-#[cfg(test)]
+-#[inline(always)]
+-fn compress_rust(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u32; 16] {
+-    let mut m = [0u32; 16];
+-    for (i, chunk) in block.chunks_exact(4).enumerate() {
+-        m[i] = u32::from_le_bytes(chunk.try_into().expect("4-byte chunk"));
+-    }
+-    let mut state = [
+-        cv[0],
+-        cv[1],
+-        cv[2],
+-        cv[3],
+-        cv[4],
+-        cv[5],
+-        cv[6],
+-        cv[7],
+-        IV[0],
+-        IV[1],
+-        IV[2],
+-        IV[3],
+-        counter as u32,
+-        (counter >> 32) as u32,
+-        block_len as u32,
+-        flags as u32,
+-    ];
+-    for _ in 0..6 {
+-        round_fn(&mut state, &m);
+-        permute(&mut m);
+-    }
+-    round_fn(&mut state, &m);
+-    for i in 0..8 {
+-        state[i] ^= state[i + 8];
+-        state[i + 8] ^= cv[i];
+-    }
+-    state
+-}
+-
+ mod asm {
+     unsafe extern "C" {
+         pub fn blake3_servil_compress16_riscv64(cv: *const u32, block: *const u8, block_len: u8, counter: u64, flags: u8, out: *mut u32);
+@@ -126,9 +49,7 @@ pub(crate) unsafe fn rvv_vlenb() -> usize {
+ 
+ #[inline(always)]
+ fn lo_hi_u32(v: u64) -> (u32, u32) {
+-    let lo = u32::try_from(v & 0xffff_ffff).expect("low 32 bits fit in u32");
+-    let hi = u32::try_from(v >> 32).expect("high 32 bits fit in u32");
+-    (lo, hi)
++    (v as u32, (v >> 32) as u32)
+ }
+ 
+ /// Multi-lane RVV 1.0 (`Zve32x` or `Zve32x+Zvkb`) `hash_many` (#631): processes
+@@ -251,28 +172,28 @@ unsafe fn compress_short_rvv(
+     cv_soa
+ }
+ 
+-/// Hash contiguous 16-, 32-, or 64-byte messages in `lanes`-wide RVV
+-/// batches (+ `2..lanes` VLA tail), writing full digests.
++/// Shared RVV VLA loop for single-block messages spaced by `stride` bytes
++/// (either tightly packed `stride == msg_len` or 64-byte `Batch` slots).
+ ///
+ /// # Safety
+ /// Caller verified `Zve32x`(+`Zvkb`) and `VLEN >= 128`.
+-pub(crate) unsafe fn hash_packed_rvv(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]], zvkb: bool) -> usize {
+-    if len == 0 || len % 4 != 0 || len > BLOCK_LEN {
+-        return 0;
+-    }
+-    let in_words = len / 4;
+-    let len_u32 = u32::try_from(len).expect("packed len <= 64");
++unsafe fn hash_short_rvv(input: &[u8], stride: usize, msg_len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]], zvkb: bool) -> usize {
++    let words = msg_len.div_ceil(4);
++    let tail_rem = msg_len % 4;
++    let tail_mask = if tail_rem == 0 { u32::MAX } else { (1u32 << (tail_rem * 8)) - 1 };
++    let len_u32 = u32::try_from(msg_len).expect("one-block len <= 64");
+     let lanes = rvv_lanes();
+     let mut msg_soa = [[0u32; MAX_RVV_LANES]; 16];
+     let mut done = 0usize;
+     while outputs.len() - done >= 2 {
+         let vl = (outputs.len() - done).min(lanes);
+         for l in 0..vl {
+-            let msg = &input[(done + l) * len..][..len];
+-            for w in 0..in_words {
++            let slot = &input[(done + l) * stride..][..stride];
++            for w in 0..words {
+                 let b = w * 4;
+-                msg_soa[w][l] = u32::from_le_bytes([msg[b], msg[b + 1], msg[b + 2], msg[b + 3]]);
++                msg_soa[w][l] = u32::from_le_bytes([slot[b], slot[b + 1], slot[b + 2], slot[b + 3]]);
+             }
++            msg_soa[words - 1][l] &= tail_mask;
+         }
+         // Sound: caller verified RVV capability and `2 <= vl <= lanes <= VLEN/32`.
+         let cv_soa = unsafe { compress_short_rvv(&msg_soa, len_u32, key, root_flags, vl, zvkb) };
+@@ -287,6 +208,19 @@ pub(crate) unsafe fn hash_packed_rvv(input: &[u8], len: usize, key: &CVWords, ro
+     done
+ }
+ 
++/// Hash contiguous 16-, 32-, or 64-byte messages in `lanes`-wide RVV
++/// batches (+ `2..lanes` VLA tail), writing full digests.
++///
++/// # Safety
++/// Caller verified `Zve32x`(+`Zvkb`) and `VLEN >= 128`.
++pub(crate) unsafe fn hash_packed_rvv(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]], zvkb: bool) -> usize {
++    if len == 0 || len % 4 != 0 || len > BLOCK_LEN {
++        return 0;
++    }
++    // Sound: caller verified RVV capability and `len` is a valid word-aligned stride <= BLOCK_LEN.
++    unsafe { hash_short_rvv(input, len, len, key, root_flags, outputs, zvkb) }
++}
++
+ /// Hash single-block (`1..=64 B`) 64-byte slots (`Batch`) in `lanes`-wide RVV
+ /// batches (+ `2..lanes` VLA tail), accelerating `FORS_LEAF` and short
+ /// `hash_many` batches.
+@@ -297,35 +231,9 @@ pub(crate) unsafe fn hash_one_block_rvv(messages: &[u8], outputs: &mut [[u8; OUT
+     if last_len == 0 || last_len > BLOCK_LEN {
+         return 0;
+     }
+-    let words = last_len.div_ceil(4);
+-    let tail_rem = last_len % 4;
+-    let tail_mask = if tail_rem == 0 { u32::MAX } else { (1u32 << (tail_rem * 8)) - 1 };
+-    let last_len_u32 = u32::try_from(last_len).expect("one-block len <= 64");
+     let root_flags = flags | crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
+-    let lanes = rvv_lanes();
+-    let mut msg_soa = [[0u32; MAX_RVV_LANES]; 16];
+-    let mut done = 0usize;
+-    while outputs.len() - done >= 2 {
+-        let vl = (outputs.len() - done).min(lanes);
+-        for l in 0..vl {
+-            let slot = &messages[(done + l) * BLOCK_LEN..][..BLOCK_LEN];
+-            for w in 0..words {
+-                let b = w * 4;
+-                msg_soa[w][l] = u32::from_le_bytes([slot[b], slot[b + 1], slot[b + 2], slot[b + 3]]);
+-            }
+-            msg_soa[words - 1][l] &= tail_mask;
+-        }
+-        // Sound: caller verified RVV capability and `2 <= vl <= lanes <= VLEN/32`.
+-        let cv_soa = unsafe { compress_short_rvv(&msg_soa, last_len_u32, key, root_flags, vl, zvkb) };
+-        for l in 0..vl {
+-            let dst = &mut outputs[done + l];
+-            for w in 0..8 {
+-                dst[w * 4..w * 4 + 4].copy_from_slice(&cv_soa[w][l].to_le_bytes());
+-            }
+-        }
+-        done += vl;
+-    }
+-    done
++    // Sound: caller verified RVV capability and `messages` holds 64-byte `Batch` slots.
++    unsafe { hash_short_rvv(messages, BLOCK_LEN, last_len, key, root_flags, outputs, zvkb) }
+ }
+ 
+ /// Compression via the hand-written RISC-V assembly kernel
+@@ -351,10 +259,13 @@ include!("ffi_scalar_tier2.rs");
+ mod tests {
+     use super::*;
+ 
+-    /// The assembly kernel must agree with the safe-Rust reference
+-    /// (`compress_rust`, this module's executable spec) on every input.
++    /// The assembly kernel must match the frozen C2SP specification KAT fold
++    /// across 200 pseudo-random compression inputs (varying CV, block, length,
++    /// 64-bit counter, and flags), independently derived from the mathematical
++    /// C2SP BLAKE3 specification.
+     #[test]
+-    fn asm_matches_rust_reference() {
++    fn asm_matches_golden_kats() {
++        let mut golden = crate::test::Golden::new("ffi_riscv_compress_200");
+         let mut state = 0x1234_5678_9abc_def0u64;
+         let mut next = move || {
+             state ^= state << 13;
+@@ -371,33 +282,45 @@ mod tests {
+             let block_len = (next() % 65) as u8;
+             let counter = next() ^ (case as u64) << 40;
+             let flags = (next() % 256) as u8;
+-            assert_eq!(compress_asm(&cv, &block, block_len, counter, flags), compress_rust(&cv, &block, block_len, counter, flags), "case {case}");
++            let out = compress_asm(&cv, &block, block_len, counter, flags);
++            for word in out {
++                golden.add(&word.to_le_bytes());
++            }
+         }
++        golden.check(0x4b41_8ea9_238a_811d);
+     }
+ 
+     #[test]
+     fn rvv_dispatch_and_fail_closed_match_scalar() {
+         crate::initialize();
+-        let (has_zve32x, has_zvkb) = crate::platform::riscv_rvv_detected();
+         let detected = crate::platform::Platform::detect();
+-        if !has_zve32x {
++        let (reported_zve32x, has_zvkb) = crate::platform::hardware_riscv_rvv_for_test();
++        let vlenb = if reported_zve32x {
++            // Sound: `hardware_riscv_rvv_for_test()` confirmed `Zve32x` (or `V`), so `csrr vlenb` is legal.
++            unsafe { rvv_vlenb() }
++        } else {
++            0
++        };
++        let usable_zve32x = reported_zve32x && vlenb >= 16 && vlenb.is_power_of_two();
++        if !usable_zve32x {
+             assert_eq!(detected, crate::platform::Platform::RISCV);
+             return;
+         }
++        let expected_lanes = (vlenb / 4).min(MAX_RVV_LANES);
+         assert_eq!(detected, if has_zvkb { crate::platform::Platform::RiscvZvkb } else { crate::platform::Platform::RiscvZve32x });
+         let lanes = rvv_lanes();
+-        assert!((4..=MAX_RVV_LANES).contains(&lanes) && lanes.is_power_of_two());
+-        assert_eq!(detected.simd_degree(), lanes);
++        assert_eq!(lanes, expected_lanes);
++        assert_eq!(detected.simd_degree(), expected_lanes);
+ 
+         // Fail-closed: vl == 0 and vl > VLEN/32 return 0 without modifying cv_soa or msg_soa.
+-        // Sound: `has_zve32x` verified Zve32x support above.
++        // Sound: `usable_zve32x` verified Zve32x support above.
+         let vlen_lanes = unsafe { rvv_vlenb() } / 4;
+         for &bad_vl in &[0usize, vlen_lanes + 1] {
+             let mut cv = [[0xA5A5_5A5Au32; MAX_RVV_LANES]; 8];
+             let cv_orig = cv;
+             let msg = [[0x1234_5678u32; MAX_RVV_LANES]; 16];
+             let meta = [[0u32; MAX_RVV_LANES]; 4];
+-            // Sound: `has_zve32x` verified Zve32x support; buffers hold full 64-byte SoA rows.
++            // Sound: `usable_zve32x` verified Zve32x support; buffers hold full 64-byte SoA rows.
+             let r = unsafe { asm::blake3_servil_compress_rvv_zve32x(cv.as_mut_ptr().cast(), msg.as_ptr().cast(), meta.as_ptr().cast(), bad_vl) };
+             assert_eq!(r, 0, "compress_rvv_zve32x must reject bad_vl={bad_vl}");
+             assert_eq!(cv, cv_orig, "compress_rvv_zve32x must not touch cv_soa on bad_vl={bad_vl}");
+

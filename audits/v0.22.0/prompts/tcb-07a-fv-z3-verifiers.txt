@@ -1,0 +1,994 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `tcb-07a-fv-z3-verifiers`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/tools/verify/check_mir_drops.py b/tools/verify/check_mir_drops.py
+new file mode 100644
+index 00000000..faf98a18
+--- /dev/null
++++ b/tools/verify/check_mir_drops.py
+@@ -0,0 +1,151 @@
++#!/usr/bin/env python3
++"""Compiler-resolved MIR Drop audit for `blake3-servil-core`.
++
++Enforces the crash-only policy across every supported `(target_arch, target_os, MVE)`
++configuration accepted by `build/target.rs`: compiles `blake3-servil-core --release --lib`
++with `--emit=mir` in an isolated target directory per configuration and verifies
++(fail-closed, without relying on Python `assert`) that the emitted MIR contains
++only the two reviewed non-recovery `Drop` implementations (`Sme2Turn` and `Failed`).
++
++Usage:
++    python3 -I -B tools/verify/check_mir_drops.py --group standard [--install-targets]
++    python3 -I -B tools/verify/check_mir_drops.py --group build-std [--install-targets]
++"""
++from __future__ import annotations
++
++import argparse
++import os
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++
++REPO = Path(__file__).resolve().parents[2]
++
++ALLOWED_MIR_DROPS: tuple[tuple[str, str], ...] = (
++    ("src/platform.rs", "Sme2Turn"),
++    ("src/self_test.rs", "Failed"),
++)
++
++# Each entry: `(rust_target, extra_rustflags, (arch, os, cortex_m_mve))`.
++# Together `STANDARD_SPECS + BUILD_STD_SPECS` cover all 18 `(arch, os, MVE)`
++# combinations accepted by `build/target.rs`.
++STANDARD_SPECS: tuple[tuple[str, str, tuple[str, str, bool]], ...] = (
++    ("x86_64-unknown-linux-gnu", "", ("x86_64", "linux", False)),
++    ("x86_64-apple-darwin", "", ("x86_64", "macos", False)),
++    ("x86_64-pc-windows-msvc", "", ("x86_64", "windows", False)),
++    ("x86_64-unknown-none", "", ("x86_64", "none", False)),
++    ("x86_64-unknown-freebsd", "", ("x86_64", "freebsd", False)),
++    ("x86_64-unknown-netbsd", "", ("x86_64", "netbsd", False)),
++    ("aarch64-unknown-linux-gnu", "", ("aarch64", "linux", False)),
++    ("aarch64-apple-darwin", "", ("aarch64", "macos", False)),
++    ("aarch64-pc-windows-msvc", "", ("aarch64", "windows", False)),
++    ("aarch64-unknown-none", "", ("aarch64", "none", False)),
++    ("riscv64gc-unknown-linux-gnu", "", ("riscv64", "linux", False)),
++    ("riscv64imac-unknown-none-elf", "", ("riscv64", "none", False)),
++    ("thumbv8m.main-none-eabihf", "", ("arm", "none", False)),
++    ("thumbv8m.main-none-eabihf", "-C target-cpu=cortex-m55", ("arm", "none", True)),
++)
++
++BUILD_STD_SPECS: tuple[tuple[str, str, tuple[str, str, bool]], ...] = (
++    ("x86_64-unknown-openbsd", "", ("x86_64", "openbsd", False)),
++    ("aarch64-unknown-freebsd", "", ("aarch64", "freebsd", False)),
++    ("aarch64-unknown-openbsd", "", ("aarch64", "openbsd", False)),
++    ("aarch64-unknown-netbsd", "", ("aarch64", "netbsd", False)),
++)
++
++_RAW_DROP_HEADER_RE = re.compile(r"^fn\s+([^\n]*::drop\b[^\n]*)\{$", re.M)
++_EXACT_DROP_HEADER_RE = re.compile(
++    r"^(?:[A-Za-z0-9_:]+::)?<impl at ([^:]+):\d+:\d+: \d+:\d+>::drop\(_1: &mut ([^)]+)\) -> \(\)\s*$"
++)
++
++
++def check_mir_drop_impls(mir: str, *, context: str = "") -> list[tuple[str, str]]:
++    """Fail-closed compiler-resolved MIR check (safe even under `python3 -O`).
++
++    Matches every `fn ...::drop(` header in rustc `--emit=mir` output — including
++    crate-root `<impl at src/lib.rs:...>::drop`, module-nested impls, generic
++    impls, aliased/Unicode/macro-generated impls, and unexpected signatures —
++    and raises `RuntimeError` unless the exact sorted set equals `ALLOWED_MIR_DROPS`.
++    """
++    prefix = f"{context}: " if context else ""
++    raw_headers = _RAW_DROP_HEADER_RE.findall(mir)
++    parsed: list[tuple[str, str]] = []
++    for hdr in raw_headers:
++        m = _EXACT_DROP_HEADER_RE.match(hdr)
++        if m is None:
++            raise RuntimeError(f"{prefix}unrecognized compiler-resolved MIR drop header (fail-closed): {hdr!r}")
++        parsed.append((m.group(1), m.group(2)))
++    parsed.sort()
++    expected = list(ALLOWED_MIR_DROPS)
++    if parsed != expected:
++        raise RuntimeError(f"{prefix}unexpected compiler-resolved MIR Drop impls: {parsed} != {expected}")
++    return parsed
++
++
++def build_rustc_mir_cmd(target: str, *, build_std: bool) -> list[str]:
++    cmd = ["sh", "tools/ci-locked.sh", "rustc"]
++    if build_std:
++        cmd.append("-Zbuild-std=core")
++    cmd.extend(["-p", "blake3-servil-core", "--release", "--lib", "--target", target, "--", "--emit=mir"])
++    return cmd
++
++
++def run_audit(
++    specs: tuple[tuple[str, str, tuple[str, str, bool]], ...],
++    *,
++    build_std: bool,
++    install_targets: bool = False,
++    repo: Path = REPO,
++    runner=subprocess.run,
++) -> list[tuple[str, str, list[tuple[str, str]]]]:
++    """Compile each `(target, extra_rustflags, ...)` spec with `--emit=mir` and
++    verify its MIR Drop impls fail-closed."""
++    if not specs:
++        raise RuntimeError("refusing to run MIR Drop audit with empty spec list")
++    if install_targets:
++        if build_std:
++            runner(["rustup", "component", "add", "rust-src"], cwd=repo, check=True)
++        else:
++            unique_targets = list(dict.fromkeys(t for t, _, _ in specs))
++            runner(["rustup", "target", "add", *unique_targets], cwd=repo, check=True)
++
++    results: list[tuple[str, str, list[tuple[str, str]]]] = []
++    with tempfile.TemporaryDirectory(prefix="blake3-mir-audit-") as td:
++        tmp_root = Path(td)
++        for idx, (target, extra_flags, _) in enumerate(specs):
++            out_dir = tmp_root / str(idx)
++            env = {k: v for k, v in os.environ.items() if k != "CARGO_ENCODED_RUSTFLAGS"}
++            env["CARGO_TARGET_DIR"] = str(out_dir)
++            env["RUSTFLAGS"] = f"-D warnings {extra_flags}".strip()
++            cmd = build_rustc_mir_cmd(target, build_std=build_std)
++            runner(cmd, cwd=repo, env=env, check=True)
++            rel_dir = out_dir / target / "release"
++            matches = sorted(rel_dir.rglob("blake3_servil_core*.mir")) if rel_dir.is_dir() else []
++            label = f"{target}{(' ' + extra_flags) if extra_flags else ''}"
++            if len(matches) != 1:
++                raise RuntimeError(f"{label}: expected exactly 1 MIR file under {rel_dir}, found {len(matches)}")
++            drops = check_mir_drop_impls(matches[0].read_text(), context=label)
++            results.append((target, extra_flags, drops))
++            shutil.rmtree(out_dir, ignore_errors=True)
++    return results
++
++
++def main(argv: list[str] | None = None) -> int:
++    ap = argparse.ArgumentParser(description="Compiler-resolved MIR Drop audit for blake3-servil-core")
++    ap.add_argument("--group", choices=("standard", "build-std", "all"), required=True)
++    ap.add_argument("--install-targets", action="store_true")
++    args = ap.parse_args(argv)
++    if args.group in ("standard", "all"):
++        res = run_audit(STANDARD_SPECS, build_std=False, install_targets=args.install_targets)
++        print(f"[mir-drops] PASS standard ({len(res)}/{len(STANDARD_SPECS)} configs)")
++    if args.group in ("build-std", "all"):
++        res = run_audit(BUILD_STD_SPECS, build_std=True, install_targets=args.install_targets)
++        print(f"[mir-drops] PASS build-std ({len(res)}/{len(BUILD_STD_SPECS)} configs)")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tools/verify/prove_hybrid_loop.py b/tools/verify/prove_hybrid_loop.py
+index 056ef7fe..9919b29a 100644
+--- a/tools/verify/prove_hybrid_loop.py
++++ b/tools/verify/prove_hybrid_loop.py
+@@ -163,9 +163,9 @@ def half_a(obj, groups=1):
+ 
+ 
+ def half_b(obj, gen_a, s1_a, groups=1):
+-    """Passes 8 to 14: pass 8 run from half A's invariant at pass 8 (every
+-    position it leaves unknown fresh), switching to chunk 17; 9 to 14 by
+-    induction, out of the loop after 14."""
++    """Passes 8 to 15: pass 8 run from half A's invariant at pass 8 (every
++    position it leaves unknown fresh), switching to chunk 17; 9 to 15 by
++    induction, out of the loop after 15 (storing chunk 17's chaining value)."""
+     from z3 import BitVec as BV
+     s, m, lanes, key, (counter, flags, start, end) = setup(obj, groups)
+     s8 = gen_a.machine(s1_a, BitVecVal(7, 64))   # K = 1 + 7
+@@ -186,7 +186,7 @@ def half_b(obj, gen_a, s1_a, groups=1):
+     while True:
+         passes += 1
+         mk = gen.machine(s9, k)
+-        mk.assumptions = [ULE(k, 5)]   # pass K = 9 + k, 9 to 14
++        mk.assumptions = [ULE(k, 6)]   # pass K = 9 + k, 9 to 15
+         mk.lengths = {"len_k"}
+         h = [[mk.v[i][l] for i in range(8)] for l in range(16)]
+         hi = integer_state(mk)
+@@ -195,8 +195,16 @@ def half_b(obj, gen_a, s1_a, groups=1):
+         import canon
+         for e, _ in ends:
+             canon.set_context(e.assumptions, e.lengths)
+-            forget.update(b for b in induction.mismatches(e, gen, k + 1)
+-                          if not (b[0] == "v" and b[1] < 8) and not (b[0] == "x" and b[1] in INT))
++            if e.stopped_at == HEAD:
++                forget.update(b for b in induction.mismatches(e, gen, k + 1)
++                              if not (b[0] == "v" and b[1] < 8) and not (b[0] == "x" and b[1] in INT))
++            else:
++                # Pass 15 exits to EXIT: still check every frame/callee-saved/predicate/stack/za[1..3]
++                # position against gen(k + 1), excluding only the positions checked directly below or
++                # explicitly havoc'd by summary() (v[0..31], za[0], x9, and INT).
++                forget.update(b for b in induction.mismatches(e, gen, k + 1)
++                              if not (b[0] == "v" or (b[0] == "za" and b[1] == 0)
++                                      or b == ("x", 9) or (b[0] == "x" and b[1] in INT)))
+             canon.set_context([], set())
+         print(f"  pass {passes}: {len(ends)} paths, {len(forget)} positions left unknown {sorted(map(str, forget))[:8]}", flush=True)
+         if not forget:
+@@ -204,15 +212,30 @@ def half_b(obj, gen_a, s1_a, groups=1):
+         for pos in forget:
+             gen.forget(pos)
+     for e, _ in ends:
+-        if len(e.regions["out"].bytes) != len(mk.regions["out"].bytes):
+-            raise Unproved("a pass of half B writes the output")
+-        if e.stopped_at == EXIT and not aarch64.holds(e, K == 14):
+-            raise Unproved("the loop exits before pass 14")
++        last = aarch64.holds(e, K == 15)
++        if not last and not aarch64.holds(e, K != 15):
++            raise Unproved("a path in half B leaves open whether its pass is the last")
++        if last and e.stopped_at != EXIT:
++            raise Unproved("pass 15 did not exit the block loop")
++        if not last and e.stopped_at != HEAD:
++            raise Unproved("the loop exits before pass 15")
+         for l in range(16):
+-            pbl.compare(e, [e.v[i][l] for i in range(8)], comp(h[l], lanes[l], 64 * K, counter + l, flags), f"lane {l} after pass K")
+-        c = comp(comp(hi, lanes[17], 128 * (K - 8), counter + 17, flags), lanes[17], 128 * (K - 8) + 64, counter + 17, flags)
++            f_lane = flags | end if last else flags
++            pbl.compare(e, [e.v[i][l] for i in range(8)], comp(h[l], lanes[l], 64 * K, counter + l, f_lane), f"lane {l} after pass K")
++        c = comp(comp(hi, lanes[17], 128 * (K - 8), counter + 17, flags), lanes[17], 128 * (K - 8) + 64, counter + 17, flags | end if last else flags)
+         pbl.compare(e, integer_state(e), c, "chunk 17 after pass K (its blocks 2K - 16 and 2K - 15)")
+-    return gen, s9, f"half B: {len(ends)} paths of passes 9 to 14, each the standard's compressions, out of the loop after 14"
++        if not last and len(e.regions["out"].bytes) != len(mk.regions["out"].bytes):
++            raise Unproved("a pass of half B before pass 15 writes the output")
++        if last:
++            if not aarch64.holds(e, e.x[9] == 64):
++                raise Unproved("pass 15 did not clamp x9 to 64")
++            if len(e.regions["out"].bytes) != 32 + len(mk.regions["out"].bytes):
++                raise Unproved("pass 15 writes the output beyond chunk 17's chaining value")
++            got = stored(e, 32 * 17)
++            if got is None:
++                raise Unproved("pass 15 leaves chunk 17's chaining value unstored")
++            pbl.compare(e, got, c, "chunk 17's chaining value, stored at pass 15")
++    return gen, s9, f"half B: {len(ends)} paths of passes 9 to 15, each the standard's compressions (chunk 17 stored at pass 15, out of the loop)"
+ 
+ 
+ def changes(gen_a, gen_b):
+@@ -226,7 +249,7 @@ def changes(gen_a, gen_b):
+ 
+ def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lambda: 0):
+     """The block loop by its two halves' proofs, from a group's first
+-    arrival (pass 0) to its exit after pass 14. It checks the loop's whole
++    arrival (pass 0) to its exit after pass 15. It checks the loop's whole
+     entry state is half A's, moved to group `group()`'s chunks, table
+     entries, counter and output: the key in z0-z7, each SME2 chunk's
+     block 0 in ZA, x7, x9 and x12-x15 as on entry, x0 and the stack slots
+@@ -282,34 +305,26 @@ def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lam
+         # Chunk 17's pointer and counter as pass 8 sets them (table entry
+         # 17, the counter saved at sp + 0xa8, plus 17), the pointer two
+         # blocks a pass on to pass 15's blocks 14 and 15.
+-        table17 = m.load(m.x[0] + 8 * 17, 8)
+-        if not isinstance(table17, Ptr):
+-            raise Unproved("table entry 17 is no pointer entering the loop")
+-        saved = m.load(sp + 0xa8, 8)
+         out = m.load(sp + 0xb8, 8)
+         for r in xs:
+             m.x[r] = unknown(64)
+-        m.x[7] = BitVecVal(15, 64)
+-        m.x[9] = BitVecVal(64 * 16, 64)
+-        m.x[27] = Ptr(table17.region, aarch64.as_bv(table17.offset) + 128 * 7)
+-        m.x[28] = aarch64.as_bv(saved) + 17
+-        for w, r in enumerate(INT):
+-            m.x[r] = ZeroExt(32, chain17(base)[w])
++        m.x[7] = unknown(64)
++        m.x[9] = unknown(64)
+         for r in range(32):
+             m.v[r] = [chains(l, base)[r] for l in range(16)] if r < 8 else [unknown(32) for _ in range(16)]
+-        for row, cells in enumerate(m.za[0]):
+-            for col, cell in enumerate(cells):
+-                w = pbl.lane_word(cell)
+-                o = aarch64.as_bv(w[1]) + 64 * 15
+-                m.za[0][row][col] = Concat(*[Select(w[0], o + j) for j in reversed(range(4))])
++        for row in range(len(m.za[0])):
++            for col in range(len(m.za[0][row])):
++                m.za[0][row][col] = unknown(32)
+         for q in preds:
+             m.p[q] = None
+         st = m.regions["stack"]
+         for o in stack:
+             st.bytes[o] = unknown(8)
+         c16 = chain16(base)
++        c17 = chain17(base)
+         for w in range(8):
+             m.store(out + 32 * 16 + 4 * w, c16[w], 4)
++            m.store(out + 32 * 17 + 4 * w, c17[w], 4)
+         return EXIT
+     return run
+ 
+@@ -350,13 +365,9 @@ def prove_one_group(obj, gen_a, gen_b):
+             got = stored(e, 32 * l)
+             if got is None:
+                 raise Unproved(f"output {l} is not wholly written")
+-            pbl.compare(e, got, comp(tab[l], lanes[l], 64 * 15, counter + l, flags | end), f"output {l}")
++            pbl.compare(e, got, tab[l], f"output {l}")
+         pbl.compare(e, stored(e, 32 * 16), c16, "output 16 (chunk 16's chaining value)")
+-        want17 = comp(comp(c17, lanes[17], 64 * 14, counter + 17, flags), lanes[17], 64 * 15, counter + 17, flags | end)
+-        got17 = stored(e, 32 * 17)
+-        if got17 is None:
+-            raise Unproved("output 17 is not wholly written")
+-        pbl.compare(e, got17, want17, "output 17 (chunk 17's last two blocks)")
++        pbl.compare(e, stored(e, 32 * 17), c17, "output 17 (chunk 17's chaining value)")
+     return f"one group: {len(ends)} paths, every output its chunk's chaining value"
+ 
+ 
+@@ -414,13 +425,7 @@ def prove_every(obj, gen_a, gen_b):
+         kv = aarch64.as_bv(kval) if not isinstance(kval, int) else BitVecVal(kval, 64)
+         base = kv * 1024
+         for l in range(18):
+-            c = counter + 18 * kv + l
+-            if l == 16:
+-                want = chains(16, base)
+-            elif l == 17:
+-                want = comp(comp(chains(17, base), lanes[17], base + 64 * 14, c, flags), lanes[17], base + 64 * 15, c, flags | end)
+-            else:
+-                want = comp(chains(l, base), lanes[l], base + 64 * 15, c, flags | end)
++            want = chains(l, base)
+             offs = [aarch64.key(kv * 576 + 32 * l + j) for j in range(32)]
+             keys.update(offs)
+             if any(o not in out.bytes for o in offs):
+diff --git a/tools/verify/prove_packed_aarch64.py b/tools/verify/prove_packed_aarch64.py
+index dc22a1b9..f72547e2 100644
+--- a/tools/verify/prove_packed_aarch64.py
++++ b/tools/verify/prove_packed_aarch64.py
+@@ -36,8 +36,8 @@ def assemble(src_name, march=None):
+     return obj
+ 
+ 
+-def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg=16):
+-    n = lpg * groups
++def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg=16, tail_rem=0):
++    n = lpg * groups + (tail_rem if groups > 0 else 0)
+     out_stride = 16 if trunc16 else 32
+     out_words = 4 if trunc16 else 8
+     raw = byte_symbols("in_", max(n * nbytes, 1))
+@@ -61,7 +61,7 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg
+     m = s.m
+     m.x[0] = Ptr("input", 0)
+     m.x[1] = Ptr("key", 0)
+-    m.x[2] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
++    m.x[2] = ZeroExt(56, flags) | BitVecVal((0x100 if trunc16 else 0) | (tail_rem << 12), 64)
+     m.x[3] = Ptr("out", 0)
+     m.x[4] = BitVecVal(groups, 64)
+     if tweak:
+@@ -127,8 +127,7 @@ def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg
+     m.x[2] = Ptr("key", 0)
+     m.x[3] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
+     m.x[4] = Ptr("out", 0)
+-    if tweak:
+-        m.x[5] = Ptr("counters", 0)
++    m.x[5] = Ptr("counters", 0) if tweak else BitVecVal(0, 64)
+     s.run_and_check_abi()
+ 
+     out = m.regions["out"]
+@@ -254,6 +253,110 @@ def prove_neon_x4_one_block(obj, groups, trunc16=False):
+     return m.steps
+ 
+ 
++
++
++def prove_neon_x2_sha3_one_block(obj):
++    """Prove `blake3_servil_neon_x2_sha3_one_block` (compact ~0.76 KiB rolled
++    FEAT_SHA3 2-lane `xar` NEON kernel, all 16 message words resident in
++    `v16..v31`) for ALL symbolic `input` (2 x 64-byte slots), `key`, 8-bit
++    `flags`, and 8-bit `block_len` at `counter = 0` under AAPCS64."""
++    name = "blake3_servil_neon_x2_sha3_one_block"
++    n = 2
++    raw = byte_symbols("in_", n * 64)
++    key = byte_symbols("key", 32)
++    regions = {
++        "input": Region("input", n * 64, False, lambda o: raw[o]),
++        "key": Region("key", 32, False, lambda o: key[o]),
++        "out": Region("out", 32 * n, True, None),
++    }
++    real = aarch64.disassemble
++    aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
++    try:
++        s = Setup(obj, name, "blake3_servil_neon_x2_sha3_one_block_end", regions)
++    finally:
++        aarch64.disassemble = real
++
++    flags = BitVec("flags", 8)
++    blen = BitVec("blen", 8)
++    m = s.m
++    m.x[0] = Ptr("input", 0)
++    m.x[1] = Ptr("key", 0)
++    m.x[2] = ZeroExt(56, flags) | (ZeroExt(56, blen) << 16)
++    m.x[3] = Ptr("out", 0)
++    s.run_and_check_abi()
++
++    out = m.regions["out"]
++    if any(i not in out.bytes for i in range(32 * n)):
++        raise Unproved(f"{name}: output not wholly written")
++
++    key_words = [simplify(w) for w in spec.words(key)]
++    ctr0 = BitVecVal(0, 64)
++    bl = ZeroExt(24, blen)
++    f32 = ZeroExt(24, flags)
++    for lane in range(n):
++        blk = raw[lane * 64:(lane + 1) * 64]
++        want = spec.compress(key_words, spec.words(blk), ctr0, bl, f32)[:8]
++        got = spec.words([out.bytes[32 * lane + j] for j in range(32)])
++        for wi in range(8):
++            if not same(got[wi], want[wi]):
++                raise Unproved(f"{name}: lane {lane} word {wi} differs!")
++    return m.steps
++
++
++def prove_neon_x3_sha3_one_block(obj, groups):
++    """Prove `blake3_servil_neon_x3_sha3_one_block` (compact ~1.6 KiB rolled
++    FEAT_SHA3 3-lane hybrid: 1 scalar lane + 2 dup-layout `xar` NEON lanes)
++    for ALL symbolic `input` (64-byte slots), `key`, 8-bit `flags`, and 8-bit
++    `block_len` at `counter = 0` under AAPCS64."""
++    name = "blake3_servil_neon_x3_sha3_one_block"
++    n = 3 * groups
++    raw = byte_symbols("in_", max(n * 64, 1))
++    key = byte_symbols("key", 32)
++    regions = {
++        "input": Region("input", max(n * 64, 1), False, lambda o: raw[o]),
++        "key": Region("key", 32, False, lambda o: key[o]),
++        "out": Region("out", max(32 * n, 1), True, None),
++    }
++    real = aarch64.disassemble
++    aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
++    try:
++        s = Setup(obj, name, "blake3_servil_neon_x3_sha3_one_block_end", regions)
++    finally:
++        aarch64.disassemble = real
++
++    flags = BitVec("flags", 8)
++    blen = BitVec("blen", 8)
++    m = s.m
++    m.x[0] = Ptr("input", 0)
++    m.x[1] = BitVecVal(groups, 64)
++    m.x[2] = Ptr("key", 0)
++    m.x[3] = ZeroExt(56, flags) | (ZeroExt(56, blen) << 16)
++    m.x[4] = Ptr("out", 0)
++    s.run_and_check_abi()
++
++    out = m.regions["out"]
++    if groups == 0:
++        if out.bytes:
++            raise Unproved(f"{name}: groups=0 wrote output bytes")
++        return m.steps
++
++    if any(i not in out.bytes for i in range(32 * n)):
++        raise Unproved(f"{name}: output not wholly written")
++
++    key_words = [simplify(w) for w in spec.words(key)]
++    ctr0 = BitVecVal(0, 64)
++    bl = ZeroExt(24, blen)
++    f32 = ZeroExt(24, flags)
++    for lane in range(n):
++        blk = raw[lane * 64:(lane + 1) * 64]
++        want = spec.compress(key_words, spec.words(blk), ctr0, bl, f32)[:8]
++        got = spec.words([out.bytes[32 * lane + j] for j in range(32)])
++        for wi in range(8):
++            if not same(got[wi], want[wi]):
++                raise Unproved(f"{name}: lane {lane} word {wi} differs!")
++    return m.steps
++
++
+ def setup_obj(obj, name, regions):
+     real = aarch64.disassemble
+     aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
+@@ -947,6 +1050,7 @@ def main():
+     sme2_obj = assemble("blake3_packed_sme2_aarch64.S", march="armv9-a+sme2")
+     neon_obj = assemble("blake3_packed_neon_aarch64.S")
+     cases = 0
++    proved_neon = set()
+     if not new_only and not r3_only:
+         for widths, prefix, tweak in (
+             ((16, 32, 64), "blake3_servil_sme2_packed", False),
+@@ -965,13 +1069,27 @@ def main():
+                             f"PROVED {name:38s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
+                             f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                         )
++        for trunc16 in (False, True):
++            for groups in (1, 2):
++                for tail_rem in (1, 5, 8, 15):
++                    tk = time.monotonic()
++                    steps = prove_sme2_kernel(
++                        sme2_obj, "blake3_servil_sme2_packed64", 64, groups, trunc16=trunc16, tweak=False, lpg=16, tail_rem=tail_rem
++                    )
++                    cases += 1
++                    mode = "t16" if trunc16 else "f32"
++                    print(
++                        f"PROVED blake3_servil_sme2_packed64         {mode} groups={groups} tail={tail_rem:2d} "
++                        f"({16 * groups + tail_rem:2d} symbolic lanes, {steps:5d} steps) in {time.monotonic() - tk:.2f}s"
++                    )
+         for widths, prefix, tweak, lpg, end_name in (
+-            ((16, 32, 64), "blake3_servil_neon_p11_packed", False, 11, None),
++            ((16, 32, 64), "blake3_servil_neon_p11_packed_tweak", False, 11, None),
+             ((16, 32, 64), "blake3_servil_neon_p11_packed_tweak", True, 11, None),
+             ((16, 32, 64), "blake3_servil_neon_x4_packed_tweak", True, 4, "blake3_servil_neon_x4_end"),
+         ):
+             for nbytes in widths:
+                 name = f"{prefix}{nbytes}"
++                proved_neon.add(name)
+                 for trunc16 in (False, True):
+                     for groups in (0, 1, 2):
+                         tk = time.monotonic()
+@@ -984,6 +1102,7 @@ def main():
+                         )
+         for nbytes in (16, 32):
+             name = f"blake3_servil_aarch64_compress_at{nbytes}"
++            proved_neon.add(name)
+             for trunc16 in (False, True):
+                 tk = time.monotonic()
+                 steps = prove_compress_at(neon_obj, name, nbytes, trunc16=trunc16)
+@@ -993,6 +1112,7 @@ def main():
+                     f"PROVED {name:38s} {mode} all blen/flags/ctr/key/in "
+                     f"({steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                 )
++        proved_neon.add("blake3_servil_neon_x4_one_block")
+         for trunc16 in (False, True):
+             for groups in (0, 1, 2):
+                 tk = time.monotonic()
+@@ -1003,6 +1123,23 @@ def main():
+                     f"PROVED {'blake3_servil_neon_x4_one_block':38s} {mode} groups={groups} ({4 * groups:2d} symbolic lanes, "
+                     f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                 )
++        proved_neon.add("blake3_servil_neon_x3_sha3_one_block")
++        for groups in (0, 1, 2):
++            tk = time.monotonic()
++            steps = prove_neon_x3_sha3_one_block(neon_obj, groups)
++            cases += 1
++            print(
++                f"PROVED {'blake3_servil_neon_x3_sha3_one_block':38s} f32 groups={groups} ({3 * groups:2d} symbolic lanes, "
++                f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
++            )
++        proved_neon.add("blake3_servil_neon_x2_sha3_one_block")
++        tk = time.monotonic()
++        steps = prove_neon_x2_sha3_one_block(neon_obj)
++        cases += 1
++        print(
++            f"PROVED {'blake3_servil_neon_x2_sha3_one_block':38s} f32 ( 2 symbolic lanes, "
++            f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
++        )
+ 
+     if r3_only:
+         for trunc16 in (False, True):
+@@ -1018,6 +1155,8 @@ def main():
+             (sme2_obj, "blake3_servil_sme2_tweak_chain16", True, 16),
+             (neon_obj, "blake3_servil_neon_p11_tweak_chain16", False, 11),
+         ):
++            if not is_sme2:
++                proved_neon.add(name)
+             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
+                 tk = time.monotonic()
+                 steps = prove_tweak_chain16(obj, name, is_sme2, lpg, groups, st)
+@@ -1030,6 +1169,8 @@ def main():
+     ):
+         if r3_only and not is_sme2:
+             continue
++        if not is_sme2:
++            proved_neon.add(name)
+         for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
+             tk = time.monotonic()
+             steps = prove_tweak_chain16_strided(obj, name, is_sme2, lpg, groups, st)
+@@ -1042,6 +1183,8 @@ def main():
+     ):
+         if r3_only and not is_sme2:
+             continue
++        if not is_sme2:
++            proved_neon.add(name)
+         for groups in (0, 1, 2):
+             tk = time.monotonic()
+             steps = prove_xof0(obj, name, is_sme2, lpg, groups)
+@@ -1054,6 +1197,8 @@ def main():
+     ):
+         if r3_only and not is_sme2:
+             continue
++        if not is_sme2:
++            proved_neon.add(name)
+         for trunc16 in (False, True):
+             for groups in (0, 1, 2):
+                 tk = time.monotonic()
+@@ -1068,6 +1213,8 @@ def main():
+     ):
+         if r3_only and not is_sme2:
+             continue
++        if not is_sme2:
++            proved_neon.add(name)
+         for trunc16 in (False, True):
+             for groups in (0, 1, 2):
+                 tk = time.monotonic()
+@@ -1080,6 +1227,8 @@ def main():
+         (sme2_obj, "blake3_servil_sme2_tweak_seq32", True, 16),
+         (neon_obj, "blake3_servil_neon_p11_tweak_seq32", False, 11),
+     ):
++        if not is_sme2:
++            proved_neon.add(name)
+         for trunc16 in (False, True):
+             for groups in (0, 1, 2):
+                 tk = time.monotonic()
+@@ -1122,17 +1271,29 @@ def main():
+                 raise Unproved("swap lemma left failed")
+             if not aarch64.unsatisfiable([], (_s ^ ((_c ^ _s) & _m)) != (_c if _b else _s)):
+                 raise Unproved("swap lemma right failed")
++        proved_neon.add("blake3_servil_aarch64_merkle_path")
+         for height, idx_val in ((0, 0), (1, 0), (1, 1), (2, 2), (2, 5)):
+             tk = time.monotonic()
+             steps = prove_aarch64_merkle_path(neon_obj, height, idx_val)
+             cases += 1
+             print(f"PROVED {'blake3_servil_aarch64_merkle_path':46s} h={height} idx={idx_val} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
++        proved_neon.add("blake3_servil_neon_tweak_merkle8")
+         for groups, height, with_leaf in ((0, 2, True), (1, 0, False), (1, 1, True), (1, 2, False), (2, 2, True)):
+             tk = time.monotonic()
+             steps = prove_neon_tweak_merkle8(neon_obj, groups, height, with_leaf)
+             cases += 1
+             print(f"PROVED {'blake3_servil_neon_tweak_merkle8':46s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+ 
++    if not new_only and not r3_only:
++        exported_neon = {
++            sym
++            for sym in aarch64.symbols(neon_obj)
++            if sym.startswith("blake3_servil_") and not sym.endswith("_end")
++        }
++        missing = sorted(exported_neon - proved_neon)
++        if missing:
++            raise Unproved(f"unproved exported symbols in c/blake3_packed_neon_aarch64.S: {missing}")
++
+     print(f"prove_packed_aarch64: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
+     sys.stdout.flush()
+     os._exit(0)
+diff --git a/tools/verify/prove_packed_x86.py b/tools/verify/prove_packed_x86.py
+index 1ed98eb8..35440e04 100644
+--- a/tools/verify/prove_packed_x86.py
++++ b/tools/verify/prove_packed_x86.py
+@@ -53,9 +53,8 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False, tweak
+         Ptr("key", 0),
+         flags_arg,
+         Ptr("out", 0),
++        Ptr("counters", 0) if tweak else BitVecVal(0, 64),
+     ]
+-    if tweak:
+-        args.append(Ptr("counters", 0))
+     s = prove_x86.Setup(so, name, regions, args)
+     m = s.run()
+ 
+@@ -167,7 +166,8 @@ def prove_xof0(so, name, lanes_per_group, groups, range0=False, trunc16=False):
+     t_hi = BitVec("t_hi", 32)
+     start_ctr = Concat(t_hi, base_lo)
+     flags = BitVec("flags", 8)
+-    flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if (range0 and trunc16) else 0, 64)
++    mode_bit = (0x100 if trunc16 else 0) if range0 else (0x200 if name != "blake3_servil_avx2_tweak_range0_p9" else 0)
++    flags_arg = ZeroExt(56, flags) | BitVecVal(mode_bit, 64)
+     args = [
+         start_ctr,
+         BitVecVal(groups, 64),
+@@ -668,9 +668,9 @@ def main():
+     jobs = []
+     if not only_new and not r2_only and not r3_only:
+         specs = [
+-            ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 64), False),
+-            ("blake3_servil_avx512_packed", 16, "", (16, 32, 64), False),
+-            ("blake3_servil_avx2_packed", 8, "", (16, 32), False),
++            ("blake3_servil_avx512_packed_tweak", 32, "_x32", (16, 32, 64), False),
++            ("blake3_servil_avx512_packed_tweak", 16, "", (16, 32, 64), False),
++            ("blake3_servil_avx2_packed_tweak", 8, "", (16, 32, 64), False),
+             ("blake3_servil_avx512_packed_tweak", 32, "_x32", (16, 32, 64), True),
+             ("blake3_servil_avx512_packed_tweak", 16, "", (16, 32, 64), True),
+             ("blake3_servil_avx2_packed_tweak", 9, "_p9", (16, 32, 64), True),
+@@ -698,10 +698,10 @@ def main():
+         for groups in (0, 1, 2):
+             jobs.append(("xof0", so, name, lpg, groups, False, False))
+     for name, lpg in (
+-        ("blake3_servil_avx512_tweak_range0_x32", 32),
+-        ("blake3_servil_avx512_tweak_range0", 16),
++        ("blake3_servil_avx512_xof0_x32", 32),
++        ("blake3_servil_avx512_xof0", 16),
+         ("blake3_servil_avx2_tweak_range0_p9", 9),
+-        ("blake3_servil_avx2_tweak_range0", 8),
++        ("blake3_servil_avx2_xof0", 8),
+     ):
+         for trunc16 in (False, True):
+             for groups in (0, 1, 2):
+diff --git a/tools/verify/prove_thumb.py b/tools/verify/prove_thumb.py
+index 34ff53da..de0764e8 100644
+--- a/tools/verify/prove_thumb.py
++++ b/tools/verify/prove_thumb.py
+@@ -81,14 +81,15 @@ def _check_abi(m, sp0, saved, label):
+             raise Unproved(f"callee-saved {rname} changed in {label}")
+ 
+ 
+-def prove_compress16(obj):
++def prove_compress16(obj, in_place=False):
+     entry, code = _load_kernel(obj, "blake3_servil_compress16a_thumbv8m")
++    tag = "c16_inplace" if in_place else "c16"
+ 
+-    cv_bytes = [BitVec(f"cv{i}", 8) for i in range(32)]
+-    block_bytes = [BitVec(f"in{i}", 8) for i in range(64)]
+-    counter = BitVec("counter", 64)
+-    block_len = BitVec("block_len", 8)
+-    flags = BitVec("flags", 8)
++    cv_bytes = [BitVec(f"{tag}_cv{i}", 8) for i in range(32)]
++    block_bytes = [BitVec(f"{tag}_in{i}", 8) for i in range(64)]
++    counter = BitVec(f"{tag}_counter", 64)
++    block_len = BitVec(f"{tag}_block_len", 8)
++    flags = BitVec(f"{tag}_flags", 8)
+ 
+     # meta = [counter_lo, counter_hi, block_len, flags] as 16 little-endian bytes.
+     meta_words = [
+@@ -103,38 +104,43 @@ def prove_compress16(obj):
+             meta_bytes.append(Extract(8 * b + 7, 8 * b, w))
+ 
+     regions = {
+-        "cv": Region("cv", 32, False, lambda o: cv_bytes[o], align=4),
++        "cv": Region("cv", 32, in_place, lambda o: cv_bytes[o], align=4),
+         # align=4 proves every 4-byte word load on `block` is strictly 4-byte
+         # aligned (Rust copies unaligned inputs before calling, preserving CCR.UNALIGN_TRP=1).
+         "block": Region("block", 64, False, lambda o: block_bytes[o], align=4),
+         "meta": Region("meta", 16, False, lambda o: meta_bytes[o], align=4),
+-        "out": Region("out", 64, True, None, align=4),
+         "stack": Region("stack", STACK, True, None, align=8),
+         "return": Region("return", 0, False, None, align=4),
+     }
++    if not in_place:
++        regions["out"] = Region("out", 64, True, None, align=4)
+     m = Machine(code, regions, allow_mve=False)
+-    sp0, saved = _seed_abi(m, "c16")
++    sp0, saved = _seed_abi(m, tag)
+ 
+     m.r["r0"] = Ptr("cv", 0)
+     m.r["r1"] = Ptr("block", 0)
+     m.r["r2"] = Ptr("meta", 0)
+-    m.r["r3"] = Ptr("out", 0)
++    m.r["r3"] = BitVecVal(0, 32) if in_place else Ptr("out", 0)
+ 
+     thumb.run(m, entry)
+-    _check_abi(m, sp0, saved, "compress16a")
++    _check_abi(m, sp0, saved, tag)
+ 
+-    # All 16 output words must equal BLAKE3's Lean specification.
+-    got = spec.words([regions["out"].read_byte(i) for i in range(64)])
+-    want = spec.compress(
++    want_full = spec.compress(
+         spec.words(cv_bytes),
+         spec.words(block_bytes),
+         counter,
+         ZeroExt(24, block_len),
+         ZeroExt(24, flags),
+     )
++    if in_place:
++        got = spec.words([regions["cv"].read_byte(i) for i in range(32)])
++        want = want_full[:8]
++    else:
++        got = spec.words([regions["out"].read_byte(i) for i in range(64)])
++        want = want_full
+     for i, (g, w) in enumerate(zip(got, want)):
+         if not same(g, w):
+-            raise Unproved(f"output word {i} differs from BLAKE3 Lean specification")
++            raise Unproved(f"{tag} output word {i} differs from BLAKE3 Lean specification")
+     return len(code)
+ 
+ 
+@@ -189,6 +195,8 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
+     m.r["r0"] = Ptr("cv4", 0)
+     m.r["r1"] = Ptr("msg4", 0)
+     m.r["r2"] = Ptr("meta4", 0)
++    if active_words == 16:
++        m.r["r3"] = Ptr("cv4", 128) if out_words == 16 else BitVecVal(0, 32)
+ 
+     thumb.run(m, entry)
+ 
+@@ -297,34 +305,35 @@ def prove_mve_xof_control():
+     `veor q0, q0, q1; vstrw q0`)."""
+     import tempfile
+     src_text = open(os.path.join(ROOT_DIR, "c", "blake3_mve_thumbv8m.S")).read()
+-    marker = "blake3_servil_compress4_xof_mve:"
++    marker = "blake3_servil_compress4_mve:"
+     assert marker in src_text
+     head, tail = src_text.split(marker, 1)
+-    old = "    veor q0, q0, q1\n    vstrw.32 q0, [r0, #128]"
+-    new = "    veor q0, q0, q1\n    vstrw.32 q1, [r0, #128]"
+-    assert old in tail, "compress4_xof_mve upper-half XOR pattern not found"
++    old = "    veor q0, q0, q1\n    vstrw.32 q0, [r12, #0]"
++    new = "    veor q0, q0, q1\n    vstrw.32 q1, [r12, #0]"
++    assert old in tail, "compress4_mve upper-half XOR pattern not found"
+     mut_path = os.path.join(tempfile.mkdtemp(), "bad_mve_xof.S")
+     open(mut_path, "w").write(head + marker + tail.replace(old, new, 1))
+     bad_obj = thumb.assemble(mut_path, mcpu="cortex-m55")
+     try:
+-        prove_compress4_mve(bad_obj, "blake3_servil_compress4_xof_mve", active_words=16, out_words=16)
++        prove_compress4_mve(bad_obj, "blake3_servil_compress4_mve", active_words=16, out_words=16)
+     except Unproved:
+         return
+-    raise AssertionError("planted fault in blake3_servil_compress4_xof_mve unexpectedly passed prove_compress4_mve!")
++    raise AssertionError("planted fault in blake3_servil_compress4_mve (out=16) unexpectedly passed prove_compress4_mve!")
+ 
+ 
+ def main():
+     t0 = time.time()
+     obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
+-    n_scalar = prove_compress16(obj_scalar)
++    n_scalar = prove_compress16(obj_scalar, in_place=False)
+     t1 = time.time()
+-    print(f"prove_thumb: compress16a proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
++    print(f"prove_thumb: compress16a (out!=NULL, 16w) proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
++    n_scalar_ip = prove_compress16(obj_scalar, in_place=True)
++    print(f"prove_thumb: compress16a (out==NULL, 8w in-place) proved ({n_scalar_ip} instructions, {time.time() - t1:.1f}s)")
+ 
+     for name, nw in (
+         ("blake3_servil_compress8_w16a_thumbv8m", 4),
+         ("blake3_servil_compress8_w36a_thumbv8m", 9),
+         ("blake3_servil_compress8_w48a_thumbv8m", 12),
+-        ("blake3_servil_compress8_w64a_thumbv8m", 16),
+     ):
+         ts = time.time()
+         n_w = prove_compress8(obj_scalar, name, active_words=nw)
+@@ -338,7 +347,7 @@ def main():
+     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
+     for name, nw, ow in (
+         ("blake3_servil_compress4_mve", 16, 8),
+-        ("blake3_servil_compress4_xof_mve", 16, 16),
++        ("blake3_servil_compress4_mve", 16, 16),
+         ("blake3_servil_compress4_w4_mve", 4, 8),
+         ("blake3_servil_compress4_w8_mve", 8, 8),
+         ("blake3_servil_compress4_w12_mve", 12, 8),
+@@ -348,7 +357,7 @@ def main():
+         print(f"prove_thumb: {name} proved ({n_m} instructions, 4 lanes, out={ow}, {time.time() - ts:.1f}s)")
+     ts = time.time()
+     prove_mve_xof_control()
+-    print(f"prove_thumb: compress4_xof_mve planted-fault control rejected ({time.time() - ts:.1f}s)")
++    print(f"prove_thumb: compress4_mve (out=16) planted-fault control rejected ({time.time() - ts:.1f}s)")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tools/verify/prove_x86.py b/tools/verify/prove_x86.py
+index 97371ba2..35ec7f50 100644
+--- a/tools/verify/prove_x86.py
++++ b/tools/verify/prove_x86.py
+@@ -432,6 +432,76 @@ def prove_partial(so, kisa, last):
+     return m.steps
+ 
+ 
++def prove_zen5_scalar_run(so, prefix_blocks, with_last):
++    """blake3_servil_zen5_scalar_run(cv, prefix, prefix_blocks, last, counter, packed):
++    compresses `prefix_blocks` whole 64-byte blocks followed by an optional
++    trailing block (`last`, `last_len`, `last_flags`), updating `cv` in place
++    with exact C2SP `spec.compress` across every entry-stack alignment."""
++    if not (0 <= prefix_blocks <= 16):
++        raise ValueError("zen5_scalar_run needs 0..=16 prefix blocks")
++    cv_bytes = byte_symbols("cv", 32)
++    prefix = byte_symbols("prefix", 64 * prefix_blocks)
++    last = byte_symbols("last", 64) if with_last else None
++    counter = BitVec("counter", 64)
++    flags = u8("flags")
++    flags_start = u8("flags_start")
++    last_len = u8("last_len") if with_last else BitVecVal(0, 8)
++    last_flags = u8("last_flags") if with_last else BitVecVal(0, 8)
++    packed = (
++        ZeroExt(56, flags)
++        | (ZeroExt(56, flags_start) << 8)
++        | (ZeroExt(56, last_len) << 16)
++        | (ZeroExt(56, last_flags) << 24)
++    )
++    regions = {
++        "cv": Region("cv", 32, True, lambda o: cv_bytes[o]),
++        "prefix": Region("prefix", 64 * prefix_blocks, False, lambda o: prefix[o]),
++    }
++    if with_last:
++        regions["last"] = Region("last", 64, False, lambda o: last[o])
++    args = [
++        Ptr("cv", 0),
++        Ptr("prefix", 0) if prefix_blocks > 0 else BitVecVal(0, 64),
++        BitVecVal(prefix_blocks, 64),
++        Ptr("last", 0) if with_last else BitVecVal(0, 64),
++        counter,
++        packed,
++    ]
++    s = Setup(so, "blake3_servil_zen5_scalar_run", regions, args)
++    d_row_facts(
++        s.m,
++        counter,
++        1,
++        [
++            ZeroExt(24, flags),
++            ZeroExt(24, flags | flags_start),
++            ZeroExt(24, last_len),
++            ZeroExt(24, flags | last_flags),
++            ZeroExt(24, flags | flags_start | last_flags),
++        ],
++    )
++    m = s.run()
++    cv = spec.words(cv_bytes)
++    cur_flags = ZeroExt(24, flags | flags_start)
++    for b in range(prefix_blocks):
++        cv = spec.compress(cv, spec.words(prefix[64 * b:64 * b + 64]), counter, BitVecVal(64, 32), cur_flags)[:8]
++        cur_flags = ZeroExt(24, flags)
++    if with_last:
++        cv = spec.compress(cv, spec.words(last), counter, ZeroExt(24, last_len), cur_flags | ZeroExt(24, last_flags))[:8]
++    cv_reg = m.regions["cv"]
++    if prefix_blocks == 0 and not with_last:
++        if cv_reg.bytes:
++            raise Unproved("zen5_scalar_run(0, None) modified cv")
++        return m.steps
++    if any(i not in cv_reg.bytes for i in range(32)):
++        raise Unproved("zen5_scalar_run did not write all 32 bytes of cv")
++    got = spec.words([cv_reg.bytes[i] for i in range(32)])
++    for w in range(8):
++        if not same(got[w], cv[w]):
++            raise Unproved(f"zen5_scalar_run cv word {w} differs from specification")
++    return m.steps
++
++
+ def cases(only):
+     out = []
+     for isa in ("sse41", "avx512"):
+@@ -454,6 +524,8 @@ def cases(only):
+         out.append(("avx512", "xof_many", n))
+     out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx2", "avx512") for whole in range(16)]
+     out += [(isa, "root32", None) for isa in ("sse41", "avx2", "avx512")]
++    out += [("avx512", "zen5_scalar", (n, False)) for n in range(17)]
++    out += [("avx512", "zen5_scalar", (n, True)) for n in range(16)]
+     out += [("wide", "wide", (kernel, blocks)) for kernel in WIDE for blocks in range(1, 17)]
+     out.append(("wide", "wide", ("k32", 16, True)))
+     for t in (1, 2, 3):
+@@ -487,6 +559,8 @@ def representative_cases():
+     out += [("avx512", "xof_many", n) for n in range(1, 33)]
+     out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx2", "avx512") for whole in range(16)]
+     out += [(isa, "root32", None) for isa in ("sse41", "avx2", "avx512")]
++    out += [("avx512", "zen5_scalar", (n, False)) for n in range(17)]
++    out += [("avx512", "zen5_scalar", (n, True)) for n in range(16)]
+     out += [("wide", "wide", (kernel, blocks)) for kernel in WIDE for blocks in range(1, 17)]
+     out.append(("wide", "wide", ("k32", 16, True)))
+     for t in (1, 2, 3):
+@@ -500,7 +574,7 @@ OBJS = {}
+ 
+ def prove_case(case):
+     isa, kind, arg = case
+-    so = assemble("chunk_root" if kind in ("chunk_root", "root32") else isa)
++    so = assemble("zen5_scalar" if kind == "zen5_scalar" else ("chunk_root" if kind in ("chunk_root", "root32") else isa))
+     try:
+         if kind == "chunk_root":
+             steps, _ = prove_chunk_root(so, isa, arg)
+@@ -508,6 +582,10 @@ def prove_case(case):
+         elif kind == "root32":
+             steps, _ = prove_root32(so, isa)
+             what = "32-byte root (m[8..15]==0 elided, zero stack)"
++        elif kind == "zen5_scalar":
++            prefix_blocks, with_last = arg
++            steps = prove_zen5_scalar_run(so, prefix_blocks, with_last)
++            what = f"zen5 scalar run, {prefix_blocks} prefix blocks{' + last' if with_last else ''}"
+         elif kind == "partial":
+             kisa, last = arg
+             steps, what = prove_partial(so, kisa, last), f"{kisa}, snapshot after block {last}"
+@@ -538,7 +616,7 @@ def main():
+         assert len(args) >= 2 and args[1].isdigit() and int(args[1]) >= 1, "--workers takes a count of at least 1"
+         count, args = int(args[1]), args[2:]
+     todo = representative_cases() if args == ["--representative"] else cases(set(args))
+-    for isa in {"chunk_root" if c[1] == "chunk_root" else c[0] for c in todo}:
++    for isa in {"zen5_scalar" if c[1] == "zen5_scalar" else ("chunk_root" if c[1] in ("chunk_root", "root32") else c[0]) for c in todo}:
+         so = assemble(isa)
+         x86.symbols(so)
+         x86.image(so)
+@@ -553,6 +631,8 @@ def main():
+             return PARTIAL_WIDTH[arg[0]] * 16
+         if kind == "wide":
+             return WIDE[arg[0]][0] * arg[1] * 2  # 16-lane vectors twice over: the heaviest cases
++        if kind == "zen5_scalar":
++            return arg[0] + int(arg[1]) + 1
+         return (arg or 0) + 1
+     todo.sort(key=lambda c: -work(c))
+     # A 32-input wide case holds up to 22 GB (k32 at 16 blocks, the VM,
+

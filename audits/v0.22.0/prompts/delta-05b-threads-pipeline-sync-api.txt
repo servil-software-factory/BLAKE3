@@ -1,0 +1,2182 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0`, partition `delta-05b-threads-pipeline-sync-api`, covering changes from `v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1` to `72a025047c0db92479f854808f11ed97b78b000b` (`b3:99dnncrnhyesq9sbqcevfryvmkq5fkk0y56z2x6ns3kxnha10jj1`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/threads/src/block.rs b/threads/src/block.rs
+index 19bbb434..09c4f1ad 100644
+--- a/threads/src/block.rs
++++ b/threads/src/block.rs
+@@ -1,11 +1,32 @@
+-//! Owning heap-backed batch types for `blake3-servil`: [`OwnedBatch`] and
++//! Owning heap-backed batch types for `blake3-servil-multithreaded`: [`OwnedBatch`] and
+ //! [`Packed`], both implementing `blake3-servil-core`'s single [`Prepared`]
+ //! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Part`].
+ 
+ use crate::BLOCK_LEN;
+-use blake3_servil_core::__private::{PreparedSealed, blocks_per};
++use blake3_servil_core::__private::blocks_per;
+ pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
+ 
++/// Sealed marker for `'static` batch types whose backing storage is immutable
++/// and address-stable across moves, required by [`Pipeline::batch`](crate::throughput::Pipeline::batch).
++/// Lives exclusively in `blake3-servil-multithreaded` so `blake3-servil-core`'s [`Prepared`]
++/// trait stays 100% safe.
++pub(crate) mod sealed {
++    pub unsafe trait PipelineBatch: super::Prepared + 'static {}
++}
++
++/// A `'static` [`Prepared`] batch type with immutable, address-stable backing
++/// storage suitable for [`Pipeline::batch`](crate::throughput::Pipeline::batch)
++/// (`OwnedBatch`, `Packed<N>`, `Batch<'static>`, and `Part<'static>`).
++pub trait PipelineBatch: Prepared + sealed::PipelineBatch + 'static {}
++
++// Sound: `Batch<'static>` borrows immutable `'static` blocks whose address never changes across moves.
++unsafe impl sealed::PipelineBatch for Batch<'static> {}
++impl PipelineBatch for Batch<'static> {}
++
++// Sound: `Part<'static>` borrows immutable `'static` slots whose address never changes across moves.
++unsafe impl sealed::PipelineBatch for Part<'static> {}
++impl PipelineBatch for Part<'static> {}
++
+ /// Heap-backed owning batch of messages of one length in [`Block`]s: each
+ /// message starts a 64-byte block, and every byte past each message's end is
+ /// zero. Has no lifetime parameter (`'static`), no copy-on-write branch, and
+@@ -14,8 +35,8 @@ pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
+ /// and [`Pipeline`](crate::throughput::Pipeline).
+ ///
+ /// ```
+-/// # blake3_servil::initialize();
+-/// use blake3_servil::{Mode, convenience, throughput::{self, OwnedBatch}};
++/// # blake3_servil_multithreaded::initialize();
++/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{self, OwnedBatch}};
+ /// let mut batch = OwnedBatch::new(100, 3);
+ /// for i in 0..3 {
+ ///     batch.set(i, &[i as u8; 100]);
+@@ -30,6 +51,8 @@ pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
+ /// - `Clone` copies the owned blocks, keeping the same messages and padding.
+ /// - `Prepared` presents the messages in order in whole-block slots, with
+ ///   at least one block per slot.
++/// - `PipelineBatch` keeps its heap-backed block buffer at a stable address
++///   across moves so worker threads may read slices from `Pipeline::batch`.
+ #[derive(Clone)]
+ pub struct OwnedBatch {
+     blocks: Vec<Block>,
+@@ -130,24 +153,24 @@ impl OwnedBatch {
+         // Sound: a [u8; 32] is 32 bytes with alignment 1; two fill a Block.
+         unsafe { core::slice::from_raw_parts_mut(self.blocks.as_mut_ptr().cast(), self.blocks.len() * 2) }
+     }
++    /// Borrow this whole batch as a checked [`Part`] view.
++    #[inline]
++    pub fn as_part(&self) -> Part<'_> {
++        let slot = blocks_per(self.message_len) * BLOCK_LEN;
++        // Sound: `OwnedBatch` enforces whole-block slots and zero padding past `message_len` at construction/mutation.
++        unsafe { blake3_servil_core::__private::part_from_checked_slots(Block::bytes(&self.blocks), self.message_len, slot) }
++    }
+ }
+ 
+-// Sound: `OwnedBatch` allocates zeroed whole-block slots and only permits writes within `..message_len`
+-// (or whole-block writes when `message_len` is a nonzero multiple of 64).
+-#[doc(hidden)]
+-unsafe impl PreparedSealed for OwnedBatch {}
++// Sound: `OwnedBatch` allocates heap-backed zeroed whole-block slots (`Vec<Block>`)
++// whose address is stable across moves and only permits writes within `..message_len`.
++unsafe impl sealed::PipelineBatch for OwnedBatch {}
++impl PipelineBatch for OwnedBatch {}
++
+ impl Prepared for OwnedBatch {
+     #[inline]
+-    fn bytes(&self) -> &[u8] {
+-        Block::bytes(&self.blocks)
+-    }
+-    #[inline]
+-    fn message_len(&self) -> usize {
+-        self.message_len
+-    }
+-    #[inline]
+-    fn slot(&self) -> usize {
+-        blocks_per(self.message_len) * BLOCK_LEN
++    fn as_part(&self) -> Part<'_> {
++        OwnedBatch::as_part(self)
+     }
+ }
+ 
+@@ -177,6 +200,8 @@ struct Line([u8; 128]);
+ ///   count or accessing trailing padding.
+ /// - `Prepared` lends the contiguous 16-, 32-, or 64-byte messages
+ ///   directly to batch calls.
++/// - `PipelineBatch` keeps its heap-backed line buffer at a stable address
++///   across moves so worker threads may read slices from `Pipeline::batch`.
+ pub struct Packed<const N: usize> {
+     lines: Vec<Line>,
+     count: usize,
+@@ -189,23 +214,23 @@ impl<const N: usize> Packed<N> {
+     ///
+     /// Invalid widths (including retired `8`/`24`/`40`/`48`) fail at compile time:
+     /// ```compile_fail,E0080
+-    /// use blake3_servil::throughput::Packed;
++    /// use blake3_servil_multithreaded::throughput::Packed;
+     /// let _ = Packed::<17>::new(1);
+     /// ```
+     /// ```compile_fail,E0080
+-    /// use blake3_servil::throughput::Packed;
++    /// use blake3_servil_multithreaded::throughput::Packed;
+     /// let _ = Packed::<8>::new(1);
+     /// ```
+     /// ```compile_fail,E0080
+-    /// use blake3_servil::throughput::Packed;
++    /// use blake3_servil_multithreaded::throughput::Packed;
+     /// let _ = Packed::<24>::new(1);
+     /// ```
+     /// ```compile_fail,E0080
+-    /// use blake3_servil::throughput::Packed;
++    /// use blake3_servil_multithreaded::throughput::Packed;
+     /// let _ = Packed::<40>::new(1);
+     /// ```
+     /// ```compile_fail,E0080
+-    /// use blake3_servil::throughput::Packed;
++    /// use blake3_servil_multithreaded::throughput::Packed;
+     /// let _ = Packed::<48>::new(1);
+     /// ```
+     pub fn new(count: usize) -> Self {
+@@ -252,24 +277,17 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
+     }
+ }
+ 
+-// Sound: `Packed<N>` can only be constructed via `Packed::new`, which enforces
+-// `const FITS: () = assert!(N == 16 || N == 32 || N == 64)` at
+-// compile time, and stores `count` contiguous `N`-byte messages with
+-// `message_len == slot == N`.
+-#[doc(hidden)]
+-unsafe impl<const N: usize> PreparedSealed for Packed<N> {}
++// Sound: `Packed<N>` stores heap-backed `Vec<Line>` whose address is stable across moves,
++// with `const FITS` enforcing `N in {16, 32, 64}` and contiguous `N`-byte slots (`slot == message_len == N`).
++unsafe impl<const N: usize> sealed::PipelineBatch for Packed<N> {}
++impl<const N: usize> PipelineBatch for Packed<N> {}
++
+ impl<const N: usize> Prepared for Packed<N> {
+     #[inline]
+-    fn bytes(&self) -> &[u8] {
+-        Packed::bytes(self)
+-    }
+-    #[inline]
+-    fn message_len(&self) -> usize {
+-        N
+-    }
+-    #[inline]
+-    fn slot(&self) -> usize {
+-        N
++    fn as_part(&self) -> Part<'_> {
++        // Sound: `Packed::new` enforces `N in {16, 32, 64}` at compile time and
++        // `Packed::bytes` holds `count * N` contiguous bytes (`slot == message_len == N`).
++        unsafe { blake3_servil_core::__private::part_from_checked_slots(Packed::bytes(self), N, N) }
+     }
+ }
+ 
+@@ -331,6 +349,7 @@ mod test {
+     #[test]
+     fn test_messages_mut_refills_all_sizes_and_preserves_padding() {
+         crate::initialize();
++        let mut golden = crate::test::Golden::new("threads_block_messages_mut");
+         for len in [0usize, 1, 32, 63, 64, 100] {
+             let mut batch = OwnedBatch::new(len, 5);
+             let iter = batch.messages_mut();
+@@ -345,10 +364,11 @@ mod test {
+             }
+             let mut out = [[0u8; 32]; 5];
+             hash_many(Mode::Plain, &batch, &mut out);
+-            for (i, d) in out.iter().enumerate() {
+-                assert_eq!(*d, *blake3::hash(&vec![0x30 + i as u8; len]).as_bytes());
++            for d in &out {
++                golden.add(d);
+             }
+         }
++        golden.check(0xfddfaa4205ed6480);
+     }
+ 
+     #[test]
+@@ -449,7 +469,7 @@ mod test {
+         batch.set(2, &[0x99u8; 100]);
+         let mut out_core = [[0u8; 32]; 6];
+         // Passing `&OwnedBatch` straight into `blake3_servil_core::throughput::hash_many`
+-        // proves `blake3-servil` and `blake3-servil-core` share one unified `Prepared` trait.
++        // proves `blake3-servil-multithreaded` and `blake3-servil-core` share one unified `Prepared` trait.
+         blake3_servil_core::throughput::hash_many(Mode::Plain, &batch, &mut out_core);
+         let mut out_parts = [[0u8; 32]; 6];
+         hash_many(Mode::Plain, &batch.part(0..2), &mut out_parts[..2]);
+diff --git a/threads/src/io.rs b/threads/src/io.rs
+index 4d90daf5..38146e1e 100644
+--- a/threads/src/io.rs
++++ b/threads/src/io.rs
+@@ -21,21 +21,22 @@ const MAX_HEAP_LEN: usize = 64 * 1024;
+ #[cfg(not(target_arch = "aarch64"))]
+ const HINTED_MAX_HEAP_LEN: usize = 256 * 1024;
+ 
+-pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher) -> io::Result<()> {
+-    // When the caller provided a length hint >= 8 KiB, `hasher.length_hint()`
+-    // returns the pre-rounded page-multiple heap buffer capacity (12 KiB..1 MiB),
+-    // so we skip the 8 KiB stack read/copy and intermediate resizes, reading
+-    // straight into a right-sized heap buffer. On non-AArch64 targets, hints
+-    // from 128 KiB upward align to 16 KiB (`STAGE_LEN`) multiples up to 256 KiB
+-    // so large multi-read files never leave misaligned remainders in `Hasher.stage`.
++pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher, length_hint: Option<u64>) -> io::Result<()> {
++    // When the caller provided `length_hint >= 8 KiB`, allocate a single
++    // page-rounded heap buffer `(hint / 4096 + 1) * 4096` (skipping the 8 KiB
++    // stack read/copy and intermediate resizes). On non-AArch64 targets, hints
++    // above 64 KiB align to 16 KiB (`STAGE_LEN`) multiples up to 256 KiB so
++    // large multi-read files never leave misaligned remainders in `Hasher.stage`.
+     // If a low hint is exceeded, grow progressively up to `MAX_HEAP_LEN` just like
+     // the unhinted path.
+-    if let Some(cap) = hasher.length_hint() {
++    if let Some(hint) = length_hint
++        && hint >= SMALL_STACK_LEN as u64
++    {
+         #[cfg(target_arch = "aarch64")]
+-        let cap = usize::try_from(cap).unwrap_or(MAX_HEAP_LEN).min(MAX_HEAP_LEN);
++        let cap = ((hint / 4096).min((MAX_HEAP_LEN / 4096 - 1) as u64) as usize + 1) * 4096;
+         #[cfg(not(target_arch = "aarch64"))]
+         let cap = {
+-            let c = usize::try_from(cap).unwrap_or(HINTED_MAX_HEAP_LEN).min(HINTED_MAX_HEAP_LEN);
++            let c = ((hint / 4096).min((HINTED_MAX_HEAP_LEN / 4096 - 1) as u64) as usize + 1) * 4096;
+             if c > MEDIUM_HEAP_LEN { ((c + STAGE_ALIGN - 1) & !(STAGE_ALIGN - 1)).min(HINTED_MAX_HEAP_LEN) } else { c }
+         };
+         let mut buffer = std::vec![0u8; cap];
+@@ -43,7 +44,7 @@ pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenien
+     }
+ 
+     // Unknown length or `< 8 KiB` hint: zero-allocation 8 KiB stack buffer
+-    // first (comfortably inside `blake3-servil`'s 16 KiB per-frame stack
++    // first (comfortably inside `blake3-servil-multithreaded`'s 16 KiB per-frame stack
+     // budget). If the reader fills 8 KiB, grow a heap buffer progressively
+     // (`64 KiB`, up to `1 MiB` on AArch64 for SME2) so small and medium
+     // streams avoid large allocations while large streams keep wide SIMD busy.
+@@ -147,8 +148,8 @@ mod test {
+             }
+         }
+         let mut reader = FlakyReader { rest: &data, step: 0 };
+-        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
+-        while let Err(e) = hasher.update_reader(&mut reader) {
++        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
++        while let Err(e) = hasher.update_reader(&mut reader, None) {
+             assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+         }
+         assert_eq!(hasher.finalize(), crate::convenience::hash(&data));
+@@ -159,8 +160,8 @@ mod test {
+         crate::initialize();
+         for len in [0usize, 1, 8192, 8193, 16_384, 65_536, 65_537, 262_144, 262_145, (1 << 20) + 1234] {
+             let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(29) ^ (i >> 8)) as u8).collect();
+-            let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
+-            hasher.update_reader(&data[..]).unwrap();
++            let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
++            hasher.update_reader(&data[..], None).unwrap();
+             assert_eq!(hasher.finalize(), crate::convenience::hash(&data), "len={len}");
+         }
+     }
+@@ -185,8 +186,8 @@ mod test {
+         // 16 KiB hint reads directly into a 20 KiB page-rounded buffer on read #1 (no 8 KiB stack read or 64 KiB/1 MiB alloc).
+         let d16: Vec<u8> = (0..16_384usize).map(|i| (i.wrapping_mul(17) ^ 0x5a) as u8).collect();
+         let mut r16 = RecordingReader { rest: &d16, read_caps: Vec::new() };
+-        let mut h16 = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d16.len() as u64));
+-        h16.update_reader(&mut r16).unwrap();
++        let mut h16 = crate::convenience::Hasher::new(crate::Mode::Plain);
++        h16.update_reader(&mut r16, Some(d16.len() as u64)).unwrap();
+         assert_eq!(h16.finalize(), crate::convenience::hash(&d16));
+         assert_eq!(r16.read_caps[0], 20_480, "16 KiB hint should request 20 KiB on first read: {:?}", r16.read_caps);
+ 
+@@ -195,8 +196,8 @@ mod test {
+         let expected_max = if cfg!(target_arch = "aarch64") { 1 << 20 } else { 256 * 1024 };
+         let d1m: Vec<u8> = (0usize..(1 << 20)).map(|i| (i.wrapping_mul(13) ^ (i >> 7)) as u8).collect();
+         let mut r1m = RecordingReader { rest: &d1m, read_caps: Vec::new() };
+-        let mut h1m = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d1m.len() as u64));
+-        h1m.update_reader(&mut r1m).unwrap();
++        let mut h1m = crate::convenience::Hasher::new(crate::Mode::Plain);
++        h1m.update_reader(&mut r1m, Some(d1m.len() as u64)).unwrap();
+         assert_eq!(h1m.finalize(), crate::convenience::hash(&d1m));
+         assert_eq!(r1m.read_caps[0], expected_max, "1 MiB hint should request full hinted heap cap on first read: {:?}", r1m.read_caps);
+         assert!(r1m.read_caps.iter().all(|&c| c <= expected_max && c > 0), "unexpected subsequent read caps: {:?}", r1m.read_caps);
+@@ -206,8 +207,8 @@ mod test {
+         let expected_140k = if cfg!(target_arch = "aarch64") { 143_360 } else { 144 * 1024 };
+         let d140k: Vec<u8> = (0usize..140_000).map(|i| (i.wrapping_mul(19) ^ 0x3c) as u8).collect();
+         let mut r140k = RecordingReader { rest: &d140k, read_caps: Vec::new() };
+-        let mut h140k = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d140k.len() as u64));
+-        h140k.update_reader(&mut r140k).unwrap();
++        let mut h140k = crate::convenience::Hasher::new(crate::Mode::Plain);
++        h140k.update_reader(&mut r140k, Some(d140k.len() as u64)).unwrap();
+         assert_eq!(h140k.finalize(), crate::convenience::hash(&d140k));
+         assert_eq!(r140k.read_caps[0], expected_140k, "140_000 B hint read cap mismatch: {:?}", r140k.read_caps);
+ 
+@@ -215,16 +216,16 @@ mod test {
+         let expected_100k = if cfg!(target_arch = "aarch64") { 102_400 } else { 112 * 1024 };
+         let d100k: Vec<u8> = (0usize..100_000).map(|i| (i.wrapping_mul(29) ^ 0x51) as u8).collect();
+         let mut r100k = RecordingReader { rest: &d100k, read_caps: Vec::new() };
+-        let mut h100k = crate::convenience::Hasher::new(crate::Mode::Plain, Some(d100k.len() as u64));
+-        h100k.update_reader(&mut r100k).unwrap();
++        let mut h100k = crate::convenience::Hasher::new(crate::Mode::Plain);
++        h100k.update_reader(&mut r100k, Some(d100k.len() as u64)).unwrap();
+         assert_eq!(h100k.finalize(), crate::convenience::hash(&d100k));
+         assert_eq!(r100k.read_caps[0], expected_100k, "100_000 B hint read cap mismatch: {:?}", r100k.read_caps);
+ 
+         // Small hint (< 8 KiB) uses the zero-alloc 8 KiB stack buffer.
+         let d100 = vec![0x42u8; 100];
+         let mut r100 = RecordingReader { rest: &d100, read_caps: Vec::new() };
+-        let mut h100 = crate::convenience::Hasher::new(crate::Mode::Plain, Some(100));
+-        h100.update_reader(&mut r100).unwrap();
++        let mut h100 = crate::convenience::Hasher::new(crate::Mode::Plain);
++        h100.update_reader(&mut r100, Some(100)).unwrap();
+         assert_eq!(h100.finalize(), crate::convenience::hash(&d100));
+         assert_eq!(r100.read_caps[0], 8192);
+ 
+@@ -241,8 +242,8 @@ mod test {
+             (d_big.len(), Some(u64::MAX)),
+         ] {
+             let slice = &d_big[..actual_len];
+-            let mut h = crate::convenience::Hasher::new(crate::Mode::Plain, hint);
+-            h.update_reader(slice).unwrap();
++            let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
++            h.update_reader(slice, hint).unwrap();
+             assert_eq!(h.finalize(), crate::convenience::hash(slice), "actual_len={actual_len} hint={hint:?}");
+         }
+     }
+@@ -268,8 +269,8 @@ mod test {
+         }
+         let data = b"interrupted read keeps going";
+         let mut reader = InterruptReader { rest: data, interrupted: false };
+-        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain, None);
+-        hasher.update_reader(&mut reader)?;
++        let mut hasher = crate::convenience::Hasher::new(crate::Mode::Plain);
++        hasher.update_reader(&mut reader, None)?;
+         assert_eq!(hasher.finalize(), crate::convenience::hash(data));
+         Ok(())
+     }
+diff --git a/threads/src/lib.rs b/threads/src/lib.rs
+index a0ac6a09..9bcfc8c6 100644
+--- a/threads/src/lib.rs
++++ b/threads/src/lib.rs
+@@ -1,26 +1,27 @@
+-//! `blake3-servil` is a fast [BLAKE3] implementation for 64-bit Arm and
+-//! x86-64. It produces the same digests as official BLAKE3, with a call
+-//! for each way programs hash (the table below).
++//! `blake3-servil-multithreaded` adds multithreaded hashing, `std::io`
++//! adapters, owning batches, and the streaming [`throughput::Pipeline`] on top
++//! of [`blake3_servil_core`] (re-exported here whole), implementing the
++//! mathematical [C2SP BLAKE3 specification][BLAKE3] (formalized in Lean 4 in
++//! `c2sp/BLAKE3/`).
+ //!
+-//! It is two crates in one: [`blake3_servil_core`], which hashes on the
+-//! calling thread (the assembly kernels, each proved against the
+-//! specification, and every one-thread call), re-exported here whole; and
+-//! this crate's own part, a pool of threads and the multithreaded form of
+-//! each call. A program that wants no thread started depends on the core
+-//! alone.
++//! Programs that only need single-threaded hashing depend on
++//! [`blake3_servil_core`] directly.
++//!
++//! See [`# Contract`](#contract) below for everything this crate promises
++//! callers — and what stays internal.
+ //!
+ //! # Examples
+ //!
+ //! ```
+ //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+ //! // Once per process, before any other call (see Startup self-test).
+-//! blake3_servil::initialize();
++//! blake3_servil_multithreaded::initialize();
+ //!
+ //! // Hash an input all at once.
+-//! let hash1 = blake3_servil::convenience::hash(b"foobarbaz");
++//! let hash1 = blake3_servil_multithreaded::convenience::hash(b"foobarbaz");
+ //!
+ //! // Hash an input incrementally.
+-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
++//! let mut hasher = blake3_servil_multithreaded::convenience::Hasher::new(blake3_servil_multithreaded::Mode::Plain);
+ //! hasher.update(b"foo");
+ //! hasher.update(b"bar");
+ //! hasher.update(b"baz");
+@@ -30,24 +31,24 @@
+ //!
+ //! // Extended output. OutputReader also implements Read and Seek.
+ //! let mut output = [0; 1000];
+-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
++//! let mut hasher = blake3_servil_multithreaded::convenience::Hasher::new(blake3_servil_multithreaded::Mode::Plain);
+ //! hasher.update(b"foobarbaz");
+ //! let mut output_reader = hasher.finalize_xof();
+ //! output_reader.fill(&mut output);
+ //! assert_eq!(hash1, output[..32]);
+ //!
+-//! // Print a hash as hex.
+-//! println!("{}", hash1);
++//! // Access the raw 32-byte digest.
++//! assert_eq!(hash1.as_bytes().len(), blake3_servil_multithreaded::OUT_LEN);
+ //!
+ //! // Many short messages in one call: an OwnedBatch lays them out in Blocks.
+-//! use blake3_servil::{throughput::{self, OwnedBatch}, Mode};
++//! use blake3_servil_multithreaded::{throughput::{self, OwnedBatch}, Mode};
+ //! let mut batch = OwnedBatch::new(64, 3);
+ //! for i in 0..3 {
+ //!     batch.set(i, &[i as u8; 64]);
+ //! }
+ //! let mut hashes = [[0u8; 32]; 3];
+ //! throughput::hash_many(Mode::Plain, &batch, &mut hashes);
+-//! assert_eq!(hashes[2], *blake3_servil::convenience::hash(&[2u8; 64]).as_bytes());
++//! assert_eq!(hashes[2], *blake3_servil_multithreaded::convenience::hash(&[2u8; 64]).as_bytes());
+ //! # Ok(())
+ //! # }
+ //! ```
+@@ -81,7 +82,7 @@
+ //! | Your data | Call |
+ //! |---|---|
+ //! | One message in memory (now and then) | [`convenience::hash`], or for large inputs across cores [`throughput::hash_multithreaded`] |
+-//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] (on aligned [`Block`](throughput::Block)s), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) directly on caller-owned `&[u8]` slices without copying into aligned blocks (use [`throughput::update_multithreaded`] for large unaligned slices across cores) |
++//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] across cores (on any `&[u8]` slice), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) or [`throughput::hash_blocks`] |
+ //! | One message arriving in pieces | [`convenience::Hasher`], or for speed [`throughput::update_multithreaded`] |
+ //! | Many messages of one length, in one buffer | [`throughput::hash_many_multithreaded`] over a [`throughput::Batch`] |
+ //! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX-512, AVX2 [16/32 B], NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::OwnedBatch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
+@@ -122,7 +123,13 @@
+ //! the cores themselves, so a program gets the most from one thread making
+ //! them.
+ //!
+-//! # Key-dependent timing
++//! # Contract
++//!
++//! Everything below states what callers may rely on from `blake3-servil-multithreaded`
++//! (preconditions, failure mode, timing, memory, threading, and build
++//! boundaries), followed by what stays internal.
++//!
++//! ## Key-dependent timing
+ //!
+ //! Hashing code treats secret key bytes, including derived keys, as data:
+ //! they select neither branches, memory-access addresses, nor kernels.
+@@ -141,26 +148,26 @@
+ //! callbacks and I/O have their own timing properties. Applications choose
+ //! which lengths, modes, and operation patterns they expose to observers.
+ //!
+-//! # Memory
++//! ## Memory
+ //!
+ //! - **A [`Hasher`] is 26 KiB**; box it where that matters.
+-//! - **These single-threaded calls allocate nothing** (except on 512-bit SME2
+-//!   CPUs, where the first flat-walk tree of 32 KiB or more on each thread
+-//!   lazily allocates one reusable 64 KiB thread-local scratch block; during
+-//!   thread-local teardown after that block is destroyed, it falls back to
+-//!   stack scratch): [`convenience::hash`], [`throughput::hash_blocks`],
++//! - **These single-threaded calls allocate nothing and make zero OS syscalls
++//!   after [`initialize`]** (on 512-bit SME2 CPUs, 32 KiB+ flat walks lease a
++//!   single 4 KiB-aligned 64 KiB `.bss` static workspace under a non-blocking
++//!   atomic flag and fall back to bounded NEON stack scratch under contention):
++//!   [`convenience::hash`], [`throughput::hash_blocks`],
+ //!   [`throughput::hash_many`], [`throughput::hash_each`],
+ //!   [`Hasher::update`](convenience::Hasher::update)
+ //!   and [`Hasher::finalize`](convenience::Hasher::finalize), and
+ //!   [`OutputReader`].
+ //!   [`Hasher::update_reader`](convenience::Hasher::update_reader) uses an 8 KiB
+-//!   stack buffer for the first read (even on immediate EOF), and promotes to a
+-//!   1 MiB heap buffer once 8,192 bytes or more are read before EOF, freed when
+-//!   it returns.
++//!   stack buffer when unhinted or hinted at `< 8,192` bytes (promoting to a
++//!   heap buffer once 8,192 bytes or more are read before EOF), or allocates a
++//!   page-rounded heap buffer upfront when hinted at `>= 8,192` bytes (up to
++//!   64 KiB unhinted / 256 KiB hinted on non-AArch64, and up to 1 MiB on
++//!   AArch64 for SME2), freed when it returns.
+ //! - **Grouped incremental calls** use bounded stack tables and tree buffers.
+-//!   [`throughput::update_each`] allocates and frees nothing beyond the
+-//!   one-time per-thread SME2 flat-walk scratch noted above if a fresh thread
+-//!   hashes a whole 32 KiB+ piece on a 512-bit SME2 CPU.
++//!   [`throughput::update_each`] allocates and frees nothing.
+ //! - **[`throughput::Pipeline`]** allocates its [`Limits`](throughput::Limits) rooms and message slots at construction, allocates nothing during steady-state message submission, hashing, and reaping on the calling thread or the workers, and frees its per-pipeline storage once the `Pipeline` and any surviving [`Room`](throughput::Room)s drop (returning only its worker-facing action ring, waker slot, and monotonic completion lines to the process free list).
+ //! - **[`throughput::hash_multithreaded`]** allocates nothing below 512 KiB,
+ //!   where it hashes on the calling thread. Above that length it keeps a list
+@@ -174,12 +181,9 @@
+ //!   A call that needs no more pieces than an earlier one on that thread
+ //!   allocates nothing. The pieces follow the cut and not the length
+ //!   alone: 1 GiB less one byte is cut into more pieces than 1 GiB.
+-//! - **Once per process**: the core startup self-test (stack buffers only; see
+-//!   `blake3-servil-core`'s memory section for the post-init per-thread 64 KiB
+-//!   SME2 flat-walk scratch, which [`initialize_multithreaded`] also allocates
+-//!   on the calling thread — even with `Some(1)` — and on the dedicated SME2
+-//!   worker thread on a 512-bit SME2 CPU), and the pool threads started by
+-//!   [`initialize_multithreaded`]: `threads - 1` ordinary workers (plus one
++//! - **Once per process**: the core startup self-test (stack buffers only;
++//!   zero post-init syscalls or heap allocations in `blake3-servil-core`), and
++//!   the pool threads started by [`initialize_multithreaded`]: `threads - 1` ordinary workers (plus one
+ //!   dedicated SME2 thread when `threads > 1` on a 512-bit SME2 CPU), where
+ //!   `None` picks the [`std::thread::available_parallelism`] estimate capped by
+ //!   permitted CPUs on the chosen node or process (see
+@@ -190,16 +194,18 @@
+ //!   [`Hasher`] or a Pipeline holds and the chaining values made from
+ //!   them stay in the value, in the copies the kernels leave on the
+ //!   stacks, and in the pool's and the Pipelines' storage, until
+-//!   something else overwrites them. Official BLAKE3 offers `Zeroize` for
+-//!   its types.
++//!   something else overwrites them. The `BLAKE3-team/BLAKE3` `blake3` crate
++//!   offers `Zeroize` for its types.
+ //!
+-//! # Panics
++//! ## Panics (crash-only contract)
+ //!
+-//! A broken precondition of a call panics on the calling thread, and
+-//! unwinds as usual. This crate itself ends the whole process in the
+-//! cases below, with a line on standard error where that takes one; a
+-//! program cannot catch them. (Rust's own rules end a process too: a
+-//! panic while another unwinds, as in an owner's destructor.)
++//! `blake3-servil-multithreaded` inherits `blake3-servil-core`'s crash-only contract: both
++//! crates compile out of the box under `panic = "abort"` and Cargo's default
++//! `panic = "unwind"`, `blake3-servil-core` carries zero unwind-cleanup logic,
++//! and `catch_unwind` recovery is unsupported. A broken precondition panics
++//! (aborting immediately via `fail_stop` on any guarded post-preflight
++//! mutating path regardless of panic strategy), and this crate also ends the
++//! whole process immediately with zero fail-stop I/O in the cases below:
+ //!
+ //! - Two breaches, since worker threads may be reading memory that the
+ //!   unwinding would free: a [`Pipeline`](throughput::Pipeline) dropped
+@@ -220,37 +226,41 @@
+ //!   workers hold that call's job: a fault of the crate's, which no
+ //!   input is known to cause.
+ //!
+-//! # Startup self-test
++//! ## Startup self-test and initialization contract
+ //!
+ //! **Every program calls [`initialize`] (or [`initialize_multithreaded`])
+-//! once before hashing**: any call that loads the detected platform before
+-//! initialization completes panics, in every build, saying so (pure
+-//! constructors such as `TreeHasher::new(Mode::Plain)` and `const` coordinate
+-//! helpers do not load the platform). **A program that makes multithreaded
+-//! calls calls [`initialize_multithreaded`]**: a multithreaded call
+-//! before it panics (one load per call).
++//! once before hashing or constructing prepared hashers**: any call that loads
++//! the detected platform before initialization completes (including
++//! [`convenience::Hasher::new`], [`throughput::TreeHasher::new`], and
++//! [`throughput::Compressor::new`]) panics, in every build, saying so.
++//! **A program that makes multithreaded calls calls
++//! [`initialize_multithreaded`]**: a multithreaded call before it panics (one
++//! load per call).
++//!
++//! Call [`initialize`] once during single-threaded process startup (or under
++//! caller-side synchronization); post-initialization calls are idempotent
++//! no-ops, while concurrent uninitialized calls to `initialize` fail-stop
++//! immediately. [`initialize_multithreaded`] coordinates concurrent startup
++//! via `std::sync::OnceLock`.
+ //!
+ //! `initialize` runs a minimal "outside-the-box" self-test before the process
+ //! first hashes, well under a millisecond: one unified six-case chained pass
+ //! (~5.5 KiB total input, shared across x86-64 and AArch64) exercises the
+ //! scalar ALU, `.rodata` IV, active SIMD vector unit (NEON+SHA-3 / SSE4.1 /
+ //! AVX2 / AVX-512), and on SME2 hosts the 512-bit streaming matrix unit plus
+-//! live `rdsvl` check, comparing each folded result with reference values from
+-//! official BLAKE3 1.8.7 (and checking compiled x86-64 `LZCNT`/`BMI1` features
++//! live `rdsvl` check, comparing each folded result with pinned expected BLAKE3
++//! digests (and checking compiled x86-64 `LZCNT`/`BMI1` features
+ //! on the host CPU). Individual unrolled static assembly variants are proved by
+ //! Z3 and verified by unit tests rather than exercised on every process start.
+-//! A mismatch stops the process, which no caller can catch: it attempts a best-effort diagnostic
+-//! directly to file descriptor 2 (bypassing Rust's stderr lock, arming a
+-//! best-effort `alarm(1)` watchdog around `poll(0)` and `write`, skipping
+-//! already-full or already-closed pipes, and disarming `alarm(0)` before
+-//! aborting — taking over and clearing any pre-existing process real-time alarm
+-//! even when the write to fd 2 is skipped) and calls `std::process::abort` when
+-//! control returns. Other threads that call
+-//! `initialize` meanwhile wait for it (parked via `std::sync::Once`).
+-//!
+-//! # Build requirements
+-//!
+-//! `blake3-servil` requires the standard library (for its worker pool,
++//! A mismatch stops the process immediately and cannot be recovered via Rust
++//! panic unwinding: the fail-stop path performs no diagnostic I/O, starts no
++//! threads, installs no signal handlers, and arms or disarms no timers —
++//! terminating via `abort()` (`SIGABRT`) on Unix or
++//! `TerminateProcess(..., 0xC000_0409)` on Windows.
++//!
++//! ## Build requirements
++//!
++//! `blake3-servil-multithreaded` requires the standard library (for its worker pool,
+ //! `std::io` adapters, and owning `Batch`/`Packed` storage; it has no `std`
+ //! Cargo feature). For `#![no_std]` with zero `alloc` or bare-metal
+ //! `x86_64-unknown-none` / `aarch64-unknown-none`, use `blake3-servil-core`
+@@ -259,11 +269,19 @@
+ //! All kernels are assembled directly by `rustc` via
+ //! `core::arch::global_asm!` (no external C compiler or `cc` build dependency
+ //! is required for the Rust libraries). This crate runs its assembly or not at
+-//! all: for portable Rust or other targets, use official BLAKE3.
++//! all: for portable Rust or other targets, use
++//! [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3).
+ //!
+-//! [BLAKE3]: https://blake3.io
++//! ## What stays internal
++//!
++//! Pre-1.0 Rust APIs may change between minor versions. Internal worker
++//! scheduling heuristics, kernel selection, scratch buffer sizing, private
++//! modules, and panic message wording are internal implementation details
++//! rather than part of the caller contract.
++//!
++//! [BLAKE3]: https://c2sp.org/BLAKE3
+ 
+-pub use blake3_servil_core::{BLOCK_LEN, BUILD_VERSION, CHUNK_LEN, ContextKey, Hash, HexError, HexHash, KEY_LEN, Mode, OUT_LEN, initialize};
++pub use blake3_servil_core::{BLOCK_LEN, BUILD_VERSION, CHUNK_LEN, ContextKey, Hash, KEY_LEN, Mode, OUT_LEN, initialize};
+ 
+ mod block;
+ mod io;
+@@ -294,196 +312,12 @@ pub(crate) fn slot_len(len: usize) -> usize {
+     len.checked_next_multiple_of(BLOCK_LEN).expect("batch slot length overflow").max(BLOCK_LEN)
+ }
+ 
+-/// The primitives src/action_ring.rs runs on: the standard library's here, and
+-/// Shuttle's in tests/shuttle_source_ring.rs, which compiles that file beside
+-/// its own `action_ring_sync`.
+-mod action_ring_sync {
+-    pub use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+-}
++mod sync;
++use sync::{action_ring_sync, finish_sync, park_sync, pipeline_sync, waker_sync};
++
+ mod action_ring;
+ mod aligned;
+-/// The primitives src/finish.rs runs on: the standard library's here, and
+-/// Shuttle's in tests/shuttle_finish.rs, which compiles that file beside its own
+-/// `finish_sync`. Exposes `SeqAtomicUsize` (no `Ordering` import) so every atomic
+-/// operation inside `finish.rs` is `SeqCst` at compile time.
+-mod finish_sync {
+-    pub use std::sync::Mutex;
+-    pub use std::sync::atomic::AtomicUsize;
+-    use std::sync::atomic::Ordering;
+-    pub use std::thread;
+-
+-    pub struct SeqAtomicUsize(AtomicUsize);
+-    impl SeqAtomicUsize {
+-        #[inline(always)]
+-        pub fn new(v: usize) -> Self {
+-            Self(AtomicUsize::new(v))
+-        }
+-        #[inline(always)]
+-        pub fn load(&self) -> usize {
+-            self.0.load(Ordering::SeqCst)
+-        }
+-        #[cfg(test)]
+-        #[inline(always)]
+-        pub fn store(&self, v: usize) {
+-            self.0.store(v, Ordering::SeqCst);
+-        }
+-        #[inline(always)]
+-        pub fn fetch_add(&self, v: usize) -> usize {
+-            self.0.fetch_add(v, Ordering::SeqCst)
+-        }
+-        #[inline(always)]
+-        pub fn fetch_or(&self, v: usize) -> usize {
+-            self.0.fetch_or(v, Ordering::SeqCst)
+-        }
+-        #[inline(always)]
+-        pub fn fetch_and(&self, v: usize) -> usize {
+-            self.0.fetch_and(v, Ordering::SeqCst)
+-        }
+-    }
+-
+-    #[inline(always)]
+-    pub fn load_seqcst(a: &AtomicUsize) -> usize {
+-        a.load(Ordering::SeqCst)
+-    }
+-
+-    #[cfg(test)]
+-    #[inline(always)]
+-    pub fn store_seqcst(a: &AtomicUsize, v: usize) {
+-        a.store(v, Ordering::SeqCst);
+-    }
+-}
+ mod finish;
+-/// The primitives src/park.rs runs on: the standard library's here, and
+-/// Shuttle's in tests/shuttle_park.rs, which compiles that file beside its
+-/// own `park_sync`. Exposes `SeqAtomicU64` + `seq_fence()` (no `Ordering`
+-/// import) so every atomic operation inside `park.rs` is `SeqCst` at compile time.
+-mod park_sync {
+-    pub use std::sync::OnceLock;
+-    use std::sync::atomic::{AtomicU64, Ordering, fence};
+-    pub use std::thread;
+-
+-    pub struct SeqAtomicU64(AtomicU64);
+-    impl SeqAtomicU64 {
+-        #[inline(always)]
+-        pub fn new(v: u64) -> Self {
+-            Self(AtomicU64::new(v))
+-        }
+-        #[inline(always)]
+-        pub fn load(&self) -> u64 {
+-            self.0.load(Ordering::SeqCst)
+-        }
+-        #[cfg(test)]
+-        #[inline(always)]
+-        pub fn store(&self, v: u64) {
+-            self.0.store(v, Ordering::SeqCst);
+-        }
+-        #[cfg(any(target_os = "linux", test))]
+-        #[inline(always)]
+-        pub fn swap(&self, v: u64) -> u64 {
+-            self.0.swap(v, Ordering::SeqCst)
+-        }
+-        #[inline(always)]
+-        pub fn fetch_or(&self, v: u64) -> u64 {
+-            self.0.fetch_or(v, Ordering::SeqCst)
+-        }
+-        #[inline(always)]
+-        pub fn fetch_and(&self, v: u64) -> u64 {
+-            self.0.fetch_and(v, Ordering::SeqCst)
+-        }
+-        #[inline(always)]
+-        pub fn compare_exchange(&self, cur: u64, new: u64) -> Result<u64, u64> {
+-            self.0.compare_exchange(cur, new, Ordering::SeqCst, Ordering::SeqCst)
+-        }
+-    }
+-
+-    #[inline(always)]
+-    pub fn seq_fence() {
+-        fence(Ordering::SeqCst);
+-    }
+-}
+-mod waker_sync {
+-    pub use core::cell::UnsafeCell;
+-    use std::sync::atomic::{AtomicUsize, Ordering, fence};
+-
+-    pub struct SeqAtomicUsize(AtomicUsize);
+-    impl SeqAtomicUsize {
+-        #[inline(always)]
+-        pub fn new(v: usize) -> Self {
+-            Self(AtomicUsize::new(v))
+-        }
+-        #[inline(always)]
+-        pub fn load(&self) -> usize {
+-            self.0.load(Ordering::SeqCst)
+-        }
+-        #[inline(always)]
+-        pub fn store(&self, v: usize) {
+-            self.0.store(v, Ordering::SeqCst);
+-        }
+-        #[inline(always)]
+-        pub fn compare_exchange(&self, cur: usize, new: usize) -> Result<usize, usize> {
+-            self.0.compare_exchange(cur, new, Ordering::SeqCst, Ordering::SeqCst)
+-        }
+-    }
+-
+-    #[inline(always)]
+-    pub fn seq_fence() {
+-        fence(Ordering::SeqCst);
+-    }
+-
+-    #[inline(always)]
+-    pub fn spin() {
+-        core::hint::spin_loop();
+-    }
+-    #[inline(always)]
+-    pub unsafe fn with_mut<T, R>(cell: &UnsafeCell<T>, f: impl FnOnce(&mut T) -> R) -> R {
+-        // Sound: caller's safety contract guarantees exclusive access to `cell`.
+-        f(unsafe { &mut *cell.get() })
+-    }
+-}
+-/// The primitives src/pipeline.rs runs on: the standard library's here,
+-/// and Shuttle's in tests/shuttle_pipeline.rs, which compiles that file
+-/// beside its own `pipeline_sync`.
+-mod pipeline_sync {
+-    pub use core::cell::UnsafeCell;
+-    pub use std::sync::Mutex;
+-    pub use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+-    pub use std::thread;
+-    pub use std::thread_local;
+-    /// A static for the life of the process. (The model's is for one run.)
+-    macro_rules! process_static {
+-        ($(#[$attribute:meta])* static $name:ident: $kind:ty = $first:expr;) => {
+-            $(#[$attribute])*
+-            static $name: $kind = $first;
+-        };
+-    }
+-    pub(crate) use process_static;
+-    macro_rules! register_storage {
+-        ($st:expr) => {};
+-    }
+-    pub(crate) use register_storage;
+-    macro_rules! retire_storage {
+-        ($st:expr) => {{
+-            // Sound: caller released the final holder reference; free cleanly.
+-            unsafe { drop(Box::from_raw($st)) };
+-        }};
+-    }
+-    pub(crate) use retire_storage;
+-
+-    #[repr(transparent)]
+-    pub(crate) struct SlotRef<T: 'static>(&'static T);
+-    impl<T: 'static> SlotRef<T> {
+-        #[inline(always)]
+-        pub(crate) fn new(r: &'static T) -> Self {
+-            Self(r)
+-        }
+-        #[inline(always)]
+-        pub(crate) fn get(&self) -> &'static T {
+-            self.0
+-        }
+-        #[inline(always)]
+-        pub(crate) fn poison(&self) {}
+-    }
+-}
+ mod lanes;
+ mod park;
+ mod pipeline;
+@@ -507,6 +341,7 @@ pub(crate) enum Ran {
+     Pool = 1,
+     EqualMembers = 4,
+     MemberAlone = 8,
++    GroupedMembers = 16,
+ }
+ #[cfg(test)]
+ std::thread_local! {
+@@ -552,7 +387,7 @@ pub(crate) fn ran(kind: Ran) {
+ /// threads of each core, and that is the faster default. On an EPYC 9255,
+ /// the 16-input kernels leave much of a core waiting on its loads, and a
+ /// core's second thread fills that time: two threads hash 1.4-1.7 times
+-/// what one does, as with official BLAKE3. The 32-input AVX-512 kernel
++/// what one does, as with `BLAKE3-team/BLAKE3`. The 32-input AVX-512 kernel
+ /// (Linux) keeps a core busier on its own, so a second thread adds less
+ /// (1.1-1.3 times); even so, on 1 GiB 24 threads, one a core, took 4-14%
+ /// longer than 48. A thread slowed by the other thread on its core, by an
+@@ -644,19 +479,16 @@ pub(crate) fn ran(kind: Ran) {
+ /// calls including large items in [`hash_each_multithreaded`](throughput::hash_each_multithreaded),
+ /// its existing chaining-value scratch) does not grow the pool's scratch.
+ /// Batch jobs and the small-item pass of `hash_each_multithreaded` do not grow
+-/// the pool's chaining-value vector (note that small-item / single-thread
+-/// `hash_each_multithreaded` also uses `blake3-servil-core`'s own per-thread
+-/// collection scratch, pre-sized to 144 middle messages / 288 chunk CVs). This
+-/// call prepares the calling thread's pool storage for up to 1,024 pieces (and
+-/// on a 512-bit SME2 CPU, allocates that thread's 64 KiB SME2 flat-walk
+-/// scratch — even when called with `Some(1)` or on later calls from fresh
+-/// threads); a call from an unprepared thread prepares its own on first use.
++/// the pool's chaining-value vector (small-item / single-thread `hash_each`
++/// uses bounded stack waves in `blake3-servil-core`). This
++/// call prepares the calling thread's pool storage for up to 1,024 pieces;
++/// a call from an unprepared thread prepares its own on first use.
+ ///
+ /// ```
+-/// blake3_servil::initialize_multithreaded(None);
+-/// let message = vec![blake3_servil::throughput::Block::ZERO; (1 << 20) / 64];
+-/// let hash = blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, blake3_servil::throughput::Blocks::from(&message[..]));
+-/// assert_eq!(hash, blake3_servil::convenience::hash(&[0u8; 1 << 20]));
++/// blake3_servil_multithreaded::initialize_multithreaded(None);
++/// let message = vec![0u8; 1 << 20];
++/// let hash = blake3_servil_multithreaded::throughput::hash_multithreaded(blake3_servil_multithreaded::Mode::Plain, &message);
++/// assert_eq!(hash, blake3_servil_multithreaded::convenience::hash(&message));
+ /// ```
+ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
+     static STARTED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+@@ -674,57 +506,57 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
+     }
+ }
+ 
+-/// Internal test hooks for `blake3-servil`'s own integration tests.
++/// Internal test hooks for `blake3-servil-multithreaded`'s own integration tests.
+ /// Undocumented and unstable.
+ ///
+-/// Retired scattered hidden items are no longer public on `blake3-servil`:
++/// Retired scattered hidden items are no longer public on `blake3-servil-multithreaded`:
+ /// ```compile_fail,E0425
+-/// let _ = blake3_servil::__all_workers_parked();
++/// let _ = blake3_servil_multithreaded::__all_workers_parked();
+ /// ```
+ /// ```compile_fail,E0425
+-/// let _ = blake3_servil::__is_forked();
++/// let _ = blake3_servil_multithreaded::__is_forked();
+ /// ```
+ /// ```compile_fail,E0599
+-/// use blake3_servil::throughput::Batch;
++/// use blake3_servil_multithreaded::throughput::Batch;
+ /// let _ = Batch::in_place;
+ /// ```
+ /// ```compile_fail,E0624
+-/// use blake3_servil::throughput::TreeHasher;
++/// use blake3_servil_multithreaded::throughput::TreeHasher;
+ /// let _ = TreeHasher::subtree_cv_under;
+ /// ```
+ /// ```compile_fail,E0624
+-/// use blake3_servil::throughput::TreeHasher;
++/// use blake3_servil_multithreaded::throughput::TreeHasher;
+ /// let _ = TreeHasher::try_hash_group;
+ /// ```
+ ///
+ /// Retired 0.19.0 public API items must no longer compile:
+ /// ```compile_fail
+-/// use blake3_servil::{Mode, throughput::TreeHasher};
++/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
+ /// let th = TreeHasher::new(Mode::Plain);
+ /// let mut out = [[0u8; 16]; 1];
+ /// th.hash_many_trunc16(&[[0u8; 32]; 1][..], &mut out);
+ /// ```
+ /// ```compile_fail
+-/// use blake3_servil::{Mode, throughput::TreeHasher};
++/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
+ /// let th = TreeHasher::new(Mode::Plain);
+ /// let mut out = [[0u8; 16]; 1];
+ /// th.compress_chains_24_addr8_trunc16(&[[0u8; 16]], &[0], 1, &mut out);
+ /// ```
+ /// ```compile_fail
+-/// use blake3_servil::{Mode, throughput::TreeHasher};
++/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
+ /// let th = TreeHasher::new(Mode::Plain);
+ /// let _ = th.find_counter_range_at(&[0u8; 32], 0, 1, 0, 0);
+ /// ```
+ /// ```compile_fail
+-/// use blake3_servil::throughput::TreeHasher;
++/// use blake3_servil_multithreaded::throughput::TreeHasher;
+ /// let _ = TreeHasher::root_output;
+ /// ```
+ /// ```compile_fail,E0624
+-/// use blake3_servil::{Mode, throughput::TreeHasher};
++/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
+ /// let _ = TreeHasher::new(Mode::Plain).subtree_halves(1, 0, &[0; 2048]);
+ /// ```
+ /// ```compile_fail,E0599
+-/// use blake3_servil::convenience::Hasher;
++/// use blake3_servil_multithreaded::convenience::Hasher;
+ /// let _ = Hasher::update_with;
+ /// ```
+ #[doc(hidden)]
+@@ -744,10 +576,10 @@ pub mod __private {
+ 
+ /// The throughput API: the core's, the owning batch helpers, and the calls that use other cores.
+ pub mod throughput {
+-    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, Part, Prepared};
++    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, Part, PipelineBatch, Prepared};
+     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
+     pub use blake3_servil_core::throughput::{
+-        Compressor, Cv, LastCv, TreeHasher, context_key, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
++        Compressor, Cv, LastCv, MerklePaths, TreeHasher, context_key, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
+     };
+ 
+     use crate::{Hash, Hasher, Mode, OUT_LEN};
+@@ -758,10 +590,25 @@ pub mod throughput {
+         blake3_servil_core::throughput::update_each(Hasher::as_core_slice_mut(hashers), pieces);
+     }
+ 
+-    /// The hash of each message `which` names, resetting each finished [`Hasher`].
++    /// The hash of each hasher in `hashers`, resetting each finished [`Hasher`].
++    ///
++    /// Accepts `&mut [Hasher]`, `&mut [&mut Hasher]`, or `&mut [Box<Hasher>]`.
+     #[inline]
+-    pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
+-        blake3_servil_core::throughput::finalize_each(Hasher::as_core_slice_mut(hashers), which, out);
++    pub fn finalize_each<H: core::borrow::BorrowMut<Hasher>>(hashers: &mut [H], out: &mut [[u8; OUT_LEN]]) {
++        assert_eq!(hashers.len(), out.len(), "one digest per message named");
++        const WINDOW: usize = 128;
++        use core::mem::MaybeUninit;
++        for (h_chunk, o_chunk) in hashers.chunks_mut(WINDOW).zip(out.chunks_mut(WINDOW)) {
++            let n = h_chunk.len();
++            let mut refs: [MaybeUninit<&mut blake3_servil_core::convenience::Hasher>; WINDOW] = [const { MaybeUninit::uninit() }; WINDOW];
++            for (slot, item) in refs[..n].iter_mut().zip(h_chunk.iter_mut()) {
++                slot.write(item.borrow_mut().as_mut());
++            }
++            // Sound: every slot in `refs[..n]` was initialized above with a unique
++            // `&mut blake3_servil_core::convenience::Hasher` borrowed from `h_chunk`.
++            let refs_slice = unsafe { core::slice::from_raw_parts_mut(refs.as_mut_ptr().cast::<&mut blake3_servil_core::convenience::Hasher>(), n) };
++            blake3_servil_core::throughput::finalize_each(refs_slice, o_chunk);
++        }
+     }
+ 
+     /// [`Hasher::update`](crate::convenience::Hasher::update), eligible to use
+@@ -778,14 +625,14 @@ pub mod throughput {
+     /// cumulative input length exceeds `2^64 - 1` bytes.
+     ///
+     /// ```
+-    /// # blake3_servil::initialize_multithreaded(None);
+-    /// use blake3_servil::{Mode, convenience::Hasher, throughput};
++    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
++    /// use blake3_servil_multithreaded::{Mode, convenience::Hasher, throughput};
+     /// let input = vec![7u8; 3 << 20];
+-    /// let mut hasher = Hasher::new(Mode::Plain, Some(input.len() as u64));
++    /// let mut hasher = Hasher::new(Mode::Plain);
+     /// for piece in input.chunks(64 * 1024) {
+     ///     throughput::update_multithreaded(&mut hasher, piece);
+     /// }
+-    /// assert_eq!(hasher.finalize(), blake3_servil::convenience::hash(&input));
++    /// assert_eq!(hasher.finalize(), blake3_servil_multithreaded::convenience::hash(&input));
+     /// ```
+     pub fn update_multithreaded<'h>(hasher: &'h mut Hasher, input: &[u8]) -> &'h mut Hasher {
+         crate::lanes::require();
+@@ -796,13 +643,13 @@ pub mod throughput {
+     /// threshold: always the same digests as single-threaded `hash_many`.
+     ///
+     /// ```
+-    /// # blake3_servil::initialize_multithreaded(None);
+-    /// use blake3_servil::Mode;
+-    /// let mut leaves = blake3_servil::throughput::OwnedBatch::new(256, 4096);
++    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
++    /// use blake3_servil_multithreaded::Mode;
++    /// let mut leaves = blake3_servil_multithreaded::throughput::OwnedBatch::new(256, 4096);
+     /// (0..4096).for_each(|i| leaves.set(i, &[7u8; 256]));
+     /// let mut hashes = vec![[0u8; 32]; 4096];
+-    /// blake3_servil::throughput::hash_many_multithreaded(Mode::Plain, &leaves, &mut hashes);
+-    /// assert!(hashes.iter().all(|h| h == blake3_servil::convenience::hash(&[7u8; 256]).as_bytes()));
++    /// blake3_servil_multithreaded::throughput::hash_many_multithreaded(Mode::Plain, &leaves, &mut hashes);
++    /// assert!(hashes.iter().all(|h| h == blake3_servil_multithreaded::convenience::hash(&[7u8; 256]).as_bytes()));
+     /// ```
+     ///
+     /// **Speed**: below 512 KiB of compression-block bytes (`count × max(64,
+@@ -819,6 +666,7 @@ pub mod throughput {
+     #[inline(always)]
+     pub fn hash_many_multithreaded<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OUT_LEN]]) {
+         crate::lanes::require();
++        let batch = batch.as_part();
+         // The short path first and inline, so a small batch costs what
+         // hash_many costs (which checks its length against the digests);
+         // everything the pool needs is behind the call after. The admission
+@@ -826,7 +674,7 @@ pub mod throughput {
+         // Packed<16>/Packed<32> enter the pool at 8,192 messages like Batch;
+         // once admitted, hash_many_over_pool keeps its storage-based piece cut.
+         if out.len() < 2 || out.len().saturating_mul(batch.slot().max(crate::BLOCK_LEN)) < crate::lanes::MIN_SPLIT_LEN {
+-            return hash_many(mode, batch, out);
++            return hash_many(mode, &batch, out);
+         }
+         // Check the output count against the whole batch before taking
+         // `batch.part(0..out.len())`, which would otherwise silently hash a
+@@ -836,23 +684,23 @@ pub mod throughput {
+         crate::lanes::hash_many_in(kind, key, ctx_key, context, batch.part(0..out.len()), out);
+     }
+ 
+-    /// [`hash_blocks`], eligible to use other CPU cores above the split threshold:
+-    /// always the same [`Hash`](struct@Hash) as single-threaded `hash_blocks`. For a
+-    /// message whose bytes are not in blocks (a mapped file, say),
+-    /// [`update_multithreaded`] into a [`Hasher`] takes any slice, at the same
+-    /// speed on the i7-12700K from 512 KiB to 1 GiB (about 1% slower at 1 MiB).
++    /// [`convenience::hash_with`](crate::convenience::hash_with), eligible to
++    /// use other CPU cores above the split threshold: always the same
++    /// [`Hash`](struct@Hash) as single-threaded hashing, accepting any `&[u8]`
++    /// slice directly without block alignment or padding.
+     ///
+     /// ```
+-    /// # blake3_servil::initialize_multithreaded(None);
+-    /// use blake3_servil::{Mode, throughput::{self, Block, Blocks}};
+-    /// let message = vec![Block::ZERO; 1 << 14];
+-    /// let hash = throughput::hash_multithreaded(Mode::Plain, Blocks::from(&message[..]));
+-    /// assert_eq!(hash, blake3_servil::convenience::hash(&[0u8; 1 << 20]));
++    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
++    /// use blake3_servil_multithreaded::{Mode, throughput};
++    /// let message = vec![0u8; 1 << 20];
++    /// let hash = throughput::hash_multithreaded(Mode::Plain, &message);
++    /// assert_eq!(hash, blake3_servil_multithreaded::convenience::hash(&message));
+     /// ```
+     ///
+     /// **Speed**, on an Apple M4 Max (16 cores): below 512 KiB (an
+     /// implementation heuristic, not a frozen contract) it hashes on the
+-    /// calling thread, at [`hash_blocks`]'s speed; from 512 KiB it is eligible to
++    /// calling thread, at [`convenience::hash_with`](crate::convenience::hash_with)'s
++    /// speed; from 512 KiB it is eligible to
+     /// use available worker threads too: about 14 GB/s at 1 MiB, 21 GB/s
+     /// at 4 MiB, and 26 to 29 GB/s from 16 MiB, 2 to 5 times
+     /// [`hash`](crate::convenience::hash). Idle workers park between calls
+@@ -879,15 +727,29 @@ pub mod throughput {
+     // Inlined, so a constant mode folds to its constants (as
+     // convenience::hash is: no mode stored for the call to read).
+     #[inline]
+-    pub fn hash_multithreaded(mode: Mode, input: Blocks<'_>) -> Hash {
++    pub fn hash_multithreaded(mode: Mode, input: &[u8]) -> Hash {
+         crate::lanes::require();
+         // The short path first and inline, so a small input costs what
+         // hash costs; everything the pool needs is behind the call after.
+         if input.len() < crate::lanes::MIN_SPLIT_LEN {
+-            return hash_blocks(mode, input);
++            // On AArch64, keep >= 32 KiB on `TreeHasher::hash` (no cold
++            // kernel-code prefetch); below that threshold (and for every
++            // `< MIN_SPLIT_LEN` input on x86-64, where `convenience` does no
++            // prefetch), delegate directly to `convenience::hash` / `hash_with`
++            // so `hash_multithreaded` shares the same compact cold entry point
++            // as single-threaded hashing with no `Domain` copy or duplicated
++            // inlined `chunk_root` code.
++            #[cfg(target_arch = "aarch64")]
++            if input.len() >= 32 * 1024 {
++                return TreeHasher::new(mode).hash(input);
++            }
++            return match mode {
++                Mode::Plain => blake3_servil_core::convenience::hash(input),
++                _ => blake3_servil_core::convenience::hash_with(mode, input),
++            };
+         }
+         let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
+-        crate::lanes::hash_in(kind, key, ctx_key, context, input.as_bytes())
++        crate::lanes::hash_in(kind, key, ctx_key, context, input)
+     }
+ 
+     /// [`hash_each`], using other CPU cores for collections whose small items
+@@ -896,8 +758,8 @@ pub mod throughput {
+     /// Requires `out.len() == items.len()`.
+     ///
+     /// ```
+-    /// # blake3_servil::initialize_multithreaded(None);
+-    /// use blake3_servil::{Mode, throughput::{self, Block, Blocks}};
++    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
++    /// use blake3_servil_multithreaded::{Mode, throughput::{self, Block, Blocks}};
+     /// let mut storage: Vec<Vec<Block>> = (0..100).map(|i| vec![Block([i as u8; 64]); (1000 * i as usize).div_ceil(64)]).collect();
+     /// let items: Vec<Blocks<'_>> = storage.iter_mut().enumerate().map(|(i, b)| Blocks::from_mut(b, 1000 * i)).collect();
+     /// let (mut a, mut b) = (vec![[0u8; 32]; 100], vec![[0u8; 32]; 100]);
+diff --git a/threads/src/park.rs b/threads/src/park.rs
+index c56292b9..08b53c08 100644
+--- a/threads/src/park.rs
++++ b/threads/src/park.rs
+@@ -129,6 +129,11 @@ impl Park {
+     /// local bits set and wake an extra local worker; progress never depends on
+     /// this check because the existing progress wake remains unconditional.
+     pub(crate) fn wake_if_place_asleep(&self) -> bool {
++        self.wake_if_place_asleep_filtered(|_| true)
++    }
++
++    /// Like [`wake_if_place_asleep`], preferring a local parked worker matching `accept`.
++    pub(crate) fn wake_if_place_asleep_filtered(&self, mut accept: impl FnMut(usize) -> bool) -> bool {
+         let Some((places, _, here)) = self.near.get() else {
+             return false;
+         };
+@@ -138,7 +143,7 @@ impl Park {
+         if self.parked.iter().zip(mine.iter()).any(|(word, &mask)| mask != 0 && (word.load() & mask) != mask) {
+             return false;
+         }
+-        self.wake_one_of(Some(mine))
++        self.wake_one_of_filtered(Some(mine), &mut accept) || self.wake_one_of(Some(mine))
+     }
+ 
+     /// Wake one parked worker of the waker's own place, if any (any
+@@ -157,16 +162,68 @@ impl Park {
+         assert!(self.near.set((places, beside, here)).is_ok(), "the workers' places are set once");
+     }
+ 
++    /// Wake one parked worker matching `accept` (preferring the waker's own
++    /// place, then its socket, then any place unless `near_only` is set).
++    /// When `spill_past_skipped` is false and the caller's own place has a
++    /// parked worker rejected by `accept` (e.g. the producer's SMT sibling)
++    /// while other local workers are awake, returns false instead of spilling
++    /// small-message work across CCX caches.
++    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
++    pub(crate) fn wake_one_filtered(&self, near_only: bool, spill_past_skipped: bool, mut accept: impl FnMut(usize) -> bool) -> bool {
++        if let Some((places, beside, here)) = self.near.get() {
++            let here = here();
++            if let Some(mine) = places.get(here) {
++                if self.wake_one_of_filtered(Some(mine), &mut accept) {
++                    return true;
++                }
++                if near_only {
++                    return false;
++                }
++                if !spill_past_skipped && self.parked.iter().zip(mine.iter()).any(|(w, &m)| (w.load() & m) != 0) {
++                    return false;
++                }
++            }
++            if beside.get(here).is_some_and(|b| self.wake_one_of_filtered(Some(b), &mut accept)) {
++                return true;
++            }
++        }
++        self.wake_one_of_filtered(None, &mut accept)
++    }
++
++    /// Whether at least one worker other than `me` is currently awake (not parked).
++    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
++    pub(crate) fn has_other_awake(&self, me: usize) -> bool {
++        let mut parked_others = 0usize;
++        for (i, word) in self.parked.iter().enumerate() {
++            let mut bits = word.load();
++            if i == me / 64 {
++                bits &= !(1u64 << (me % 64));
++            }
++            parked_others += bits.count_ones() as usize;
++        }
++        parked_others + 1 < self.handles.len()
++    }
++
+     /// [`Park::wake_one`] among the workers of `among` (None: all).
+     fn wake_one_of(&self, among: Option<&[u64]>) -> bool {
++        self.wake_one_of_filtered(among, |_| true)
++    }
++
++    /// [`Park::wake_one`] among the workers of `among` (None: all) passing `accept`.
++    fn wake_one_of_filtered(&self, among: Option<&[u64]>, mut accept: impl FnMut(usize) -> bool) -> bool {
+         for (i, (word, handles)) in self.parked.iter().zip(self.handles.chunks(64)).enumerate() {
+             let mask = among.map_or(u64::MAX, |m| m[i]);
+             let mut bits = word.load() & mask;
+             while bits != 0 {
+-                let bit = 1u64 << bits.trailing_zeros();
++                let tz = bits.trailing_zeros() as usize;
++                let bit = 1u64 << tz;
++                if !accept(i * 64 + tz) {
++                    bits &= !bit;
++                    continue;
++                }
+                 let before = word.fetch_and(!bit);
+                 if before & bit != 0 {
+-                    handles[bit.trailing_zeros() as usize].get().expect("a parked worker has set its thread").unpark();
++                    handles[tz].get().expect("a parked worker has set its thread").unpark();
+                     return true;
+                 }
+                 bits = before & !bit & mask;
+@@ -482,4 +539,64 @@ pub(crate) mod test {
+             }
+         }
+     }
++
++    /// Filtered wakes (`wake_one_filtered`, `wake_if_place_asleep_filtered`)
++    /// and `has_other_awake` (BLAKE3 #237): skip rejected sibling workers,
++    /// respect `near_only` and `spill_past_skipped`, fall back when only a
++    /// rejected worker sits in an all-asleep place, and handle >64 workers.
++    #[test]
++    #[cfg(not(shuttle))]
++    fn filtered_wakes_and_has_other_awake() {
++        std::thread_local! {
++            static HERE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
++        }
++        let parked_in = |p: &Park, n: usize| -> Vec<usize> { (0..n).filter(|&w| (p.parked[w / 64].load() >> (w % 64)) & 1 == 1).collect() };
++        // Two places in one socket: place 0 = {0, 1}, place 1 = {2, 3}.
++        let park = park_with(4, 4, &[0, 1, 2, 3]);
++        let places: Box<[Box<[u64]>]> = [vec![0b0011u64], vec![0b1100u64]].into_iter().map(Vec::into_boxed_slice).collect();
++        let beside: Box<[Box<[u64]>]> = [vec![0b1111u64], vec![0b1111u64]].into_iter().map(Vec::into_boxed_slice).collect();
++        park.set_places(places, beside, || HERE.with(|h| h.get()));
++
++        // All 4 parked -> no other worker awake for worker 0.
++        assert!(!park.has_other_awake(0));
++
++        // Reject worker 0 (e.g. producer's SMT sibling): wakes worker 1 in place 0.
++        HERE.with(|h| h.set(0));
++        assert!(park.wake_one_filtered(true, false, |w| w != 0));
++        assert_eq!(parked_in(&park, 4), [0, 2, 3]);
++        assert!(park.has_other_awake(0));
++        assert!(!park.has_other_awake(1));
++
++        // Place 0 now has only rejected worker 0 parked:
++        // - near_only = true -> false
++        // - spill_past_skipped = false -> false (do not spill small work off-CCX)
++        // - spill_past_skipped = true -> spills to place 1 (wakes worker 2)
++        assert!(!park.wake_one_filtered(true, true, |w| w != 0));
++        assert!(!park.wake_one_filtered(false, false, |w| w != 0));
++        assert_eq!(parked_in(&park, 4), [0, 2, 3]);
++        assert!(park.wake_one_filtered(false, true, |w| w != 0));
++        assert_eq!(parked_in(&park, 4), [0, 3]);
++
++        // wake_if_place_asleep_filtered prefers non-rejected worker in an
++        // all-asleep place and falls back when only a rejected worker is parked.
++        let p2 = park_with(4, 4, &[0, 1, 2]);
++        let places2: Box<[Box<[u64]>]> = [vec![0b0011u64], vec![0b0100u64]].into_iter().map(Vec::into_boxed_slice).collect();
++        let beside2 = places2.clone();
++        p2.set_places(places2, beside2, || HERE.with(|h| h.get()));
++        HERE.with(|h| h.set(0));
++        assert!(p2.wake_if_place_asleep_filtered(|w| w != 0));
++        assert_eq!(parked_in(&p2, 4), [0, 2]);
++        // Place 1 has only worker 2 parked and rejected: falls back to waking 2.
++        HERE.with(|h| h.set(1));
++        assert!(p2.wake_if_place_asleep_filtered(|w| w != 2));
++        assert_eq!(parked_in(&p2, 4), [0]);
++
++        // Multi-word (>64 workers) has_other_awake.
++        let all70: Vec<usize> = (0..70).collect();
++        let big = park_with(70, 4, &all70);
++        assert!(!big.has_other_awake(67));
++        assert!(big.wake_one_filtered(false, true, |w| w == 69));
++        assert!(big.has_other_awake(67));
++        assert!(!big.has_other_awake(69));
++    }
+ }
+diff --git a/threads/src/pipeline.rs b/threads/src/pipeline.rs
+index ff302480..75dbfdb5 100644
+--- a/threads/src/pipeline.rs
++++ b/threads/src/pipeline.rs
+@@ -21,7 +21,7 @@ use crate::lanes::{MEMBERS, Member, TASK_LEN, Task};
+ #[cfg(target_arch = "aarch64")]
+ use crate::pipeline_wire::ACTION_SME2;
+ use crate::pipeline_wire::{ActionArg, ActionExec, EventRing, IndexRing, ROOM_CLOSING_BIT, RoomRefword};
+-use crate::throughput::{Cv, LastCv, OwnedBatch, Prepared, TreeHasher, level_of};
++use crate::throughput::{Cv, LastCv, OwnedBatch, PipelineBatch, TreeHasher, level_of};
+ use crate::{CHUNK_LEN, Hash, Mode, OUT_LEN};
+ use core::future::Future;
+ use core::marker::PhantomData;
+@@ -180,21 +180,11 @@ impl Drop for Lent<'_> {
+     #[inline]
+     fn drop(&mut self) {
+         if self.completed.load(Ordering::Acquire) < self.epoch {
+-            stop_process("blake3-servil: a Pipeline Lent guard was dropped before its message finished hashing\n");
++            crate::lanes::stop();
+         }
+     }
+ }
+ 
+-/// Say why, and end the process: a breach after which a worker would read
+-/// freed memory. As the pool's own stop, the words go straight to
+-/// descriptor 2: `std::io::stderr` takes a lock, and a thread that holds
+-/// it while it waits for this one would wait for ever.
+-#[cold]
+-#[inline(never)]
+-fn stop_process(why: &str) -> ! {
+-    crate::lanes::stop(why)
+-}
+-
+ use crate::waker::WakerSlot;
+ 
+ /// Lock-free pre-allocated rooms buffer and per-room credit reference counts.
+@@ -505,7 +495,7 @@ impl PipeStorage {
+                 })
+                 .collect(),
+             hashes: (0..messages).map(|_| UnsafeCell::new([0u8; OUT_LEN])).collect(),
+-            cvs: (0..messages).map(|_| UnsafeCell::new(PieceValues { whole: [Cv::unset(); MAX_SLOT_PIECES], last: None })).collect(),
++            cvs: (0..messages).map(|_| UnsafeCell::new(PieceValues { whole: [None; MAX_SLOT_PIECES], last: None })).collect(),
+             slot_done: (0..messages).map(|_| Aligned128(AtomicBool::new(true))).collect(),
+             tasks_left: (0..messages).map(|_| Aligned128(AtomicUsize::new(0))).collect(),
+             multi: (0..messages).map(|_| UnsafeCell::new(MultiDesc::empty())).collect(),
+@@ -516,7 +506,7 @@ impl PipeStorage {
+                     offset: UnsafeCell::new(0),
+                     len: UnsafeCell::new(0),
+                     index: UnsafeCell::new(0),
+-                    out: Aligned128(UnsafeCell::new(RoomValue::Whole(Cv::unset()))),
++                    out: Aligned128(UnsafeCell::new(RoomValue::Empty)),
+                     done: Aligned128(AtomicBool::new(true)),
+                     next: UnsafeCell::new(NONE),
+                 })
+@@ -665,6 +655,7 @@ struct PieceNode {
+ 
+ #[derive(Clone, Copy)]
+ enum RoomValue {
++    Empty,
+     // A first room might be the whole message. Keep both children of its root.
+     First([Cv; 2]),
+     Whole(Cv),
+@@ -672,7 +663,7 @@ enum RoomValue {
+ }
+ 
+ struct PieceValues {
+-    whole: [Cv; MAX_SLOT_PIECES],
++    whole: [Option<Cv>; MAX_SLOT_PIECES],
+     last: Option<LastCv>,
+ }
+ 
+@@ -958,7 +949,7 @@ impl PipeStorage {
+                     let value = tree.subtree_cv(level, piece_idx as u64, bytes);
+                     // Sound: a separate slot for each index (submit_multi_slice
+                     // limits the count); form no borrow of other workers' slots.
+-                    unsafe { core::ptr::addr_of_mut!((*values).whole).cast::<Cv>().add(piece_idx).write(value) };
++                    unsafe { core::ptr::addr_of_mut!((*values).whole).cast::<Option<Cv>>().add(piece_idx).write(Some(value)) };
+                 }
+                 core::ptr::addr_of!(self.tasks_left[slot].0)
+             }
+@@ -988,41 +979,43 @@ impl PipeStorage {
+ 
+ /// Settle the lazy merges of `count` equal-size pieces. The 1-bits of
+ /// `count` name the whole subtrees left on the stack, largest first.
+-fn merge_pieces(tree: &TreeHasher, stack: &mut [Cv], mut used: usize, count: u64) -> usize {
++fn merge_pieces(tree: &TreeHasher, stack: &mut [Option<Cv>], mut used: usize, count: u64) -> usize {
+     let merges = used.saturating_sub(count.count_ones() as usize);
+     for _ in 0..merges {
+-        stack[used - 2] = tree.parent_cv(&stack[used - 2], &stack[used - 1]);
++        let left = stack[used - 2].expect("occupied piece stack slot");
++        let right = stack[used - 1].expect("occupied piece stack slot");
++        stack[used - 2] = Some(tree.parent_cv(&left, &right));
+         used -= 1;
+     }
+     used
+ }
+ 
+ /// Add a whole piece. The same fold serves slice pieces and rooms.
+-fn push_piece(tree: &TreeHasher, stack: &mut [Cv], used: &mut usize, preceding: u64, piece: Cv) {
++fn push_piece(tree: &TreeHasher, stack: &mut [Option<Cv>], used: &mut usize, preceding: u64, piece: Cv) {
+     let n = merge_pieces(tree, stack, *used, preceding);
+-    stack[n] = piece;
++    stack[n] = Some(piece);
+     *used = n + 1;
+ }
+ 
+ /// The whole subtrees meet the final piece on the right edge. Check the
+ /// root against the submitted length.
+-fn finish_pieces(tree: &TreeHasher, stack: &mut [Cv], used: usize, count: u64, mut last: LastCv, len: u64) -> Hash {
++fn finish_pieces(tree: &TreeHasher, stack: &mut [Option<Cv>], used: usize, count: u64, mut last: LastCv, len: u64) -> Hash {
+     let used = merge_pieces(tree, stack, used, count);
+     let (first, rest) = stack[..used].split_first().expect("a whole piece before the last");
+     for left in rest.iter().rev() {
+-        last = tree.last_parent_cv(left, &last);
++        last = tree.last_parent_cv(&left.expect("occupied piece stack slot"), &last);
+     }
+-    tree.root_hash(first, &last, len)
++    tree.root_hash(&first.expect("occupied piece stack slot"), &last, len)
+ }
+ 
+-fn fold_multi_cvs(tree: &TreeHasher, whole: &[Cv], last: LastCv, len: u64) -> Hash {
++fn fold_multi_cvs(tree: &TreeHasher, whole: &[Option<Cv>], last: LastCv, len: u64) -> Hash {
+     // There is always a separate last piece. Below a power-of-two cap,
+     // no push needs more slots than the cap's base-two logarithm.
+     const { assert!(MAX_SLOT_PIECES.is_power_of_two()) };
+-    let mut stack = [Cv::unset(); MAX_SLOT_PIECES.ilog2() as usize];
++    let mut stack: [Option<Cv>; MAX_SLOT_PIECES.ilog2() as usize] = [const { None }; MAX_SLOT_PIECES.ilog2() as usize];
+     let mut used = 0;
+-    for (i, &value) in whole.iter().enumerate() {
+-        push_piece(tree, &mut stack, &mut used, i as u64, value);
++    for (i, value) in whole.iter().enumerate() {
++        push_piece(tree, &mut stack, &mut used, i as u64, value.expect("every piece supplied its value"));
+     }
+     finish_pieces(tree, &mut stack, used, whole.len() as u64, last, len)
+ }
+@@ -1185,8 +1178,8 @@ process_static! {
+ /// done.
+ ///
+ /// ```
+-/// # blake3_servil::initialize_multithreaded(None);
+-/// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
++/// # blake3_servil_multithreaded::initialize_multithreaded(None);
++/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
+ /// // A client's next bytes, or the error of one that went away.
+ /// async fn read(client: u32, into: &mut [u8]) -> std::io::Result<usize> {
+ ///     if client == 1 {
+@@ -1308,24 +1301,24 @@ struct PipelineBufs {
+ // good (BLAKE3 #417: a `&[u8]` was an owner, and safe code could free the
+ // bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
+ // is unsafe for that reason.
+-// `P: Prepared + 'static`: prepared batches passed to [`Pipeline::batch`]
+-// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<64>`)
+-// must likewise outlive any forgotten pipeline.
+-impl<T, B: 'static, P: Prepared + 'static> Pipeline<T, B, P> {
++// `P: PipelineBatch`: crate-sealed `'static` move-stable prepared batches
++// passed to [`Pipeline::batch`] (`OwnedBatch` by default, or `Packed<16>`,
++// `Packed<32>`, `Packed<64>`) must likewise outlive any forgotten pipeline.
++impl<T, B: 'static, P: PipelineBatch> Pipeline<T, B, P> {
+     /// Create a pipeline in `mode` with fixed memory `limits`.
+     ///
+     /// Type parameters default to `B = ()` (rooms/loans only) and
+     /// `P = OwnedBatch`. Specify `B` (e.g. `Pipeline::<T, Vec<u8>>::new`) to
+     /// submit owned message buffers via [`Pipeline::owned`], and/or `P` (e.g.
+-    /// `Pipeline::<T, (), Packed<32>>::new`) to submit a specific [`Prepared`]
++    /// `Pipeline::<T, (), Packed<32>>::new`) to submit a specific [`PipelineBatch`]
+     /// batch type via [`Pipeline::batch`].
+     ///
+     /// ```
+-    /// use blake3_servil::{Mode, throughput::{Limits, Pipeline}};
++    /// use blake3_servil_multithreaded::{Mode, throughput::{Limits, Pipeline}};
+     /// fn pipeline_of<B: AsRef<[u8]> + 'static>(_first: B) -> Pipeline<(), B> {
+     ///     Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 })
+     /// }
+-    /// # blake3_servil::initialize_multithreaded(None);
++    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+     /// let _ = pipeline_of(vec![0u8; 64]);
+     /// ```
+     ///
+@@ -1333,7 +1326,7 @@ impl<T, B: 'static, P: Prepared + 'static> Pipeline<T, B, P> {
+     /// this fails for that reason):
+     ///
+     /// ```compile_fail
+-    /// use blake3_servil::{Mode, throughput::{Limits, Pipeline}};
++    /// use blake3_servil_multithreaded::{Mode, throughput::{Limits, Pipeline}};
+     /// fn pipeline_of<'a>(_first: &'a [u8]) -> Pipeline<(), &'a [u8]> {
+     ///     Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 })
+     /// }
+@@ -1408,10 +1401,10 @@ impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
+     }
+ }
+ 
+-impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
++impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
+     /// Hash `batch` into `digests` and return both in [`Event::Batch`].
+     ///
+-    /// Accepts any `'static` [`Prepared`] batch type `P` chosen when the
++    /// Accepts any [`PipelineBatch`] type `P` chosen when the
+     /// pipeline was constructed ([`OwnedBatch`] by default, or
+     /// [`Packed<N>`](crate::throughput::Packed) via [`Pipeline::new`]).
+     ///
+@@ -1433,7 +1426,8 @@ impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
+             }
+         }
+         let guard = AbortSlotOnUnwind { pipe: self, s };
+-        crate::assert_slots(batch.bytes(), batch.message_len(), batch.slot(), digests.len());
++        let checked = batch.as_part();
++        crate::assert_slots(checked.bytes(), checked.message_len(), checked.slot(), digests.len());
+         core::mem::forget(guard);
+         self.open_messages -= 1;
+ 
+@@ -1441,9 +1435,10 @@ impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
+         // batch and digests stay in the move-insensitive raw slot until its
+         // event reads them out or the Pipeline's drop drops them.
+         let hold = unsafe { (*self.batches.slot(s)).write((batch, digests)) };
+-        let msg_len = hold.0.message_len();
+-        let slot_len = hold.0.slot();
+-        let bytes = hold.0.bytes();
++        let part = hold.0.as_part();
++        let msg_len = part.message_len();
++        let slot_len = part.slot();
++        let bytes = part.bytes();
+         let count = hold.1.len();
+         let digests_ptr = hold.1.as_mut_ptr();
+         let work_slot = slot_len.max(crate::BLOCK_LEN);
+@@ -1935,7 +1930,7 @@ impl<T, B, P> Pipeline<T, B, P> {
+         rs.tail_piece = pnode;
+ 
+         let arg = ActionArg::RoomPiece { pnode, exec: ActionExec::from_flags(self.slots[s].mode != SlotMode::Default, written >= SME2_MIN_LEN) }.encode();
+-        self.dispatch_one(arg);
++        self.dispatch_one(arg, true);
+     }
+ 
+     fn alloc_piece_node(&mut self, current_slot: usize) -> u32 {
+@@ -2350,16 +2345,20 @@ impl<T, B, P> Pipeline<T, B, P> {
+         let arg = if count == 1 && self.local_bytes >= ROOM_LEN && self.bufs.local_rooms[0] != NONE { base | ACTION_SME2 } else { base };
+         #[cfg(not(target_arch = "aarch64"))]
+         let arg = base;
+-        self.dispatch_one(arg);
++        #[cfg(target_os = "linux")]
++        let producer_copying = self.bufs.local_rooms[0] != NONE && self.local_bytes >= ROOM_LEN;
++        #[cfg(not(target_os = "linux"))]
++        let producer_copying = false;
++        self.dispatch_one(arg, producer_copying);
+     }
+ 
+     #[inline]
+-    fn dispatch_one(&mut self, arg: u64) {
+-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false);
++    fn dispatch_one(&mut self, arg: u64, producer_copying: bool) {
++        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false, producer_copying);
+     }
+ 
+     fn dispatch_many(&mut self, count: usize, near: bool) {
+-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near);
++        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near, false);
+     }
+ 
+     #[inline(always)]
+@@ -2410,6 +2409,7 @@ impl<T, B, P> Pipeline<T, B, P> {
+             let cvs = unsafe { &mut (*st.cvs[s].get()).whole };
+             if ended && rs.merged_pieces + 1 == rs.len.div_ceil(ROOM_LEN as u64) {
+                 let root = match out {
++                    RoomValue::Empty => unreachable!("completed piece has a value"),
+                     RoomValue::First([left, right]) => tree.root_hash(&left, &right.into(), rs.len),
+                     RoomValue::Whole(cv) => finish_pieces(tree, cvs, rs.stack_len, rs.merged_pieces, cv.into(), rs.len),
+                     RoomValue::Last(last) => finish_pieces(tree, cvs, rs.stack_len, rs.merged_pieces, last, rs.len),
+@@ -2420,6 +2420,7 @@ impl<T, B, P> Pipeline<T, B, P> {
+                 return;
+             }
+             let cv = match out {
++                RoomValue::Empty => unreachable!("completed piece has a value"),
+                 RoomValue::First([left, right]) => tree.parent_cv(&left, &right),
+                 RoomValue::Whole(cv) => cv,
+                 RoomValue::Last(_) => panic!("a short room is the last piece"),
+@@ -2549,7 +2550,7 @@ impl<T, B, P> Pipeline<T, B, P> {
+ impl<T, B, P> Drop for Pipeline<T, B, P> {
+     fn drop(&mut self) {
+         if self.has_in_flight_work() {
+-            stop_process("blake3-servil: Pipeline dropped while worker tasks are still in flight\n");
++            crate::lanes::stop();
+         }
+         // Release any credits held on uncommitted short rooms sitting in un-ended slots
+         // (e.g. during panic unwind after a precondition check failed with zero workers running).
+@@ -2666,13 +2667,16 @@ impl OpenSlotMode for OverrideOpenMode {
+ }
+ 
+ #[inline]
+-fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, storage: *const PipeStorage, args: &[u64], near: bool) {
++fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, storage: *const PipeStorage, args: &[u64], near: bool, producer_copying: bool) {
+     let ctx = storage as *const ();
+     match source_slot {
+-        // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
+-        // source (whose runner is `PipeStorage::run_action`), and
+-        // `*storage` stays live until every published action finishes.
+-        Some(_) => unsafe { pipe_slot.source.publish_actions(ctx, args, near) },
++        Some(_) => {
++            pipe_slot.source.set_producer_copying(producer_copying);
++            // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
++            // source (whose runner is `PipeStorage::run_action`), and
++            // `*storage` stays live until every published action finishes.
++            unsafe { pipe_slot.source.publish_actions(ctx, args, near) };
++        }
+         None => {
+             for &arg in args {
+                 // Sound: `ctx` is this Pipeline's live `PipeStorage`, as `run_action` requires.
+@@ -2853,8 +2857,8 @@ fn prepare_thread() {
+ /// Two messages open at once, fed in turns, with `Pipeline` called again while
+ /// handling a completed event:
+ /// ```
+-/// # blake3_servil::initialize_multithreaded(None);
+-/// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
++/// # blake3_servil_multithreaded::initialize_multithreaded(None);
++/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
+ ///
+ /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
+ /// block_on(async {
+@@ -2892,8 +2896,8 @@ fn prepare_thread() {
+ /// A task holding a `Pipeline`, `Message`, and `Room` across `.await` is `Send`
+ /// and `'static` (what `tokio::spawn` requires):
+ /// ```
+-/// # blake3_servil::initialize_multithreaded(None);
+-/// use blake3_servil::{Mode, throughput::{Limits, Pipeline, block_on}};
++/// # blake3_servil_multithreaded::initialize_multithreaded(None);
++/// use blake3_servil_multithreaded::{Mode, throughput::{Limits, Pipeline, block_on}};
+ /// fn assert_send_static<F: core::future::Future + Send + 'static>(f: F) -> F { f }
+ /// async fn read(into: &mut [u8]) -> usize { into[..5].copy_from_slice(b"hello"); 5 }
+ ///
+@@ -2917,7 +2921,7 @@ fn prepare_thread() {
+ ///
+ /// A message used after `end` is refused by the compiler:
+ /// ```compile_fail,E0382
+-/// use blake3_servil::throughput::{Pipeline, Room};
++/// use blake3_servil_multithreaded::throughput::{Pipeline, Room};
+ /// async fn bad(pipeline: &mut Pipeline<u64>, room: &mut Room) {
+ ///     let mut m = pipeline.message(1, None).await;
+ ///     pipeline.end(m);
+@@ -2927,7 +2931,7 @@ fn prepare_thread() {
+ ///
+ /// A lent buffer cannot be freed while its [`Lent`] guard lives:
+ /// ```compile_fail,E0505
+-/// use blake3_servil::throughput::Pipeline;
++/// use blake3_servil_multithreaded::throughput::Pipeline;
+ /// async fn bad(pipeline: &mut Pipeline<u64>) {
+ ///     let buffer = vec![0u8; 1024];
+ ///     let m = pipeline.message(1, None).await;
+@@ -2940,7 +2944,7 @@ fn prepare_thread() {
+ ///
+ /// nor mutated while its [`Lent`] guard lives:
+ /// ```compile_fail,E0502
+-/// use blake3_servil::throughput::Pipeline;
++/// use blake3_servil_multithreaded::throughput::Pipeline;
+ /// async fn bad(pipeline: &mut Pipeline<u64>) {
+ ///     let mut buffer = vec![0u8; 1024];
+ ///     let m = pipeline.message(1, None).await;
+@@ -2953,8 +2957,8 @@ fn prepare_thread() {
+ ///
+ /// Held until the event exists, `lent` compiles and drops cleanly before the buffer:
+ /// ```
+-/// # blake3_servil::initialize_multithreaded(None);
+-/// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
++/// # blake3_servil_multithreaded::initialize_multithreaded(None);
++/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
+ /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+ /// block_on(async {
+ ///     let buffer = vec![9u8; 1 << 20];
+@@ -2970,7 +2974,7 @@ fn prepare_thread() {
+ ///
+ /// `Pipeline::new` (without owner type) exposes no `owned` method:
+ /// ```compile_fail,E0599
+-/// use blake3_servil::throughput::Pipeline;
++/// use blake3_servil_multithreaded::throughput::Pipeline;
+ /// async fn bad(pipeline: &mut Pipeline<u64>) {
+ ///     let m = pipeline.message(1, None).await;
+ ///     pipeline.owned(m, ());
+@@ -2979,7 +2983,7 @@ fn prepare_thread() {
+ ///
+ /// A batch over borrowed blocks is refused on the default pipeline (`OwnedBatch` required):
+ /// ```compile_fail,E0308
+-/// use blake3_servil::throughput::{Batch, Block, Pipeline};
++/// use blake3_servil_multithreaded::throughput::{Batch, Block, Pipeline};
+ /// async fn bad(pipeline: &mut Pipeline<u64>, blocks: &[Block]) {
+ ///     let batch = Batch::from_blocks(blocks, 64);
+ ///     let m = pipeline.message(1, None).await;
+@@ -2989,7 +2993,7 @@ fn prepare_thread() {
+ ///
+ /// Even a `Batch<'static>` pipeline refuses non-`'static` borrowed blocks:
+ /// ```compile_fail,E0521
+-/// use blake3_servil::throughput::{Batch, Block, Pipeline};
++/// use blake3_servil_multithreaded::throughput::{Batch, Block, Pipeline};
+ /// async fn bad(pipeline: &mut Pipeline<u64, (), Batch<'static>>, blocks: &[Block]) {
+ ///     let batch = Batch::from_blocks(blocks, 64);
+ ///     let m = pipeline.message(1, None).await;
+@@ -2999,7 +3003,7 @@ fn prepare_thread() {
+ ///
+ /// Two concurrent waits on one pipeline are refused (`&mut Pipeline`):
+ /// ```compile_fail,E0499
+-/// use blake3_servil::throughput::Pipeline;
++/// use blake3_servil_multithreaded::throughput::Pipeline;
+ /// async fn bad(pipeline: &mut Pipeline<u64>) {
+ ///     let slot = pipeline.message(1, None);
+ ///     let ev = pipeline.ready();
+diff --git a/threads/src/pipeline_wire.rs b/threads/src/pipeline_wire.rs
+index 4a151619..576ebdc1 100644
+--- a/threads/src/pipeline_wire.rs
++++ b/threads/src/pipeline_wire.rs
+@@ -218,7 +218,7 @@ impl ActionArg {
+         let clean = arg & !ACTION_SME2;
+         let kind = clean >> 61;
+         let a = u32::try_from((clean >> 32) & u64::from(Self::MAX_A)).expect("29-bit field fits u32");
+-        let b = u32::from_le_bytes(clean.to_le_bytes()[..4].try_into().unwrap());
++        let b = clean as u32;
+         match kind {
+             0 => ActionArg::Group { group: a, custom_slot: b },
+             1 => ActionArg::RoomPiece { pnode: a, exec: ActionExec::from_flags(b != 0, sme2) },
+diff --git a/threads/src/sync.rs b/threads/src/sync.rs
+new file mode 100644
+index 00000000..7a029696
+--- /dev/null
++++ b/threads/src/sync.rs
+@@ -0,0 +1,181 @@
++//! Standard-library concurrency primitives shared across the Shuttle-tested
++//! concurrency modules (`action_ring`, `finish`, `park`, `waker`, `pipeline`).
++//!
++//! Each `tests/shuttle_*.rs` harness compiles the corresponding production
++//! source file beside its own Shuttle-backed `*_sync` module so model checking
++//! exercises the exact production code with zero copy drift. Keeping the
++//! five thin scoped re-export submodules here deduplicates `SeqAtomicUsize`,
++//! `SeqAtomicU64`, and `seq_fence()` while preserving the compile-time
++//! `SeqCst`-only boundary (`finish`, `park`, and `waker` cannot import
++//! `Ordering`).
++
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
++
++pub(crate) struct SeqAtomicUsize(AtomicUsize);
++impl SeqAtomicUsize {
++    #[inline(always)]
++    pub(crate) fn new(v: usize) -> Self {
++        Self(AtomicUsize::new(v))
++    }
++    #[inline(always)]
++    pub(crate) fn load(&self) -> usize {
++        self.0.load(Ordering::SeqCst)
++    }
++    #[inline(always)]
++    pub(crate) fn store(&self, v: usize) {
++        self.0.store(v, Ordering::SeqCst);
++    }
++    #[inline(always)]
++    pub(crate) fn fetch_add(&self, v: usize) -> usize {
++        self.0.fetch_add(v, Ordering::SeqCst)
++    }
++    #[inline(always)]
++    pub(crate) fn fetch_or(&self, v: usize) -> usize {
++        self.0.fetch_or(v, Ordering::SeqCst)
++    }
++    #[inline(always)]
++    pub(crate) fn fetch_and(&self, v: usize) -> usize {
++        self.0.fetch_and(v, Ordering::SeqCst)
++    }
++    #[inline(always)]
++    pub(crate) fn compare_exchange(&self, cur: usize, new: usize) -> Result<usize, usize> {
++        self.0.compare_exchange(cur, new, Ordering::SeqCst, Ordering::SeqCst)
++    }
++}
++
++pub(crate) struct SeqAtomicU64(AtomicU64);
++impl SeqAtomicU64 {
++    #[inline(always)]
++    pub(crate) fn new(v: u64) -> Self {
++        Self(AtomicU64::new(v))
++    }
++    #[inline(always)]
++    pub(crate) fn load(&self) -> u64 {
++        self.0.load(Ordering::SeqCst)
++    }
++    #[cfg(test)]
++    #[inline(always)]
++    pub(crate) fn store(&self, v: u64) {
++        self.0.store(v, Ordering::SeqCst);
++    }
++    #[cfg(any(target_os = "linux", test))]
++    #[inline(always)]
++    pub(crate) fn swap(&self, v: u64) -> u64 {
++        self.0.swap(v, Ordering::SeqCst)
++    }
++    #[inline(always)]
++    pub(crate) fn fetch_or(&self, v: u64) -> u64 {
++        self.0.fetch_or(v, Ordering::SeqCst)
++    }
++    #[inline(always)]
++    pub(crate) fn fetch_and(&self, v: u64) -> u64 {
++        self.0.fetch_and(v, Ordering::SeqCst)
++    }
++    #[inline(always)]
++    pub(crate) fn compare_exchange(&self, cur: u64, new: u64) -> Result<u64, u64> {
++        self.0.compare_exchange(cur, new, Ordering::SeqCst, Ordering::SeqCst)
++    }
++}
++
++#[inline(always)]
++pub(crate) fn seq_fence() {
++    fence(Ordering::SeqCst);
++}
++
++/// Primitives for `src/action_ring.rs` (Shuttle harness: `tests/shuttle_source_ring.rs`).
++pub(crate) mod action_ring_sync {
++    pub use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
++}
++
++/// Primitives for `src/finish.rs` (Shuttle harness: `tests/shuttle_finish.rs`).
++/// Omits `Ordering` so every atomic op inside `finish.rs` is `SeqCst` at compile time.
++pub(crate) mod finish_sync {
++    pub(crate) use super::SeqAtomicUsize;
++    pub use std::sync::Mutex;
++    pub use std::sync::atomic::AtomicUsize;
++    use std::sync::atomic::Ordering;
++    pub use std::thread;
++
++    #[inline(always)]
++    pub fn load_seqcst(a: &AtomicUsize) -> usize {
++        a.load(Ordering::SeqCst)
++    }
++
++    #[cfg(test)]
++    #[inline(always)]
++    pub fn store_seqcst(a: &AtomicUsize, v: usize) {
++        a.store(v, Ordering::SeqCst);
++    }
++}
++
++/// Primitives for `src/park.rs` (Shuttle harness: `tests/shuttle_park.rs`).
++/// Omits `Ordering` so every atomic op inside `park.rs` is `SeqCst` at compile time.
++pub(crate) mod park_sync {
++    pub(crate) use super::{SeqAtomicU64, seq_fence};
++    pub use std::sync::OnceLock;
++    pub use std::thread;
++}
++
++/// Primitives for `src/waker.rs` (Shuttle harness: `tests/shuttle_waker.rs`).
++/// Omits `Ordering` so every atomic op inside `waker.rs` is `SeqCst` at compile time.
++pub(crate) mod waker_sync {
++    pub(crate) use super::{SeqAtomicUsize, seq_fence};
++    pub use core::cell::UnsafeCell;
++
++    #[inline(always)]
++    pub fn spin() {
++        core::hint::spin_loop();
++    }
++    #[cold]
++    pub fn fail_stop() -> ! {
++        blake3_servil_core::__private::fail_stop()
++    }
++    #[inline(always)]
++    pub unsafe fn with_mut<T, R>(cell: &UnsafeCell<T>, f: impl FnOnce(&mut T) -> R) -> R {
++        // Sound: caller's safety contract guarantees exclusive access to `cell`.
++        f(unsafe { &mut *cell.get() })
++    }
++}
++
++/// Primitives for `src/pipeline.rs` (Shuttle harness: `tests/shuttle_pipeline.rs`).
++pub(crate) mod pipeline_sync {
++    pub use core::cell::UnsafeCell;
++    pub use std::sync::Mutex;
++    pub use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
++    pub use std::thread;
++    pub use std::thread_local;
++    /// A static for the life of the process. (The model's is for one run.)
++    macro_rules! process_static {
++        ($(#[$attribute:meta])* static $name:ident: $kind:ty = $first:expr;) => {
++            $(#[$attribute])*
++            static $name: $kind = $first;
++        };
++    }
++    pub(crate) use process_static;
++    macro_rules! register_storage {
++        ($st:expr) => {};
++    }
++    pub(crate) use register_storage;
++    macro_rules! retire_storage {
++        ($st:expr) => {{
++            // Sound: caller released the final holder reference; free cleanly.
++            unsafe { drop(Box::from_raw($st)) };
++        }};
++    }
++    pub(crate) use retire_storage;
++
++    #[repr(transparent)]
++    pub(crate) struct SlotRef<T: 'static>(&'static T);
++    impl<T: 'static> SlotRef<T> {
++        #[inline(always)]
++        pub(crate) fn new(r: &'static T) -> Self {
++            Self(r)
++        }
++        #[inline(always)]
++        pub(crate) fn get(&self) -> &'static T {
++            self.0
++        }
++        #[inline(always)]
++        pub(crate) fn poison(&self) {}
++    }
++}
+diff --git a/threads/src/waker.rs b/threads/src/waker.rs
+index 7262ed63..f2e3c519 100644
+--- a/threads/src/waker.rs
++++ b/threads/src/waker.rs
+@@ -9,15 +9,14 @@
+ //! atomics and `UnsafeCell` (`waker_sync`), checking both causal race-freedom
+ //! on the stored `Waker` and freedom from lost wakes.
+ 
+-use super::waker_sync::{SeqAtomicUsize, UnsafeCell, seq_fence, spin, with_mut};
++use super::waker_sync::{SeqAtomicUsize, UnsafeCell, fail_stop, seq_fence, spin, with_mut};
+ use core::task::{Context, Waker};
+ 
+-const IDLE: usize = 0;
+ use super::aligned::Aligned128 as Line;
+ 
+-const WRITING: usize = 1;
++const IDLE: usize = 0;
++const LOCKED: usize = 1;
+ const REGISTERED: usize = 2;
+-const WAKING: usize = 3;
+ 
+ /// Ends the process if it is dropped: held across a call that must not
+ /// unwind, and forgotten when the call returns.
+@@ -25,7 +24,7 @@ struct EndOnUnwind;
+ 
+ impl Drop for EndOnUnwind {
+     fn drop(&mut self) {
+-        std::process::abort()
++        fail_stop()
+     }
+ }
+ 
+@@ -36,9 +35,9 @@ pub(crate) struct WakerSlot {
+ 
+ // Sound: the cell is the one part that is not an atomic, and it is
+ // reached only by the thread whose compare-and-swap moved `state` to
+-// WRITING (`register`, `clear`) or to WAKING (`wake_slow`). That is one
+-// thread at a time, and it leaves the state by its own store when it has
+-// done with the cell. The `Waker` in it is `Send` and `Sync` itself.
++// `LOCKED` (`register`, `clear`, `wake_slow`). That is one thread at a
++// time, and it leaves `LOCKED` by its own store once done with the cell.
++// The `Waker` in it is `Send` and `Sync` itself.
+ // (`Send` is derived automatically by the compiler because `UnsafeCell<Option<Waker>>: Send`.)
+ unsafe impl Sync for WakerSlot {}
+ 
+@@ -68,9 +67,9 @@ impl WakerSlot {
+     #[inline(always)]
+     fn install_waker(&self, cx: &Context<'_>) -> Option<Waker> {
+         // Fast path: if already REGISTERED with a waker that `will_wake` the
+-        // caller's, keep it without cloning or running user code under WRITING.
+-        if self.state.0.compare_exchange(REGISTERED, WRITING).is_ok() {
+-            // Sound: WRITING is held exclusively; `Waker::will_wake` compares
++        // caller's, keep it without cloning or running user code under LOCKED.
++        if self.state.0.compare_exchange(REGISTERED, LOCKED).is_ok() {
++            // Sound: LOCKED is held exclusively; `Waker::will_wake` compares
+             // raw data/vtable pointers and invokes no user code.
+             let same = unsafe { with_mut(&self.waker, |slot| slot.as_ref().is_some_and(|w| w.will_wake(cx.waker()))) };
+             self.state.0.store(REGISTERED);
+@@ -81,9 +80,9 @@ impl WakerSlot {
+         let next = cx.waker().clone();
+         loop {
+             let s = self.state.0.load();
+-            if (s == IDLE || s == REGISTERED) && self.state.0.compare_exchange(s, WRITING).is_ok() {
++            if (s == IDLE || s == REGISTERED) && self.state.0.compare_exchange(s, LOCKED).is_ok() {
+                 // Sound: this thread's compare-and-swap made the state
+-                // WRITING, and no other touches the cell until the store
++                // LOCKED, and no other touches the cell until the store
+                 // below ends that.
+                 let old = unsafe { with_mut(&self.waker, |slot| slot.replace(next)) };
+                 self.state.0.store(REGISTERED);
+@@ -99,8 +98,8 @@ impl WakerSlot {
+             if s == IDLE {
+                 return;
+             }
+-            if s == REGISTERED && self.state.0.compare_exchange(REGISTERED, WRITING).is_ok() {
+-                // Sound: as in `register`: WRITING is this thread's, until
++            if s == REGISTERED && self.state.0.compare_exchange(REGISTERED, LOCKED).is_ok() {
++                // Sound: as in `register`: LOCKED is this thread's, until
+                 // the store below.
+                 let old = unsafe { with_mut(&self.waker, Option::take) };
+                 self.state.0.store(IDLE);
+@@ -121,9 +120,9 @@ impl WakerSlot {
+     #[cold]
+     #[inline(never)]
+     fn wake_slow(&self) {
+-        if self.state.0.compare_exchange(REGISTERED, WAKING).is_ok() {
++        if self.state.0.compare_exchange(REGISTERED, LOCKED).is_ok() {
+             // Sound: this thread's compare-and-swap made the state
+-            // WAKING, which keeps `register` and `clear` out of the cell
++            // LOCKED, which keeps `register` and `clear` out of the cell
+             // (they spin) until the store below.
+             let waker = unsafe { with_mut(&self.waker, Option::take) };
+             self.state.0.store(IDLE);
+diff --git a/threads/src/wrappers.rs b/threads/src/wrappers.rs
+index adac1c6c..6d1de869 100644
+--- a/threads/src/wrappers.rs
++++ b/threads/src/wrappers.rs
+@@ -16,9 +16,15 @@ use crate::{Hash, Mode};
+ ///
+ /// # Trait implementations
+ ///
++/// - `AsMut` borrows the inner `blake3_servil_core::OutputReader` mutably
++///   without copying (`#[repr(transparent)]`).
++/// - `AsRef` borrows the inner `blake3_servil_core::OutputReader` without
++///   copying (`#[repr(transparent)]`).
+ /// - `Clone` reads the same output from the same position, with an
+ ///   independent cursor.
+ /// - `Debug` reports the position without disclosing the output or key.
++/// - `From` converts zero-cost between `OutputReader` and
++///   `blake3_servil_core::OutputReader`.
+ /// - `Read` advances by the bytes returned, stopping at position `u64::MAX`.
+ /// - `Seek` moves within the same output, clamping past its end and refusing
+ ///   negative positions and seeks relative to the end.
+@@ -26,6 +32,34 @@ use crate::{Hash, Mode};
+ #[repr(transparent)]
+ pub struct OutputReader(blake3_servil_core::OutputReader);
+ 
++impl From<blake3_servil_core::OutputReader> for OutputReader {
++    #[inline(always)]
++    fn from(inner: blake3_servil_core::OutputReader) -> Self {
++        Self(inner)
++    }
++}
++
++impl From<OutputReader> for blake3_servil_core::OutputReader {
++    #[inline(always)]
++    fn from(reader: OutputReader) -> Self {
++        reader.0
++    }
++}
++
++impl AsRef<blake3_servil_core::OutputReader> for OutputReader {
++    #[inline(always)]
++    fn as_ref(&self) -> &blake3_servil_core::OutputReader {
++        &self.0
++    }
++}
++
++impl AsMut<blake3_servil_core::OutputReader> for OutputReader {
++    #[inline(always)]
++    fn as_mut(&mut self) -> &mut blake3_servil_core::OutputReader {
++        &mut self.0
++    }
++}
++
+ impl OutputReader {
+     #[inline]
+     pub(crate) fn from_core(inner: blake3_servil_core::OutputReader) -> Self {
+@@ -101,23 +135,66 @@ impl std::io::Seek for OutputReader {
+ ///
+ /// # Trait implementations
+ ///
++/// - `AsMut` borrows the inner `blake3_servil_core::convenience::Hasher`
++///   mutably without copying (`#[repr(transparent)]`).
++/// - `AsRef` borrows the inner `blake3_servil_core::convenience::Hasher`
++///   without copying (`#[repr(transparent)]`).
+ /// - `Clone` copies the hashing state (26 KiB: the key, the tree so far and
+ ///   up to the last 16 KiB of the message's bytes), so both hashers go on
+ ///   with the same message, each alone; nothing wipes either copy when it
+ ///   is dropped.
+ /// - `Debug` shows the mode flags and platform, keeping the key and message
+ ///   private.
++/// - `From` converts zero-cost between `Hasher` and
++///   `blake3_servil_core::convenience::Hasher` (for example, wrapping
++///   `TreeHasher::hasher` or interoperating with `#![no_std]` libraries).
+ /// - `Write` feeds every written byte in order; flushing leaves the message
+ ///   unchanged.
+ #[derive(Clone)]
+ #[repr(transparent)]
+ pub struct Hasher(blake3_servil_core::convenience::Hasher);
+ 
++impl From<blake3_servil_core::convenience::Hasher> for Hasher {
++    #[inline(always)]
++    fn from(inner: blake3_servil_core::convenience::Hasher) -> Self {
++        Self(inner)
++    }
++}
++
++impl From<Hasher> for blake3_servil_core::convenience::Hasher {
++    #[inline(always)]
++    fn from(hasher: Hasher) -> Self {
++        hasher.0
++    }
++}
++
++impl AsRef<blake3_servil_core::convenience::Hasher> for Hasher {
++    #[inline(always)]
++    fn as_ref(&self) -> &blake3_servil_core::convenience::Hasher {
++        &self.0
++    }
++}
++
++impl AsMut<blake3_servil_core::convenience::Hasher> for Hasher {
++    #[inline(always)]
++    fn as_mut(&mut self) -> &mut blake3_servil_core::convenience::Hasher {
++        &mut self.0
++    }
++}
++
+ impl Hasher {
+     /// Start hashing a message in `mode`, on the calling thread.
+     #[inline(always)]
+-    pub fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self {
+-        Self(blake3_servil_core::convenience::Hasher::new(mode, length_hint))
++    pub fn new(mode: Mode<'_>) -> Self {
++        Self(blake3_servil_core::convenience::Hasher::new(mode))
++    }
++
++    /// Keep this `Hasher`'s updates and finalization on the calling core's own
++    /// SIMD kernels (avoiding shared SME2 matrix contention on Apple M4/M6 or
++    /// AArch64 SME2 hosts, matching `TreeHasher::on_this_core`).
++    #[inline]
++    pub fn on_this_core(self) -> Self {
++        Self(self.0.on_this_core())
+     }
+ 
+     /// Add the message's next piece, of any length, on the calling thread.
+@@ -153,28 +230,22 @@ impl Hasher {
+ 
+     /// As [`Hasher::update`], reading from any [`std::io::Read`] stream.
+     ///
+-    /// When `length_hint` was supplied to [`Hasher::new`], sizes the read
+-    /// buffer directly for the hinted length (zero-allocation 8 KiB stack
+-    /// buffer under 8 KiB; from 8 KiB upward, a heap buffer rounded up to the
+-    /// next 4 KiB page — `(hint / 4096 + 1) * 4096` — so a single read reaches
+-    /// EOF without a second syscall, rounded to 16 KiB multiples from 128 KiB
+-    /// upward and capped at 256 KiB on non-AArch64 and 1 MiB on AArch64 for SME2,
+-    /// growing up to the unhinted cap if the stream exceeds a low hint). Without a hint,
+-    /// starts on the 8 KiB stack buffer and promotes progressively (`64 KiB`,
++    /// When `length_hint` is `Some(n)` with `n >= 8 KiB`, sizes the read
++    /// buffer directly for the hinted length (rounded up to the next 4 KiB
++    /// page — `(n / 4096 + 1) * 4096` — so a single read reaches EOF without a
++    /// second syscall, aligned to 16 KiB multiples above 64 KiB and capped at
++    /// 256 KiB on non-AArch64 and 1 MiB on AArch64 for SME2, growing up to the
++    /// unhinted cap if the stream exceeds a low hint). With `None` or `< 8 KiB`,
++    /// starts on an 8 KiB stack buffer and promotes progressively (`64 KiB`,
+     /// up to `1 MiB` on AArch64). Every byte read is hashed before returning
+     /// an error.
+-    pub fn update_reader(&mut self, reader: impl std::io::Read) -> std::io::Result<&mut Self> {
+-        // Trigger poison check before touching the reader, matching `update`.
++    pub fn update_reader(&mut self, reader: impl std::io::Read, length_hint: Option<u64>) -> std::io::Result<&mut Self> {
++        // Trigger core entry precondition checks before touching the reader, matching `update`.
+         self.0.update(&[]);
+-        crate::io::copy_wide(reader, self)?;
++        crate::io::copy_wide(reader, self, length_hint)?;
+         Ok(self)
+     }
+ 
+-    #[inline(always)]
+-    pub(crate) fn length_hint(&self) -> Option<u64> {
+-        blake3_servil_core::__private::hasher_length_hint(&self.0)
+-    }
+-
+     #[inline]
+     pub(crate) fn as_core_slice_mut(hashers: &mut [Self]) -> &mut [blake3_servil_core::convenience::Hasher] {
+         // Sound: `Hasher` is `#[repr(transparent)]` over `blake3_servil_core::convenience::Hasher`.
+@@ -200,3 +271,34 @@ impl std::io::Write for Hasher {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::{Cursor, Read, Seek, SeekFrom, Write};
++
++    #[test]
++    fn core_wrapper_interop_roundtrip_and_tree_hasher() {
++        crate::initialize();
++        let tree = crate::throughput::TreeHasher::new(Mode::DeriveKey("wrapper-interop"));
++        let mut h: Hasher = tree.hasher().into();
++        h.write_all(b"hello ").unwrap();
++        h.update_reader(Cursor::new(b"world"), None).unwrap();
++        let core_ref: &blake3_servil_core::convenience::Hasher = h.as_ref();
++        assert_eq!(core_ref.finalize(), tree.hash(b"hello world"));
++        h.as_mut().update(b"!");
++        let core_owned: blake3_servil_core::convenience::Hasher = h.into();
++        let want = tree.hash(b"hello world!");
++        assert_eq!(core_owned.finalize(), want);
++
++        let mut reader: OutputReader = core_owned.finalize_xof().into();
++        let mut buf = [0u8; 32];
++        reader.read_exact(&mut buf).unwrap();
++        assert_eq!(buf, *want.as_bytes());
++        reader.seek(SeekFrom::Start(0)).unwrap();
++        assert_eq!(reader.as_ref().position(), 0);
++        reader.as_mut().set_position(16);
++        let core_reader: blake3_servil_core::OutputReader = reader.into();
++        assert_eq!(core_reader.position(), 16);
++    }
++}
+
