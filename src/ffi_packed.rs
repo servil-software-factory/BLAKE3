@@ -921,7 +921,7 @@ fn hash_one_block_non_mult4_aarch64(messages: &[u8], last_len: usize, key: &CVWo
 /// (`blake3_servil_neon_x3_sha3_one_block`) for non-multiples of 4 when
 /// `FEAT_SHA3` is available (#780, #783).
 #[cfg(target_arch = "aarch64")]
-#[inline(never)]
+#[inline(always)]
 pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]]) {
     let n = outputs.len();
     assert!((3..=15).contains(&n), "x4 one-block count must be in 3..=15, got {n}");
