@@ -34,7 +34,26 @@ def loop_bounds(obj):
     raise Unproved("could not locate hybrid block loop exit")
 
 
-HEAD, EXIT = loop_bounds(prove_sme2.assemble_hybrid())
+_DEFAULT_BOUNDS = None
+
+
+def _bounds(obj=None):
+    global _DEFAULT_BOUNDS
+    if obj is not None:
+        return loop_bounds(obj)
+    if _DEFAULT_BOUNDS is None:
+        _DEFAULT_BOUNDS = loop_bounds(prove_sme2.assemble_hybrid())
+    return _DEFAULT_BOUNDS
+
+
+def __getattr__(name):
+    if name == "HEAD":
+        return _bounds()[0]
+    if name == "EXIT":
+        return _bounds()[1]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 INT = (1, 2, 3, 4, 5, 6, 11, 16)   # the integer chunk's state, words 0-7 (w1-w6, w11, w16)
 
 
@@ -104,10 +123,11 @@ def integer_state(m):
 def half_a(obj, groups=1):
     """Passes 0 to 7: pass 0 checked as it runs, 1 to 7 by induction."""
     from z3 import BitVec as BV
+    head, exit_pc = _bounds(obj)
     s, m, lanes, key, (counter, flags, start, end) = setup(obj, groups)
-    s0 = induction.run_to(m, s.entry, HEAD)
-    s1 = induction.run_to(induction.snapshot(s0), HEAD, HEAD)
-    s2 = induction.run_to(induction.snapshot(s1), HEAD, HEAD)
+    s0 = induction.run_to(m, s.entry, head)
+    s1 = induction.run_to(induction.snapshot(s0), head, head)
+    s2 = induction.run_to(induction.snapshot(s1), head, head)
     kw = spec.words(key)
     for l in range(16):
         pbl.compare(s0, [s0.v[i][l] for i in range(8)], kw, f"lane {l} entering the loop (the key)")
@@ -126,7 +146,7 @@ def half_a(obj, groups=1):
         mk.lengths = {"len_k"}
         h = [[mk.v[i][l] for i in range(8)] for l in range(16)]
         hi = integer_state(mk)
-        ends = induction.paths(mk, HEAD, {HEAD, EXIT})
+        ends = induction.paths(mk, head, {head, exit_pc})
         forget = set()
         import canon
         for e, _ in ends:
@@ -140,7 +160,7 @@ def half_a(obj, groups=1):
         for pos in forget:
             gen.forget(pos)
     for e, _ in ends:
-        if e.stopped_at != HEAD:
+        if e.stopped_at != head:
             raise Unproved("half A leaves the loop")
         last = aarch64.holds(e, K == 7)
         if not last and not aarch64.holds(e, K != 7):
@@ -167,12 +187,13 @@ def half_b(obj, gen_a, s1_a, groups=1):
     position it leaves unknown fresh), switching to chunk 17; 9 to 15 by
     induction, out of the loop after 15 (storing chunk 17's chaining value)."""
     from z3 import BitVec as BV
+    head, exit_pc = _bounds(obj)
     s, m, lanes, key, (counter, flags, start, end) = setup(obj, groups)
     s8 = gen_a.machine(s1_a, BitVecVal(7, 64))   # K = 1 + 7
     s8.assumptions, s8.lengths = [], {"len_k"}
     h8 = [[s8.v[i][l] for i in range(8)] for l in range(16)]
-    s9 = induction.run_to(induction.snapshot(s8), HEAD, HEAD)
-    s10 = induction.run_to(induction.snapshot(s9), HEAD, HEAD)
+    s9 = induction.run_to(induction.snapshot(s8), head, head)
+    s10 = induction.run_to(induction.snapshot(s9), head, head)
     kw = spec.words(key)
     for l in range(16):
         pbl.compare(s9, [s9.v[i][l] for i in range(8)], comp(h8[l], lanes[l], 64 * 8, counter + l, flags), f"lane {l} after pass 8")
@@ -190,16 +211,16 @@ def half_b(obj, gen_a, s1_a, groups=1):
         mk.lengths = {"len_k"}
         h = [[mk.v[i][l] for i in range(8)] for l in range(16)]
         hi = integer_state(mk)
-        ends = induction.paths(mk, HEAD, {HEAD, EXIT})
+        ends = induction.paths(mk, head, {head, exit_pc})
         forget = set()
         import canon
         for e, _ in ends:
             canon.set_context(e.assumptions, e.lengths)
-            if e.stopped_at == HEAD:
+            if e.stopped_at == head:
                 forget.update(b for b in induction.mismatches(e, gen, k + 1)
                               if not (b[0] == "v" and b[1] < 8) and not (b[0] == "x" and b[1] in INT))
             else:
-                # Pass 15 exits to EXIT: still check every frame/callee-saved/predicate/stack/za[1..3]
+                # Pass 15 exits to exit_pc: still check every frame/callee-saved/predicate/stack/za[1..3]
                 # position against gen(k + 1), excluding only the positions checked directly below or
                 # explicitly havoc'd by summary() (v[0..31], za[0], x9, and INT).
                 forget.update(b for b in induction.mismatches(e, gen, k + 1)
@@ -215,9 +236,9 @@ def half_b(obj, gen_a, s1_a, groups=1):
         last = aarch64.holds(e, K == 15)
         if not last and not aarch64.holds(e, K != 15):
             raise Unproved("a path in half B leaves open whether its pass is the last")
-        if last and e.stopped_at != EXIT:
+        if last and e.stopped_at != exit_pc:
             raise Unproved("pass 15 did not exit the block loop")
-        if not last and e.stopped_at != HEAD:
+        if not last and e.stopped_at != head:
             raise Unproved("the loop exits before pass 15")
         for l in range(16):
             f_lane = flags | end if last else flags
@@ -255,7 +276,7 @@ def changes(gen_a, gen_b):
     return xs, stack, preds
 
 
-def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lambda: 0):
+def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lambda: 0, exit_pc=None):
     """The block loop by its two halves' proofs, from a group's first
     arrival (pass 0) to its exit after pass 15. It checks the loop's whole
     entry state is half A's, moved to group `group()`'s chunks, table
@@ -267,6 +288,8 @@ def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lam
     7 stores it; chunk 17's chain over its blocks 0 to 13 in its state
     registers, its pointer and counter as pass 8 sets them; block 15 in ZA;
     and the rest the loop changes unknown."""
+    if exit_pc is None:
+        exit_pc = _bounds()[1]
     from z3 import BitVec as BV
     xs, stack, preds = changes(gen_a, gen_b)
     fresh = [0]
@@ -332,7 +355,7 @@ def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lam
         for w in range(8):
             m.store(out + 32 * 16 + 4 * w, c16[w], 4)
             m.store(out + 32 * 17 + 4 * w, c17[w], 4)
-        return EXIT
+        return exit_pc
     return run
 
 
@@ -358,11 +381,12 @@ def prove_one_group(obj, gen_a, gen_b):
     output the standard's chaining value of its chunk, its last block's
     compression of the chain before it."""
     from z3 import BitVec as BV
+    head, exit_pc = _bounds(obj)
     s, m, lanes, key, (counter, flags, start, end) = setup(obj)
     tab = [[BV(f"chain{l}_{w}", 32) for w in range(8)] for l in range(16)]
     c16 = [BV(f"chain16_{w}", 32) for w in range(8)]
     c17 = [BV(f"chain17_{w}", 32) for w in range(8)]
-    m.summaries = {HEAD: summary(gen_a, gen_b, gen_a.entry, lambda l, b: tab[l], lambda b: c16, lambda b: c17, lanes, key)}
+    m.summaries = {head: summary(gen_a, gen_b, gen_a.entry, lambda l, b: tab[l], lambda b: c16, lambda b: c17, lanes, key, exit_pc=exit_pc)}
     ends = induction.paths(m, s.entry, set())
     for e, how in ends:
         if how != "return" or aarch64.concrete(e.x[0]) != 16:
@@ -424,7 +448,8 @@ def prove_every(obj, gen_a, gen_b):
     funcs = [[Array(f"chain{l}_{w}", BitVecSort(64), BitVecSort(32)) for w in range(8)] for l in range(18)]
     chains = lambda l, base: [Select(f, aarch64.as_bv(base)) for f in funcs[l]]
     current = [0]
-    m.summaries = {HEAD: summary(gen_a, gen_b, gen_a.entry, chains, lambda b: chains(16, b), lambda b: chains(17, b), lanes, key, lambda: current[0])}
+    head_loop, exit_pc = _bounds(obj)
+    m.summaries = {head_loop: summary(gen_a, gen_b, gen_a.entry, chains, lambda b: chains(16, b), lambda b: chains(17, b), lanes, key, lambda: current[0], exit_pc=exit_pc)}
     head = prove_sme2.loop_head(obj, lambda: prove_sme2.prove_chunks_x2(obj, 3, check=False), 2)
     def check_group(mach, kval):
         out = mach.regions["out"]
@@ -461,14 +486,17 @@ def prove_every(obj, gen_a, gen_b):
     return f"every group count: {kinds['head']} paths back to the group loop's head, {kinds['return']} out of it"
 
 
+PROVERS = (prove_one_group, prove_every)
+
+
 def main():
     obj = prove_sme2.assemble_hybrid()
     gen_a, s1_a, what = half_a(obj)
     print(what, flush=True)
     gen_b, s9, what = half_b(obj, gen_a, s1_a)
     print(what, flush=True)
-    print(prove_one_group(obj, gen_a, gen_b), flush=True)
-    print(prove_every(obj, gen_a, gen_b))
+    for step in PROVERS:
+        print(step(obj, gen_a, gen_b), flush=True)
 
 
 if __name__ == "__main__":

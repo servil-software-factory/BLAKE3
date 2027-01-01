@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -56,8 +55,13 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(data, live)
         # Reachable premises reflect only active guarantee.FAMILY drivers (not uncheckable x86 labels).
         self.assertEqual(data['layer2']['active_guarantee_families'], ['check.py (aarch64)'])
-        self.assertIn('--arm-chunk', scorecard._extract_run_cli_flags(VERIFY / 'api' / 'run.py'))
-        self.assertNotIn('--x86-chunk', scorecard._extract_run_cli_flags(VERIFY / 'api' / 'run.py'))
+        with scorecard._with_isolated_import_env(stub_z3_if_missing=False):
+            api_run = scorecard.import_module('run')
+            run_flags = api_run.cli_flags()
+        self.assertIn('--arm-chunk', run_flags)
+        self.assertNotIn('--x86-chunk', run_flags)
+        self.assertNotIn('-h', run_flags)
+        self.assertNotIn('--help', run_flags)
         self.assertEqual(
             data['layer3']['drivers_total'],
             len(list(VERIFY.glob('prove_*.py'))),
@@ -78,78 +82,63 @@ class ScorecardTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'unregistered.*prove_mystery_isa'):
                 scorecard.collect_scorecard()
 
-    def test_derived_extractors_detect_mutations(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            d = Path(td)
-            # 1. prove_output_aarch64 SME2, NEON, AND dropped induction changes
-            out_a64 = (VERIFY / 'prove_output_aarch64.py').read_text(encoding='utf-8')
-            mut_a64 = d / 'prove_output_aarch64.py'
-            mut_a64.write_text(
-                out_a64
-                .replace('[("sme2_every", 0)]', '[]')
-                .replace('(4, 3, 2, 1, 0)', '(7, 6, 5, 4, 3, 2, 1, 0)')
-                .replace('range(MAX_NEON_GROUPS, -1, -1)', 'range(8, 0, -1)'),
-                encoding='utf-8',
+    def test_derived_collectors_detect_mutations(self) -> None:
+        import types
+
+        # 1. prove_output_aarch64 SME2, NEON, AND dropped induction changes
+        mut_a64 = types.SimpleNamespace(
+            TODO=(
+                *(('sme2', g) for g in (7, 6, 5, 4, 3, 2, 1, 0)),
+                *(('neon', g) for g in range(8, 0, -1)),
+                ('controls', 0),
             )
-            tot, n_grps, s_grps, has_ind, has_ctrls = scorecard._extract_output_aarch64_spec(mut_a64, 16)
-            self.assertFalse(has_ind)
-            self.assertTrue(has_ctrls)
-            self.assertEqual(n_grps, [1, 2, 3, 4, 5, 6, 7, 8])
-            self.assertEqual(s_grps, [0, 1, 2, 3, 4, 5, 6, 7])
-            self.assertEqual(tot, 8 + 8)
+        )
+        tot, n_grps, s_grps, has_ind, has_ctrls = scorecard._collect_output_aarch64_spec(mut_a64)
+        self.assertFalse(has_ind)
+        self.assertTrue(has_ctrls)
+        self.assertEqual(n_grps, [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(s_grps, [0, 1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(tot, 8 + 8)
 
-            # 2. prove_riscv VLEN/vl change, VLEN gap (128 + 512 -> 256 open), parametric drop, and scalar removal
-            rv_src = (VERIFY / 'prove_riscv.py').read_text(encoding='utf-8')
-            mut_rv = d / 'prove_riscv.py'
-            mut_rv.write_text(
-                re.sub(
-                    r'cases = \[[\s\S]*?\]',
-                    'cases = [(128, 3), (128, 4), (512, 16)]',
-                    rv_src.replace('n = prove_compress16(obj)', 'n = 0').replace(
-                        'parametric_vls = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]',
-                        'parametric_vls = []',
-                    ),
-                    count=1,
-                ),
-                encoding='utf-8',
+        # 2. prove_riscv VLEN/vl change, VLEN gap (128 + 512 -> 256 open), parametric drop, and scalar removal
+        mut_rv = types.SimpleNamespace(
+            HAS_SCALAR=False,
+            VLENB_VLENS=(128, 256, 512),
+            HAS_SYMBOLIC_VLENB=True,
+            RVV_KERNELS=('blake3_servil_compress_rvv_zve32x', 'blake3_servil_compress_rvv_zvkb'),
+            RVV_CASES=((128, 3), (128, 4), (512, 16)),
+            RVV_PARAMETRIC_VLS=(),
+        )
+        rv = scorecard._collect_riscv_spec(mut_rv)
+        self.assertFalse(rv['has_scalar'])
+        self.assertFalse(rv['parametric_vlen_ge512'])
+        self.assertEqual(rv['proved_by_vlen'], {128: [3, 4], 512: [16]})
+        self.assertIn(256, rv['open_by_vlen'])
+        self.assertEqual(rv['open_by_vlen'][256], [2, 3, 4, 5, 6, 7, 8])
+
+        # 3. prove_thumb detects dropped MVE symbol & control
+        with scorecard._with_isolated_import_env(stub_z3_if_missing=True):
+            live_thumb = scorecard.import_module('prove_thumb')
+            all_syms = tuple(live_thumb.PROVED_SYMBOLS)
+        for drop_sym in ('blake3_servil_compress4_mve', 'blake3_servil_compress4_w12_mve'):
+            mut_th = types.SimpleNamespace(
+                PROVED_SYMBOLS=tuple(s for s in all_syms if s != drop_sym),
+                HAS_CONTROL=False,
             )
-            rv = scorecard._extract_riscv_spec(mut_rv)
-            self.assertFalse(rv['has_scalar'])
-            self.assertFalse(rv['parametric_vlen_ge512'])
-            self.assertEqual(rv['proved_by_vlen'], {128: [3, 4], 512: [16]})
-            self.assertIn(256, rv['open_by_vlen'])
-            self.assertEqual(rv['open_by_vlen'][256], [2, 3, 4, 5, 6, 7, 8])
+            proved, exported, has_ctrl = scorecard._collect_thumb_spec(mut_th)
+            self.assertFalse(has_ctrl)
+            self.assertEqual(len(proved), len(exported) - 1)
+            self.assertIn(drop_sym, set(exported) - set(proved))
 
-            # 3. prove_thumb detects dropped base MVE kernel (despite default arg in signature!) & control
-            th_src = (VERIFY / 'prove_thumb.py').read_text(encoding='utf-8')
-            for drop_rows, sym in [
-                (
-                    ('("blake3_servil_compress4_mve", 16, 8),', '("blake3_servil_compress4_mve", 16, 16),'),
-                    'blake3_servil_compress4_mve',
-                ),
-                (('("blake3_servil_compress4_w12_mve", 12, 8),',), 'blake3_servil_compress4_w12_mve'),
-            ]:
-                mut_th = d / f'prove_thumb_{sym}.py'
-                mut_txt = th_src.replace('    prove_mve_xof_control()\n', '    pass\n')
-                for drop_row in drop_rows:
-                    mut_txt = mut_txt.replace(drop_row, '')
-                mut_th.write_text(mut_txt, encoding='utf-8')
-                proved, exported, has_ctrl = scorecard._extract_thumb_spec(mut_th)
-                self.assertFalse(has_ctrl)
-                self.assertEqual(len(proved), len(exported) - 1)
-                self.assertIn(sym, set(exported) - set(proved))
+        # 4. prove_output8 control removal detected
+        mut_o8 = types.SimpleNamespace(CASES=('positive', 'wrong flags', 'wrong CV word', 'block overread'))
+        self.assertEqual(scorecard._count_output_x86_controls(mut_o8), 3)
 
-            # 4. prove_output8 control removal detected
-            o8_src = (VERIFY / 'prove_output8.py').read_text(encoding='utf-8')
-            mut_o8 = d / 'prove_output8.py'
-            mut_o8.write_text(o8_src.replace(",'missing final output'", ''), encoding='utf-8')
-            self.assertEqual(scorecard._extract_output_x86_controls(mut_o8), 3)
-
-            # 5. _MatchAll discovers newly added SME2 target names automatically
-            fake_sme2 = [('chunks', 1, 0), ('new_target_a', 1, None), ('new_target_b', 2, None)]
-            m = scorecard._MatchAll()
-            self.assertTrue(bool(m))
-            self.assertEqual([c for c in fake_sme2 if c[0] in m], fake_sme2)
+        # 5. _MatchAll discovers newly added SME2 target names automatically
+        fake_sme2 = [('chunks', 1, 0), ('new_target_a', 1, None), ('new_target_b', 2, None)]
+        m = scorecard._MatchAll()
+        self.assertTrue(bool(m))
+        self.assertEqual([c for c in fake_sme2 if c[0] in m], fake_sme2)
 
     def test_in_process_isolation_preserves_path_reclimit_and_stdlib(self) -> None:
         # Repeat collect_scorecard() across calls; verify zero sys.path growth,
@@ -199,82 +188,85 @@ class ScorecardTests(unittest.TestCase):
             sys.modules.update(saved)
             sys.modules.update(saved_local)
 
-    def test_fail_closed_zero_match_and_parser_edge_cases(self) -> None:
+    def test_fail_closed_zero_match_and_data_validation_edge_cases(self) -> None:
+        import types
+
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
-            # 1. _count_called_provers fails closed if defined provers are never called from main().
-            uncalled = d / 'prove_uncalled.py'
-            uncalled.write_text('def prove_foo(): pass\ndef main(): pass\n', encoding='utf-8')
-            with self.assertRaisesRegex(RuntimeError, 'no prove routines called'):
-                scorecard._count_called_provers(uncalled)
+            # 1. _count_provers fails closed on missing/empty PROVERS, control entries, duplicates, or omitted provers.
+            def prove_a():
+                pass
 
-            # 2. _extract_run_cli_flags fails closed on empty CLI flags.
-            no_flags = d / 'run_empty.py'
-            no_flags.write_text('def main(): pass\n', encoding='utf-8')
-            with self.assertRaisesRegex(RuntimeError, 'no CLI flags parsed'):
-                scorecard._extract_run_cli_flags(no_flags)
+            def prove_b():
+                pass
 
-            # 3. _extract_riscv_spec fails closed if vlenb loop missing, and ignores unrelated `for name` loops.
-            rv_src = (VERIFY / 'prove_riscv.py').read_text(encoding='utf-8')
-            rv_no_vlenb = d / 'prove_riscv_no_vlenb.py'
-            rv_no_vlenb.write_text(rv_src.replace('prove_rvv_vlenb', 'noop_vlenb'), encoding='utf-8')
-            with self.assertRaisesRegex(RuntimeError, 'rvv_vlenb'):
-                scorecard._extract_riscv_spec(rv_no_vlenb)
-            rv_no_call = d / 'prove_riscv_no_call.py'
-            rv_no_call.write_text(rv_src.replace('prove_compress_rvv', 'noop_rvv'), encoding='utf-8')
-            with self.assertRaisesRegex(RuntimeError, 'RISC-V RVV'):
-                scorecard._extract_riscv_spec(rv_no_call)
-            rv_extra_loop = d / 'prove_riscv_extra.py'
-            rv_extra_loop.write_text(
-                rv_src.replace('if __name__ == "__main__":', '    for name in ("decoy",):\n        print(name)\n\nif __name__ == "__main__":'),
-                encoding='utf-8',
-            )
-            self.assertEqual(
-                scorecard._extract_riscv_spec(rv_extra_loop)['rvv_kernels'],
-                scorecard._extract_riscv_spec(VERIFY / 'prove_riscv.py')['rvv_kernels'],
-            )
+            def prove_b_control():
+                pass
 
-            # 4. _extract_thumb_spec ignores non-prover/control calls and gates loop iterables on prove_* calls.
-            th_non_prover = d / 'prove_thumb_decoy.py'
-            th_non_prover.write_text(
-                'def helper(): return "blake3_servil_compress16a_thumbv8m"\n'
-                'def prove_x_control(sym): return sym\n'
-                'def main():\n'
-                '    print("blake3_servil_compress4_mve")\n'
-                '    helper()\n'
-                '    prove_x_control("blake3_servil_unpack16_thumbv8m")\n',
-                encoding='utf-8',
-            )
-            with self.assertRaisesRegex(RuntimeError, 'no proved Cortex-M symbols'):
-                scorecard._extract_thumb_spec(th_non_prover)
-            th_src = (VERIFY / 'prove_thumb.py').read_text(encoding='utf-8')
-            th_no_mve_call = d / 'prove_thumb_no_mve_call.py'
-            th_no_mve_call.write_text(
-                th_src.replace(
-                    'n_m = prove_compress4_mve(obj_mve, name, active_words=nw, out_words=ow)',
-                    'n_m = 0',
-                ),
-                encoding='utf-8',
-            )
-            proved_nomve, exported_nomve, _ = scorecard._extract_thumb_spec(th_no_mve_call)
-            self.assertEqual(len(proved_nomve), len(exported_nomve) - 4)
+            prove_a.__module__ = 'fake_driver'
+            prove_b.__module__ = 'fake_driver'
+            prove_b_control.__module__ = 'fake_driver'
 
-            # 5. _count_lean_theorems skips line-start theorems inside nested block/line comments
-            # and matches Lean attributes/modifiers.
-            lean_sample = (
-                '/-\n'
-                'theorem commented_at_line_start : True := trivial\n'
-                '/- nested comment -/\n'
-                'lemma still_commented_after_nested : True := trivial\n'
-                '-/\n'
-                '-- line comment\n'
-                '@[simp] protected noncomputable theorem real_a : True := trivial\n'
-                'private lemma real_b : True := trivial\n'
-                'local theorem real_c : True := trivial\n'
-            )
-            self.assertEqual(scorecard._count_lean_theorems(lean_sample), 3)
+            empty_mod = types.ModuleType('fake_driver')
+            empty_mod.prove_a = prove_a
+            empty_mod.PROVERS = ()
+            with self.assertRaisesRegex(RuntimeError, 'missing non-empty PROVERS'):
+                scorecard._count_provers(empty_mod)
 
-            # 6. _count_asm_files ignores headers referencing nonexistent generator scripts and fails on empty dir.
+            omitted_mod = types.ModuleType('fake_driver')
+            omitted_mod.prove_a = prove_a
+            omitted_mod.prove_b = prove_b
+            omitted_mod.PROVERS = (prove_a,)
+            with self.assertRaisesRegex(RuntimeError, 'omits defined prover'):
+                scorecard._count_provers(omitted_mod)
+
+            ctrl_mod = types.ModuleType('fake_driver')
+            ctrl_mod.prove_b_control = prove_b_control
+            ctrl_mod.PROVERS = (prove_b_control,)
+            with self.assertRaisesRegex(RuntimeError, 'invalid prover entry'):
+                scorecard._count_provers(ctrl_mod)
+
+            dup_mod = types.ModuleType('fake_driver')
+            dup_mod.prove_a = prove_a
+            dup_mod.PROVERS = (prove_a, prove_a)
+            with self.assertRaisesRegex(RuntimeError, 'duplicate prover'):
+                scorecard._count_provers(dup_mod)
+
+            good_mod = types.ModuleType('fake_driver')
+            good_mod.prove_a = prove_a
+            good_mod.prove_b = prove_b
+            good_mod.prove_b_control = prove_b_control
+            good_mod.PROVERS = (prove_a, prove_b)
+            self.assertEqual(scorecard._count_provers(good_mod), 2)
+
+            # 2. _collect_riscv_spec fails closed on empty VLENB_VLENS or missing RVV kernels/cases.
+            with self.assertRaisesRegex(RuntimeError, 'VLENB_VLENS is empty'):
+                scorecard._collect_riscv_spec(types.SimpleNamespace(VLENB_VLENS=(), RVV_KERNELS=('k',), RVV_CASES=((128, 4),)))
+            with self.assertRaisesRegex(RuntimeError, 'RVV_KERNELS or RVV_CASES'):
+                scorecard._collect_riscv_spec(types.SimpleNamespace(VLENB_VLENS=(128,), RVV_KERNELS=(), RVV_CASES=()))
+
+            # 3. _collect_thumb_spec fails closed on empty PROVED_SYMBOLS or unexported symbol names.
+            with self.assertRaisesRegex(RuntimeError, 'PROVED_SYMBOLS is missing or empty'):
+                scorecard._collect_thumb_spec(types.SimpleNamespace(PROVED_SYMBOLS=(), HAS_CONTROL=True))
+            with self.assertRaisesRegex(RuntimeError, 'unexported symbol'):
+                scorecard._collect_thumb_spec(types.SimpleNamespace(PROVED_SYMBOLS=('blake3_servil_nonexistent_sym',), HAS_CONTROL=True))
+
+            # 4. _collect_output_aarch64_spec & _count_output_x86_controls fail closed on missing/invalid/duplicate data.
+            with self.assertRaisesRegex(RuntimeError, 'missing non-empty TODO'):
+                scorecard._collect_output_aarch64_spec(types.SimpleNamespace(TODO=()))
+            with self.assertRaisesRegex(RuntimeError, 'unknown kind'):
+                scorecard._collect_output_aarch64_spec(
+                    types.SimpleNamespace(TODO=(('sme2', 0), ('neon', 0), ('mystery', 1)))
+                )
+            with self.assertRaisesRegex(RuntimeError, 'duplicate group count'):
+                scorecard._collect_output_aarch64_spec(
+                    types.SimpleNamespace(TODO=(('sme2', 0), ('sme2', 0), ('neon', 0)))
+                )
+            with self.assertRaisesRegex(RuntimeError, 'missing CASES'):
+                scorecard._count_output_x86_controls(types.SimpleNamespace(CASES=('only_fault',)))
+
+            # 5. _count_asm_files ignores headers referencing nonexistent generator scripts and fails on empty dir;
+            # _collect_c2sp_theorems fails closed on missing/empty/duplicate THEOREMS.
             fake_root = d / 'fake_repo'
             (fake_root / 'c').mkdir(parents=True)
             (fake_root / 'tools').mkdir()
@@ -284,22 +276,26 @@ class ScorecardTests(unittest.TestCase):
             with mock.patch.object(scorecard, 'ROOT', fake_root):
                 self.assertEqual(scorecard._count_asm_files(), (2, 1))
                 with self.assertRaisesRegex(RuntimeError, 'no exported Cortex-M symbols'):
-                    scorecard._extract_thumb_spec(VERIFY / 'prove_thumb.py')
+                    scorecard._collect_thumb_spec(types.SimpleNamespace(PROVED_SYMBOLS=('x',), HAS_CONTROL=True))
             empty_root = d / 'empty_repo'
             (empty_root / 'c').mkdir(parents=True)
             (empty_root / 'c2sp' / 'BLAKE3').mkdir(parents=True)
             (empty_root / 'c2sp' / 'BLAKE3' / 'lean-toolchain').write_text('leanprover/lean4:v4.36.0\n', encoding='utf-8')
+            (empty_root / 'c2sp' / 'BLAKE3' / 'check.py').write_text('THEOREMS = ()\n', encoding='utf-8')
             with mock.patch.object(scorecard, 'ROOT', empty_root):
                 with self.assertRaisesRegex(RuntimeError, 'no assembly files'):
                     scorecard._count_asm_files()
-                with self.assertRaisesRegex(RuntimeError, 'no Lean files'):
+                with self.assertRaisesRegex(RuntimeError, 'missing non-empty THEOREMS'):
                     scorecard._collect_c2sp_theorems()
-            (empty_root / 'c2sp' / 'BLAKE3' / 'OnlyComments.lean').write_text(
-                '/-\ntheorem ignored : True := trivial\n-/\n', encoding='utf-8'
-            )
+            (empty_root / 'c2sp' / 'BLAKE3' / 'check.py').write_text('THEOREMS = ("a", "a")\n', encoding='utf-8')
             with mock.patch.object(scorecard, 'ROOT', empty_root):
-                with self.assertRaisesRegex(RuntimeError, 'no theorems/lemmas'):
+                with self.assertRaisesRegex(RuntimeError, 'duplicate entries'):
                     scorecard._collect_c2sp_theorems()
+
+            # 6. No `import ast` or `_strip_lean_comments` hand-rolled parsing remains in scorecard.py.
+            sc_src = (VERIFY / 'scorecard.py').read_text(encoding='utf-8')
+            self.assertNotIn('import ast', sc_src)
+            self.assertNotIn('_strip_lean_comments', sc_src)
 
             # 7. Active guarantee.FAMILY empty-match fails closed.
             real_import = scorecard.import_module

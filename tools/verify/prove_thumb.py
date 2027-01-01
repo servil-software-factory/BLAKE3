@@ -82,7 +82,7 @@ def _check_abi(m, sp0, saved, label):
 
 
 def prove_compress16(obj, in_place=False):
-    entry, code = _load_kernel(obj, "blake3_servil_compress16a_thumbv8m")
+    entry, code = _load_kernel(obj, COMPRESS16_SYMBOL)
     tag = "c16_inplace" if in_place else "c16"
 
     cv_bytes = [BitVec(f"{tag}_cv{i}", 8) for i in range(32)]
@@ -286,7 +286,7 @@ def prove_compress8(obj, name, active_words):
 
 
 def prove_unpack16(obj):
-    entry, code = _load_kernel(obj, "blake3_servil_unpack16_thumbv8m")
+    entry, code = _load_kernel(obj, UNPACK16_SYMBOL)
     src_bytes = [BitVec(f"u_src{i}", 8) for i in range(64)]
     regions = {
         # align=1 enforces byte-only loads (ldrb.w), proving CCR.UNALIGN_TRP=1 safety!
@@ -329,43 +329,58 @@ def prove_mve_xof_control():
     raise AssertionError("planted fault in blake3_servil_compress4_mve (out=16) unexpectedly passed prove_compress4_mve!")
 
 
-def main():
-    t0 = time.time()
-    obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
-    n_scalar = prove_compress16(obj_scalar, in_place=False)
-    t1 = time.time()
-    print(f"prove_thumb: compress16a (out!=NULL, 16w) proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
-    n_scalar_ip = prove_compress16(obj_scalar, in_place=True)
-    print(f"prove_thumb: compress16a (out==NULL, 8w in-place) proved ({n_scalar_ip} instructions, {time.time() - t1:.1f}s)")
+COMPRESS16_SYMBOL = "blake3_servil_compress16a_thumbv8m"
+UNPACK16_SYMBOL = "blake3_servil_unpack16_thumbv8m"
+SCALAR_FIXED_CASES = (
+    (COMPRESS16_SYMBOL, "compress16a (out!=NULL, 16w)", lambda obj: prove_compress16(obj, in_place=False)),
+    (COMPRESS16_SYMBOL, "compress16a (out==NULL, 8w in-place)", lambda obj: prove_compress16(obj, in_place=True)),
+    (UNPACK16_SYMBOL, "unpack16 (align=1)", prove_unpack16),
+)
+SCALAR_8W_CASES = (
+    ("blake3_servil_compress8_w16a_thumbv8m", 4),
+    ("blake3_servil_compress8_w36a_thumbv8m", 9),
+    ("blake3_servil_compress8_w48a_thumbv8m", 12),
+)
+MVE_CASES = (
+    ("blake3_servil_compress4_mve", 16, 8),
+    ("blake3_servil_compress4_mve", 16, 16),
+    ("blake3_servil_compress4_w4_mve", 4, 8),
+    ("blake3_servil_compress4_w8_mve", 8, 8),
+    ("blake3_servil_compress4_w12_mve", 12, 8),
+)
+PROVED_SYMBOLS = tuple(
+    sorted(
+        {
+            *(name for name, _, _ in SCALAR_FIXED_CASES),
+            *(name for name, _ in SCALAR_8W_CASES),
+            *(name for name, _, _ in MVE_CASES),
+        }
+    )
+)
+HAS_CONTROL = True
 
-    for name, nw in (
-        ("blake3_servil_compress8_w16a_thumbv8m", 4),
-        ("blake3_servil_compress8_w36a_thumbv8m", 9),
-        ("blake3_servil_compress8_w48a_thumbv8m", 12),
-    ):
+
+def main():
+    obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
+    for _, label, fn in SCALAR_FIXED_CASES:
+        ts = time.time()
+        n_s = fn(obj_scalar)
+        print(f"prove_thumb: {label} proved ({n_s} instructions, {time.time() - ts:.1f}s)")
+
+    for name, nw in SCALAR_8W_CASES:
         ts = time.time()
         n_w = prove_compress8(obj_scalar, name, active_words=nw)
         print(f"prove_thumb: {name} proved ({n_w} instructions, {time.time() - ts:.1f}s)")
-    t2 = time.time()
-
-    n_unpack = prove_unpack16(obj_scalar)
-    t3 = time.time()
-    print(f"prove_thumb: unpack16 proved ({n_unpack} instructions, align=1, {t3 - t2:.1f}s)")
 
     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
-    for name, nw, ow in (
-        ("blake3_servil_compress4_mve", 16, 8),
-        ("blake3_servil_compress4_mve", 16, 16),
-        ("blake3_servil_compress4_w4_mve", 4, 8),
-        ("blake3_servil_compress4_w8_mve", 8, 8),
-        ("blake3_servil_compress4_w12_mve", 12, 8),
-    ):
+    for name, nw, ow in MVE_CASES:
         ts = time.time()
         n_m = prove_compress4_mve(obj_mve, name, active_words=nw, out_words=ow)
         print(f"prove_thumb: {name} proved ({n_m} instructions, 4 lanes, out={ow}, {time.time() - ts:.1f}s)")
-    ts = time.time()
-    prove_mve_xof_control()
-    print(f"prove_thumb: compress4_mve (out=16) planted-fault control rejected ({time.time() - ts:.1f}s)")
+    if HAS_CONTROL:
+        ts = time.time()
+        prove_mve_xof_control()
+        print(f"prove_thumb: compress4_mve (out=16) planted-fault control rejected ({time.time() - ts:.1f}s)")
 
 
 if __name__ == "__main__":

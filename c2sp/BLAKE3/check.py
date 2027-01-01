@@ -148,6 +148,17 @@ def check_quotations(md):
     return count
 
 
+THEOREMS = (
+    "leftCount_pos",
+    "leftCount_lt",
+    "split_nonempty",
+    "left_power_of_two",
+    "left_big",
+    "split_unique",
+    "full_splits_in_half",
+)
+
+
 def lake(*args):
     return subprocess.run(["lake", *args], cwd=HERE, capture_output=True, text=True)
 
@@ -179,23 +190,47 @@ def main():
     r = lake("build")
     if r.returncode:
         fail("lake build failed:\n" + r.stdout[-3000:] + r.stderr[-2000:])
-    names = [t for f in ("Blake3.lean", "Theorems.lean")
-             for t in re.findall(r"^theorem (\w+)", open(os.path.join(HERE, f)).read(), re.M)]
-    probe = "import Theorems\n" + "".join(f"#print axioms Blake3.{t}\n" for t in names)
-    with open(os.path.join(HERE, ".axioms.lean"), "w") as f:
+    expected_lean = ", ".join(f'"Blake3.{t}"' for t in THEOREMS)
+    probe = (
+        "import Lean\n"
+        "import Theorems\n\n"
+        "open Lean in\n"
+        "#eval show MetaM Unit from do\n"
+        "  let env ← getEnv\n"
+        "  let mut found : Array String := #[]\n"
+        "  for mod in #[`Blake3, `Theorems] do\n"
+        "    let some idx := env.getModuleIdx? mod | throwError s!\"missing module {mod}\"\n"
+        "    for name in env.header.moduleData[idx.toNat]!.constNames do\n"
+        "      if !name.isInternal && !name.isInternalDetail then\n"
+        "        if let some (.thmInfo _) := env.find? name then\n"
+        "          if (← Lean.findDeclarationRanges? name).isSome then\n"
+        "            found := found.push name.toString\n"
+        "  let got := (found.qsort (· < ·)).toList\n"
+        f"  let want := (#[{expected_lean}].qsort (· < ·)).toList\n"
+        "  if got != want then\n"
+        "    throwError s!\"THEOREMS list mismatch: lean={got} expected={want}\"\n\n"
+        + "".join(f"#print axioms Blake3.{t}\n" for t in THEOREMS)
+    )
+    axioms_path = os.path.join(HERE, ".axioms.lean")
+    with open(axioms_path, "w") as f:
         f.write(probe)
-    r = lake("env", "lean", ".axioms.lean")
-    os.remove(os.path.join(HERE, ".axioms.lean"))
+    try:
+        r = lake("env", "lean", ".axioms.lean")
+    finally:
+        if os.path.exists(axioms_path):
+            os.remove(axioms_path)
+    if r.returncode:
+        fail("axiom/theorem check failed:\n" + r.stdout[-3000:] + r.stderr[-2000:])
     allowed = {"propext", "Classical.choice", "Quot.sound"}
     lines = [l for l in r.stdout.splitlines() if "axioms" in l]
-    if len(lines) != len(names):
-        fail(f"#print axioms reported {len(lines)} of {len(names)} theorems:\n" + r.stdout + r.stderr)
-    for t, line in zip(names, lines):
+    if len(lines) != len(THEOREMS):
+        fail(f"#print axioms reported {len(lines)} of {len(THEOREMS)} theorems:\n" + r.stdout + r.stderr)
+    for t, line in zip(THEOREMS, lines):
         listed = re.search(r"depends on axioms: \[(.*)\]", line)
         used = {a.strip() for a in listed.group(1).split(",")} if listed else set()
         if not used <= allowed:
             fail(f"theorem {t} rests on {sorted(used - allowed)}")
-    print(f"theorems: all {len(names)} rest on Lean's standard axioms alone")
+    print(f"theorems: all {len(THEOREMS)} rest on Lean's standard axioms alone")
     print(f"quotations: all {check_quotations(md)} in the Lean files' comments are BLAKE3.md's text")
     r = lake("env", "lean", "--run", "Tests.lean", "traces.json", "test_vectors.json")
     print(r.stdout, end="")

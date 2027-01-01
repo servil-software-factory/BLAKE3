@@ -410,20 +410,24 @@ def _run_case(case):
     raise ValueError(f"unknown case {case}")
 
 
+SME2_GROUPS = (4, 3, 2, 1, 0)
+NEON_GROUPS = tuple(range(MAX_NEON_GROUPS, -1, -1))
+TODO = (
+    ("sme2_every", 0),
+    *(("sme2", g) for g in SME2_GROUPS),
+    *(("neon", g) for g in NEON_GROUPS),
+    ("controls", 0),
+)
+
+
 def main():
     global SME2_OBJ, NEON_OBJ
     t0 = time.monotonic()
     SME2_OBJ = assemble("blake3_output_sme2_aarch64.S", march="armv9-a+sme2")
     NEON_OBJ = assemble("blake3_output_neon_aarch64.S")
 
-    todo = (
-        [("sme2_every", 0)]
-        + [("sme2", g) for g in (4, 3, 2, 1, 0)]
-        + [("neon", g) for g in range(MAX_NEON_GROUPS, -1, -1)]
-        + [("controls", 0)]
-    )
     cases = 0
-    for (kind, groups), detail, dt in workers.each(_run_case, todo, len(todo)):
+    for (kind, groups), detail, dt in workers.each(_run_case, list(TODO), len(TODO)):
         if kind == "sme2_every":
             print(f"PROVED blake3_servil_sme2_chunks_keyed groups=2..2^40 (induction: {detail}) in {dt:.2f}s", flush=True)
             cases += 1

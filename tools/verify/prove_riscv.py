@@ -286,36 +286,49 @@ def _prove_rvv_item(item):
     return prove_compress_rvv(rvv_obj, name, vlen, vl, vlen_min=vlen_min)
 
 
+HAS_SCALAR = True
+VLENB_VLENS = (128, 256, 512)
+HAS_SYMBOLIC_VLENB = True
+RVV_KERNELS = ("blake3_servil_compress_rvv_zve32x", "blake3_servil_compress_rvv_zvkb")
+RVV_CASES = (
+    (128, 0), (128, 1), (128, 2), (128, 3), (128, 4), (128, 5),
+    (256, 0), (256, 1), (256, 2), (256, 3), (256, 4), (256, 5), (256, 6), (256, 7), (256, 8), (256, 9),
+    (512, 0), (512, 1), (512, 2), (512, 3), (512, 4), (512, 5), (512, 6), (512, 7), (512, 8),
+    (512, 9), (512, 10), (512, 11), (512, 12), (512, 13), (512, 14), (512, 15), (512, 16), (512, 17),
+)
+RVV_PARAMETRIC_VLS = tuple(range(17))
+
+
 def main():
     t0 = time.time()
-    obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
-    n = prove_compress16(obj)
-    print(f"prove_riscv: compress16 proved ({n} instructions, {time.time() - t0:.1f}s)")
+    if HAS_SCALAR:
+        obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
+        n = prove_compress16(obj)
+        print(f"prove_riscv: compress16 proved ({n} instructions, {time.time() - t0:.1f}s)")
 
     rvv_obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_rvv_riscv64.S"))
-    for vlen in (128, 256, 512):
-        n_v = prove_rvv_vlenb(rvv_obj, vlen)
-    n_v = prove_rvv_vlenb(rvv_obj, None)
-    print(f"prove_riscv: rvv_vlenb proved ({n_v} instructions, vlen=128,256,512 + symbolic)")
+    if VLENB_VLENS or HAS_SYMBOLIC_VLENB:
+        n_v = 0
+        for vlen in VLENB_VLENS:
+            n_v = prove_rvv_vlenb(rvv_obj, vlen)
+        if HAS_SYMBOLIC_VLENB:
+            n_v = prove_rvv_vlenb(rvv_obj, None)
+        vlen_parts = [",".join(str(v) for v in VLENB_VLENS)] if VLENB_VLENS else []
+        if HAS_SYMBOLIC_VLENB:
+            vlen_parts.append("symbolic")
+        print(f"prove_riscv: rvv_vlenb proved ({n_v} instructions, vlen={' + '.join(vlen_parts)})")
 
     n_workers = int(os.environ.get("PROVE_RISCV_WORKERS", str(min(os.cpu_count() or 4, 8))))
-    for name in ("blake3_servil_compress_rvv_zve32x", "blake3_servil_compress_rvv_zvkb"):
+    for name in RVV_KERNELS:
         ts = time.time()
-        cases = [
-            (128, 0), (128, 1), (128, 2), (128, 3), (128, 4), (128, 5),
-            (256, 0), (256, 1), (256, 2), (256, 3), (256, 4), (256, 5), (256, 6), (256, 7), (256, 8), (256, 9),
-            (512, 0), (512, 1), (512, 2), (512, 3), (512, 4), (512, 5), (512, 6), (512, 7), (512, 8),
-            (512, 9), (512, 10), (512, 11), (512, 12), (512, 13), (512, 14), (512, 15), (512, 16), (512, 17),
-        ]
-        parametric_vls = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-        items = [(rvv_obj, name, vlen, vl, None) for vlen, vl in cases] + [
-            (rvv_obj, name, None, vl, 512) for vl in parametric_vls
+        items = [(rvv_obj, name, vlen, vl, None) for vlen, vl in RVV_CASES] + [
+            (rvv_obj, name, None, vl, 512) for vl in RVV_PARAMETRIC_VLS
         ]
         n_k = 0
         for res in workers.each(_prove_rvv_item, items, n_workers):
             n_k = res
         print(
-            f"prove_riscv: {name} proved ({n_k} instructions, {len(cases)} concrete + {len(parametric_vls)} parametric VLEN>=512 cases, {time.time() - ts:.1f}s)"
+            f"prove_riscv: {name} proved ({n_k} instructions, {len(RVV_CASES)} concrete + {len(RVV_PARAMETRIC_VLS)} parametric VLEN>=512 cases, {time.time() - ts:.1f}s)"
         )
 
 

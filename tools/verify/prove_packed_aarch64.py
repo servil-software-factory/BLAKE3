@@ -1043,6 +1043,29 @@ def prove_sme2_tweak_merkle16(obj, groups, height, with_leaf):
     return m.steps
 
 
+HANDLERS = {
+    "sme2_kernel": prove_sme2_kernel,
+    "neon_kernel": prove_neon_kernel,
+    "compress_at": prove_compress_at,
+    "neon_x4_one_block": prove_neon_x4_one_block,
+    "neon_x2_sha3_one_block": prove_neon_x2_sha3_one_block,
+    "neon_x3_sha3_one_block": prove_neon_x3_sha3_one_block,
+    "tweak_chain16": prove_tweak_chain16,
+    "xof0": prove_xof0,
+    "tweak_chain16_strided": prove_tweak_chain16_strided,
+    "tweak_range16": prove_tweak_range16,
+    "tweak_seq32": prove_tweak_seq32,
+    "sme2_sep_chain": prove_sme2_sep_chain,
+    "sme2_sep_r0": prove_sme2_sep_r0,
+    "sme2_sep_seq32": prove_sme2_sep_seq32,
+    "aarch64_merkle_path": prove_aarch64_merkle_path,
+    "neon_tweak_merkle8": prove_neon_tweak_merkle8,
+    "sme2_sep_tweak64": prove_sme2_sep_tweak64,
+    "sme2_tweak_merkle16": prove_sme2_tweak_merkle16,
+}
+PROVERS = tuple(HANDLERS.values())
+
+
 def main():
     t0 = time.monotonic()
     new_only = "--new-only" in sys.argv[1:]
@@ -1051,6 +1074,12 @@ def main():
     neon_obj = assemble("blake3_packed_neon_aarch64.S")
     cases = 0
     proved_neon = set()
+    used_handlers = set()
+
+    def call_handler(key, *args, **kwargs):
+        used_handlers.add(key)
+        return HANDLERS[key](*args, **kwargs)
+
     if not new_only and not r3_only:
         for widths, prefix, tweak in (
             ((16, 32, 64), "blake3_servil_sme2_packed", False),
@@ -1062,7 +1091,7 @@ def main():
                 for trunc16 in (False, True):
                     for groups in (0, 1, 2):
                         tk = time.monotonic()
-                        steps = prove_sme2_kernel(sme2_obj, name, nbytes, groups, trunc16=trunc16, tweak=tweak, lpg=lpg)
+                        steps = call_handler("sme2_kernel", sme2_obj, name, nbytes, groups, trunc16=trunc16, tweak=tweak, lpg=lpg)
                         cases += 1
                         mode = "t16" if trunc16 else "f32"
                         print(
@@ -1073,7 +1102,8 @@ def main():
             for groups in (1, 2):
                 for tail_rem in (1, 5, 8, 15):
                     tk = time.monotonic()
-                    steps = prove_sme2_kernel(
+                    steps = call_handler(
+                        "sme2_kernel",
                         sme2_obj, "blake3_servil_sme2_packed64", 64, groups, trunc16=trunc16, tweak=False, lpg=16, tail_rem=tail_rem
                     )
                     cases += 1
@@ -1093,7 +1123,7 @@ def main():
                 for trunc16 in (False, True):
                     for groups in (0, 1, 2):
                         tk = time.monotonic()
-                        steps = prove_neon_kernel(neon_obj, name, nbytes, groups, trunc16=trunc16, tweak=tweak, lpg=lpg, end_name=end_name)
+                        steps = call_handler("neon_kernel", neon_obj, name, nbytes, groups, trunc16=trunc16, tweak=tweak, lpg=lpg, end_name=end_name)
                         cases += 1
                         mode = "t16" if trunc16 else "f32"
                         print(
@@ -1105,7 +1135,7 @@ def main():
             proved_neon.add(name)
             for trunc16 in (False, True):
                 tk = time.monotonic()
-                steps = prove_compress_at(neon_obj, name, nbytes, trunc16=trunc16)
+                steps = call_handler("compress_at", neon_obj, name, nbytes, trunc16=trunc16)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(
@@ -1116,7 +1146,7 @@ def main():
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_neon_x4_one_block(neon_obj, groups, trunc16=trunc16)
+                steps = call_handler("neon_x4_one_block", neon_obj, groups, trunc16=trunc16)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(
@@ -1126,7 +1156,7 @@ def main():
         proved_neon.add("blake3_servil_neon_x3_sha3_one_block")
         for groups in (0, 1, 2):
             tk = time.monotonic()
-            steps = prove_neon_x3_sha3_one_block(neon_obj, groups)
+            steps = call_handler("neon_x3_sha3_one_block", neon_obj, groups)
             cases += 1
             print(
                 f"PROVED {'blake3_servil_neon_x3_sha3_one_block':38s} f32 groups={groups} ({3 * groups:2d} symbolic lanes, "
@@ -1134,7 +1164,7 @@ def main():
             )
         proved_neon.add("blake3_servil_neon_x2_sha3_one_block")
         tk = time.monotonic()
-        steps = prove_neon_x2_sha3_one_block(neon_obj)
+        steps = call_handler("neon_x2_sha3_one_block", neon_obj)
         cases += 1
         print(
             f"PROVED {'blake3_servil_neon_x2_sha3_one_block':38s} f32 ( 2 symbolic lanes, "
@@ -1145,7 +1175,7 @@ def main():
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_sme2_kernel(sme2_obj, "blake3_servil_sme2_packed_tweak64", 64, groups, trunc16=trunc16, tweak=True, lpg=16)
+                steps = call_handler("sme2_kernel", sme2_obj, "blake3_servil_sme2_packed_tweak64", 64, groups, trunc16=trunc16, tweak=True, lpg=16)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(f"PROVED {'blake3_servil_sme2_packed_tweak64':42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
@@ -1159,7 +1189,7 @@ def main():
                 proved_neon.add(name)
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
                 tk = time.monotonic()
-                steps = prove_tweak_chain16(obj, name, is_sme2, lpg, groups, st)
+                steps = call_handler("tweak_chain16", obj, name, is_sme2, lpg, groups, st)
                 cases += 1
                 print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
@@ -1173,7 +1203,7 @@ def main():
             proved_neon.add(name)
         for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
             tk = time.monotonic()
-            steps = prove_tweak_chain16_strided(obj, name, is_sme2, lpg, groups, st)
+            steps = call_handler("tweak_chain16_strided", obj, name, is_sme2, lpg, groups, st)
             cases += 1
             print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
@@ -1187,7 +1217,7 @@ def main():
             proved_neon.add(name)
         for groups in (0, 1, 2):
             tk = time.monotonic()
-            steps = prove_xof0(obj, name, is_sme2, lpg, groups)
+            steps = call_handler("xof0", obj, name, is_sme2, lpg, groups)
             cases += 1
             print(f"PROVED {name:42s} x64 g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
@@ -1202,7 +1232,7 @@ def main():
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_xof0(obj, name, is_sme2, lpg, groups, range0=True, trunc16=trunc16)
+                steps = call_handler("xof0", obj, name, is_sme2, lpg, groups, range0=True, trunc16=trunc16)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
@@ -1218,7 +1248,7 @@ def main():
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_tweak_range16(obj, name, is_sme2, lpg, groups, trunc16=trunc16)
+                steps = call_handler("tweak_range16", obj, name, is_sme2, lpg, groups, trunc16=trunc16)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
@@ -1232,35 +1262,35 @@ def main():
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_tweak_seq32(obj, name, is_sme2, lpg, groups, trunc16=trunc16)
+                steps = call_handler("tweak_seq32", obj, name, is_sme2, lpg, groups, trunc16=trunc16)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for groups, st in ((0, 3), (1, 0), (1, 1), (1, 2), (2, 2)):
         tk = time.monotonic()
-        steps = prove_sme2_sep_chain(sme2_obj, "blake3_servil_sme2_tweak_chain16_strided_h18", 18, groups, st)
+        steps = call_handler("sme2_sep_chain", sme2_obj, "blake3_servil_sme2_tweak_chain16_strided_h18", 18, groups, st)
         cases += 1
         print(f"PROVED {'blake3_servil_sme2_tweak_chain16_strided_h18':46s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
     for trunc16 in (False, True):
         for groups in (0, 1, 2):
             tk = time.monotonic()
-            steps = prove_sme2_sep_r0(sme2_obj, "blake3_servil_sme2_tweak_range0_h18", 18, groups, trunc16)
+            steps = call_handler("sme2_sep_r0", sme2_obj, "blake3_servil_sme2_tweak_range0_h18", 18, groups, trunc16)
             cases += 1
             print(f"PROVED {'blake3_servil_sme2_tweak_range0_h18':46s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
         for groups in (0, 1, 2):
             tk = time.monotonic()
-            steps = prove_sme2_sep_seq32(sme2_obj, "blake3_servil_sme2_tweak_seq32_h19", 19, groups, trunc16)
+            steps = call_handler("sme2_sep_seq32", sme2_obj, "blake3_servil_sme2_tweak_seq32_h19", 19, groups, trunc16)
             cases += 1
             print(f"PROVED {'blake3_servil_sme2_tweak_seq32_h19':46s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
         for groups in (0, 1, 2):
             tk = time.monotonic()
-            steps = prove_sme2_sep_tweak64(sme2_obj, "blake3_servil_sme2_packed_tweak64_h19", 19, groups, trunc16)
+            steps = call_handler("sme2_sep_tweak64", sme2_obj, "blake3_servil_sme2_packed_tweak64_h19", 19, groups, trunc16)
             cases += 1
             print(f"PROVED {'blake3_servil_sme2_packed_tweak64_h19':46s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
     for groups, height, with_leaf in ((0, 2, True), (1, 0, False), (1, 1, True), (1, 2, False), (2, 2, True)):
         tk = time.monotonic()
-        steps = prove_sme2_tweak_merkle16(sme2_obj, groups, height, with_leaf)
+        steps = call_handler("sme2_tweak_merkle16", sme2_obj, groups, height, with_leaf)
         cases += 1
         print(f"PROVED {'blake3_servil_sme2_tweak_merkle16':46s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
     if not r3_only:
@@ -1274,17 +1304,20 @@ def main():
         proved_neon.add("blake3_servil_aarch64_merkle_path")
         for height, idx_val in ((0, 0), (1, 0), (1, 1), (2, 2), (2, 5)):
             tk = time.monotonic()
-            steps = prove_aarch64_merkle_path(neon_obj, height, idx_val)
+            steps = call_handler("aarch64_merkle_path", neon_obj, height, idx_val)
             cases += 1
             print(f"PROVED {'blake3_servil_aarch64_merkle_path':46s} h={height} idx={idx_val} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
         proved_neon.add("blake3_servil_neon_tweak_merkle8")
         for groups, height, with_leaf in ((0, 2, True), (1, 0, False), (1, 1, True), (1, 2, False), (2, 2, True)):
             tk = time.monotonic()
-            steps = prove_neon_tweak_merkle8(neon_obj, groups, height, with_leaf)
+            steps = call_handler("neon_tweak_merkle8", neon_obj, groups, height, with_leaf)
             cases += 1
             print(f"PROVED {'blake3_servil_neon_tweak_merkle8':46s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     if not new_only and not r3_only:
+        unused = sorted(set(HANDLERS) - used_handlers)
+        if unused:
+            raise Unproved(f"unexecuted prover handlers in prove_packed_aarch64: {unused}")
         exported_neon = {
             sym
             for sym in aarch64.symbols(neon_obj)

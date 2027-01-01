@@ -13,7 +13,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import ast
 import contextlib
 from importlib import import_module
 import importlib.util
@@ -147,200 +146,94 @@ def _load_module_from_path(mod_name: str, path: Path):
     return mod
 
 
-def _count_called_provers(path: Path) -> int:
-    """Count distinct `prove` / `prove_*` routines (excluding `prove_case` and
-    `*_control*` fault tests) actually invoked or dispatched by `main()` or top-level code."""
-    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+def _count_provers(mod: object) -> int:
+    """Validate and count distinct `prove` / `prove_*` callables exported via `mod.PROVERS`
+    and verify no module-defined non-control prover was omitted from `PROVERS`."""
+    provers = getattr(mod, 'PROVERS', None)
+    if not isinstance(provers, (tuple, list)) or not provers:
+        raise RuntimeError(f'scorecard: {getattr(mod, "__name__", mod)} is missing non-empty PROVERS')
+    mod_name = getattr(mod, '__name__', None)
+    seen: set[str] = set()
+    for fn in provers:
+        if not callable(fn):
+            raise RuntimeError(f'scorecard: non-callable entry in {mod_name}.PROVERS: {fn!r}')
+        name = getattr(fn, '__name__', '')
+        if not (name == 'prove' or name.startswith('prove_')) or name == 'prove_case' or 'control' in name:
+            raise RuntimeError(f'scorecard: invalid prover entry in {mod_name}.PROVERS: {name!r}')
+        if mod_name is not None and getattr(fn, '__module__', None) != mod_name:
+            raise RuntimeError(f'scorecard: foreign prover {name!r} in {mod_name}.PROVERS')
+        if name in seen:
+            raise RuntimeError(f'scorecard: duplicate prover {name!r} in {mod_name}.PROVERS')
+        seen.add(name)
     defined = {
-        n.name for n in tree.body
-        if isinstance(n, ast.FunctionDef)
-        and (n.name == 'prove' or n.name.startswith('prove_'))
-        and n.name != 'prove_case'
-        and 'control' not in n.name
+        name
+        for name, obj in vars(mod).items()
+        if callable(obj)
+        and (name == 'prove' or name.startswith('prove_'))
+        and name != 'prove_case'
+        and 'control' not in name
+        and (mod_name is None or getattr(obj, '__module__', None) == mod_name)
     }
-    if not defined:
-        raise RuntimeError(f'scorecard: no prove routines found in {path.name}')
-    # Collect names referenced inside `def main` (or top-level `if __name__` / statements if no `main`).
-    roots = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main']
-    if not roots:
-        roots = [n for n in tree.body if not isinstance(n, (ast.FunctionDef, ast.ClassDef))]
-    # Also follow dispatchers called from `main` (e.g., `prove_case` or `run_job`).
-    called: set[str] = set()
-    fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    seen_fns: set[str] = set()
-    stack: list[ast.AST] = list(roots)
-    while stack:
-        cur = stack.pop()
-        for sub in ast.walk(cur):
-            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
-                if sub.id in defined:
-                    called.add(sub.id)
-                if sub.id in fns and sub.id not in seen_fns:
-                    seen_fns.add(sub.id)
-                    stack.append(fns[sub.id])
-    if not called:
-        raise RuntimeError(f'scorecard: no prove routines called from {path.name}')
-    return len(called)
+    unlisted = sorted(defined - seen)
+    if unlisted:
+        raise RuntimeError(f'scorecard: {mod_name}.PROVERS omits defined prover(s): {unlisted}')
+    return len(seen)
 
 
-def _extract_run_cli_flags(path: Path) -> set[str]:
-    """Parse `add_argument('--flag', ...)` calls from `tools/verify/api/run.py` AST
-    so docstring mentions cannot masquerade as supported CLI flags."""
-    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-    flags: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'add_argument':
-            for arg in node.args:
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.startswith('-'):
-                    flags.add(arg.value)
-    if not flags:
-        raise RuntimeError(f'scorecard: no CLI flags parsed from {path.name}')
-    return flags
-
-
-def _eval_int_expr(node: ast.AST, env: dict[str, int]) -> int:
-    if isinstance(node, ast.Constant) and isinstance(node.value, int):
-        return node.value
-    if isinstance(node, ast.Name) and node.id in env:
-        return env[node.id]
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-        return -_eval_int_expr(node.operand, env)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _eval_int_expr(node.left, env) + _eval_int_expr(node.right, env)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
-        return _eval_int_expr(node.left, env) - _eval_int_expr(node.right, env)
-    raise RuntimeError(f'scorecard: unsupported integer AST expression: {ast.dump(node)}')
-
-
-def _eval_group_iter(it: ast.AST, env: dict[str, int]) -> list[int]:
-    if isinstance(it, (ast.Tuple, ast.List)):
-        return sorted(_eval_int_expr(e, env) for e in it.elts)
-    if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == 'range':
-        return sorted(range(*[_eval_int_expr(a, env) for a in it.args]))
-    raise RuntimeError(f'scorecard: unsupported group iterator AST: {ast.dump(it)}')
-
-
-def _extract_output_aarch64_spec(path: Path, max_neon_groups: int) -> tuple[int, list[int], list[int], bool, bool]:
-    """Parse `prove_output_aarch64.main()` AST for NEON & SME2 group counts, induction, and controls."""
-    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-    main_fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main'), None)
-    if main_fn is None:
-        raise RuntimeError(f'scorecard: missing main() in {path.name}')
-    env = {'MAX_NEON_GROUPS': max_neon_groups}
-    sme2_groups: list[int] | None = None
-    neon_groups: list[int] | None = None
+def _collect_output_aarch64_spec(mod: object) -> tuple[int, list[int], list[int], bool, bool]:
+    """Read NEON/SME2 group counts, induction, and controls directly from `prove_output_aarch64.TODO`."""
+    todo = getattr(mod, 'TODO', None)
+    if not isinstance(todo, (tuple, list)) or not todo:
+        raise RuntimeError('scorecard: prove_output_aarch64 is missing non-empty TODO')
+    valid_kinds = {'sme2', 'neon', 'sme2_every', 'controls'}
+    sme2_raw: list[int] = []
+    neon_raw: list[int] = []
     has_sme2_every = False
     has_controls = False
-    todo_node = None
-    for stmt in main_fn.body:
-        if isinstance(stmt, ast.Assign):
-            for tgt in stmt.targets:
-                if isinstance(tgt, ast.Name) and tgt.id == 'todo':
-                    todo_node = stmt.value
-    if todo_node is None:
-        raise RuntimeError(f'scorecard: missing `todo = ...` assignment in {path.name}')
-    for node in ast.walk(todo_node):
-        if isinstance(node, ast.Tuple) and len(node.elts) == 2 and isinstance(node.elts[0], ast.Constant):
-            if node.elts[0].value == 'sme2_every':
-                has_sme2_every = True
-            elif node.elts[0].value == 'controls':
-                has_controls = True
-        elif isinstance(node, ast.ListComp) and isinstance(node.elt, ast.Tuple) and len(node.elt.elts) == 2:
-            k0 = node.elt.elts[0]
-            if isinstance(k0, ast.Constant) and len(node.generators) == 1:
-                if k0.value == 'sme2':
-                    sme2_groups = _eval_group_iter(node.generators[0].iter, env)
-                elif k0.value == 'neon':
-                    neon_groups = _eval_group_iter(node.generators[0].iter, env)
-    if sme2_groups is None or neon_groups is None:
-        raise RuntimeError(f'scorecard: could not derive NEON/SME2 group counts from {path.name}')
+    for entry in todo:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise RuntimeError(f'scorecard: malformed entry in prove_output_aarch64.TODO: {entry!r}')
+        kind, grp = entry
+        if kind not in valid_kinds:
+            raise RuntimeError(f'scorecard: unknown kind in prove_output_aarch64.TODO: {kind!r}')
+        if kind == 'sme2':
+            sme2_raw.append(int(grp))
+        elif kind == 'neon':
+            neon_raw.append(int(grp))
+        elif kind == 'sme2_every':
+            has_sme2_every = True
+        elif kind == 'controls':
+            has_controls = True
+    if len(set(sme2_raw)) != len(sme2_raw) or len(set(neon_raw)) != len(neon_raw):
+        raise RuntimeError('scorecard: duplicate group count in prove_output_aarch64.TODO')
+    sme2_groups = sorted(sme2_raw)
+    neon_groups = sorted(neon_raw)
+    if not sme2_groups or not neon_groups:
+        raise RuntimeError('scorecard: could not derive NEON/SME2 group counts from prove_output_aarch64.TODO')
     total = (1 if has_sme2_every else 0) + len(sme2_groups) + len(neon_groups)
     return total, neon_groups, sme2_groups, has_sme2_every, has_controls
 
 
-def _extract_output_x86_controls(path: Path) -> int:
-    """Count planted fault controls in `prove_output.py` / `prove_output8.py` from their case lists."""
-    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.List) and node.elts:
-            vals = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-            if len(vals) == len(node.elts) and 'positive' in vals:
-                return sum(1 for v in vals if v != 'positive')
-    raise RuntimeError(f'scorecard: could not derive fault-control list from {path.name}')
+def _count_output_x86_controls(mod: object) -> int:
+    """Count planted fault controls directly from `prove_output.CASES` / `prove_output8.CASES`."""
+    cases = getattr(mod, 'CASES', None)
+    if not isinstance(cases, (tuple, list)) or 'positive' not in cases:
+        raise RuntimeError(f'scorecard: {getattr(mod, "__name__", mod)} is missing CASES with `positive`')
+    return sum(1 for c in cases if c != 'positive')
 
 
-def _extract_riscv_spec(path: Path) -> dict:
-    """Parse `prove_riscv.main()` AST for scalar proof, `rvv_vlenb` VLENs, RVV kernels, and `(vlen, vl)` pairs."""
-    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-    fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    main_fn = fns.get('main')
-    if main_fn is None:
-        raise RuntimeError(f'scorecard: missing main() in {path.name}')
-    has_scalar = any(
-        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'prove_compress16'
-        for n in ast.walk(main_fn)
-    )
-    has_rvv_call = False
-    rvv_kernels: list[str] = []
-    rvv_pairs: list[tuple[int, int]] = []
-    parametric_vls: list[int] = []
-    vlenb_vlens: list[int] = []
-    has_symbolic_vlenb = False
-
-    def _helper_calls_rvv(fn_name: str) -> bool:
-        fn_node = fns.get(fn_name)
-        if fn_node is None:
-            return False
-        return any(
-            isinstance(s, ast.Call) and isinstance(s.func, ast.Name) and s.func.id == 'prove_compress_rvv'
-            for s in ast.walk(fn_node)
-        )
-
-    for node in ast.walk(main_fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'prove_rvv_vlenb':
-            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value is None:
-                has_symbolic_vlenb = True
-        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
-            if node.target.id == 'vlen' and isinstance(node.iter, (ast.Tuple, ast.List)):
-                calls_vlenb = any(
-                    isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'prove_rvv_vlenb'
-                    for stmt in node.body for sub in ast.walk(stmt)
-                )
-                if calls_vlenb:
-                    vlenb_vlens = sorted(int(x) for x in ast.literal_eval(node.iter))
-            elif node.target.id == 'name' and isinstance(node.iter, (ast.Tuple, ast.List)):
-                loop_has_rvv = False
-                loop_pairs: list[tuple[int, int]] = []
-                loop_param_vls: list[int] = []
-                for sub_stmt in node.body:
-                    if isinstance(sub_stmt, ast.Assign):
-                        for tgt in sub_stmt.targets:
-                            if isinstance(tgt, ast.Name) and tgt.id == 'cases':
-                                loop_pairs = [(int(v), int(l)) for v, l in ast.literal_eval(sub_stmt.value)]
-                            elif isinstance(tgt, ast.Name) and tgt.id == 'parametric_vls':
-                                loop_param_vls = sorted(int(x) for x in ast.literal_eval(sub_stmt.value))
-                    elif isinstance(sub_stmt, ast.For):
-                        for s in ast.walk(sub_stmt):
-                            if isinstance(s, ast.Call) and isinstance(s.func, ast.Name) and s.func.id == 'prove_compress_rvv':
-                                loop_has_rvv = True
-                            elif (
-                                isinstance(s, ast.Call)
-                                and isinstance(s.func, ast.Attribute)
-                                and s.func.attr == 'each'
-                                and s.args
-                                and isinstance(s.args[0], ast.Name)
-                                and _helper_calls_rvv(s.args[0].id)
-                            ):
-                                loop_has_rvv = True
-                if loop_has_rvv:
-                    has_rvv_call = True
-                    rvv_kernels = [str(x) for x in ast.literal_eval(node.iter)]
-                    rvv_pairs = loop_pairs
-                    parametric_vls = loop_param_vls
+def _collect_riscv_spec(mod: object) -> dict:
+    """Read RISC-V scalar, `rvv_vlenb`, and RVV kernel/case data directly from `prove_riscv`."""
+    has_scalar = bool(getattr(mod, 'HAS_SCALAR', False))
+    vlenb_vlens = sorted(int(x) for x in getattr(mod, 'VLENB_VLENS', ()))
+    has_symbolic_vlenb = bool(getattr(mod, 'HAS_SYMBOLIC_VLENB', False))
+    rvv_kernels = [str(x) for x in getattr(mod, 'RVV_KERNELS', ())]
+    rvv_pairs = [(int(v), int(l)) for v, l in getattr(mod, 'RVV_CASES', ())]
+    parametric_vls = sorted(int(x) for x in getattr(mod, 'RVV_PARAMETRIC_VLS', ()))
     if not vlenb_vlens:
-        raise RuntimeError(f'scorecard: could not derive rvv_vlenb VLENs from {path.name}')
-    if not has_rvv_call or not rvv_kernels or not rvv_pairs:
-        raise RuntimeError(f'scorecard: could not derive RISC-V RVV cases from {path.name}')
+        raise RuntimeError('scorecard: prove_riscv.VLENB_VLENS is empty')
+    if not rvv_kernels or not rvv_pairs:
+        raise RuntimeError('scorecard: prove_riscv is missing RVV_KERNELS or RVV_CASES')
     proved_by_vlen: dict[int, list[int]] = {}
     open_by_vlen: dict[int, list[int]] = {}
     max_vlen = max(v for v, _ in rvv_pairs)
@@ -369,11 +262,9 @@ def _extract_riscv_spec(path: Path) -> dict:
     }
 
 
-def _extract_thumb_spec(path: Path) -> tuple[list[str], list[str], bool]:
-    """Derive exported Cortex-M `.global`/`.globl` entry symbols from `c/*thumbv8m.S`
-    and compare them against symbols actually proved by `prove_thumb.main()` (walking
-    only non-control `prove_*` calls and their bodies, never default argument values
-    or unrelated helper/print string literals)."""
+def _collect_thumb_spec(mod: object) -> tuple[list[str], list[str], bool]:
+    """Compare exported Cortex-M `.global`/`.globl` symbols in `c/*thumbv8m.S`
+    against `prove_thumb.PROVED_SYMBOLS`."""
     exported: set[str] = set()
     for sf in sorted((ROOT / 'c').glob('*thumbv8m.S')):
         for sym in re.findall(r'^\s*\.glob(?:al|l)\s+([A-Za-z0-9_]+)', sf.read_text(encoding='utf-8'), re.M):
@@ -381,44 +272,14 @@ def _extract_thumb_spec(path: Path) -> tuple[list[str], list[str], bool]:
                 exported.add(sym)
     if not exported:
         raise RuntimeError('scorecard: no exported Cortex-M symbols found in c/*thumbv8m.S')
-    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-    fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    main_fn = fns.get('main')
-    if main_fn is None:
-        raise RuntimeError(f'scorecard: missing main() in {path.name}')
-    proved: set[str] = set()
-    has_control = False
-
-    def _collect_from_nodes(nodes: list[ast.AST]) -> None:
-        for nd in nodes:
-            for sub in ast.walk(nd):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value in exported:
-                    proved.add(sub.value)
-
-    def _scan_prove_calls(root: ast.AST) -> bool:
-        nonlocal has_control
-        saw_prover = False
-        for node in ast.walk(root):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.startswith('prove_'):
-                if 'control' in node.func.id:
-                    has_control = True
-                    continue
-                saw_prover = True
-                _collect_from_nodes([*node.args, *(kw.value for kw in node.keywords)])
-                callee = fns.get(node.func.id)
-                if callee is not None:
-                    _collect_from_nodes(callee.body)
-        return saw_prover
-
-    for stmt in main_fn.body:
-        if isinstance(stmt, ast.For):
-            # Only collect loop-iterable symbols when the loop body invokes a non-control `prove_*` routine.
-            if any([_scan_prove_calls(b) for b in stmt.body]):
-                _collect_from_nodes([stmt.iter])
-        else:
-            _scan_prove_calls(stmt)
-    if not proved:
-        raise RuntimeError(f'scorecard: no proved Cortex-M symbols found in {path.name}')
+    raw_proved = getattr(mod, 'PROVED_SYMBOLS', None)
+    if not isinstance(raw_proved, (tuple, list)) or not raw_proved:
+        raise RuntimeError('scorecard: prove_thumb.PROVED_SYMBOLS is missing or empty')
+    proved = {str(s) for s in raw_proved}
+    unknown = sorted(proved - exported)
+    if unknown:
+        raise RuntimeError(f'scorecard: prove_thumb.PROVED_SYMBOLS names unexported symbol(s): {unknown}')
+    has_control = bool(getattr(mod, 'HAS_CONTROL', False))
     return sorted(proved), sorted(exported), has_control
 
 
@@ -436,72 +297,15 @@ def _count_asm_files() -> tuple[int, int]:
     return len(asm_files), generated
 
 
-def _strip_lean_comments(src: str) -> str:
-    """Remove Lean 4 nested `/- ... -/` block comments and `-- ...` line comments."""
-    out: list[str] = []
-    i = 0
-    n = len(src)
-    depth = 0
-    in_str = False
-    while i < n:
-        ch = src[i]
-        nxt = src[i + 1] if i + 1 < n else ''
-        if depth > 0:
-            if ch == '/' and nxt == '-':
-                depth += 1
-                i += 2
-            elif ch == '-' and nxt == '/':
-                depth -= 1
-                i += 2
-            else:
-                if ch == '\n':
-                    out.append('\n')
-                i += 1
-            continue
-        if in_str:
-            out.append(ch)
-            if ch == '\\' and i + 1 < n:
-                out.append(nxt)
-                i += 2
-            else:
-                if ch == '"':
-                    in_str = False
-                i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-        elif ch == '/' and nxt == '-':
-            depth = 1
-            i += 2
-        elif ch == '-' and nxt == '-':
-            while i < n and src[i] != '\n':
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return ''.join(out)
-
-
-def _count_lean_theorems(src: str) -> int:
-    clean = _strip_lean_comments(src)
-    return len(re.findall(
-        r'^[ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|local|scoped)\s+)*(?:theorem|lemma)\s+',
-        clean,
-        re.M,
-    ))
-
-
 def _collect_c2sp_theorems() -> tuple[str, int]:
     tc = (ROOT / 'c2sp' / 'BLAKE3' / 'lean-toolchain').read_text(encoding='utf-8').strip()
-    lean_files = sorted((ROOT / 'c2sp' / 'BLAKE3').glob('*.lean'))
-    if not lean_files:
-        raise RuntimeError('scorecard: no Lean files found in c2sp/BLAKE3/*.lean')
-    thms = sum(_count_lean_theorems(lf.read_text(encoding='utf-8')) for lf in lean_files)
-    if thms == 0:
-        raise RuntimeError('scorecard: no theorems/lemmas found in c2sp/BLAKE3/*.lean')
-    return tc, thms
+    c2sp_check = _load_module_from_path('c2sp_blake3_check', ROOT / 'c2sp' / 'BLAKE3' / 'check.py')
+    theorems = getattr(c2sp_check, 'THEOREMS', None)
+    if not isinstance(theorems, (tuple, list)) or not theorems or not all(isinstance(t, str) and t for t in theorems):
+        raise RuntimeError('scorecard: c2sp/BLAKE3/check.py is missing non-empty THEOREMS')
+    if len(set(theorems)) != len(theorems):
+        raise RuntimeError('scorecard: duplicate entries in c2sp/BLAKE3/check.py THEOREMS')
+    return tc, len(theorems)
 
 
 def collect_scorecard() -> dict:
@@ -553,7 +357,9 @@ def collect_scorecard() -> dict:
 
         # Premise ledger reachable from active `guarantee.FAMILY` drivers under supported
         # release machine-code checks (never counts uncheckable x86 labels as checked).
-        run_cli_flags = _extract_run_cli_flags(API_DIR / 'run.py')
+        run_cli_flags = api_run.cli_flags()
+        if not run_cli_flags:
+            raise RuntimeError('scorecard: api/run.py exported no CLI flags')
         checked_set: set[str] = set()
         assumed_set: set[str] = set()
         caller_set: set[str] = set()
@@ -594,14 +400,25 @@ def collect_scorecard() -> dict:
     with _with_isolated_import_env(stub_z3_if_missing=True):
         prove_hybrid = import_module('prove_hybrid')
         prove_sme2 = import_module('prove_sme2')
+        prove_block_loop = import_module('prove_block_loop')
+        prove_hybrid_loop = import_module('prove_hybrid_loop')
+        prove_packed_a64 = import_module('prove_packed_aarch64')
+        prove_packed_x86 = import_module('prove_packed_x86')
         prove_x86 = import_module('prove_x86')
         prove_x86_loop = import_module('prove_x86_loop')
         prove_output_a64 = import_module('prove_output_aarch64')
+        prove_output = import_module('prove_output')
+        prove_output8 = import_module('prove_output8')
+        prove_riscv = import_module('prove_riscv')
+        prove_thumb = import_module('prove_thumb')
 
         n_hybrid = len(prove_hybrid.cases(set()))
         sme2_all = prove_sme2.cases(_MatchAll())
         n_sme2 = len(sme2_all)
         sme2_targets = sorted({c[0] for c in sme2_all})
+        n_block_loop_provers = _count_provers(prove_block_loop) + _count_provers(prove_hybrid_loop)
+        n_packed_a64_provers = _count_provers(prove_packed_a64)
+        n_packed_x86_provers = _count_provers(prove_packed_x86)
         x86_all = prove_x86.cases(set())
         n_x86_all = len(x86_all)
         n_x86_rep = len(prove_x86.representative_cases())
@@ -609,15 +426,16 @@ def collect_scorecard() -> dict:
         n_x86_non_wide = n_x86_all - n_x86_wide
         x86_wide_gb = int(prove_x86.WIDE_GB)
         n_x86_loop = len(prove_x86_loop.cases())
-        max_neon_groups = int(prove_output_a64.MAX_NEON_GROUPS)
+        n_output_a64, neon_out_groups, sme2_out_groups, has_sme2_ind, has_out_ctrls = _collect_output_aarch64_spec(
+            prove_output_a64
+        )
+        n_out16_provers = _count_provers(prove_output)
+        n_out8_provers = _count_provers(prove_output8)
+        n_out16_ctrls = _count_output_x86_controls(prove_output)
+        n_out8_ctrls = _count_output_x86_controls(prove_output8)
+        riscv_spec = _collect_riscv_spec(prove_riscv)
+        thumb_proved, thumb_exported, thumb_has_ctrl = _collect_thumb_spec(prove_thumb)
 
-    n_output_a64, neon_out_groups, sme2_out_groups, has_sme2_ind, has_out_ctrls = _extract_output_aarch64_spec(
-        VERIFY_DIR / 'prove_output_aarch64.py', max_neon_groups
-    )
-    n_out16_ctrls = _extract_output_x86_controls(VERIFY_DIR / 'prove_output.py')
-    n_out8_ctrls = _extract_output_x86_controls(VERIFY_DIR / 'prove_output8.py')
-    riscv_spec = _extract_riscv_spec(VERIFY_DIR / 'prove_riscv.py')
-    thumb_proved, thumb_exported, thumb_has_ctrl = _extract_thumb_spec(VERIFY_DIR / 'prove_thumb.py')
     asm_total, asm_generated = _count_asm_files()
 
     def _fmt_group_range(gs: list[int]) -> str:
@@ -676,14 +494,14 @@ def collect_scorecard() -> dict:
             'drivers': ['prove_sme2.py', 'prove_block_loop.py', 'prove_hybrid_loop.py'],
             'metric': (
                 f'{n_sme2} live cases across {len(sme2_targets)} targets (`prove_sme2.cases()`) '
-                f'+ {_count_called_provers(VERIFY_DIR / "prove_block_loop.py") + _count_called_provers(VERIFY_DIR / "prove_hybrid_loop.py")} called block-loop induction routines'
+                f'+ {n_block_loop_provers} called block-loop induction routines'
             ),
             'scope': 'Complete at 512-bit SVL for all crate calls (plain SME2 + SME2/integer hybrid)',
         },
         {
             'isa': 'AArch64 (packed/tweak/compress_at)',
             'drivers': ['prove_packed_aarch64.py'],
-            'metric': f'{_count_called_provers(VERIFY_DIR / "prove_packed_aarch64.py")} called `prove_*` kernel/tweak/Merkle routines',
+            'metric': f'{n_packed_a64_provers} called `prove_*` kernel/tweak/Merkle routines',
             'scope': 'NEON + SME2 packed, tweak, `compress_at16/32`, `xof0`, Merkle',
         },
         {
@@ -712,8 +530,8 @@ def collect_scorecard() -> dict:
             'isa': 'x86-64 (AVX-512 / AVX2 output)',
             'drivers': ['prove_output.py', 'prove_output8.py'],
             'metric': (
-                f'{_count_called_provers(VERIFY_DIR / "prove_output.py")} + '
-                f'{_count_called_provers(VERIFY_DIR / "prove_output8.py")} called output provers '
+                f'{n_out16_provers} + '
+                f'{n_out8_provers} called output provers '
                 f'({n_out16_ctrls} + {n_out8_ctrls} planted fault controls)'
             ),
             'scope': '16-way AVX-512 & 8-way AVX2 independent per-lane output compression',
@@ -721,7 +539,7 @@ def collect_scorecard() -> dict:
         {
             'isa': 'x86-64 (packed/tweak/xof0)',
             'drivers': ['prove_packed_x86.py'],
-            'metric': f'{_count_called_provers(VERIFY_DIR / "prove_packed_x86.py")} called `prove_*` kernel/tweak/Merkle/`xof_many` routines',
+            'metric': f'{n_packed_x86_provers} called `prove_*` kernel/tweak/Merkle/`xof_many` routines',
             'scope': 'AVX2 + AVX-512 packed, tweak, Merkle, `xof0`/`xof_many`',
         },
         {

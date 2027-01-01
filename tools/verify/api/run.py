@@ -465,9 +465,7 @@ def run_controls(out_dir: Path, env: dict[str, str], jobs: int, *, discard: bool
         os.environ.update(old_env)
 
 
-def main(argv: list[str] | None = None) -> int:
-    if not __debug__:
-        raise SystemExit("Proof controls require Python assertions; do not use -O")
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--suite",
@@ -501,6 +499,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--require-closed', action='store_true', help='with --guarantee, fail while any result has an assumed premise')
     parser.add_argument('--coverage', action='store_true',
                         help='after the proofs, run check_public_coverage.py --run-rustdoc --proof-out against the freshly replayed exports')
+    return parser
+
+
+def cli_flags() -> set[str]:
+    return {
+        opt
+        for action in build_parser()._actions
+        for opt in action.option_strings
+        if opt not in ("-h", "--help")
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    if not __debug__:
+        raise SystemExit("Proof controls require Python assertions; do not use -O")
+    parser = build_parser()
     args = parser.parse_args(argv)
     suites = resolve_suites(args.suite)
     chunks = {}

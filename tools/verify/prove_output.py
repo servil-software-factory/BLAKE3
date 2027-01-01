@@ -65,8 +65,10 @@ def prove(source):
 
 def prove_case(name):
     source = (ROOT / 'c/blake3_output16.S').read_text()
+    assert len(PROVERS) == 1
+    prover = PROVERS[0]
     if name == 'positive':
-        return f'output16 positive: {prove(source)} steps; arbitrary per-lane CV/block/length/flags'
+        return f'output16 positive: {prover(source)} steps; arbitrary per-lane CV/block/length/flags'
     controls = {
         'flags from another lane': ('    movzx edx, BYTE PTR [rdi + 17]', '    movzx edx, BYTE PTR [rdi + 41]'),
         'CV from another lane': ('    mov rax, QWORD PTR [rdi + 8]', '    mov rax, QWORD PTR [rdi + 32]'),
@@ -78,15 +80,24 @@ def prove_case(name):
     old, new = controls[name]
     assert source.count(old) == 1, name
     try:
-        prove(source.replace(old, new))
+        prover(source.replace(old, new))
     except Unproved as error:
         return name + ': rejected: ' + str(error)
     raise AssertionError(name + ' escaped the proof')
 
 
+CASES = (
+    'positive',
+    'flags from another lane',
+    'CV from another lane',
+    'CV read exceeds 32 bytes',
+    'last outputs omitted',
+)
+PROVERS = (prove,)
+
+
 def main():
-    cases = ['positive', 'flags from another lane', 'CV from another lane', 'CV read exceeds 32 bytes', 'last outputs omitted']
-    for result in workers.each(prove_case, cases, 3):
+    for result in workers.each(prove_case, list(CASES), 3):
         print(result, flush=True)
     print('output16 proof and four fault controls passed', flush=True)
 

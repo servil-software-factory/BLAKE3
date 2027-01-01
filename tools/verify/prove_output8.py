@@ -55,7 +55,9 @@ def prove(source):
 
 def one(name):
     source=(ROOT/'c/blake3_output8.S').read_text()
-    if name=='positive':return f'output8 positive: {prove(source)} steps, independent CV/block/length/flags'
+    assert len(PROVERS)==1
+    prover=PROVERS[0]
+    if name=='positive':return f'output8 positive: {prover(source)} steps, independent CV/block/length/flags'
     faults={
         'wrong flags':('        vmovdqu ymm15, ymmword ptr [rdi+rbx+352]','        vmovdqu ymm15, ymmword ptr [rdi+rbx+320]'),
         'wrong CV word':('        vmovdqu ymm0, ymmword ptr [rdi+64]','        vmovdqu ymm0, ymmword ptr [rdi+96]'),
@@ -65,11 +67,15 @@ def one(name):
     assert len(stores)==1
     faults['missing final output']=(stores[0],'        nop')
     old,new=faults[name];assert source.count(old)==1,name
-    try:prove(source.replace(old,new))
+    try:prover(source.replace(old,new))
     except Unproved as error:return name+': rejected: '+str(error)
     raise AssertionError(name+' escaped')
 
 
+CASES = ('positive', 'wrong flags', 'wrong CV word', 'block overread', 'missing final output')
+PROVERS = (prove,)
+
+
 if __name__=='__main__':
-    for result in workers.each(one,['positive','wrong flags','wrong CV word','block overread','missing final output'],3):print(result,flush=True)
+    for result in workers.each(one,list(CASES),3):print(result,flush=True)
     print('output8 proof and four controls passed',flush=True)
