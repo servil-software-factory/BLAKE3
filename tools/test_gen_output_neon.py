@@ -11,9 +11,11 @@ import gen_output_neon as gen
 
 
 class TestGenOutputNeon(unittest.TestCase):
-    def test_neon_output8_uses_rolled_7_round_loop_and_adr_schedule(self):
+    def test_neon_output8_uses_rolled_7_round_loop_and_rodata_schedule(self):
         asm = gen.emit_kernel("blake3_servil_neon_output8")
-        self.assertIn("adr x4, L_blake3_servil_neon_output8_sched", asm)
+        self.assertIn("adrp x4, L_blake3_servil_neon_output8_sched", asm)
+        self.assertIn(".section .rodata", asm)
+        self.assertNotIn("adr x4,", asm)
         self.assertIn("mov w3, #7", asm)
         self.assertIn("subs w3, w3, #1", asm)
         self.assertIn("L_blake3_servil_neon_output8_sched:", asm)
@@ -26,6 +28,30 @@ class TestGenOutputNeon(unittest.TestCase):
             gen.main()
         asm = Path(__file__).resolve().parent.parent / "c" / "blake3_output_neon_aarch64.S"
         self.assertEqual(buf.getvalue(), asm.read_text())
+
+    def test_all_aarch64_asm_files_are_execute_only_text_safe(self):
+        """OpenBSD/arm64 maps `.text` execute-only (XOM): no AArch64 assembly
+        file may emit `.byte`/data tables inside `.text` or read `.text` via `adr`."""
+        c_dir = Path(__file__).resolve().parent.parent / "c"
+        aarch64_files = sorted(c_dir.glob("*aarch64*.S"))
+        self.assertTrue(aarch64_files, "expected AArch64 assembly files in c/")
+        for path in aarch64_files:
+            in_rodata = False
+            for lineno, raw in enumerate(path.read_text().splitlines(), 1):
+                line = raw.split("//", 1)[0].strip()
+                if line == ".section .rodata":
+                    in_rodata = True
+                elif line in (".text", ".section .text"):
+                    in_rodata = False
+                elif not in_rodata:
+                    self.assertFalse(
+                        line.startswith("adr ") or line.startswith("adr\t"),
+                        f"{path.name}:{lineno}: `adr` in .text breaks execute-only `.text` (XOM): {line}",
+                    )
+                    self.assertFalse(
+                        line.startswith((".byte ", ".hword ", ".short ", ".long ", ".quad ")),
+                        f"{path.name}:{lineno}: inline data directive in .text breaks XOM: {line}",
+                    )
 
 
 if __name__ == "__main__":

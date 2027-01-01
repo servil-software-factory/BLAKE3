@@ -256,9 +256,18 @@ def emit_kernel(name):
     # 4. Rolled 7 dual-quad NEON rounds (-1,730 lines / -7 KiB L1i).
     # Load the 8 byte offsets for each half-step once into caller-saved GPRs
     # and reuse them across both units via register-indexed `ldr q28, [x9/x10, xR]`.
+    # The schedule table lives in `.rodata` (`__TEXT,__const` on Mach-O, `.rdata`
+    # on COFF) so execute-only `.text` targets (e.g. OpenBSD/arm64 XOM) never read
+    # data from executable pages.
     rnd_lbl = f"L_{name}_rnd"
     sched_lbl = f"L_{name}_sched"
-    e(f"adr x4, {sched_lbl}")
+    L.append("#ifdef __APPLE__")
+    e(f"adrp x4, {sched_lbl}@PAGE")
+    e(f"add x4, x4, {sched_lbl}@PAGEOFF")
+    L.append("#else")
+    e(f"adrp x4, {sched_lbl}")
+    e(f"add x4, x4, :lo12:{sched_lbl}")
+    L.append("#endif")
     e("mov w3, #7")
     L.append(f"{rnd_lbl}:")
     for quads, base in ((COLS, 0), (DIAGS, 8)):
@@ -291,14 +300,16 @@ def emit_kernel(name):
     e(f"add sp, sp, #{FRAME}")
     L.append(f"{done_lbl}:")
     e("ret")
-    L.append(".p2align 4")
-    L.append(f"{sched_lbl}:")
-    for row in SCHEDULE:
-        L.append("    .byte " + ", ".join(str(16 * w) for w in row))
     L.append(f".globl _{name}_end")
     L.append(f".globl {name}_end")
     L.append(f"_{name}_end:")
     L.append(f"{name}_end:")
+    L.append(".section .rodata")
+    L.append(".p2align 4")
+    L.append(f"{sched_lbl}:")
+    for row in SCHEDULE:
+        L.append("    .byte " + ", ".join(str(16 * w) for w in row))
+    L.append(".section .text")
     return "\n".join(L)
 
 

@@ -3607,3 +3607,23 @@ fn pipeline_scope_auto_drains_nested_and_unwinds_cleanly_before_lent() {
         .collect();
     assert_eq!(got, vec![(1, want_short), (2, want_inner), (3, want_long)]);
 }
+
+#[test]
+fn scoped_pipeline_owned_accepts_non_send_owner() {
+    crate::initialize_multithreaded(None);
+    let mut pipe = Pipeline::<u32, std::rc::Rc<[u8]>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+    let owned: std::rc::Rc<[u8]> = std::rc::Rc::from(&b"scoped non-Send Rc owner"[..]);
+    let want = crate::convenience::hash(&owned);
+    pipe.scope(|sp| {
+        let m = block_on(sp.message(7, None));
+        sp.owned(m, std::rc::Rc::clone(&owned));
+    });
+    let evs = drain_all(&mut pipe, 1);
+    match evs.into_iter().next().unwrap() {
+        Event::Hashed { tag: 7, hash, owner: Some(returned) } => {
+            assert_eq!(hash, want);
+            assert_eq!(&*returned, &*owned);
+        }
+        _ => panic!("expected Event::Hashed with returned Rc owner"),
+    }
+}

@@ -4739,7 +4739,14 @@ blake3_servil_hybrid_c1:
         mov w5, #64
         cmp x1, #1
         csel w0, w0, w5, eq
-        adr x27, blake3_servil_hybrid_k1_schedule_end
+#ifdef __APPLE__
+        adrp x27, blake3_servil_hybrid_k1_schedule@PAGE
+        add x27, x27, blake3_servil_hybrid_k1_schedule@PAGEOFF
+#else
+        adrp x27, blake3_servil_hybrid_k1_schedule
+        add x27, x27, :lo12:blake3_servil_hybrid_k1_schedule
+#endif
+        add x27, x27, #112
 blake3_servil_hybrid_k1_loop:
         mov w14, #58983
         movk w14, #27145, lsl #16
@@ -4753,7 +4760,7 @@ blake3_servil_hybrid_k1_loop:
         lsr x20, x3, #32
         mov w21, w0
         mov w22, w2
-        adr x26, blake3_servil_hybrid_k1_schedule
+        sub x26, x27, #112
 blake3_servil_hybrid_k1_round:
         ldrb w23, [x26, #0]
         ldrb w0, [x26, #2]
@@ -4936,15 +4943,6 @@ blake3_servil_hybrid_k1_round:
         ldp x27, x28, [sp, #64]
         add sp, sp, #1088
         ret
-blake3_servil_hybrid_k1_schedule:
-        .byte 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60
-        .byte 8, 24, 12, 40, 28, 0, 16, 52, 4, 44, 48, 20, 36, 56, 60, 32
-        .byte 12, 16, 40, 48, 52, 8, 28, 56, 24, 20, 36, 0, 44, 60, 32, 4
-        .byte 40, 28, 48, 36, 56, 12, 52, 60, 16, 0, 44, 8, 20, 32, 4, 24
-        .byte 48, 52, 36, 44, 60, 40, 56, 32, 28, 8, 20, 12, 0, 4, 24, 16
-        .byte 36, 56, 44, 20, 32, 48, 60, 4, 52, 12, 0, 40, 8, 24, 16, 28
-        .byte 44, 60, 20, 0, 4, 36, 32, 24, 56, 40, 8, 48, 12, 16, 28, 52
-blake3_servil_hybrid_k1_schedule_end:
 _blake3_servil_hybrid_k1_end:
 blake3_servil_hybrid_k1_end:
 
@@ -27472,3 +27470,15 @@ blake3_servil_hybrid_b1_32:
         ret
 _blake3_servil_hybrid_b1_32_end:
 blake3_servil_hybrid_b1_32_end:
+
+.section .rodata
+.p2align 4
+blake3_servil_hybrid_k1_schedule:
+        .byte 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60
+        .byte 8, 24, 12, 40, 28, 0, 16, 52, 4, 44, 48, 20, 36, 56, 60, 32
+        .byte 12, 16, 40, 48, 52, 8, 28, 56, 24, 20, 36, 0, 44, 60, 32, 4
+        .byte 40, 28, 48, 36, 56, 12, 52, 60, 16, 0, 44, 8, 20, 32, 4, 24
+        .byte 48, 52, 36, 44, 60, 40, 56, 32, 28, 8, 20, 12, 0, 4, 24, 16
+        .byte 36, 56, 44, 20, 32, 48, 60, 4, 52, 12, 0, 40, 8, 24, 16, 28
+        .byte 44, 60, 20, 0, 4, 36, 32, 24, 56, 40, 8, 48, 12, 16, 28, 52
+.section .text

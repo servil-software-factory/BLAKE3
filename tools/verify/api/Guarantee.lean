@@ -10,7 +10,7 @@ import Started
 
 /-! Lean-kernel-checked end-to-end public-API contract and explicit assumption ledger
     for `blake3-servil-core`'s AArch64 entry suite (`tools/verify/api/check.py`,
-    141 claims). The other 13 API proof suites carry suite-local `Runtime`/`Host`
+    138 claims). The other 13 API proof suites carry suite-local `Runtime`/`Host`
     contracts checked independently under `tools/verify/api/run.py --suite all`.
 
     Every assumption required by the top-level theorems in this file lives
@@ -20,7 +20,7 @@ import Started
 
     1. `CallerObligation` — the crate's stated caller contract (`initialize()` ran).
     2. `StdAxioms`        — standard-library `AtomicBool` load/store reply hypotheses.
-    3. `MachineChecked`   — the 5 kernel/shim premises mechanically checked against
+    3. `MachineChecked`   — the 5 kernel/shim premises checkable against
                             compiled release machine code under `run.py --arm-chunk`.
     4. `OpenAssumptions`  — the remaining open kernel/dispatch premises not yet
                             mechanically discharged from compiled release machine code.

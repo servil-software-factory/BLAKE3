@@ -48,11 +48,11 @@ MAX_NEON_GROUPS = 16
 def assemble_text(asm_text, tag, march=None):
     tmp = tempfile.mkdtemp()
     src = os.path.join(tmp, tag + ".S")
-    obj = os.path.join(tmp, tag + ".o")
+    obj = os.path.join(tmp, tag + ".so")
     with open(src, "w", encoding="utf-8") as f:
         f.write(asm_text)
     aarch64.OBJDUMP = aarch64.LLVM_OBJDUMP or "llvm-objdump"
-    cmd = [CLANG, "-c", "--target=aarch64-linux-gnu"]
+    cmd = [CLANG, "-shared", "-nostdlib", "--target=aarch64-linux-gnu"]
     if march:
         cmd.append(f"-march={march}")
     cmd += [src, "-o", obj]
@@ -61,10 +61,10 @@ def assemble_text(asm_text, tag, march=None):
 
 
 def assemble(src_name, march=None):
-    obj = os.path.join(tempfile.mkdtemp(), src_name + ".o")
+    obj = os.path.join(tempfile.mkdtemp(), src_name + ".so")
     src = os.path.join(ROOT, "c", src_name)
     aarch64.OBJDUMP = aarch64.LLVM_OBJDUMP or "llvm-objdump"
-    cmd = [CLANG, "-c", "--target=aarch64-linux-gnu"]
+    cmd = [CLANG, "-shared", "-nostdlib", "--target=aarch64-linux-gnu"]
     if march:
         cmd.append(f"-march={march}")
     cmd += [src, "-o", obj]

@@ -32,8 +32,8 @@ STACK = 1 << 16
 
 
 def assemble():
-    obj = os.path.join(tempfile.mkdtemp(), "hybrid.o")
-    subprocess.run([aarch64.CC, "-c", os.path.join(ROOT_DIR, "c/blake3_neon_hybrid_aarch64.S"), "-o", obj], check=True)
+    obj = os.path.join(tempfile.mkdtemp(), "hybrid.so")
+    subprocess.run([aarch64.CC, "-shared", "-nostdlib", os.path.join(ROOT_DIR, "c/blake3_neon_hybrid_aarch64.S"), "-o", obj], check=True)
     return obj
 
 
@@ -66,10 +66,11 @@ def same(a, b):
 
 
 class Image(NamedTuple):
-    """One kernel's instructions and readable text from an already built object."""
+    """One kernel's instructions and readable text/rodata from an already built object."""
     symbols: dict
     text: dict
     code: dict
+    image: dict = None
 
     def __repr__(self):
         return f'Image({self.symbols})'
@@ -80,15 +81,18 @@ class Setup:
     stack, the return address, and the regions the caller gives."""
     def __init__(self, obj, entry_name, stop_name, regions, start_name=None):
         if isinstance(obj, Image):
-            syms, text, code = obj
+            syms, text, code, img = obj
             assert min(code) == syms[start_name or entry_name] and max(code) < syms[stop_name]
         else:
             syms = aarch64.symbols(obj)
             text = aarch64.text_bytes(obj)
+            img = aarch64.image_bytes(obj)
             code = aarch64.disassemble(obj, syms[start_name or entry_name], syms[stop_name])
         self.entry = syms[entry_name]
         regions = dict(regions)
         regions["text"] = Region("text", max(text) + 1, False, lambda o: BitVecVal(text[o], 8))
+        if img:
+            regions["image"] = Region("image", max(img) + 1, False, lambda o: BitVecVal(img[o], 8))
         regions["stack"] = Region("stack", STACK, True, None)
         self.m = Machine(code, regions)
         for i in range(31):

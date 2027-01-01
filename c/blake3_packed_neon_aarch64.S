@@ -33931,7 +33931,14 @@ blake3_servil_neon_x3_sha3_one_block:
     stp d10, d11, [sp, #80]
     stp d12, d13, [sp, #96]
     stp d14, d15, [sp, #112]
-    adr x6, L_x3s_sched_end
+#ifdef __APPLE__
+    adrp x6, L_x3s_sched@PAGE
+    add x6, x6, L_x3s_sched@PAGEOFF
+#else
+    adrp x6, L_x3s_sched
+    add x6, x6, :lo12:L_x3s_sched
+#endif
+    add x6, x6, #112
 L_x3s_loop:
     ldr q0, [x0, #64]
     ldr q1, [x0, #128]
@@ -33999,7 +34006,7 @@ L_x3s_loop:
     movi v13.4s, #0
     dup v14.4s, w24
     dup v15.4s, w25
-    adr x5, L_x3s_sched
+    sub x5, x6, #112
 L_x3s_rnd:
     ldrb w7, [x5, #0]
     add v0.4s, v0.4s, v16.4s
@@ -34298,6 +34305,11 @@ L_x3s_out:
     add sp, sp, #144
 L_x3s_done:
     ret
+.globl _blake3_servil_neon_x3_sha3_one_block_end
+.globl blake3_servil_neon_x3_sha3_one_block_end
+_blake3_servil_neon_x3_sha3_one_block_end:
+blake3_servil_neon_x3_sha3_one_block_end:
+.section .rodata
 .p2align 4
 L_x3s_sched:
     .byte 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60
@@ -34307,11 +34319,7 @@ L_x3s_sched:
     .byte 48, 52, 36, 44, 60, 40, 56, 32, 28, 8, 20, 12, 0, 4, 24, 16
     .byte 36, 56, 44, 20, 32, 48, 60, 4, 52, 12, 0, 40, 8, 24, 16, 28
     .byte 44, 60, 20, 0, 4, 36, 32, 24, 56, 40, 8, 48, 12, 16, 28, 52
-L_x3s_sched_end:
-.globl _blake3_servil_neon_x3_sha3_one_block_end
-.globl blake3_servil_neon_x3_sha3_one_block_end
-_blake3_servil_neon_x3_sha3_one_block_end:
-blake3_servil_neon_x3_sha3_one_block_end:
+.section .text
 
 .globl _blake3_servil_neon_x2_sha3_one_block
 .globl blake3_servil_neon_x2_sha3_one_block

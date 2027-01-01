@@ -471,7 +471,16 @@ def image_bytes(obj):
     heads = subprocess.run([OBJDUMP, "-h", obj], capture_output=True, text=True, check=True).stdout.splitlines()
     loaded = [heads[i].split()[1] for i in range(len(heads) - 1)
               if re.match(r"\s+\d+ ", heads[i]) and "ALLOC" in heads[i + 1] and "CONTENTS" in heads[i + 1]]
-    out = subprocess.run([OBJDUMP, "-s"] + [f"-j{n}" for n in loaded] + [obj], capture_output=True, text=True, check=True).stdout
+    if not loaded:
+        # llvm-objdump -h prints one line per section: `Idx Name Size VMA Type`.
+        for line in heads:
+            parts = line.split()
+            if len(parts) >= 5 and parts[0].isdigit() and parts[4] in ("TEXT", "DATA") and int(parts[2], 16) > 0:
+                loaded.append(parts[1])
+    if not loaded:
+        return {}
+    j_args = [arg for n in loaded for arg in ("-j", n)]
+    out = subprocess.run([OBJDUMP, "-s"] + j_args + [obj], capture_output=True, text=True, check=True).stdout
     data = {}
     for line in out.splitlines():
         mt = re.match(r"\s([0-9a-f]+) ((?:[0-9a-f]{2,8} ?){1,4})", line)

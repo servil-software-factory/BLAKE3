@@ -2985,7 +2985,7 @@ pub(crate) mod places {
         }
 
         /// Live 64-bit Windows verification: `windows::read_with_l3` agrees with
-        /// `current_cpu` and populates `PLACES` on multi-CCX Windows hosts.
+        /// `current_cpu` and assigns places cleanly on multi-CCX Windows hosts.
         #[test]
         #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
         fn windows_machine_topology_assigns_cleanly() {
@@ -3036,12 +3036,8 @@ pub(crate) mod places {
         /// in turn, one socket), the pool gives its workers places as
         /// `assign` says, each worker's thread is kept to its place's
         /// CPUs once the pool is at rest, a thread's place is its CPU's,
-        /// and a thread learns: its first TRIAL jobs of a kind and size
-        /// are every thread's, the next TRIAL its place's alone, a job
-        /// from FAR_LEN up is every thread's and teaches nothing, and a
-        /// job's cost is its cycle after a job of its kind and class and
-        /// its own time after any other. The digests are right whatever
-        /// the reach.
+        /// and deterministic L3-sized placement routes small and large
+        /// jobs cleanly. The digests are right whatever the reach.
         #[test]
         #[cfg(target_os = "linux")]
         fn the_workers_take_their_places_and_a_thread_learns() {
@@ -3793,7 +3789,7 @@ pub(crate) mod sources {
         job: AtomicPtr<Job<'static>>,
         base: AtomicUsize,
         /// Whether the current job stays with the workers of its caller's
-        /// place (a job under FAR_LEN, where workers have places).
+        /// place (when `places::stays_near` chose local placement).
         near: core::sync::atomic::AtomicBool,
         /// On 64-bit Windows, byte footprint of this `Pipeline`'s room pool
         /// (`limits.rooms * ROOM_LEN`), set once at registration so wakes

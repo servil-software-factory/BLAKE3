@@ -243,11 +243,11 @@ pub(crate) fn preprocess_asm(src_rel: &str, src: &str, fmt: ObjFmt, is_x86_64: b
                 filtered.push(".text".to_owned());
                 continue;
             }
-            (ObjFmt::MachO, ".section .rodata") if is_x86_64 => {
+            (ObjFmt::MachO, ".section .rodata") => {
                 filtered.push(".section __TEXT,__const".to_owned());
                 continue;
             }
-            (ObjFmt::MachO, ".section .text") if is_x86_64 => {
+            (ObjFmt::MachO, ".section .text") => {
                 filtered.push(".text".to_owned());
                 continue;
             }
@@ -378,6 +378,9 @@ pub(crate) fn preprocess_asm(src_rel: &str, src: &str, fmt: ObjFmt, is_x86_64: b
 
     assert!(!in_cfi, "{src_rel}: unterminated .cfi_startproc block in assembly source");
 
+    // Always restore `.text` before emitting the trailing Mach-O atom sentinel
+    // and before subsequent module-level `global_asm!` items or codegen units.
+    out.push_str(".text\n");
     if fmt == ObjFmt::MachO && !is_x86_64 && emitted_first_global {
         // Keep a trailing AArch64 `*_end` `.alt_entry` strictly inside the file's atom.
         out.push_str("        brk #0\n");
@@ -390,8 +393,5 @@ pub(crate) fn preprocess_asm(src_rel: &str, src: &str, fmt: ObjFmt, is_x86_64: b
         out.push_str(mac);
         out.push('\n');
     }
-    // Always restore `.text` so subsequent module-level `global_asm!` items or
-    // codegen units never inherit `.rodata` or `.static_data`.
-    out.push_str(".text\n");
     out
 }

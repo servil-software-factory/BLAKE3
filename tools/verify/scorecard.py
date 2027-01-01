@@ -792,11 +792,17 @@ def render_markdown(data: dict) -> str:
             f'| `{row["suite"]}` | `{row["driver"]}` | {row["roots"]} | {row["claims"]} | {row["controls"]} |'
         )
     fams_lbl = ', '.join(f'`{f}`' for f in l2['active_guarantee_families'])
-    family_claims = sum(
-        row['claims'] for row in l2['suites']
-        if any(row['driver'].endswith('/' + f.split(' ')[0]) for f in l2['active_guarantee_families'])
-    )
-    other_suites = l2['total_suites'] - len(l2['active_guarantee_families'])
+    matched_rows = []
+    for fam in l2['active_guarantee_families']:
+        driver_name = fam.split(' ')[0]
+        hits = [row for row in l2['suites'] if row['driver'].endswith('/' + driver_name)]
+        if not hits:
+            raise RuntimeError(f'active guarantee family {fam!r} matched no Layer 2 suite row')
+        matched_rows.extend(hits)
+    family_claims = sum(row['claims'] for row in matched_rows)
+    if family_claims <= 0:
+        raise RuntimeError('active guarantee families matched zero claims')
+    other_suites = l2['total_suites'] - len(matched_rows)
     other_claims = l2['total_claims'] - family_claims
     lines.extend([
         f'| **Total ({l2["total_suites"]} suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **{l2["total_claims"]}** | **{l2["total_controls"]}** |',

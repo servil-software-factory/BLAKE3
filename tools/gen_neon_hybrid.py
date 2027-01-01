@@ -961,11 +961,18 @@ def lean_kernel(name, sc, last, rolled=None):
     L += block_flags("w2", "w4", "w5", first=True)
     L += block_len("w0", "w4", "w5")
     if rolled:
-        e(f"adr x27, {name}_schedule_end")
+        e("#ifdef __APPLE__")
+        e(f"adrp x27, {name}_schedule@PAGE")
+        e(f"add x27, x27, {name}_schedule@PAGEOFF")
+        e("#else")
+        e(f"adrp x27, {name}_schedule")
+        e(f"add x27, x27, :lo12:{name}_schedule")
+        e("#endif")
+        e("add x27, x27, #112")
     e(f"{name}_loop:")
     L += sc.block_start("w2", "w0", ctr="x3")
     if rolled:
-        e(f"adr x26, {name}_schedule")
+        e("sub x26, x27, #112")
         e(f"{name}_round:")
         for quads, base in ((COLS, 0), (DIAGS, 8)):
             # w0 and w2 (block length and flags) are free once block_start
@@ -995,11 +1002,6 @@ def lean_kernel(name, sc, last, rolled=None):
         e(f"ldp x{lo}, x{hi}, [sp, #{F_X19 + 8 * (lo - 19)}]")
     e(f"add sp, sp, #{frame}")
     e("ret")
-    if rolled:
-        e(f"{name}_schedule:")
-        for row in SCHEDULE:
-            e(".byte " + ", ".join(str(4 * w) for w in row))
-        e(f"{name}_schedule_end:")
     return L
 
 
@@ -1705,7 +1707,7 @@ def asm_source(kernels):
         out.append("        .p2align 6")
         out.append(f"_{alias}:" if alias else f"_{name}:")
         for ins in body:
-            if ins.endswith(":"):
+            if ins.endswith(":") or ins.startswith("#"):
                 out.append(ins)
             else:
                 out.append("        " + ins)
@@ -1715,6 +1717,16 @@ def asm_source(kernels):
         out.append(f"_{name}_end:")
         out.append(f"{name}_end:")
         out.append("")
+    # Emit k1's rolled round-schedule table in `.rodata` (outside `.text`) so
+    # execute-only `.text` targets (OpenBSD/arm64 XOM) never read data from
+    # executable pages.
+    out.append(".section .rodata")
+    out.append(".p2align 4")
+    out.append("blake3_servil_hybrid_k1_schedule:")
+    for row in SCHEDULE:
+        out.append("        .byte " + ", ".join(str(4 * w) for w in row))
+    out.append(".section .text")
+    out.append("")
     return "\n".join(out)
 
 

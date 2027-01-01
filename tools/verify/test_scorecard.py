@@ -326,6 +326,12 @@ class ScorecardTests(unittest.TestCase):
         self.assertIn('`tools/verify/api/run.py --suite all --arm-chunk`', md)
         self.assertIn('Standard-library hypotheses (`std`)', md)
 
+        # Unmatched active guarantee family label must fail closed in render_markdown.
+        bad = json.loads(json.dumps(data))
+        bad['layer2']['active_guarantee_families'] = ['missing_driver.py (aarch64)']
+        with self.assertRaisesRegex(RuntimeError, 'matched no Layer 2 suite row'):
+            scorecard.render_markdown(bad)
+
 
 if __name__ == '__main__':
     unittest.main()

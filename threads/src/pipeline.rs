@@ -2036,9 +2036,9 @@ impl<T, B, P> Pipeline<T, B, P> {
 
     #[inline(always)]
     fn submit_lent(&mut self, message: Message, bytes: &[u8], lent_active: &core::sync::atomic::AtomicBool) {
-        // Validation phase: precondition panics here happen before any worker
-        // or open group can observe `bytes.as_ptr()`, so ordinary panics unwind
-        // cleanly without tripping `AbortIfLent`.
+        // Precondition checks happen before any worker or open group can
+        // observe `bytes.as_ptr()` (`catch_unwind` recovery on a breached
+        // `Pipeline` is unsupported per the crate's crash-only contract).
         let s = message.take_for(self.id) as usize;
         self.require_uncommitted(s);
 
@@ -2596,7 +2596,7 @@ impl<T, B, P> Drop for Pipeline<T, B, P> {
     }
 }
 
-impl<T, B: AsRef<[u8]> + Send + 'static, P> ScopedPipeline<'_, '_, T, B, P> {
+impl<T, B: AsRef<[u8]> + 'static, P> ScopedPipeline<'_, '_, T, B, P> {
     /// Forward to [`Pipeline::owned`].
     #[inline(always)]
     pub fn owned(&mut self, message: Message, owner: B) {
