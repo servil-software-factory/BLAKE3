@@ -53,10 +53,14 @@ import TreeAndEach
 #print axioms CoreVerify.tree_hasher_hash_many_exact
 #print axioms CoreVerify.tree_hasher_hash_each_refuses_mismatch
 #print axioms CoreVerify.tree_hasher_hash_each_exact
+#print axioms CoreVerify.tree_hasher_hash_each_slices_refuses_mismatch
+#print axioms CoreVerify.tree_hasher_hash_each_slices_exact
 #print axioms CoreVerify.throughput_hash_many_refuses_mismatch
 #print axioms CoreVerify.throughput_hash_many_exact
 #print axioms CoreVerify.throughput_hash_each_refuses_mismatch
 #print axioms CoreVerify.throughput_hash_each_exact
+#print axioms CoreVerify.throughput_hash_each_slices_refuses_mismatch
+#print axioms CoreVerify.throughput_hash_each_slices_exact
 #print axioms CoreVerify.throughput_update_each_refuses_oob
 #print axioms CoreVerify.throughput_update_each_exact
 #print axioms CoreVerify.throughput_finalize_each_refuses_mismatch

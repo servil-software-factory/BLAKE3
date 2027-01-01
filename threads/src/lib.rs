@@ -586,7 +586,7 @@ pub mod throughput {
     pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, PipelineBatch, Prepared};
     pub use crate::pipeline::{Event, Limits, Message, Pipeline, ROOM_LEN, Room, ScopedPipeline, block_on};
     pub use blake3_servil_core::throughput::{
-        Compressor, Cv, LastCv, MerklePaths, TreeHasher, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
+        Compressor, Cv, LastCv, MerklePaths, TreeHasher, hash_blocks, hash_each, hash_each_slices, hash_many, hash_many_keyed_one, left_len, level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
@@ -867,6 +867,34 @@ pub mod throughput {
         for (item, out) in items.iter().zip(out.iter_mut()) {
             if alone(item.len()) {
                 *out = *crate::lanes::hash_over_pool(&tree, item.as_bytes()).as_bytes();
+            }
+        }
+    }
+
+    /// [`hash_each_slices`], using other CPU cores for collections whose small
+    /// items sum to at least 128 KiB and for each item of 128 KiB or more.
+    ///
+    /// Shares the same cross-message SIMD and work-stealing scheduling as
+    /// [`hash_each_multithreaded`] without requiring 64-byte-aligned,
+    /// zero-padded [`Blocks`].
+    ///
+    /// # Panics
+    ///
+    /// If `out.len() != items.len()`.
+    pub fn hash_each_slices_multithreaded(mode: Mode, items: &[&[u8]], out: &mut [[u8; OUT_LEN]]) {
+        crate::lanes::require();
+        assert_eq!(items.len(), out.len(), "one digest per item");
+        let tree = TreeHasher::new(mode);
+        let alone = |len: usize| len >= crate::lanes::MIN_SPLIT_LEN;
+        let small_bytes: u128 = items.iter().map(|i| if alone(i.len()) { 0 } else { i.len() as u128 }).sum();
+        if small_bytes < crate::lanes::MIN_SPLIT_LEN as u128 {
+            crate::lanes::hash_each_slices_small(&tree, items, out);
+        } else {
+            crate::lanes::hash_each_slices(&tree, items, small_bytes, out);
+        }
+        for (item, out) in items.iter().zip(out.iter_mut()) {
+            if alone(item.len()) {
+                *out = *crate::lanes::hash_over_pool(&tree, item).as_bytes();
             }
         }
     }

@@ -661,6 +661,25 @@ pub fn hash_each(mode: Mode, items: &[Blocks<'_>], out: &mut [[u8; OUT_LEN]]) {
     hash_each_on(key, flags, items, out, platform, |item| crate::hash_serial_blocks_on(platform, item, key, flags));
 }
 
+/// The hash of each message in `items`, of any lengths, stored in ordinary
+/// byte slices `&[u8]`: `out[i]` becomes the hash of `items[i]`.
+///
+/// Shares the same cross-message SIMD batching as [`hash_each`] without
+/// requiring 64-byte-aligned, zero-padded [`Blocks`]. When your messages are
+/// already stored in [`Blocks`], prefer [`hash_each`] so partial final blocks
+/// are read directly without a stack tail copy.
+///
+/// # Panics
+///
+/// If `out.len() != items.len()`.
+pub fn hash_each_slices(mode: Mode, items: &[&[u8]], out: &mut [[u8; OUT_LEN]]) {
+    assert_eq!(items.len(), out.len(), "one digest per item");
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    let platform = Platform::detect();
+    hash_each_on(key, flags, items, out, platform, |item| crate::hash_serial_on(item, key, flags, platform));
+}
+
 /// The most items [`hash_by_blocks`] sorts at once: a stream task's
 /// members, or with SME2 its message kernel's table.
 #[cfg(target_arch = "aarch64")]
@@ -927,7 +946,7 @@ impl Item for &[u8] {
 
     #[inline(always)]
     fn chunk_tail(&self, chunk_index: usize) -> Self {
-        &self[chunk_index * CHUNK_LEN..]
+        &self[chunk_index.saturating_mul(CHUNK_LEN)..]
     }
 }
 
@@ -2466,7 +2485,17 @@ mod test {
             for (item, digest) in items.iter().zip(&out) {
                 assert_eq!(digest, crate::convenience::hash_with(mode, item).as_bytes(), "length {}", item.len());
             }
+            let mut out_slices = vec![[0u8; OUT_LEN]; items.len()];
+            crate::throughput::hash_each_slices(mode, &items, &mut out_slices);
+            assert_eq!(out_slices, out);
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "one digest per item")]
+    fn hash_each_slices_refuses_mismatched_output_len() {
+        crate::initialize();
+        crate::throughput::hash_each_slices(Mode::Plain, &[b"a".as_slice(), b"bc".as_slice()], &mut [[0u8; OUT_LEN]]);
     }
 
     /// `hash_held` picks the smallest `hash_cohort_on::<N>` workspace tier (1

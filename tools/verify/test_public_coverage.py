@@ -61,8 +61,8 @@ def _write_ndjson(path: Path, lines: list[dict]) -> None:
 class PublicCoverageGateTests(unittest.TestCase):
     def test_real_repo_passes_100_percent_and_cli_json(self):
         res = cpc.check_all(ROOT)
-        self.assertEqual(res['total_public_items'], 90)
-        self.assertEqual(res['public_functions_and_methods'], 86)
+        self.assertEqual(res['total_public_items'], 92)
+        self.assertEqual(res['public_functions_and_methods'], 88)
         self.assertEqual(res['concrete_trait_impls'], 4)
         self.assertEqual(res['coverage_pct'], 100.0)
         self.assertEqual(len(res['by_suite']), 10)

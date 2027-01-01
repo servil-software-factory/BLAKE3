@@ -431,6 +431,7 @@ pub(crate) fn subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &
 enum RangeInput<'a> {
     Messages(crate::throughput::Batch<'a>),
     Each(&'a [crate::throughput::Blocks<'a>]),
+    EachSlices(&'a [&'a [u8]]),
 }
 
 /// Run a range-cut batch job (`Work::Messages` or `Work::Each`) over the pool,
@@ -447,6 +448,7 @@ fn run_ranges(
         return match input {
             RangeInput::Messages(batch) => tree.hash_many(&batch, outputs),
             RangeInput::Each(items) => hash_each_small(tree, items, outputs),
+            RangeInput::EachSlices(items) => hash_each_slices_small(tree, items, outputs),
         };
     };
     let plan = pool.plan(kind, len);
@@ -458,6 +460,7 @@ fn run_ranges(
             let work = match input {
                 RangeInput::Messages(batch) => Work::Messages { batch, tree, pieces, outputs },
                 RangeInput::Each(items) => Work::Each { items, tree, pieces, outputs },
+                RangeInput::EachSlices(items) => Work::EachSlices { items, tree, pieces, outputs },
             };
             pool.run_job(work, pieces.len(), 0, plan.threads, plan.near());
         },
@@ -498,6 +501,27 @@ pub(crate) fn hash_each_small(tree: &TreeHasher, items: &[crate::throughput::Blo
     let mut start = 0;
     for run in items.split(|item| item.len() >= MIN_SPLIT_LEN) {
         tree.hash_each(run, &mut out[start..start + run.len()]);
+        // Past the run and the longer item that ended it.
+        start += run.len() + 1;
+    }
+}
+
+/// Slice-native counterpart to [`hash_each`].
+pub(crate) fn hash_each_slices(tree: &TreeHasher, items: &[&[u8]], small_bytes: u128, out: &mut [[u8; crate::OUT_LEN]]) {
+    assert_eq!(items.len(), out.len(), "one output per item");
+    run_ranges(tree, places::Kind::Each, usize::try_from(small_bytes).unwrap_or(usize::MAX), RangeInput::EachSlices(items), out, |pieces, threads| {
+        cut_items(pieces, items, small_bytes, threads, |item| {
+            let n = item.len();
+            if n >= MIN_SPLIT_LEN { 0 } else { n }
+        })
+    });
+}
+
+/// Slice-native counterpart to [`hash_each_small`].
+pub(crate) fn hash_each_slices_small(tree: &TreeHasher, items: &[&[u8]], out: &mut [[u8; crate::OUT_LEN]]) {
+    let mut start = 0;
+    for run in items.split(|item| item.len() >= MIN_SPLIT_LEN) {
+        tree.hash_each_slices(run, &mut out[start..start + run.len()]);
         // Past the run and the longer item that ended it.
         start += run.len() + 1;
     }
@@ -628,6 +652,9 @@ enum Work<'a> {
     /// Ranges of a collection's items (`offset` and `len` count items),
     /// each under MIN_SPLIT_LEN; one digest each.
     Each { items: &'a [crate::throughput::Blocks<'a>], tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
+    /// Ranges of a byte-slice collection's items (`offset` and `len` count
+    /// items), each under MIN_SPLIT_LEN; one digest each.
+    EachSlices { items: &'a [&'a [u8]], tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
 }
 
 use crate::aligned::Aligned128;
@@ -678,6 +705,13 @@ impl Job<'_> {
                 // Sound: this range of outputs belongs to piece `index` alone.
                 let digests = unsafe { piece_outputs(outputs, piece) };
                 hash_each_small(tree, &items[piece.offset..][..piece.len], digests);
+            }
+            Work::EachSlices { items, tree, pieces, outputs } => {
+                let outputs = *outputs;
+                let piece = pieces[index];
+                // Sound: this range of outputs belongs to piece `index` alone.
+                let digests = unsafe { piece_outputs(outputs, piece) };
+                hash_each_slices_small(tree, &items[piece.offset..][..piece.len], digests);
             }
         }
     }

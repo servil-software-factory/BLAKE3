@@ -1155,6 +1155,40 @@ theorem refutes :
   simp [out, mkSlice] at hv
   exact absurd hv (by decide)
 """,
+    'tree_hasher_hash_each_slices_zero_flags': """
+theorem refutes :
+    letI : CoreHost := mkHost (each_hash_each_on := fun _ _ _ flg _ out _ _ =>
+      if flg = 1#u8 then ok (mkSlice [one32] (by decide)) else ok (mkSlice [zero32] (by decide)))
+    let items : Slice (Slice U8) := mkSlice [mkSlice [] (by decide)] (by decide)
+    let out : Slice (Array U8 32#usize) := mkSlice [one32] (by decide)
+    throughput.TreeHasher.hash_each_slices (dummyTreeHasher 1#u8) items out ≠ ok (mkSlice [one32] (by decide)) := by
+  letI : CoreHost := mkHost (each_hash_each_on := fun _ _ _ flg _ out _ _ =>
+    if flg = 1#u8 then ok (mkSlice [one32] (by decide)) else ok (mkSlice [zero32] (by decide)))
+  dsimp only
+  let items : Slice (Slice U8) := mkSlice [mkSlice [] (by decide)] (by decide)
+  let out : Slice (Array U8 32#usize) := mkSlice [one32] (by decide)
+  have hres : throughput.TreeHasher.hash_each_slices (dummyTreeHasher 1#u8) items out = ok (mkSlice [zero32] (by decide)) := by
+    unfold throughput.TreeHasher.hash_each_slices domain.Domain.impl.key
+      each.hash_each_on dummyTreeHasher dummyDomain
+    have hl1 : items.len = 1#usize := by apply UScalar.eq_of_val_eq; simp [items, mkSlice, Slice.len]
+    have hl2 : out.len = 1#usize := by apply UScalar.eq_of_val_eq; simp [out, mkSlice, Slice.len]
+    have heo : CoreHost.each_hash_each_on Shared0SliceU8.Insts.Blake3_servil_coreEachItem
+        throughput.TreeHasher.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash
+        zeroKey 0#u8 items out .NEON { domain := { key := zeroKey, flags := 1#u8 }, platform := .NEON } =
+        ok (mkSlice [zero32] (by decide)) := by
+      change (if (0#u8 : U8) = 1#u8 then ok (mkSlice [one32] (by decide)) else ok (mkSlice [zero32] (by decide))) = _
+      simp
+    dsimp only
+    rw [hl1, hl2]
+    simp only [heo, bind_ok, ↓reduceIte]
+  change throughput.TreeHasher.hash_each_slices (dummyTreeHasher 1#u8) items out ≠ ok out
+  rw [hres]
+  apply ok_ne_ok
+  intro h
+  have hv := congrArg (fun s : Slice (Array U8 32#usize) => s.val) h
+  simp [out, mkSlice] at hv
+  exact absurd hv (by decide)
+""",
     'tree_hasher_parent_cvs_invert_odd_first': """
 theorem refutes :
     letI : CoreHost := mkHost
@@ -1373,6 +1407,49 @@ theorem refutes :
     show (do let ((key, flags), _) ← ok ((zeroKey, 1#u8), some zeroKey); CoreHost.each_hash_each_on _ _ key 0#u8 items out platform.Platform.NEON (platform.Platform.NEON, key, flags)) = _
     exact (bind_ok ((zeroKey, 1#u8), some zeroKey) _).trans heo
   change each.hash_each (.Keyed zero32) items out ≠ ok out
+  rw [hres]
+  apply ok_ne_ok
+  intro h
+  have hv := congrArg (fun s : Slice (Array U8 32#usize) => s.val) h
+  simp [out, mkSlice] at hv
+  exact absurd hv (by decide)
+""",
+    'throughput_hash_each_slices_zero_flags': """
+theorem refutes :
+    letI : CoreHost := mkHost
+      (domain_from_mode := fun _ => ok (dummyDomain 1#u8))
+      (each_hash_each_on := fun _ _ _ flg _ _ _ _ =>
+        if flg = 1#u8 then ok (mkSlice [one32] (by decide)) else ok (mkSlice [zero32] (by decide)))
+    let items : Slice (Slice U8) := mkSlice [mkSlice [] (by decide)] (by decide)
+    let out : Slice (Array U8 32#usize) := mkSlice [one32] (by decide)
+    each.hash_each_slices (.Keyed zero32) items out ≠ ok (mkSlice [one32] (by decide)) := by
+  letI : CoreHost := mkHost
+    (domain_from_mode := fun _ => ok (dummyDomain 1#u8))
+    (each_hash_each_on := fun _ _ _ flg _ _ _ _ =>
+      if flg = 1#u8 then ok (mkSlice [one32] (by decide)) else ok (mkSlice [zero32] (by decide)))
+  dsimp only
+  let items : Slice (Slice U8) := mkSlice [mkSlice [] (by decide)] (by decide)
+  let out : Slice (Array U8 32#usize) := mkSlice [one32] (by decide)
+  have hres : each.hash_each_slices (.Keyed zero32) items out = ok (mkSlice [zero32] (by decide)) := by
+    unfold each.hash_each_slices core.mem.maybe_uninit.MaybeUninit.uninit
+      Mode.key Mode.key_and_flags domain.Domain.from_mode domain.Domain.impl.key domain.Domain.impl.flags
+      platform.Platform.detect each.hash_each_on
+    have hl1 : items.len = 1#usize := by apply UScalar.eq_of_val_eq; simp [items, mkSlice, Slice.len]
+    have hl2 : out.len = 1#usize := by apply UScalar.eq_of_val_eq; simp [out, mkSlice, Slice.len]
+    have hdom : CoreHost.domain_from_mode (.Keyed zero32) = ok (dummyDomain 1#u8) := rfl
+    have hdet : CoreHost.detect = ok .NEON := rfl
+    have heo : CoreHost.each_hash_each_on Shared0SliceU8.Insts.Blake3_servil_coreEachItem
+        each.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash
+        zeroKey 0#u8 items out .NEON (zeroKey, 1#u8, .NEON) = ok (mkSlice [zero32] (by decide)) := by
+      change (if (0#u8 : U8) = 1#u8 then ok (mkSlice [one32] (by decide)) else ok (mkSlice [zero32] (by decide))) = _
+      simp
+    dsimp only
+    rw [hl1, hl2]
+    simp only [hdom, hdet, dummyDomain, core.mem.maybe_uninit.MaybeUninit.write,
+               bind_ok, ↓reduceIte]
+    show (do let ((key, flags), _) ← ok ((zeroKey, 1#u8), some zeroKey); CoreHost.each_hash_each_on _ _ key 0#u8 items out platform.Platform.NEON (key, flags, platform.Platform.NEON)) = _
+    exact (bind_ok ((zeroKey, 1#u8), some zeroKey) _).trans heo
+  change each.hash_each_slices (.Keyed zero32) items out ≠ ok out
   rw [hres]
   apply ok_ne_ok
   intro h

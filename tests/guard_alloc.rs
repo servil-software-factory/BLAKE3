@@ -112,6 +112,10 @@ fn core_operations_never_overread_or_overwrite_under_guard_pages() {
         block_payloads.iter().map(|(b, l)| blake3_servil_core::throughput::Blocks::from_zero_padded(b.as_slice(), *l).unwrap()).collect();
     let mut each_out = vec![[0u8; 32]; items.len()];
     hash_each(Mode::Plain, &items, &mut each_out);
+    let slice_items: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
+    let mut each_slices_out = vec![[0u8; 32]; slice_items.len()];
+    blake3_servil_core::throughput::hash_each_slices(Mode::Plain, &slice_items, &mut each_slices_out);
+    assert_eq!(each_slices_out, each_out);
     for d in &each_out {
         g.add(d);
     }

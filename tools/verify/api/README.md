@@ -868,11 +868,11 @@ Aeneas/Charon and keeps them, the prelude and a clean Cargo cache under
 `~/.cache/blake3-servil-api-verify`.
 
 ```sh
-python3 tools/verify/api/run.py --suite all              # all 14 suites (477 claims), dev + release
+python3 tools/verify/api/run.py --suite all              # all 14 suites (481 claims), dev + release
 python3 tools/verify/api/run.py --suite all --arm-chunk  # also verify the release Arm64 kernels (CI, requires Z3)
 python3 tools/verify/api/run.py --suite aarch64          # AArch64 entry suite (138 claims, incl. TreeHasher::hash)
 python3 tools/verify/api/run.py --suite stdio            # owning batches and std::io adapters (44 claims)
-python3 tools/verify/api/run.py --suite all --controls   # also run all 286 fault controls (weekly CI)
+python3 tools/verify/api/run.py --suite all --controls   # also run all 288 fault controls (weekly CI)
 ```
 
 ### Manual driver invocation (bring your own toolchain)
@@ -921,7 +921,7 @@ python3 -I -B tools/verify/api/hex_controls.py "$HOME/tmp/controls-hex"
 # Output/CvStack, le_bytes bijection, single-block Compressor, TreeHasher::hash_blocks, hash_blocks, and hash_many_keyed_one (26 statements, 25 fault controls):
 python3 -I -B tools/verify/api/output_check.py "$HOME/tmp/check-output"
 python3 -I -B tools/verify/api/output_controls.py "$HOME/tmp/controls-output"
-# Complete blake3-servil-core remaining public API (72 statements, 38 fault controls):
+# Complete blake3-servil-core remaining public API (76 statements, 40 fault controls):
 python3 -I -B tools/verify/api/core_complete_check.py "$HOME/tmp/check-core-complete"
 python3 -I -B tools/verify/api/core_complete_controls.py "$HOME/tmp/controls-core-complete"
 # OwnedBatch, Packed<N>, std::io, streaming copy and seek (44 statements, 23 fault controls):

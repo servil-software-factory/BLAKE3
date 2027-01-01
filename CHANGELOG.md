@@ -1,7 +1,7 @@
 # blake3-servil 0.21.0+dev, against blake3-servil 0.21.0
 
 Major pre-1.0 milestone achieving **100% Lean 4 public-API verification** of
-`blake3-servil-core` (`90/90` public APIs, CI-enforced), **100% safe zero-copy
+`blake3-servil-core` (`92/92` public APIs, CI-enforced), **100% safe zero-copy
 `Pipeline::scope` lending** (zero `unsafe` at caller sites), **Windows 64-bit
 L3 CCX placement**, **~55,000+ lines of assembly and Rust deleted** across
 architecture-wide kernel unification and simplicity audits, and **zero-regression
@@ -49,9 +49,9 @@ Pre-1.0 breaking API refinements and crate rename are listed under
 ## Added
 
 - **100% Lean 4 public-API formal verification of `blake3-servil-core` + standalone `spec/lean/` & live scorecard (`54033a3e`, `b78f61c3`, `260846e8`, `61ac9abd`, `48674be9`, `a1786cf9`, `a86139c4`, `fe60f834`, `ef66301f`, `1e47f10b`):**
-  - Expanded to **14 Lean 4 API proof suites** (`477` proved claims, `286`
+  - Expanded to **14 Lean 4 API proof suites** (`481` proved claims, `288`
     planted-fault controls, `dev` + `release` + `leanchecker` +
-    `leanchecker-paranoid`), covering **100% (`90/90`)** of
+    `leanchecker-paranoid`), covering **100% (`92/92`)** of
     `blake3-servil-core`'s public API (enforced by a fail-closed CI coverage
     gate) plus `blake3-servil-multithreaded`'s `std::io`, owning-batch, and
     wrapper paths (`stdio` 44/44 claims).
@@ -71,6 +71,13 @@ Pre-1.0 breaking API refinements and crate rename are listed under
     `Guarantee.OpenAssumptions` `4 → 2`, doubling zero-open-assumption
     `TreeHasher::hash` coverage to `0..=2048 B`).
 - **New convenience and throughput APIs (`d62739cb`, `d527743f`, `ab30e086`):**
+  - `throughput::hash_each_slices(mode, &[&[u8]], &mut [[u8; 32]])`,
+    `TreeHasher::hash_each_slices`, and
+    `throughput::hash_each_slices_multithreaded` hash heterogeneous collections
+    of ordinary byte slices `&[&[u8]]` through the same cross-message SIMD and
+    work-stealing engine as `hash_each` without requiring 64-byte-aligned
+    `Blocks` buffers (with both `blake3-servil-core` slice APIs proved in Lean 4
+    `core_complete`, `92/92` coverage).
   - `Blocks::copy_from_slice(&mut [Block], &[u8])` copies a caller slice into
     block storage with aligned 16-byte tail zeroing (eliminating AMD Zen 5's
     store-to-load forwarding stall on partial final blocks such as `100 B`:

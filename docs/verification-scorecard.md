@@ -43,14 +43,14 @@ and assumption ledger.
 | `merkle` | `tools/verify/api/merkle_check.py` | 15 | 20 | 21 |
 | `hex` | `tools/verify/api/hex_check.py` | 12 | 14 | 16 |
 | `output` | `tools/verify/api/output_check.py` | 15 | 26 | 25 |
-| `core_complete` | `tools/verify/api/core_complete_check.py` | 32 | 72 | 38 |
+| `core_complete` | `tools/verify/api/core_complete_check.py` | 34 | 76 | 40 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 13 | 44 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **477** | **286** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **481** | **288** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 
-Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/477** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**339/477** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
+Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/481** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**343/481** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
 
 | Classification | Count | Premises |
 | --- | ---: | --- |

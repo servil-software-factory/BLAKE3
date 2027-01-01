@@ -511,6 +511,32 @@ open Classical in
     (∀ blk, throughput.TreeHasher.hash_each.closure.Insts.CoreOpsFunctionFnTupleBlocksHash.call th blk =
       host.tree_hash_blocks th { blk with _borrow := () }))
 
+#check (@CoreVerify.tree_hasher_hash_each_slices_refuses_mismatch : ∀ [host : CoreHost]
+    (th : throughput.TreeHasher) (items : Slice (Slice U8))
+    (out : Slice (Array U8 32#usize))
+    (hne : items.val.length ≠ out.val.length),
+    throughput.TreeHasher.hash_each_slices th items out = fail panic)
+
+#check (@CoreVerify.tree_hasher_hash_each_slices_exact : ∀ [host : CoreHost]
+    (th : throughput.TreeHasher) (items : Slice (Slice U8))
+    (out : Slice (Array U8 32#usize))
+    (digestSpec : Slice U8 → Array U8 32#usize)
+    (hlen : items.val.length = out.val.length)
+    (hrun : ∃ out',
+      host.each_hash_each_on Shared0SliceU8.Insts.Blake3_servil_coreEachItem
+        throughput.TreeHasher.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash
+        th.domain.key th.domain.flags items out th.platform th = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)),
+    (∃ out',
+      throughput.TreeHasher.hash_each_slices th items out = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)) ∧
+    (∀ s, throughput.TreeHasher.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash.call th s =
+      host.tree_hash th s))
+
 #check (@CoreVerify.throughput_hash_many_refuses_mismatch : ∀ [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (mode : Mode) (batch : P)
     (out : Slice (Array U8 32#usize)) (p : block.Batch)
@@ -578,6 +604,33 @@ open Classical in
         out'.val[j]'hj = digestSpec (items.val[j]'hi)) ∧
     (∀ blk, each.hash_each.closure.Insts.CoreOpsFunctionFnTupleBlocksHash.call (plat, key, flags) blk =
       host.hash_serial_blocks_on plat { blk with _borrow := () } key flags))
+
+#check (@CoreVerify.throughput_hash_each_slices_refuses_mismatch : ∀ [host : CoreHost]
+    (mode : Mode) (items : Slice (Slice U8)) (out : Slice (Array U8 32#usize))
+    (hne : items.val.length ≠ out.val.length),
+    each.hash_each_slices mode items out = fail panic)
+
+#check (@CoreVerify.throughput_hash_each_slices_exact : ∀ [host : CoreHost]
+    (mode : Mode) (items : Slice (Slice U8)) (out : Slice (Array U8 32#usize))
+    (key : Array U32 8#usize) (flags : U8) (plat : platform.Platform)
+    (digestSpec : Slice U8 → Array U8 32#usize)
+    (hlen : items.val.length = out.val.length)
+    (hmode : ModeKeySpec mode key flags)
+    (hdet : host.detect = ok plat)
+    (hrun : ∃ out',
+      host.each_hash_each_on Shared0SliceU8.Insts.Blake3_servil_coreEachItem
+        each.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash
+        key flags items out plat (key, flags, plat) = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)),
+    (∃ out',
+      each.hash_each_slices mode items out = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)) ∧
+    (∀ s, each.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash.call (key, flags, plat) s =
+      host.hash_serial_on s key flags plat))
 
 #check (@CoreVerify.throughput_update_each_refuses_oob : ∀ [host : CoreHost]
     (hashers : Slice incremental.Hasher) (pieces : Slice (Usize × Slice U8))

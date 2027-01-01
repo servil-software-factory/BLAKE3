@@ -1233,6 +1233,48 @@ theorem tree_hasher_hash_each_exact [host : CoreHost]
   unfold throughput.TreeHasher.hash_each domain.Domain.impl.key domain.Domain.impl.flags
   simp only [heq, ↓reduceIte, each.hash_each_on, hr, Bind.bind, bind_ok]
 
+/-- **Theorem (`tree_hasher_hash_each_slices_refuses_mismatch`):** `TreeHasher::hash_each_slices`
+    panics whenever `items.len ≠ out.len`. -/
+theorem tree_hasher_hash_each_slices_refuses_mismatch [host : CoreHost]
+    (th : throughput.TreeHasher) (items : Slice (Slice U8))
+    (out : Slice (Array U8 32#usize))
+    (hne : items.val.length ≠ out.val.length) :
+    throughput.TreeHasher.hash_each_slices th items out = fail panic := by
+  have hne_u : ¬ (items.len = out.len) := by
+    intro h; exact hne (by simpa [Slice.len] using congrArg UScalar.val h)
+  unfold throughput.TreeHasher.hash_each_slices
+  simp only [hne_u, ↓reduceIte, core.fmt.Arguments.from_str, core.fmt.Arguments, Bind.bind, bind_ok]
+
+/-- **Theorem (`tree_hasher_hash_each_slices_exact`):** `TreeHasher::hash_each_slices` checks
+    `items.len == out.len`, delegates to `each::hash_each_on` with `self.domain.{key, flags}`,
+    `self.platform`, and a fallback closure calling `TreeHasher::hash self`, and
+    under the per-lane kernel contract produces `out'.len = out.len` with
+    `out'[j] = digestSpec items[j]` for every `j`. -/
+theorem tree_hasher_hash_each_slices_exact [host : CoreHost]
+    (th : throughput.TreeHasher) (items : Slice (Slice U8))
+    (out : Slice (Array U8 32#usize))
+    (digestSpec : Slice U8 → Array U8 32#usize)
+    (hlen : items.val.length = out.val.length)
+    (hrun : ∃ out',
+      host.each_hash_each_on Shared0SliceU8.Insts.Blake3_servil_coreEachItem
+        throughput.TreeHasher.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash
+        th.domain.key th.domain.flags items out th.platform th = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)) :
+    (∃ out',
+      throughput.TreeHasher.hash_each_slices th items out = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)) ∧
+    (∀ s, throughput.TreeHasher.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash.call th s =
+      host.tree_hash th s) := by
+  have heq : items.len = out.len := UScalar.eq_of_val_eq (by simp [Slice.len, hlen])
+  obtain ⟨out', hr, hlen', hat⟩ := hrun
+  refine ⟨⟨out', ?_, hlen', hat⟩, fun _ => rfl⟩
+  unfold throughput.TreeHasher.hash_each_slices domain.Domain.impl.key domain.Domain.impl.flags
+  simp only [heq, ↓reduceIte, each.hash_each_on, hr, Bind.bind, bind_ok]
+
 /-- Mode key/flags specification: `Mode::Plain` yields `(IV, 0)`; keyed/derive-key modes
     yield `(dom.key, dom.flags)` from `Domain::from_mode mode`. -/
 def ModeKeySpec [host : CoreHost] (mode : Mode) (key : Array U32 8#usize) (flags : U8) : Prop :=
@@ -1371,6 +1413,51 @@ theorem throughput_hash_each_exact [host : CoreHost]
   unfold each.hash_each core.mem.maybe_uninit.MaybeUninit.uninit
   rw [ite_pos heq, bind_ok, hkey, bind_ok]
   change (do let p1 ← platform.Platform.detect; each.hash_each_on block.Blocks.Insts.Blake3_servil_coreEachItem each.hash_each.closure.Insts.CoreOpsFunctionFnTupleBlocksHash key flags items out p1 (p1, key, flags)) = _
+  simp only [platform.Platform.detect, each.hash_each_on, hdet, hr, Bind.bind, bind_ok]
+
+/-- **Theorem (`throughput_hash_each_slices_refuses_mismatch`):** `throughput::hash_each_slices`
+    panics whenever `items.len ≠ out.len`. -/
+theorem throughput_hash_each_slices_refuses_mismatch [host : CoreHost]
+    (mode : Mode) (items : Slice (Slice U8)) (out : Slice (Array U8 32#usize))
+    (hne : items.val.length ≠ out.val.length) :
+    each.hash_each_slices mode items out = fail panic := by
+  have hne_u : ¬ (items.len = out.len) := by
+    intro h; exact hne (by simpa [Slice.len] using congrArg UScalar.val h)
+  unfold each.hash_each_slices
+  simp only [hne_u, ↓reduceIte, core.fmt.Arguments.from_str, core.fmt.Arguments, Bind.bind, bind_ok]
+
+/-- **Theorem (`throughput_hash_each_slices_exact`):** `throughput::hash_each_slices` checks
+    `items.len == out.len`, derives `(key, flags)` from `mode`, detects `platform`,
+    wires the fallback closure to `hash_serial_on`, and under the per-lane
+    kernel contract produces `out'.len = out.len` with `out'[j] = digestSpec items[j]`. -/
+theorem throughput_hash_each_slices_exact [host : CoreHost]
+    (mode : Mode) (items : Slice (Slice U8)) (out : Slice (Array U8 32#usize))
+    (key : Array U32 8#usize) (flags : U8) (plat : platform.Platform)
+    (digestSpec : Slice U8 → Array U8 32#usize)
+    (hlen : items.val.length = out.val.length)
+    (hmode : ModeKeySpec mode key flags)
+    (hdet : host.detect = ok plat)
+    (hrun : ∃ out',
+      host.each_hash_each_on Shared0SliceU8.Insts.Blake3_servil_coreEachItem
+        each.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash
+        key flags items out plat (key, flags, plat) = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)) :
+    (∃ out',
+      each.hash_each_slices mode items out = ok out' ∧
+      out'.val.length = out.val.length ∧
+      ∀ j (hj : j < out'.val.length) (hi : j < items.val.length),
+        out'.val[j]'hj = digestSpec (items.val[j]'hi)) ∧
+    (∀ s, each.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash.call (key, flags, plat) s =
+      host.hash_serial_on s key flags plat) := by
+  have heq : items.len = out.len := UScalar.eq_of_val_eq (by simp [Slice.len, hlen])
+  obtain ⟨room', hkey⟩ := mode_key_exact mode key flags hmode
+  obtain ⟨out', hr, hlen', hat⟩ := hrun
+  refine ⟨⟨out', ?_, hlen', hat⟩, fun _ => rfl⟩
+  unfold each.hash_each_slices core.mem.maybe_uninit.MaybeUninit.uninit
+  rw [ite_pos heq, bind_ok, hkey, bind_ok]
+  change (do let p1 ← platform.Platform.detect; each.hash_each_on Shared0SliceU8.Insts.Blake3_servil_coreEachItem each.hash_each_slices.closure.Insts.CoreOpsFunctionFnTupleShared4SliceU8Hash key flags items out p1 (key, flags, p1)) = _
   simp only [platform.Platform.detect, each.hash_each_on, hdet, hr, Bind.bind, bind_ok]
 
 /-- Helper: tail-recursive `check_piece_indices_tco` returns `ok ()` iff every piece index

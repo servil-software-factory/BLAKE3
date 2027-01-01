@@ -24,7 +24,7 @@
 //! [`convenience`](crate::convenience) API.
 
 pub use crate::block::{Batch, Block, Blocks, Prepared};
-pub use crate::each::{finalize_each, hash_each, update_each};
+pub use crate::each::{finalize_each, hash_each, hash_each_slices, update_each};
 
 use crate::{BLOCK_LEN, CHUNK_LEN, Hash, KEY_LEN, KEYED_HASH, Mode, OUT_LEN};
 
@@ -1311,6 +1311,16 @@ impl TreeHasher {
         crate::each::hash_each_on(self.domain.key(), self.domain.flags(), items, out, self.platform, |item| self.hash_blocks(item));
     }
 
+    /// The hash of each byte-slice message, of any lengths, as
+    /// [`hash_each_slices`] gives them, in this `TreeHasher`'s mode: `out[i]`
+    /// becomes the hash of `items[i]`.
+    ///
+    /// Requires `out.len() == items.len()`.
+    pub fn hash_each_slices(&self, items: &[&[u8]], out: &mut [[u8; OUT_LEN]]) {
+        assert_eq!(items.len(), out.len(), "one digest per item");
+        crate::each::hash_each_on(self.domain.key(), self.domain.flags(), items, out, self.platform, |item| self.hash(item));
+    }
+
     /// The hash of `input` stored in zero-padded [`Blocks`], in this
     /// `TreeHasher`'s prepared mode and core-selection policy.
     #[inline]
@@ -1781,6 +1791,10 @@ mod tree_test {
                     blocks.iter().zip(lens.iter().chain(&lens)).map(|(b, &len)| Blocks::from_zero_padded(&b[..], len).expect("zero-padded")).collect();
                 let mut out = std::vec![[0u8; 32]; items.len()];
                 tree.hash_each(&items, &mut out);
+                let slice_items: Vec<&[u8]> = lens.iter().chain(&lens).map(|&len| &input[..len]).collect();
+                let mut out_slices = std::vec![[0u8; 32]; slice_items.len()];
+                tree.hash_each_slices(&slice_items, &mut out_slices);
+                assert_eq!(out_slices, out);
                 for digest in &out {
                     golden.add(digest);
                 }
@@ -1796,6 +1810,13 @@ mod tree_test {
         let block = [Block([0; 64])];
         TreeHasher::new(Mode::Plain)
             .hash_each(&[Blocks::from_zero_padded(&block[..], 3).unwrap(), Blocks::from_zero_padded(&block[..], 4).unwrap()], &mut [[0u8; 32]]);
+    }
+
+    #[test]
+    #[should_panic(expected = "one digest per item")]
+    fn a_slice_collection_takes_one_output_an_item() {
+        crate::initialize();
+        TreeHasher::new(Mode::Plain).hash_each_slices(&[b"abc".as_slice(), b"defg".as_slice()], &mut [[0u8; 32]]);
     }
 
     /// A batch's parts hash as the batch does, for messages in blocks and

@@ -125,6 +125,8 @@ The throughput API, for power users.
   The hash of each hasher in `hashers`.
 - `fn hash_each(mode: Mode<'_>, items: &[Blocks<'_>], out: &mut [[u8; 32]])`  
   The hash of each message, of any lengths, on the calling thread.
+- `fn hash_each_slices(mode: Mode<'_>, items: &[&[u8]], out: &mut [[u8; 32]])`  
+  The hash of each byte-slice message, of any lengths, on the calling thread.
 - `fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])])`  
   Feed each piece to its hasher.
 - `fn hash_blocks(mode: Mode<'_>, input: Blocks<'_>) -> Hash`  
@@ -241,6 +243,7 @@ fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
 fn hasher(&self) -> Hasher
 fn compressor(&self) -> Compressor
 fn hash_each(&self, items: &[Blocks<'_>], out: &mut [[u8; 32]])
+fn hash_each_slices(&self, items: &[&[u8]], out: &mut [[u8; 32]])
 fn hash_blocks(&self, input: Blocks<'_>) -> Hash
 fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
 fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv

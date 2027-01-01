@@ -101,6 +101,11 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'each.hash_each',
         ('CoreVerify.throughput_hash_each_refuses_mismatch', 'CoreVerify.throughput_hash_each_exact'),
     ),
+    'fn:throughput::hash_each_slices': CoverageEntry(
+        'core_complete', 'crate::each::hash_each_slices', 'core_api.each.hash_each_slices',
+        'each.hash_each_slices',
+        ('CoreVerify.throughput_hash_each_slices_refuses_mismatch', 'CoreVerify.throughput_hash_each_slices_exact'),
+    ),
     'fn:throughput::hash_many': CoverageEntry(
         'core_complete', 'crate::throughput::hash_many', 'core_api.throughput.hash_many',
         'throughput.hash_many',
@@ -408,6 +413,11 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'core_complete', 'crate::throughput::TreeHasher::hash_each', 'core_api.throughput.TreeHasher.hash_each',
         'throughput.TreeHasher.hash_each',
         ('CoreVerify.tree_hasher_hash_each_refuses_mismatch', 'CoreVerify.tree_hasher_hash_each_exact'),
+    ),
+    'method:throughput::TreeHasher::hash_each_slices': CoverageEntry(
+        'core_complete', 'crate::throughput::TreeHasher::hash_each_slices', 'core_api.throughput.TreeHasher.hash_each_slices',
+        'throughput.TreeHasher.hash_each_slices',
+        ('CoreVerify.tree_hasher_hash_each_slices_refuses_mismatch', 'CoreVerify.tree_hasher_hash_each_slices_exact'),
     ),
     'method:throughput::TreeHasher::hash_many': CoverageEntry(
         'core_complete', 'crate::throughput::TreeHasher::hash_many', 'core_api.throughput.TreeHasher.hash_many',

@@ -366,6 +366,11 @@ fn test_hash_each_multithreaded() {
         throughput::hash_each_multithreaded(mode, &crate::test::items(&crate::test::messages(&items), &items), &mut a);
         throughput::hash_each(mode, &crate::test::items(&crate::test::messages(&items), &items), &mut b);
         assert_eq!(a, b);
+        let (mut sa, mut sb) = (vec![[0u8; OUT_LEN]; items.len()], vec![[0u8; OUT_LEN]; items.len()]);
+        throughput::hash_each_slices_multithreaded(mode, &items, &mut sa);
+        throughput::hash_each_slices(mode, &items, &mut sb);
+        assert_eq!(sa, b);
+        assert_eq!(sb, b);
         // Below the split, on the calling thread: the items of 16 KiB
         // or less, which sum to less than the split's length.
         let small: Vec<usize> = (0..items.len()).filter(|&k| items[k].len() <= 16 * 1024).take(30).collect();
@@ -374,7 +379,17 @@ fn test_hash_each_multithreaded() {
         let mut c = vec![[0u8; OUT_LEN]; small.len()];
         throughput::hash_each_multithreaded(mode, &crate::test::items(&crate::test::messages(&small_items), &small_items), &mut c);
         assert!(small.iter().zip(&c).all(|(&k, d)| *d == b[k]));
+        let mut sc = vec![[0u8; OUT_LEN]; small.len()];
+        throughput::hash_each_slices_multithreaded(mode, &small_items, &mut sc);
+        assert_eq!(sc, c);
     }
+}
+
+#[test]
+#[should_panic(expected = "one digest per item")]
+fn hash_each_slices_multithreaded_refuses_mismatched_output_len() {
+    crate::initialize_multithreaded(None);
+    throughput::hash_each_slices_multithreaded(Mode::Plain, &[b"a".as_slice(), b"bc".as_slice()], &mut [[0u8; OUT_LEN]]);
 }
 
 fn packed<const N: usize>(count: usize, seed: u8) -> Packed<N> {
