@@ -791,8 +791,12 @@ impl Hasher {
         // Under 16 KiB it waits whole in the stage for `finalize`, which
         // hashes it with the one-shot call's kernels; from 16 KiB it goes
         // to the core now.
+        // Test `input.len()` before `self.count() == 0`: short (`<= 1 KiB`)
+        // calls bypass loading `HasherCore`/`Stage` counters right after
+        // `Hasher::new`'s unaligned stores (avoiding an Apple M6 store-to-load
+        // forwarding stall and 8 hot-path instructions per short update).
         #[cfg(target_arch = "aarch64")]
-        if self.count() == 0 && (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&input.len()) {
+        if (CHUNK_LEN + 1..PREFETCH_BELOW).contains(&input.len()) && self.count() == 0 {
             prefetch_cold(input.len(), self.core.chunk_state.platform(), input.len() >= STAGE_LEN);
         }
         self.gather(input, None)

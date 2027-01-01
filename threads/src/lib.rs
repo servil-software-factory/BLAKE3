@@ -782,15 +782,16 @@ pub mod throughput {
         // The short path first and inline, so a small input costs what
         // hash costs; everything the pool needs is behind the call after.
         if input.len() < crate::lanes::MIN_SPLIT_LEN {
-            // On AArch64, keep >= 32 KiB on `TreeHasher::hash` (no cold
-            // kernel-code prefetch); below that threshold (and for every
-            // `< MIN_SPLIT_LEN` input on x86-64, where `convenience` does no
-            // prefetch), delegate directly to `convenience::hash` / `hash_with`
-            // so `hash_multithreaded` shares the same compact cold entry point
-            // as single-threaded hashing with no `Domain` copy or duplicated
-            // inlined `chunk_root` code.
+            // On AArch64, keep >= 32 KiB and 2-chunk (`1025..=2048 B`) inputs
+            // on `TreeHasher::hash` (no cold kernel-code prefetch: 2-chunk
+            // prefetch costs ~3.5-6% on `IdleOneMessage|1536 B` for minimal
+            // cold gain, whereas 3..31 chunks win 24-40% on `OneMessage`).
+            // Single-chunk (`<= 1 KiB`) and 3..31-chunk inputs (and every
+            // `< MIN_SPLIT_LEN` input on x86-64) delegate directly to
+            // `convenience::hash` / `hash_with` so `hash_multithreaded` shares
+            // the compact cold entry point with no `Domain` copy.
             #[cfg(target_arch = "aarch64")]
-            if input.len() >= 32 * 1024 {
+            if input.len() >= 32 * 1024 || (blake3_servil_core::CHUNK_LEN + 1..=2 * blake3_servil_core::CHUNK_LEN).contains(&input.len()) {
                 return TreeHasher::new(mode).hash(input);
             }
             return match mode {

@@ -298,53 +298,43 @@ theorem update_c2sp [rt : IncRuntime] (hc : IncContract rt)
   have hgather : incremental.Hasher.gather h inp none = ok (h', fun x => x) := by
     simp only [incremental.Hasher.gather, incremental.Hasher.gather_part, hgp_ok, bind_ok]; rfl
   refine ⟨h', ?_, hwf', hdom', hplat', hbytes'⟩
-  simp only [incremental.Hasher.update, incremental.Hasher.update_longer, hcount, bind_ok]
-  by_cases h0 : tot = 0#u64
-  · simp only [h0, ↓reduceIte]
-    have hmax := usize_max_ge
-    obtain ⟨c1025, hc1025_ok, hc1025_v⟩ := Checked.succeeds
-      (UScalar.add_spec (x := 1024#usize) (y := 1#usize) (by change 1024 + 1 ≤ UScalar.max .Usize; omega))
-    have hc1025_w : Std.Usize.wrapping_add 1024#usize 1#usize = c1025 :=
-      wrapAdd 1024#usize 1#usize c1025 hc1025_v
-    have hc1025_lift : Std.lift (Std.Usize.wrapping_add CHUNK_LEN 1#usize) = ok c1025 := by
-      rw [CHUNK_LEN]; exact congrArg ok hc1025_w
-    have hpb : PREFETCH_BELOW = ok 65536#usize := by
-      obtain ⟨p, hp, hpv⟩ := Checked.succeeds
-        (UScalar.mul_spec (x := 64#usize) (y := 1024#usize) (by change 64 * 1024 ≤ UScalar.max .Usize; omega))
-      have : p = 65536#usize := UScalar.eq_of_val_eq (by simpa using hpv); subst this
-      simp only [PREFETCH_BELOW, hp]
-    have hstep_tail : ∀ b : Bool,
-        (if b then do
+  simp only [incremental.Hasher.update, incremental.Hasher.update_longer]
+  have hmax := usize_max_ge
+  obtain ⟨c1025, hc1025_ok, hc1025_v⟩ := Checked.succeeds
+    (UScalar.add_spec (x := 1024#usize) (y := 1#usize) (by change 1024 + 1 ≤ UScalar.max .Usize; omega))
+  have hc1025_w : Std.Usize.wrapping_add 1024#usize 1#usize = c1025 :=
+    wrapAdd 1024#usize 1#usize c1025 hc1025_v
+  have hc1025_lift : Std.lift (Std.Usize.wrapping_add CHUNK_LEN 1#usize) = ok c1025 := by
+    rw [CHUNK_LEN]; exact congrArg ok hc1025_w
+  have hpb : PREFETCH_BELOW = ok 65536#usize := by
+    obtain ⟨p, hp, hpv⟩ := Checked.succeeds
+      (UScalar.mul_spec (x := 64#usize) (y := 1024#usize) (by change 64 * 1024 ≤ UScalar.max .Usize; omega))
+    have : p = 65536#usize := UScalar.eq_of_val_eq (by simpa using hpv); subst this
+    simp only [PREFETCH_BELOW, hp]
+  have hstep_tail : ∀ b : Bool,
+      (if b then do
+            let c ← incremental.Hasher.count h
+            if c = 0#u64 then do
               let p ← inc_api.hasher.ChunkState.platform h.core.chunk_state
               let i6 ← incremental.STAGE_LEN
               prefetch_cold (Slice.len inp) p (Slice.len inp >= i6)
               ok h
-            else ok h) = ok h := by
-      intro b
-      cases b with
-      | false => simp only [Bool.false_eq_true, ↓reduceIte]
-      | true =>
-        simp only [↓reduceIte, inc_api.hasher.ChunkState.platform, hc.chunk_platform_exact,
+            else ok h
+          else ok h) = ok h := by
+    intro b
+    cases b with
+    | false => simp only [Bool.false_eq_true, ↓reduceIte]
+    | true =>
+      simp only [↓reduceIte, hcount, bind_ok]
+      by_cases h0 : tot = 0#u64
+      · simp only [h0, ↓reduceIte, inc_api.hasher.ChunkState.platform, hc.chunk_platform_exact,
                    stage_len_eq, prefetch_cold, hc.prefetch_cold_total, bind_ok]
-    have hc1025_ok' : CHUNK_LEN + 1#usize = ok c1025 := by rw [CHUNK_LEN]; exact hc1025_ok
-    have hstep :
-        (do let i1 ← lift (Std.Usize.wrapping_add CHUNK_LEN 1#usize)
-            let i2 ← PREFETCH_BELOW
-            let b ← core.ops.range.Range.contains core.cmp.PartialOrdUsize
-              core.cmp.PartialOrdUsize core.cmp.PartialOrdUsize { start := i1, «end» := i2 } (Slice.len inp)
-            if b then do
-              let p ← inc_api.hasher.ChunkState.platform h.core.chunk_state
-              let i6 ← incremental.STAGE_LEN
-              prefetch_cold (Slice.len inp) p (Slice.len inp >= i6)
-              ok h
-            else ok h) = ok h := by
-      simp only [hc1025_lift, hpb,
-                 core.ops.range.Range.contains, core.cmp.impls.PartialOrdUsize.le,
-                 core.cmp.impls.PartialOrdUsize.lt, bind_ok]
-      exact hstep_tail _
-    have hboth := And.intro hc1025_ok' hstep
-    simp only [hboth, bind_ok, hgather]
-  · simp only [h0, ↓reduceIte, bind_ok, hgather]
+      · simp only [h0, ↓reduceIte]
+  have hc1025_ok' : CHUNK_LEN + 1#usize = ok c1025 := by rw [CHUNK_LEN]; exact hc1025_ok
+  have h1025 := And.intro hc1025_ok' hc1025_lift
+  simp only [h1025, hpb,
+             core.ops.range.Range.contains, core.cmp.impls.PartialOrdUsize.le,
+             core.cmp.impls.PartialOrdUsize.lt, hstep_tail, bind_ok, hgather]
 
 /-- **Theorem (`IncVerify.update_split_c2sp`):** Multi-call streaming split
     invariance — updating a `Hasher` with `a` then `b` and calling `finalize`
