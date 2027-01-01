@@ -1055,6 +1055,7 @@ pub(crate) fn initialize(requested: Option<core::num::NonZeroUsize>) -> usize {
         assert_eq!(unsafe { pthread_atfork(None, None, Some(mark_forked)) }, 0, "registering the fork handler");
     }
     assert!(POOL.set(pool).is_ok(), "initialize_multithreaded creates the pool once");
+    let _ = POOL_STATE.0.compare_exchange(POOL_STATE_UNINIT, POOL_STATE_READY, Ordering::Release, Ordering::Relaxed);
     if threads == 1 {
         return threads;
     }
@@ -3457,29 +3458,48 @@ pub(crate) mod places {
     }
 }
 
+/// Pool lifecycle state: `0` before [`initialize_multithreaded`] publishes
+/// `POOL`, `1` once published, `2` in a child forked after worker threads
+/// started (`mark_forked`). Checking this single byte lets inlined short
+/// multithreaded entry points validate the contract without touching the
+/// `OnceLock<Pool>` or a separate `FORKED` cache line, and `Aligned128` keeps
+/// it isolated from mutated `.bss` atomics across link layouts.
+const POOL_STATE_UNINIT: u8 = 0;
+const POOL_STATE_READY: u8 = 1;
+const POOL_STATE_FORKED: u8 = 2;
+static POOL_STATE: Aligned128<core::sync::atomic::AtomicU8> = Aligned128(core::sync::atomic::AtomicU8::new(POOL_STATE_UNINIT));
+
 /// The contract's check at every multithreaded call and stream: a call
 /// before [`crate::initialize_multithreaded`] panics, in every build. It
-/// costs one load and a branch the CPU predicts.
-#[inline]
+/// costs one byte load and a branch the CPU predicts.
+#[inline(always)]
 pub(crate) fn require() {
-    pool();
+    #[cfg(test)]
+    if TEST_THREAD_FORKED.with(core::cell::Cell::get) {
+        forked();
+    }
+    if POOL_STATE.0.load(Ordering::Acquire) != POOL_STATE_READY {
+        require_failed();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn require_failed() -> ! {
+    if POOL_STATE.0.load(Ordering::Relaxed) == POOL_STATE_FORKED { forked() } else { no_pool() }
 }
 
 /// The pool, once [`initialize`] has created it.
 static POOL: OnceLock<Pool> = OnceLock::new();
 
-/// Set in a child forked after the pool started its threads (the fork
-/// handler, `pthread_atfork`'s child): the child has none of them.
-static FORKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
 #[cfg(unix)]
 extern "C" fn mark_forked() {
-    FORKED.store(true, Ordering::Relaxed);
+    POOL_STATE.0.store(POOL_STATE_FORKED, Ordering::Relaxed);
 }
 
 // Thread-local test override so unit tests running in a real multi-worker
 // pool process (`threads > 1`) can verify `pool()`'s rejection path on the
-// calling thread without setting process-wide `FORKED` under live workers.
+// calling thread without setting process-wide `POOL_STATE` under live workers.
 #[cfg(test)]
 std::thread_local! {
     static TEST_THREAD_FORKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
@@ -3492,7 +3512,7 @@ pub(crate) fn is_forked() -> bool {
     if TEST_THREAD_FORKED.with(core::cell::Cell::get) {
         return true;
     }
-    FORKED.load(Ordering::Relaxed)
+    POOL_STATE.0.load(Ordering::Relaxed) == POOL_STATE_FORKED
 }
 
 /// RAII guard that marks the calling thread as forked for unit tests and
@@ -3567,7 +3587,7 @@ fn pool() -> &'static Pool {
 /// the contract. Unit tests go through the same checked door as production.
 #[cold]
 #[inline(never)]
-fn no_pool() -> &'static Pool {
+fn no_pool() -> ! {
     panic!(
         "blake3-servil: call blake3_servil_multithreaded::initialize_multithreaded(None) once, before any multithreaded call or stream: it starts the threads they use"
     )
@@ -4184,7 +4204,7 @@ pub(crate) mod sources {
         /// child, skip locking `FREE_JOBS` so an exiting thread cannot deadlock
         /// if the parent held the mutex across `fork()`.
         fn drop(&mut self) {
-            if super::FORKED.load(core::sync::atomic::Ordering::Relaxed) {
+            if super::POOL_STATE.0.load(core::sync::atomic::Ordering::Relaxed) == super::POOL_STATE_FORKED {
                 return;
             }
             FREE_JOBS.lock().unwrap().push(self.0);
@@ -4204,7 +4224,7 @@ pub(crate) mod sources {
     /// This thread's source for its one-shot jobs, or `None` during TLS teardown
     /// or in a forked child (where `FREE_JOBS` could be inherited locked).
     pub(crate) fn try_job_source() -> Option<&'static Source> {
-        if super::FORKED.load(core::sync::atomic::Ordering::Relaxed) {
+        if super::POOL_STATE.0.load(core::sync::atomic::Ordering::Relaxed) == super::POOL_STATE_FORKED {
             return None;
         }
         MINE.try_with(|mine| {
