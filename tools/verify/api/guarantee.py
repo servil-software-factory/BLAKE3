@@ -28,35 +28,22 @@ PUBLIC = ('convenience.hash', 'convenience.hash_with', 'convenience.hash_xof', '
           'throughput.TreeHasher.root_hash', 'throughput.Compressor.compress_at',
           'throughput.Compressor.compress_at_16',
           'throughput.Compressor.compress_many_at', 'initialize')
-ARM, X86 = 'arm-chunk', 'x86-chunk'
+ARM = 'arm-chunk'
 CHECKED, BUNDLE, ASSUMED, CALLER, STD = 'checked', 'bundle', 'assumed', 'caller', 'std'
-# Every label used by an entry driver. `X if Y` is reported as X.
+# Every label used by the Arm64 entry driver (`check.py`). `X if Y` is reported as X.
 PREMISES = {
     'ChunkKernel.Calls false': (CHECKED, ARM, 'the ordinary Arm64 chunk worker returns the checked program\'s words'),
     'ChunkKernel.Calls true': (CHECKED, ARM, 'the unrolled Arm64 chunk worker returns the checked program\'s words'),
-    'X86Chunk.Kernel': (CHECKED, X86, 'the selected x86-64 chunk-root kernel returns the checked program\'s words'),
-    'X86Chunk.Padding': (CHECKED, X86, '`pad_block` writes the input bytes followed by zeros for lengths 0..=64'),
-    # x86/Route.lean: `abbrev Lower := HashAll.Inputs`. The two families share labels, not meanings.
-    'Serial.Lower': {'aarch64': (BUNDLE, ('Ready', 'HashAll.Available', 'C1', 'ChunkKernel.Calls false', 'Walk.Batches')),
-                     'x86': (BUNDLE, ('HashAll.Inputs',))},
+    'Serial.Lower': (BUNDLE, ('Ready', 'HashAll.Available', 'C1', 'ChunkKernel.Calls false', 'Walk.Batches')),
     # `Launch.long` takes the bundle on the published runtime, where its `ready` field is a theorem.
-    'Serial.Lower after startup': {'aarch64': (BUNDLE, ('HashAll.Available', 'C1', 'ChunkKernel.Calls false', 'Walk.Batches')),
-                                   'x86': (BUNDLE, ('C1_x86', 'Backend.OpenRows'))},
-    'HashAll.Inputs': {'aarch64': (BUNDLE, ('Ready', 'ChunkKernel.Calls true', 'HashAll.Pairs', 'C1u',
-                                            'HashAll.Available', 'C1', 'Walk.Batches')),
-                       'x86': (BUNDLE, ('Ready', 'C1_x86', 'Backend.OpenRows'))},
-    'X86Chunk.Laws': (BUNDLE, ('X86Chunk.Kernel', 'X86Chunk.Padding')),
+    'Serial.Lower after startup': (BUNDLE, ('HashAll.Available', 'C1', 'ChunkKernel.Calls false', 'Walk.Batches')),
+    'HashAll.Inputs': (BUNDLE, ('Ready', 'ChunkKernel.Calls true', 'HashAll.Pairs', 'C1u',
+                                'HashAll.Available', 'C1', 'Walk.Batches')),
     # The crate's stated contract: `initialize()` once, before any other call (a call before it panics).
     'Ready': (CALLER, '`initialize()` has returned and published a platform; `Launch.first` and '
                       '`Launch.published` show that an uncontended first call does so'),
-    'detected platform': (CALLER, '`initialize()` has returned and published the platform the theorem names'),
     'C1': (CHECKED, ARM, 'the ordinary Arm64 kernel in the archive, at one block in place, returns the C2SP '
                          'compression words; `call_in_place` passes it exactly those arguments (probe build)'),
-    # x86/Kernel.lean `C1` is three facts: the two kernel laws, and that `wide_avx512` returns.
-    'C1_x86': (BUNDLE, ('C1_x86 kernels', 'wide_avx512 returns')),
-    'C1_x86 kernels': (CHECKED, X86, 'the SSE4.1 and AVX-512 one-block kernels in the archive return the C2SP '
-                                    'compression words; each Rust shim is that kernel\'s tail call (probe build)'),
-    'wide_avx512 returns': (ASSUMED, 'reading the cached CPU-feature word returns some answer'),
     'C1u': (CHECKED, ARM, 'the unrolled Arm64 kernel in the archive, at one block in place, returns the C2SP '
                           'compression words; `call_in_place` passes it exactly those arguments (probe build)'),
     # `ChunkKernel.one` derives it from the unrolled worker's contract; see DERIVED.
@@ -71,11 +58,6 @@ PREMISES = {
     'HashAll.Flag': (STD, '`AtomicBool::load` returns some value and `AtomicBool::store` returns'),
     'Walk.Batches': (ASSUMED, 'a premise of the theorem; read it there'),
     'Walk.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
-    'Backend.OpenRows': (ASSUMED, 'the x86-64 chunk batch operation, the batch worker on whole parent blocks and the '
-                                  'single-chunk services return their rows'),
-    'Rows.Blocks': (ASSUMED, 'the x86-64 batch worker on whole 64-byte inputs, one counter and no start or end '
-                             'flags, writes one compression each'),
-    'Wide': (ASSUMED, 'a premise of the theorem; read it there'),
     'Serial.Prefetch': (CHECKED, ARM, 'compiled `prefetch_cold(len, platform, false)` returns cleanly with zero panics, '
                                       'zero non-stack writes, bounded `prfm` loops (within `.text + 512 B` stride), and preserved AAPCS64 + x18 ABI '
                                       'across all 1025..=65535 lengths, both AArch64 platforms (NEON/SME2), and all DETECTED bits (probe build)'),
@@ -98,7 +80,7 @@ FAMILY = {'check.py': 'aarch64'}
 # The theorem's declared premises must be exactly the bundle's members.
 DERIVED = {'C1out': ('ChunkKernel.one', 'Hot.C1out'),
            'HashAll.Available': ('HashAll.available', 'HashAll.Available')}
-FLAG = {'aarch64': ARM, 'x86': X86}
+FLAG = {'aarch64': ARM}
 # The parameters through which the extracted Rust reaches anything outside it.
 SERVICES = ('actual_api.Runtime', 'actual_api.Pending', 'actual_api.RootCalls', 'actual_api.TweakGroups')
 KERNELS = 'actual_api.tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels'
@@ -107,11 +89,10 @@ KERNELS = 'actual_api.tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels'
 # so a theorem cannot take a premise about the services that its driver does not declare. By name only: this
 # does not compare how a hypothesis uses the constant.
 NAMED = {
-    'Ready': ('OneBlock.Ready',), 'detected platform': ('actual_api.platform.Platform.detect',),
-    'C1': ('OneBlock.C1',), 'C1u': ('Top.C1u',), 'C1out': ('Hot.C1out',), 'C1_x86': ('OneBlock.C1', 'Top.C1u'),
+    'Ready': ('OneBlock.Ready',),
+    'C1': ('OneBlock.C1',), 'C1u': ('Top.C1u',), 'C1out': ('Hot.C1out',),
     'ChunkKernel.Calls false': ('ChunkKernel.Calls',), 'ChunkKernel.Calls true': ('ChunkKernel.Calls',),
-    'X86Chunk.Kernel': ('X86Chunk.Kernel',), 'X86Chunk.Padding': ('X86Chunk.Fits',),
-    'Serial.Lower': {'aarch64': ('Serial.Lower',), 'x86': ('Serial.Lower', 'HashAll.Inputs')},
+    'Serial.Lower': ('Serial.Lower',),
     # `∀ p, Ready (after …) → Serial.Lower (after …)`: the bundle on the published runtime.
     'Serial.Lower after startup': ('Serial.Lower', 'OneBlock.Ready', 'Launch.after'),
     'HashAll.Inputs': ('HashAll.Inputs',), 'HashAll.Pairs': ('HashAll.Pairs',),
@@ -125,18 +106,6 @@ NAMED = {
     'Guarantee.OpenAssumptions': ('Guarantee.OpenAssumptions',),
     'Guarantee.OpenAssumptions after startup': ('Guarantee.OpenAssumptions', 'Launch.after'),
 }
-# x86/Route.lean: `Prefetch _ := True`. The shared entry theorems take it and x86-64 declares nothing for it.
-VACUOUS = {'x86': ('Serial.Prefetch',)}
-# Premises that exist in one family only. Reaching one from the other family is a wrong expansion.
-ONLY = {**dict.fromkeys(('ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'C1', 'C1u', 'C1out', 'HashAll.Pairs',
-                         'pair result', 'HashAll.Available', 'HashAll.Flag', 'Walk.Batches', 'Serial.Prefetch', 'Tweak.Groups',
-                         'OneBlock.Short', 'Dispatch.Laws',
-                         'Guarantee.CallerObligation', 'Guarantee.StdAxioms',
-                         'Guarantee.MachineChecked', 'Guarantee.MachineChecked after startup',
-                         'Guarantee.OpenAssumptions', 'Guarantee.OpenAssumptions after startup'), 'aarch64'),
-        **dict.fromkeys(('X86Chunk.Kernel', 'X86Chunk.Laws', 'X86Chunk.Padding', 'detected platform', 'C1_x86',
-                         'C1_x86 kernels', 'wide_avx512 returns',
-                         'Backend.OpenRows', 'Rows.Blocks', 'Wide'), 'x86')}
 
 
 class Export:
@@ -238,21 +207,16 @@ def statements(path, claims):
 def unexplained(export, family, claim, premises):
     """Hypothesis constants of `claim` that say something about a service and that no declared premise accounts for,
     and declared premises none of whose constants the hypotheses name. Both must be empty."""
+    assert family in FLAG, f'unsupported guarantee family: {family!r}'
     services = [s for s in SERVICES if s in export.types]
     assert services, f'{export.path} has no service class'
     neutral = set(services)
-    for name in VACUOUS.get(family, ()):
-        # A definition that takes a service and says nothing: its value may name the services and `True` only.
-        if name in export.values:
-            assert export.constants(export.values[name]) <= neutral | {'True'}, f'{name} is no longer vacuous'
-            neutral.add(name)
     given = (export.hypotheses(claim) & export.reaching(services)) - neutral
     explained, stale = set(), []
     for premise in premises:
         label = premise.split(' if ')[0]
         assert label in NAMED, f'premise {label!r} has no hypothesis registered in guarantee.py'
-        entry = NAMED[label]
-        entry = set(entry[family] if isinstance(entry, dict) else entry)
+        entry = set(NAMED[label])
         explained |= entry
         if not entry & given:
             stale.append(label)
@@ -276,6 +240,7 @@ def classify(premises, family, ran, caller=None, library=None):
     Return ({checked label: text}, {assumed label: text}). The caller's own
     obligations go to `caller` when it is given, and what is taken from the standard
     library to `library`; each counts as assumed otherwise."""
+    assert family in FLAG, f'unsupported guarantee family: {family!r}'
     checked, assumed, stack, seen = {}, {}, list(premises), set()
     while stack:
         label = stack.pop().split(' if ')[0]
@@ -283,10 +248,7 @@ def classify(premises, family, ran, caller=None, library=None):
             continue
         seen.add(label)
         assert label in PREMISES, f'premise {label!r} is not classified in guarantee.py'
-        assert ONLY.get(label, family) == family, f'{label!r} is not a premise of the {family} family'
         entry = PREMISES[label]
-        if isinstance(entry, dict):
-            entry = entry[family]
         if entry[0] == BUNDLE:
             stack.extend(entry[1])
             continue
@@ -315,23 +277,18 @@ def verify_lean_bundles(export, family):
     """Hold each Lean-kernel-checked `Guarantee.*` structure constructor (`*.mk`) to
     the exact premise set declared in `PREMISES`, so neither a smuggled extra field
     in Lean nor a stale entry in Python can slip across the seam."""
+    assert family in FLAG, f'unsupported guarantee family: {family!r}'
     services = [s for s in SERVICES if s in export.types]
     assert services, f'{export.path} has no service class'
     neutral = set(services)
-    for name in VACUOUS.get(family, ()):
-        if name in export.values:
-            neutral.add(name)
     reaching = export.reaching(services)
     for label in LEAN_BUNDLES:
-        if ONLY.get(label, family) != family:
-            continue
         ctor = f'{label}.mk'
         assert ctor in export.types, f'{ctor} missing from {export.path}'
         actual = (export.binders(export.types[ctor]) & reaching) - neutral
         declared = set()
         for member in PREMISES[label][1]:
-            entry = NAMED[member]
-            declared |= set(entry[family] if isinstance(entry, dict) else entry)
+            declared |= set(NAMED[member])
         extra = sorted(actual - declared)
         missing = sorted(declared - actual)
         assert not extra, f'{ctor} smuggles undeclared premise field(s): {extra}'
@@ -348,15 +305,13 @@ def report(out_dir, suite, script, ran):
     per = [results(names, claims) for names in found]
     assert per[0] == per[1] and per[0], f'{suite}: the two profiles state different results'
     for label, (theorem, conclusion) in DERIVED.items():
-        if ONLY.get(label, family) == family:
-            members = PREMISES[label][1]
-            assert claims.get(theorem) == list(members), f'{theorem} must derive {label} from exactly {members}'
-            assert all(conclusion in names[theorem] for names in found), f'{theorem} does not state {conclusion}'
+        members = PREMISES[label][1]
+        assert claims.get(theorem) == list(members), f'{theorem} must derive {label} from exactly {members}'
+        assert all(conclusion in names[theorem] for names in found), f'{theorem} does not state {conclusion}'
     for export in exports:
         verify_lean_bundles(export, family)
     # What the report prints is declared by the driver. Hold each printed theorem, and each deriving one, to it.
-    for claim in [row[0] for row in per[0]] + [theorem for label, (theorem, _) in DERIVED.items()
-                                                 if ONLY.get(label, family) == family]:
+    for claim in [row[0] for row in per[0]] + [theorem for theorem, _ in DERIVED.values()]:
         for export in exports:
             extra, stale = unexplained(export, family, claim, claims[claim])
             assert not extra, f'{claim} takes a hypothesis its driver does not declare: {extra}'

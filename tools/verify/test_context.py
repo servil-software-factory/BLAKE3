@@ -66,14 +66,13 @@ class ContextTests(unittest.TestCase):
         self.assertTrue({'Launch.invoke', 'Launch.first', 'Launch.published'} <= set(certificate.ARM_PATHS['Launch.short']))
         self.assertTrue(certificate.STARTUP_CODE_PATHS.items() <= certificate.ARM_CODE_PATHS.items())
         self.assertIn('actual_api.platform.Platform.detect', certificate.ARM_CODE_PATHS['actual_api.convenience.hash'])
-        self.assertEqual(certificate.families(check.CLAIMS, check.REQUIRED), (True, False))
-        self.assertEqual(certificate.families(launch, ['Launch.invoke']), (False, False))
+        self.assertTrue(certificate.is_arm_entry(check.CLAIMS, check.REQUIRED))
+        self.assertFalse(certificate.is_arm_entry(launch, ['Launch.invoke']))
 
     def test_execution_cannot_use_a_chunk_reference_or_witness(self):
         # Reach the required definition *and* a disallowed callee. Do not
         # finish the search early when the required edge is found.
-        for wrong in ('X86Chunk.exampleCalls', 'X86Chunk.compress', 'Walk.digest', 'Stream.Chunk.chainBlocks',
-                      'ChunkProgram.run', 'ChunkKernel.compress'):
+        for wrong in ('Walk.digest', 'Stream.Chunk.chainBlocks', 'ChunkProgram.run', 'ChunkKernel.compress'):
             names = {1: wrong, 2: 'required'}
             bodies = {'entry': (0, 0), wrong: (0, -1), 'required': (0, -1)}
             edges = [-3, -4, -1]
@@ -332,7 +331,7 @@ class ContextTests(unittest.TestCase):
             d.mkdir()
             for name in ('lib.rs', 'platform.rs', 'trace.rs'):
                 (d / name).write_bytes((API.parents[2] / 'src' / name).read_bytes())
-            block.review_calls(d.parent, True)
+            block.review_calls(d.parent)
             for name, start in [('lib.rs', 'fn prefetch_cold('), ('trace.rs', 'pub(crate) fn ran_kernel('),
                                 ('platform.rs', 'impl Drop for Sme2Turn {')]:
                 path = d / name
@@ -340,7 +339,7 @@ class ContextTests(unittest.TestCase):
                 self.assertEqual(original.count(start), 1)
                 path.write_text(original.replace(start, start + ' '))
                 with self.assertRaisesRegex(AssertionError, 'review native boundary'):
-                    block.review_calls(d.parent, True)
+                    block.review_calls(d.parent)
                 path.write_text(original)
 
 

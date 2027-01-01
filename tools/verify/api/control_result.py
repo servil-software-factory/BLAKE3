@@ -87,8 +87,7 @@ def equalities(name, proof_error, errors):
         assert len(lines) == detail.count('⊢') == 1, (name, lines)
         # Ignore the nested comparisons in Boolean and platform-word
         # guards, and in the field `{ ..., held := decide ¬b2 = true }`.
-        # The x86 filter compares the remainder length to zero in both guards.
-        sep = r' = (?!0 then )' if name == 'x86-chunk-filter' else r' = (?!(?:true|0#u16) then |true })'
+        sep = r' = (?!(?:true|0#u16) then |true })'
         sides = re.split(sep, ' '.join(lines[0][2:].split()))
         assert len(sides) == 2, (name, lines)
         results.append((detail.partition('⊢')[0], *sides))

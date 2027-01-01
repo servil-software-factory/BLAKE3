@@ -189,7 +189,7 @@ separate `out` and a read-only key, while `call_in_place` also sets
 including the cases with start and end zero and with distinct start/end flags.
 Both Arm variants and both x86-64 chunk-root kernels use [the same 16
 programs](c1.py) for the prefix offsets, last block, lengths and flags in
-the reference calculation. The [Arm64 macOS](api/README.md#checking-the-arm64-macos-chunk-call)
+the reference calculation. The [Arm64 macOS](api/README.md#where-lean-meets-machine-code)
 API check relates these programs in Lean to the bytes the Rust callers need
 (on x86-64, the pure-Rust scalar core is proved by `x86_scalar`, while the
 older `--x86-chunk` suite was retired per `#748`/`#764`).

@@ -88,7 +88,7 @@ CLAIMS.update({'Launch.'+name: [] for name in ('initial', 'tags', 'replace', 'in
 CLAIMS['Launch.short'] = [ORDINARY]
 # The `ready` field of the bundle is supplied by the observed startup.
 CLAIMS['Launch.long'] = ['Serial.Lower after startup', 'Serial.Prefetch']
-CLAIMS.update(block.entry_claims(arm=True))
+CLAIMS.update(block.entry_claims())
 CLAIMS.update({
     'Guarantee.toLower': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
     'Guarantee.toInputs': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],

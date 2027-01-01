@@ -62,18 +62,17 @@ ENTRY_DEFS = ['Entry.domainOf', 'Entry.prepare', 'Entry.output', 'OneBlock.call'
         'tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels.chunk_root')]
 
 
-def entry_claims(arm):
+def entry_claims():
     regular = ['Serial.Lower']
-    cold = regular + (['Serial.Prefetch'] if arm else [])
-    # On x86 the hot and cold paths have identical external obligations.
-    tree = ['HashAll.Inputs'] if arm else []
+    cold = regular + ['Serial.Prefetch']
+    tree = ['HashAll.Inputs']
     return {'HashRoute.start': [], 'OneBlock.load': [], 'OneBlock.setup': ['Ready'],
             'OneBlock.scratch': [], 'Serial.realized': [], 'Serial.route': [],
-            'Serial.from_platform': regular + (['Serial.Prefetch if cold'] if arm else []),
+            'Serial.from_platform': regular + ['Serial.Prefetch if cold'],
             'Entry.regular': regular, 'Entry.cold': cold, 'Entry.context': regular,
             'Entry.mode': [], 'Entry.hash_with': cold, 'Entry.plain': cold,
             'Entry.receiver': tree, 'Entry.equivalent': cold + tree,
-            'Entry.derive': cold + tree, 'Entry.window': regular + (['OneBlock.Short'] if arm else [])}
+            'Entry.derive': cold + tree, 'Entry.window': regular + ['OneBlock.Short']}
 
 
 # Changes require review of the evidence, NOT because Lean checks these
@@ -105,8 +104,7 @@ def boundary(text, start, digest):
     assert sha256(body.encode()).hexdigest() == digest, message
 
 
-def review_calls(root, arm=True):
-    assert arm, 'x86-64 Aeneas suites were retired per #748'
+def review_calls(root):
     src = root / 'src'
     boundary((src/'platform.rs').read_text(), 'impl Drop for Sme2Turn {',
              '464ec49d3b9b9565a615296fefa41f26935dfabd9cafabc60dc3eb8cae7637f4')
@@ -116,8 +114,8 @@ def review_calls(root, arm=True):
              '454e2ff47613686ee52bac7523e4e0e398a964ff614845a189c61c9aa9e66684')
 
 
-def reviewed(root, inputs, *, arm=True):
-    review_calls(root, arm)
+def reviewed(root, inputs):
+    review_calls(root)
     for name, digest in NATIVE.items():
         assert inputs[name] == digest, f'review native evidence: {name}'
     startup = (root/'src/self_test.rs').read_text()

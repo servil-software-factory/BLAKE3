@@ -5,8 +5,8 @@ Used identically by normal users and GitHub Actions CI so formal verification
 stays automated, reproducible, and free of maintainer-only setup steps:
 
     python3 tools/verify/api/run.py                 # all default suites, dev + release
-    python3 tools/verify/api/run.py --suite all-targets  # also both x86-64 macOS suites
-    python3 tools/verify/api/run.py --arm-chunk --x86-chunk  # also check release chunk kernels (requires Z3)
+    python3 tools/verify/api/run.py --suite all-targets  # run every configured suite target
+    python3 tools/verify/api/run.py --arm-chunk               # also check Arm64 release chunk kernels (requires Z3)
     python3 tools/verify/api/run.py --guarantee     # list each C2SP result for a public function and what it still assumes
     python3 tools/verify/api/run.py --controls      # also run all planted semantic Rust fault controls
     python3 tools/verify/api/run.py --bootstrap-only

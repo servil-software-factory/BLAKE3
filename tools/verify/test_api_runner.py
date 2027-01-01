@@ -126,17 +126,20 @@ class ApiRunnerTests(unittest.TestCase):
                 self.assertIn("must be outside repository root", result.stderr)
 
     def test_reported_totals_match_the_manifests(self):
+        # Claim/control counts live in the CI-checked scorecard (`docs/verification-scorecard.md`);
+        # `tools/verify/api/README.md` links to it and lists every active driver without hand-copied counts.
         manual = (API / "README.md").read_text()
-        for driver in API.glob("*check.py"):
+        scorecard_md = (REPO / "docs" / "verification-scorecard.md").read_text()
+        self.assertIn("docs/verification-scorecard.md", manual)
+        self.assertIn("Guarantee.lean", manual)
+        for driver in sorted(API.glob("*check.py")):
+            self.assertIn(f"({driver.name})", manual, f"{driver.name} missing from api/README.md directory map")
             count = len(import_module(driver.stem).CLAIMS)
             faults = len(import_module(driver.stem.removesuffix("check") + "controls").CASES)
-            self.assertRegex(manual, rf"\({count} statements(?: each)?, {faults} fault controls\):\n"
-                                     rf"python3 -I -B tools/verify/api/{re.escape(driver.name)} ")
-        audit = import_module("certificate")
-        paths = [sum(map(len, getattr(audit, name).values())) for name in (
-            "PROOF_PATHS", "CODE_PATHS", "ARM_PATHS", "ARM_CODE_PATHS")]
-        self.assertIn("checks {} proof paths and, separately, {} execution paths. Arm adds {} proof paths and {} "
-                      "execution paths for the startup sequence and checked chunk programs.".format(*paths), " ".join(manual.split()))
+            self.assertRegex(
+                scorecard_md,
+                rf"`tools/verify/api/{re.escape(driver.name)}` \| \d+ \| {count} \| {faults} \|",
+            )
 
     def test_range_model_rejects_unbound_step_calls_and_unknown_warnings(self):
         from block import iterator_models

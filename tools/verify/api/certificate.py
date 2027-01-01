@@ -1,6 +1,6 @@
 """Replay terms only, using this local script, Lean and an independently chosen digest.
 
-    python3 -I -B certificate.py proof.ndjson TRUSTED_POLICY.json dev|release
+    python3 -I -B certificate.py proof.ndjson REVIEWED_POLICY.json dev|release
 
 Does NOT run Cargo, Lean elaboration or scripts from the proof's directory.
 This checks a particular proof, not its source correspondence or a binary.
@@ -85,45 +85,6 @@ CODE_PATHS = {
                                                     'actual_api.platform.Sme2Turn.impl.platform'),
 }
 
-# Follow the x86 adapter already required by WALK down to the two lower
-# calls. Require the actual filter closure, not just a model of Option.
-CHUNK = 'actual_api.chunk_root.chunk_root'
-PARTIAL = CHUNK + '_partial'
-X86_CODE_PATHS = STARTUP_CODE_PATHS | {
-    'actual_api.convenience.hash': ('actual_api.platform.Platform.detect', 'actual_api.hash_serial_cold',
-                                    KERNELS + 'chunk_root'),
-    KERNELS + 'chunk_root': (CHUNK,),
-    CHUNK: ('actual_api.core.slice.Slice.as_chunks', 'actual_api.core.slice.Slice.split_last',
-            'actual_api.core.option.Option.filter', 'Aeneas.Std.core.slice.Slice.is_empty',
-            CHUNK + '.closure.Insts.CoreOpsFunctionFnOnceTupleShared5PairShared2ArrayU864Shared3SliceArrayU864Bool.call_once',
-            PARTIAL, 'actual_api.chunk_root.call', 'actual_api.RootCalls.kernel'),
-    PARTIAL: ('actual_api.core.slice.Slice.as_chunks', 'actual_api.core.mem.maybe_uninit.MaybeUninit.uninit',
-              'actual_api.chunk_root.pad_block', 'actual_api.RootCalls.pad', 'actual_api.chunk_root.call',
-              'actual_api.U8.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from'),
-}
-X86_PATHS = STARTUP_PATHS | {
-    # After the observed startup, through the caller results. No detection premise is left to use.
-    'Launch.short': ('Launch.invoke', 'Launch.first', 'Launch.published', 'Launch.deliver',
-                     'X86Chunk.plain', 'X86Chunk.keyed', 'X86Chunk.derive',
-                     'actual_api.convenience.hash', 'actual_api.convenience.hash_with'),
-    'X86Chunk.refused': (CHUNK,),
-    'X86Chunk.direct': (CHUNK, 'X86Chunk.split', 'actual_api.RootCalls.kernel'),
-    'X86Chunk.padded': (CHUNK, PARTIAL, 'X86Chunk.split', 'actual_api.RootCalls.pad', 'actual_api.RootCalls.kernel'),
-    'X86Chunk.value': ('Stream.Chunk.chunkNode_eq_chain', 'Stream.Chunk.chainBlocks', 'Blake3.chunkNode',
-                       'OneBlock.zeroPad', 'X86Chunk.compress'),
-    'X86Chunk.agreement': SCHEDULE,
-    'X86Chunk.kernel_iff': ('ChunkProgram.unique', 'X86Chunk.agreement'),
-    'X86Chunk.root': ('X86Chunk.direct', 'X86Chunk.padded', 'X86Chunk.kernel_iff', 'X86Chunk.value', 'Walk.first_chunk'),
-    'X86Chunk.serial': ('Backend.chunkArgs', 'X86Chunk.root', 'Walk.digest_spec', 'Walk.at_root', 'Walk.leaf'),
-    'Backend.serial': ('Backend.chunkArgs', 'X86Chunk.root'),
-    'Entry.derive': ('X86Chunk.root',),
-    'X86Chunk.plain': ('Entry.plain_from', 'X86Chunk.serial', 'Blake3.hash'),
-    'X86Chunk.keyed': ('Entry.with_from', 'X86Chunk.serial', 'Blake3.keyed_hash'),
-    'X86Chunk.context': ('Entry.context_from', 'Serial.route', 'X86Chunk.serial'),
-    'X86Chunk.paired': ('Entry.with_from', 'HashAll.route', 'OneBlock.setup', 'X86Chunk.serial', 'X86Chunk.context'),
-    'X86Chunk.derive': ('Entry.first', 'X86Chunk.context', 'X86Chunk.paired', 'Blake3.derive_key'),
-}
-
 
 # The Arm startup monitor returns its digest as specification bytes. This
 # conversion of one translated `U8` is the only model definition that an
@@ -154,7 +115,7 @@ def require_paths(names, declarations, bodies, edges, paths, *, code):
                 if declarations.get(name) != 'def':
                     continue
                 assert (root, name) == RESULT_BYTE or not name.startswith(
-                    ('Blake3.', 'Walk.', 'X86Chunk.', 'ChunkProgram.', 'ChunkKernel.', 'Stream.Chunk.')), (root, name)
+                    ('Blake3.', 'Walk.', 'ChunkProgram.', 'ChunkKernel.', 'Stream.Chunk.')), (root, name)
                 assert name not in ('Entry.output', 'Entry.domainOf', 'OneBlock.exampleHost'), (root, name)
                 if root == 'actual_api.throughput.TreeHasher.hash':
                     assert name not in CONTEXT, f'repeated hash calls key setup: {name}'
@@ -167,17 +128,16 @@ def require_paths(names, declarations, bodies, edges, paths, *, code):
     return count
 
 
-def families(claims, definitions):
+def is_arm_entry(claims, definitions):
     """Whether the Arm64 entry paths apply."""
     shared = STARTUP_PATHS.keys() | {'Launch.short'}  # includes Launch.long
-    arm = 'ChunkKernel.Calls' in definitions or bool((ARM_PATHS.keys() - shared) & set(claims))
-    return arm, False
+    return 'ChunkKernel.Calls' in definitions or bool((ARM_PATHS.keys() - shared) & set(claims))
 
 
 def inspect(path, claims, definitions):
     names = {0: ''}
     declarations = {}
-    arm, _ = families(claims, definitions)
+    arm = is_arm_entry(claims, definitions)
     entry = arm or bool(PROOF_PATHS.keys() & set(claims)) or 'Entry.prepare' in definitions
     bodies = {}
     # At most three outgoing expression edges; -1 empty and -2-i name i.
@@ -323,7 +283,7 @@ def fix_nonzero_trait(types_text: str, funs_text: str) -> tuple[str, str]:
 
 
 def from_policy(path, policy, profile):
-    """Exact export and required declarations from the user's trusted policy.
+    """Exact export and required declarations from the user's reviewed policy.
 
     The digest commits to the types, bodies and their dependencies as well
     as the names. A new export needs a new review even if all names match.

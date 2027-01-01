@@ -114,36 +114,17 @@ class GuaranteeTests(unittest.TestCase):
         # The machine-checked Arm64 kernel/shim premises need the Arm64 archive check of the same run.
         for label in ('C1', 'C1u', 'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch'):
             self.assertEqual(list(guarantee.classify([label], 'aarch64', {'arm-chunk'})[0]), [label])
-            self.assertIn('needs --arm-chunk', guarantee.classify([label], 'aarch64', {'x86-chunk'})[1][label])
+            self.assertIn('needs --arm-chunk', guarantee.classify([label], 'aarch64', set())[1][label])
         # With --arm-chunk, OneBlock.compress_at, compress_at_16, scalar, Hot.same, HashAll.two, and Tweak.finish have zero assumed premises.
         for claim in ('OneBlock.compress_at', 'OneBlock.compress_at_16', 'OneBlock.scalar', 'Hot.same', 'HashAll.two', 'Tweak.finish'):
             self.assertEqual(guarantee.classify(check.CLAIMS[claim], 'aarch64', {'arm-chunk'})[1], {}, claim)
         # Without the machine-code check of this run the kernel premise is an assumption.
-        for ran in (set(),):
-            checked, assumed = guarantee.classify(['ChunkKernel.Calls false'], 'aarch64', ran)
-            self.assertEqual((checked, list(assumed)), ({}, ['ChunkKernel.Calls false']))
-            self.assertIn('needs --arm-chunk', assumed['ChunkKernel.Calls false'])
-        # x86-64 `Serial.Lower` abbreviates its own `HashAll.Inputs`. No Arm64 worker or SME2 turn.
-        for label in ('HashAll.Inputs', 'Serial.Lower'):
-            for ran in (set(), {'x86-chunk'}, {'arm-chunk', 'x86-chunk'}):
-                self.assertEqual(guarantee.classify([label], 'x86', ran),
-                                 ({'C1_x86 kernels': guarantee.PREMISES['C1_x86 kernels'][2]} if 'x86-chunk' in ran else {},
-                                  {k: guarantee.PREMISES[k][-1] + (' (not checked in this run: needs --x86-chunk)'
-                                                                  if k == 'C1_x86 kernels' else '')
-                                   for k in ('Ready', 'wide_avx512 returns', 'Backend.OpenRows') +
-                                   (() if 'x86-chunk' in ran else ('C1_x86 kernels',))}))
-        # The other family's check discharges nothing, and its premises cannot appear.
-        self.assertEqual(guarantee.classify(['ChunkKernel.Calls false'], 'aarch64', {'x86-chunk'})[0], {})
-        self.assertEqual(guarantee.classify(['X86Chunk.Kernel', 'X86Chunk.Padding'], 'x86', {'arm-chunk'})[0], {})
-        self.assertEqual(set(guarantee.classify(['X86Chunk.Laws'], 'x86', {'x86-chunk'})[0]),
-                         {'X86Chunk.Kernel', 'X86Chunk.Padding'})
-        self.assertEqual(set(guarantee.classify(['X86Chunk.Laws'], 'x86', set())[1]),
-                         {'X86Chunk.Kernel', 'X86Chunk.Padding'})
-        for family, label in (('x86', 'ChunkKernel.Calls false'), ('x86', 'HashAll.Available'), ('x86', 'C1'),
-                              ('aarch64', 'X86Chunk.Kernel'), ('aarch64', 'X86Chunk.Padding'),
-                              ('aarch64', 'C1_x86'), ('aarch64', 'detected platform')):
-            with self.subTest(family=family, label=label), self.assertRaisesRegex(AssertionError, 'not a premise of the'):
-                guarantee.classify([label], family, {'arm-chunk', 'x86-chunk'})
+        checked, assumed = guarantee.classify(['ChunkKernel.Calls false'], 'aarch64', set())
+        self.assertEqual((checked, list(assumed)), ({}, ['ChunkKernel.Calls false']))
+        self.assertIn('needs --arm-chunk', assumed['ChunkKernel.Calls false'])
+        # Unknown/retired family fails closed.
+        with self.assertRaisesRegex(AssertionError, 'unsupported guarantee family'):
+            guarantee.classify(['Serial.Lower'], 'x86', set())
         self.assertIn('HashAll.Pairs', guarantee.classify(['HashAll.Inputs'], 'aarch64', set())[1])
         with self.assertRaisesRegex(AssertionError, 'New.Premise'):
             guarantee.classify(['C1', 'New.Premise'], 'aarch64', set())
@@ -152,40 +133,33 @@ class GuaranteeTests(unittest.TestCase):
         self.assertEqual(guarantee.classify(check.CLAIMS['Launch.short'], 'aarch64', {'arm-chunk'})[1], {})
         # `Launch.long` supplies the bundle's `ready` field itself, so the report must not list it.
         checked, assumed = guarantee.classify(check.CLAIMS['Launch.long'], 'aarch64', {'arm-chunk'})
-        self.assertFalse({'Ready', 'detected platform'} & (checked.keys() | assumed.keys()))
+        self.assertNotIn('Ready', checked.keys() | assumed.keys())
         before = guarantee.classify(check.CLAIMS['Entry.plain'], 'aarch64', {'arm-chunk'})
         self.assertEqual(set(before[1]) - set(assumed), {'Ready'})
         self.assertEqual(before[0], checked)
 
     def test_every_declared_premise_is_classified_and_bundles_close(self):
-        for family, driver in (('aarch64', check),):
-            for claim, premises in driver.CLAIMS.items():
-                with self.subTest(family=family, claim=claim):
-                    checked, assumed = guarantee.classify(premises, family, {'arm-chunk', 'x86-chunk'})
-                    self.assertEqual(bool(premises), bool(checked or assumed))
-                    self.assertTrue(all(guarantee.ONLY.get(k, family) == family for k in (*checked, *assumed)))
-        self.assertLessEqual(guarantee.ONLY.keys(), guarantee.PREMISES.keys())
+        for claim, premises in check.CLAIMS.items():
+            with self.subTest(claim=claim):
+                checked, assumed = guarantee.classify(premises, 'aarch64', {'arm-chunk'})
+                self.assertEqual(bool(premises), bool(checked or assumed))
         for label, entry in guarantee.PREMISES.items():
-            if isinstance(entry, dict):
-                self.assertEqual(set(entry), {'aarch64', 'x86'}, label)
-        for label, entry in guarantee.PREMISES.items():
-            for e in (entry.values() if isinstance(entry, dict) else [entry]):
-                self.assertIn(e[0], (guarantee.CHECKED, guarantee.BUNDLE, guarantee.ASSUMED, guarantee.CALLER, guarantee.STD), label)
-                if e[0] == guarantee.CHECKED:
-                    self.assertIn(e[1], (guarantee.ARM, guarantee.X86))
+            self.assertIn(entry[0], (guarantee.CHECKED, guarantee.BUNDLE, guarantee.ASSUMED, guarantee.CALLER, guarantee.STD), label)
+            if entry[0] == guarantee.CHECKED:
+                self.assertEqual(entry[1], guarantee.ARM)
 
     def test_hypotheses_are_held_to_the_declared_premises_by_family(self):
         with tempfile.TemporaryDirectory() as td:
             path = export(td, {'T.a': ([HASH, SPEC], ['Nat'])}, {'T.a': ['Serial.Lower', 'HashAll.Inputs', 'Serial.Prefetch']},
                           plain=('Serial.Prefetch',), ctors={})
             found = guarantee.Export(path)
-            # x86-64: `Serial.Lower` abbreviates `HashAll.Inputs`, and its `Prefetch` is `True`.
-            self.assertEqual(guarantee.unexplained(found, 'x86', 'T.a', ['Serial.Lower']), ([], []))
             self.assertEqual(guarantee.unexplained(found, 'aarch64', 'T.a', ['Serial.Lower']), (['HashAll.Inputs'], []))
             self.assertEqual(guarantee.unexplained(found, 'aarch64', 'T.a', ['Serial.Lower', 'HashAll.Inputs', 'Serial.Prefetch']),
                              ([], ['Serial.Prefetch']))
             with self.assertRaisesRegex(AssertionError, 'no hypothesis registered'):
-                guarantee.unexplained(found, 'x86', 'T.a', ['Walk.Laws'])
+                guarantee.unexplained(found, 'aarch64', 'T.a', ['Walk.Laws'])
+            with self.assertRaisesRegex(AssertionError, 'unsupported guarantee family'):
+                guarantee.unexplained(found, 'x86', 'T.a', ['Serial.Lower'])
             self.assertEqual(found.hypotheses('T.a'), {'Serial.Lower', 'HashAll.Inputs', 'Serial.Prefetch'})
             self.assertEqual(found.reaching([SERVICE]), {SERVICE, 'Serial.Lower', 'HashAll.Inputs', 'T.a'})
 
@@ -271,16 +245,11 @@ class GuaranteeTests(unittest.TestCase):
                 check.CLAIMS = saved
 
     def test_the_callers_obligation_is_listed_apart_and_never_dropped(self):
-        for family, label in (('aarch64', 'Ready'), ('x86', 'Ready'), ('x86', 'detected platform')):
-            caller = {}
-            self.assertEqual(guarantee.classify([label], family, set(), caller), ({}, {}))
-            self.assertEqual(list(caller), [label])
-            # Without a place to list it, it stays an assumption.
-            self.assertEqual(list(guarantee.classify([label], family, set())[1]), [label])
         caller = {}
-        checked, assumed = guarantee.classify(['Serial.Lower'], 'x86', {'x86-chunk'}, caller)
-        self.assertEqual((set(checked), set(assumed), set(caller)),
-                         ({'C1_x86 kernels'}, {'wide_avx512 returns', 'Backend.OpenRows'}, {'Ready'}))
+        self.assertEqual(guarantee.classify(['Ready'], 'aarch64', set(), caller), ({}, {}))
+        self.assertEqual(list(caller), ['Ready'])
+        # Without a place to list it, it stays an assumption.
+        self.assertEqual(list(guarantee.classify(['Ready'], 'aarch64', set())[1]), ['Ready'])
 
     def test_lean_guarantee_bundles_are_checked_and_classified_honestly(self):
         # Lean-kernel-checked `Guarantee.*` theorems partition assumptions cleanly.

@@ -373,8 +373,6 @@ def collect_scorecard() -> dict:
             ran: set[str] = set()
             if fam == 'aarch64' and '--arm-chunk' in run_cli_flags:
                 ran.add(guarantee.ARM)
-            if fam == 'x86' and '--x86-chunk' in run_cli_flags:
-                ran.add(guarantee.X86)
             all_declared = [p for ps in getattr(dmod, 'CLAIMS').values() for p in ps]
             c_call: dict[str, str] = {}
             c_std: dict[str, str] = {}
