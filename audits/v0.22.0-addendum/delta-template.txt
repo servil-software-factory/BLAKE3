@@ -1,0 +1,26 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`{{REPOSITORY}}`) for release `{{RELEASE}}`, partition `{{PARTITION_NAME}}`, covering changes from `{{BASE_REF}}` to `{{CANDIDATE_COMMIT}}` (`{{CANDIDATE_BOLT_ID}}`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+{{CONTEXT}}

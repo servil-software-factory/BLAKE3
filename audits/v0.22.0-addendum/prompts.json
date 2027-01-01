@@ -1,0 +1,134 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "v0.22.0-addendum",
+  "repository": "https://github.com/servil-software-factory/BLAKE3",
+  "base_ref": "72a025047c0db92479f854808f11ed97b78b000b",
+  "candidate_commit": "ab30e086f9e2ad7653d0481e21e63e8e8fcbf1ba",
+  "candidate_bolt_id": "b3:g7kpawcwwkr0qexh25y86cvpxbg2j6krdqje1xr87cm73ntqz191",
+  "models": [
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "effort": "high"
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": null
+      }
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "max_tokens": 64000
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": null
+      }
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 65536,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "effort": "high"
+        },
+        "reasoning_effort": "high",
+        "pinned_cap": 65536
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "name": "add-01-core-api-and-ffi",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "src/lib.rs",
+        "src/block.rs",
+        "src/convenience.rs",
+        "src/each.rs",
+        "src/many.rs",
+        "src/throughput.rs",
+        "src/incremental.rs",
+        "src/platform.rs",
+        "src/self_test.rs",
+        "src/ffi_output.rs",
+        "src/ffi_output_aarch64.rs",
+        "src/ffi_packed.rs",
+        "src/ffi_tweak.rs",
+        "src/ffi_chunk_root.rs"
+      ],
+      "bytes": 102171,
+      "lines": 1860,
+      "sha256": "8e458a57f980ee141b51dce3a935ee944927042bc090376caba858071e0f9c41",
+      "blake3": "e3d6d7e2e2060c9673357f53b2cbffd324ab461f01a926235b70efa8f9d2d61d"
+    },
+    {
+      "name": "add-02-threads-pipeline-io-api",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "threads/src/pipeline.rs",
+        "threads/src/io.rs",
+        "threads/src/wrappers.rs",
+        "threads/src/lib.rs",
+        "threads/src/block.rs",
+        "threads/src/action_ring.rs",
+        "threads/src/park.rs",
+        "threads/src/sync.rs"
+      ],
+      "bytes": 87181,
+      "lines": 1704,
+      "sha256": "5d1548d8ad7ac6c2954829915a1906487f22e34ae4d65cedfa94e917bd7324b5",
+      "blake3": "47a9a21ed434fcf1273ec9fc6d50c90145ea65900643c0075ec7585dbf81b545"
+    },
+    {
+      "name": "add-03-threads-lanes-win64-no-learned",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "threads/src/lanes.rs"
+      ],
+      "bytes": 122519,
+      "lines": 2246,
+      "sha256": "3180e8bb3fc94ae56734b2ccb768668c0d2de22681dc1080e8c0e084765dfe1c",
+      "blake3": "baf5156ce3d274c6c7e260a02f5feb95aeed00af6b9e91df7586571354352845"
+    },
+    {
+      "name": "add-04-fv-tcb-asm-generators",
+      "mode": "git-diff",
+      "template": "delta-template.txt",
+      "paths": [
+        "spec/lean/Blake3ServilCore.lean",
+        "spec/lean/Theorems.lean",
+        "spec/lean/AxiomCheck.lean",
+        "tools/verify/api/Guarantee.lean",
+        "docs/verification-scorecard.md",
+        "tools/verify/prove_hybrid_loop.py",
+        "tools/verify/prove_thumb.py",
+        "tools/verify/prove_packed_x86.py",
+        "tools/verify/scorecard.py",
+        "tools/gen_packed_x86.py",
+        "tools/gen_output_neon.py",
+        "tools/gen_thumb_scalar.py",
+        "tools/api.py"
+      ],
+      "bytes": 80737,
+      "lines": 1646,
+      "sha256": "c7bb8f0bf4839e0193485b08acc1c8e627d3e1497dfe8f1f24357044189573f2",
+      "blake3": "a6343ecbd6b5c9a5881f5091d314261ebb7429583c586fe32e08790f4c144910"
+    }
+  ]
+}

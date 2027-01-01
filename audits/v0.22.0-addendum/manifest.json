@@ -1,0 +1,92 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "v0.22.0-addendum",
+  "repository": "https://github.com/servil-software-factory/BLAKE3",
+  "base_ref": "72a025047c0db92479f854808f11ed97b78b000b",
+  "candidate_commit": "ab30e086f9e2ad7653d0481e21e63e8e8fcbf1ba",
+  "candidate_bolt_id": "b3:g7kpawcwwkr0qexh25y86cvpxbg2j6krdqje1xr87cm73ntqz191",
+  "models": [
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    }
+  ],
+  "partitions": [
+    {
+      "name": "add-01-core-api-and-ffi",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "src/lib.rs",
+        "src/block.rs",
+        "src/convenience.rs",
+        "src/each.rs",
+        "src/many.rs",
+        "src/throughput.rs",
+        "src/incremental.rs",
+        "src/platform.rs",
+        "src/self_test.rs",
+        "src/ffi_output.rs",
+        "src/ffi_output_aarch64.rs",
+        "src/ffi_packed.rs",
+        "src/ffi_tweak.rs",
+        "src/ffi_chunk_root.rs"
+      ]
+    },
+    {
+      "name": "add-02-threads-pipeline-io-api",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "threads/src/pipeline.rs",
+        "threads/src/io.rs",
+        "threads/src/wrappers.rs",
+        "threads/src/lib.rs",
+        "threads/src/block.rs",
+        "threads/src/action_ring.rs",
+        "threads/src/park.rs",
+        "threads/src/sync.rs"
+      ]
+    },
+    {
+      "name": "add-03-threads-lanes-win64-no-learned",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "threads/src/lanes.rs"
+      ],
+      "allow_oversized_partition": true
+    },
+    {
+      "name": "add-04-fv-tcb-asm-generators",
+      "template": "delta-template.txt",
+      "mode": "git-diff",
+      "paths": [
+        "spec/lean/Blake3ServilCore.lean",
+        "spec/lean/Theorems.lean",
+        "spec/lean/AxiomCheck.lean",
+        "tools/verify/api/Guarantee.lean",
+        "docs/verification-scorecard.md",
+        "tools/verify/prove_hybrid_loop.py",
+        "tools/verify/prove_thumb.py",
+        "tools/verify/prove_packed_x86.py",
+        "tools/verify/scorecard.py",
+        "tools/gen_packed_x86.py",
+        "tools/gen_output_neon.py",
+        "tools/gen_thumb_scalar.py",
+        "tools/api.py"
+      ]
+    }
+  ]
+}

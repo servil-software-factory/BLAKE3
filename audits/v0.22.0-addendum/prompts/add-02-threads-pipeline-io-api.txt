@@ -1,0 +1,1704 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0-addendum`, partition `add-02-threads-pipeline-io-api`, covering changes from `72a025047c0db92479f854808f11ed97b78b000b` to `ab30e086f9e2ad7653d0481e21e63e8e8fcbf1ba` (`b3:g7kpawcwwkr0qexh25y86cvpxbg2j6krdqje1xr87cm73ntqz191`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/threads/src/action_ring.rs b/threads/src/action_ring.rs
+index f9120829..19970b22 100644
+--- a/threads/src/action_ring.rs
++++ b/threads/src/action_ring.rs
+@@ -13,17 +13,42 @@ pub(crate) struct Action {
+     pub(crate) context: AtomicPtr<()>,
+     pub(crate) arg: AtomicU64,
+     pub(crate) near: AtomicBool,
++    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++    pub(crate) confine_ccx: AtomicBool,
+ }
+ 
+ impl Action {
+     pub(crate) fn empty() -> Self {
+-        Self { context: AtomicPtr::new(core::ptr::null_mut()), arg: AtomicU64::new(0), near: AtomicBool::new(false) }
++        Self {
++            context: AtomicPtr::new(core::ptr::null_mut()),
++            arg: AtomicU64::new(0),
++            near: AtomicBool::new(false),
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            confine_ccx: AtomicBool::new(false),
++        }
+     }
+ }
+ 
+ /// Publish `args` in order into `actions` with a single `Release` store on
+ /// `published`. Panics if `args` would overwrite any ticket not yet claimed.
++#[cfg(shuttle)]
+ pub(crate) fn publish_slice(actions: &[Action], published: &AtomicUsize, claimed: &AtomicUsize, context: *const (), args: &[u64], near: bool) {
++    publish_slice_with_confine(actions, published, claimed, context, args, near, false);
++}
++
++/// Publish `args` in order into `actions` with a single `Release` store on
++/// `published`, recording each ticket's per-action 64-bit Windows CCX
++/// confinement policy (`confine_ccx`). Panics if `args` would overwrite any
++/// ticket not yet claimed.
++pub(crate) fn publish_slice_with_confine(
++    actions: &[Action],
++    published: &AtomicUsize,
++    claimed: &AtomicUsize,
++    context: *const (),
++    args: &[u64],
++    near: bool,
++    confine_ccx: bool,
++) {
+     // Debug-only: internal pool entry; callers only publish non-empty job slices.
+     debug_assert!(!args.is_empty());
+     let p = published.load(Ordering::Relaxed);
+@@ -35,6 +60,10 @@ pub(crate) fn publish_slice(actions: &[Action], published: &AtomicUsize, claimed
+         slot.context.store(context as *mut (), Ordering::Relaxed);
+         slot.arg.store(arg, Ordering::Relaxed);
+         slot.near.store(near, Ordering::Relaxed);
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        slot.confine_ccx.store(confine_ccx, Ordering::Relaxed);
++        #[cfg(not(all(target_os = "windows", target_pointer_width = "64")))]
++        let _ = confine_ccx;
+     }
+     published.store(next, Ordering::Release);
+ }
+@@ -44,6 +73,7 @@ pub(crate) fn publish_slice(actions: &[Action], published: &AtomicUsize, claimed
+ /// a slot cannot be overwritten until its ticket is claimed and the publisher
+ /// wraps `actions.len()` tickets later, so any winning CAS guarantees the
+ /// pre-read `(context, arg)` belonged to `ticket_seq`.
++#[cfg(any(shuttle, not(all(target_os = "windows", target_pointer_width = "64"))))]
+ pub(crate) fn take_one(actions: &[Action], published: &AtomicUsize, claimed: &AtomicUsize) -> Option<(usize, *const (), u64)> {
+     let mut c = claimed.load(Ordering::Acquire);
+     let cap = actions.len();
+@@ -61,3 +91,25 @@ pub(crate) fn take_one(actions: &[Action], published: &AtomicUsize, claimed: &At
+         }
+     }
+ }
++
++/// Claim the next published action ticket, returning `(ticket_seq, context,
++/// arg, confine_ccx)` read before the winning `AcqRel` CAS.
++#[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++pub(crate) fn take_one_win(actions: &[Action], published: &AtomicUsize, claimed: &AtomicUsize) -> Option<(usize, *const (), u64, bool)> {
++    let mut c = claimed.load(Ordering::Acquire);
++    let cap = actions.len();
++    loop {
++        let p = published.load(Ordering::Acquire);
++        if c >= p {
++            return None;
++        }
++        let slot = &actions[c % cap];
++        let context = slot.context.load(Ordering::Relaxed) as *const ();
++        let arg = slot.arg.load(Ordering::Relaxed);
++        let confine_ccx = slot.confine_ccx.load(Ordering::Relaxed);
++        match claimed.compare_exchange_weak(c, c + 1, Ordering::AcqRel, Ordering::Acquire) {
++            Ok(_) => return Some((c, context, arg, confine_ccx)),
++            Err(now) => c = now,
++        }
++    }
++}
+diff --git a/threads/src/block.rs b/threads/src/block.rs
+index 09c4f1ad..1ecb5e78 100644
+--- a/threads/src/block.rs
++++ b/threads/src/block.rs
+@@ -1,10 +1,10 @@
+ //! Owning heap-backed batch types for `blake3-servil-multithreaded`: [`OwnedBatch`] and
+ //! [`Packed`], both implementing `blake3-servil-core`'s single [`Prepared`]
+-//! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Part`].
++//! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Blocks`].
+ 
+ use crate::BLOCK_LEN;
+ use blake3_servil_core::__private::blocks_per;
+-pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
++pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Prepared};
+ 
+ /// Sealed marker for `'static` batch types whose backing storage is immutable
+ /// and address-stable across moves, required by [`Pipeline::batch`](crate::throughput::Pipeline::batch).
+@@ -16,17 +16,13 @@ pub(crate) mod sealed {
+ 
+ /// A `'static` [`Prepared`] batch type with immutable, address-stable backing
+ /// storage suitable for [`Pipeline::batch`](crate::throughput::Pipeline::batch)
+-/// (`OwnedBatch`, `Packed<N>`, `Batch<'static>`, and `Part<'static>`).
++/// (`OwnedBatch`, `Packed<N>`, and `Batch<'static>`).
+ pub trait PipelineBatch: Prepared + sealed::PipelineBatch + 'static {}
+ 
+-// Sound: `Batch<'static>` borrows immutable `'static` blocks whose address never changes across moves.
++// Sound: `Batch<'static>` borrows immutable `'static` slots whose address never changes across moves.
+ unsafe impl sealed::PipelineBatch for Batch<'static> {}
+ impl PipelineBatch for Batch<'static> {}
+ 
+-// Sound: `Part<'static>` borrows immutable `'static` slots whose address never changes across moves.
+-unsafe impl sealed::PipelineBatch for Part<'static> {}
+-impl PipelineBatch for Part<'static> {}
+-
+ /// Heap-backed owning batch of messages of one length in [`Block`]s: each
+ /// message starts a 64-byte block, and every byte past each message's end is
+ /// zero. Has no lifetime parameter (`'static`), no copy-on-write branch, and
+@@ -153,12 +149,12 @@ impl OwnedBatch {
+         // Sound: a [u8; 32] is 32 bytes with alignment 1; two fill a Block.
+         unsafe { core::slice::from_raw_parts_mut(self.blocks.as_mut_ptr().cast(), self.blocks.len() * 2) }
+     }
+-    /// Borrow this whole batch as a checked [`Part`] view.
++    /// Borrow this whole batch as a checked [`Batch`] view.
+     #[inline]
+-    pub fn as_part(&self) -> Part<'_> {
++    pub fn as_batch(&self) -> Batch<'_> {
+         let slot = blocks_per(self.message_len) * BLOCK_LEN;
+         // Sound: `OwnedBatch` enforces whole-block slots and zero padding past `message_len` at construction/mutation.
+-        unsafe { blake3_servil_core::__private::part_from_checked_slots(Block::bytes(&self.blocks), self.message_len, slot) }
++        unsafe { blake3_servil_core::__private::batch_from_checked_slots(Block::bytes(&self.blocks), self.message_len, slot) }
+     }
+ }
+ 
+@@ -169,8 +165,8 @@ impl PipelineBatch for OwnedBatch {}
+ 
+ impl Prepared for OwnedBatch {
+     #[inline]
+-    fn as_part(&self) -> Part<'_> {
+-        OwnedBatch::as_part(self)
++    fn as_batch(&self) -> Batch<'_> {
++        OwnedBatch::as_batch(self)
+     }
+ }
+ 
+@@ -284,10 +280,10 @@ impl<const N: usize> PipelineBatch for Packed<N> {}
+ 
+ impl<const N: usize> Prepared for Packed<N> {
+     #[inline]
+-    fn as_part(&self) -> Part<'_> {
++    fn as_batch(&self) -> Batch<'_> {
+         // Sound: `Packed::new` enforces `N in {16, 32, 64}` at compile time and
+         // `Packed::bytes` holds `count * N` contiguous bytes (`slot == message_len == N`).
+-        unsafe { blake3_servil_core::__private::part_from_checked_slots(Packed::bytes(self), N, N) }
++        unsafe { blake3_servil_core::__private::batch_from_checked_slots(Packed::bytes(self), N, N) }
+     }
+ }
+ 
+@@ -415,7 +411,7 @@ mod test {
+     fn packed_64_matches_hash_many() {
+         crate::initialize();
+         let key = [0x5au8; 32];
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil packed64 test")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil packed64 test"))] {
+             for count in [0usize, 1, 2, 3, 8, 9, 11, 16, 17, 32, 43, 64, 104] {
+                 let mut packed = Packed::<64>::new(count);
+                 for (i, slot) in packed.iter_mut().enumerate() {
+diff --git a/threads/src/io.rs b/threads/src/io.rs
+index 38146e1e..c2fce430 100644
+--- a/threads/src/io.rs
++++ b/threads/src/io.rs
+@@ -12,14 +12,123 @@ const STAGE_ALIGN: usize = 16 * 1024;
+ // per-call mmap/munmap churn on unknown-length small streams), while streams
+ // with an explicit `length_hint >= 128 KiB` scale up to 256 KiB in 16 KiB
+ // (`STAGE_LEN`) multiples — slashing `read(2)` syscalls 4x and keeping every
+-// read aligned to `Hasher`'s 16 KiB stage (measured -1.6% to -2.7% across
+-// 128 KiB..16 MiB real files on Zen 5 alongside -15.9% at 16 KiB).
++// read aligned to `Hasher`'s 16 KiB stage (measured -16.3% at 16 KiB and
++// -2.7%..-3.1% across 128 KiB..16 MiB real `/dev/shm` files on native Zen 5,
++// plus 2.4x-2.6x via `hash_reader_multithreaded` overlapped `Pipeline` rooms
++// at >= 256 KiB; `length_hint` is intentionally retained for these t = 0 wins).
+ #[cfg(target_arch = "aarch64")]
+ const MAX_HEAP_LEN: usize = 1 << 20;
+ #[cfg(not(target_arch = "aarch64"))]
+ const MAX_HEAP_LEN: usize = 64 * 1024;
+ #[cfg(not(target_arch = "aarch64"))]
+ const HINTED_MAX_HEAP_LEN: usize = 256 * 1024;
++const PIPE_HINT_MIN_LEN: u64 = 256 * 1024;
++const MT_MAX_HEAP_LEN: usize = 2 * 1024 * 1024;
++
++/// Read `reader` into caller-supplied `buf` in full slices, updating `hasher`
++/// with zero heap allocation. Every byte read is hashed before returning any
++/// error. Panics if `buf.is_empty()`.
++pub(crate) fn copy_with_buf(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher, buf: &mut [u8]) -> io::Result<()> {
++    assert!(!buf.is_empty(), "update_reader_with_buf requires a non-empty buffer");
++    loop {
++        let (filled, read) = fill(&mut reader, buf);
++        if filled > 0 {
++            hasher.update(&buf[..filled]);
++        }
++        read?;
++        if filled < buf.len() {
++            return Ok(());
++        }
++    }
++}
++
++/// Hash `reader` using the multithreaded worker pool when beneficial.
++///
++/// When `length_hint` is `Some(n)` with `n >= 256 KiB` and worker threads are
++/// available, opens a right-sized [`Pipeline`](crate::throughput::Pipeline)
++/// (`4..=32` rooms) at `t = 0` so `read(2)` on the calling thread overlaps with
++/// parallel multi-core hashing (measured `2.4x-2.6x` faster / `31-35 GB/s` on
++/// native Zen 5, within 12% of raw `read(2)`). Smaller hinted streams (`< 256 KiB`)
++/// use the conventional hinted reader path (`copy_wide`), while unhinted streams
++/// start on the zero-alloc 8 KiB stack buffer and promote progressively up to
++/// 2 MiB chunks via [`update_multithreaded`](crate::throughput::update_multithreaded).
++pub(crate) fn hash_reader_mt(mode: crate::Mode<'_>, mut reader: impl io::Read, length_hint: Option<u64>) -> io::Result<crate::Hash> {
++    if let Some(hint) = length_hint
++        && hint >= PIPE_HINT_MIN_LEN
++        && crate::lanes::pool_has_workers()
++    {
++        use crate::throughput::{Event, Limits, Pipeline, ROOM_LEN, block_on};
++        let rooms = usize::try_from(hint.div_ceil(ROOM_LEN as u64)).unwrap_or(32).clamp(4, 32);
++        let mut pipe = Pipeline::<(), ()>::new(mode, Limits { messages: 1, rooms });
++        let mut msg = block_on(pipe.message((), Some(hint)));
++        loop {
++            let mut room = block_on(pipe.room());
++            let (filled, read) = fill(&mut reader, room.bytes_mut());
++            if let Err(err) = read {
++                drop(room);
++                pipe.abort(msg);
++                while pipe.next_event().is_none() {
++                    block_on(pipe.ready());
++                }
++                return Err(err);
++            }
++            if filled > 0 {
++                pipe.commit(&mut msg, &mut room, filled);
++            }
++            let eof = filled < ROOM_LEN;
++            drop(room);
++            if eof {
++                break;
++            }
++        }
++        pipe.end(msg);
++        loop {
++            if let Some(Event::Hashed { hash, .. }) = pipe.next_event() {
++                return Ok(hash);
++            }
++            block_on(pipe.ready());
++        }
++    }
++
++    let mut hasher = crate::convenience::Hasher::new(mode);
++    if !crate::lanes::pool_has_workers() || length_hint.is_some() {
++        copy_wide(reader, &mut hasher, length_hint)?;
++        return Ok(hasher.finalize());
++    }
++
++    // Unhinted stream with worker threads available: start zero-alloc on the
++    // 8 KiB stack buffer, then promote progressively (64 KiB -> 512 KiB -> 2 MiB)
++    // feeding `update_multithreaded` once a full read reaches `MIN_SPLIT_LEN`.
++    let mut small = [0u8; SMALL_STACK_LEN];
++    let (n, read) = fill(&mut reader, &mut small);
++    if n < small.len() || read.is_err() {
++        hasher.update(&small[..n]);
++        read?;
++        return Ok(hasher.finalize());
++    }
++    let mut buffer = std::vec![0u8; MEDIUM_HEAP_LEN];
++    buffer[..n].copy_from_slice(&small);
++    let mut start = n;
++    loop {
++        let (filled, read) = fill(&mut reader, &mut buffer[start..]);
++        let total = start + filled;
++        if total >= crate::lanes::MIN_SPLIT_LEN {
++            crate::throughput::update_multithreaded(&mut hasher, &buffer[..total]);
++        } else {
++            hasher.update(&buffer[..total]);
++        }
++        read?;
++        if total < buffer.len() {
++            return Ok(hasher.finalize());
++        }
++        assert!(filled > 0, "a full buffer with nothing read");
++        if buffer.len() < MT_MAX_HEAP_LEN {
++            let next = if buffer.len() == MEDIUM_HEAP_LEN { crate::lanes::MIN_SPLIT_LEN } else { (buffer.len() * 4).min(MT_MAX_HEAP_LEN) };
++            buffer.resize(next, 0);
++        }
++        start = 0;
++    }
++}
+ 
+ pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher, length_hint: Option<u64>) -> io::Result<()> {
+     // When the caller provided `length_hint >= 8 KiB`, allocate a single
+@@ -274,4 +383,93 @@ mod test {
+         assert_eq!(hasher.finalize(), crate::convenience::hash(data));
+         Ok(())
+     }
++
++    #[test]
++    fn test_update_reader_with_buf_reuses_buffer_and_preserves_bytes_on_error() {
++        crate::initialize();
++        let data: Vec<u8> = (0..180_000usize).map(|i| (i.wrapping_mul(41) ^ (i >> 6)) as u8).collect();
++        let mut buf = [0u8; 16 * 1024];
++        for len in [0usize, 1, 16_384, 16_385, 65_536, data.len()] {
++            let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
++            h.update_reader_with_buf(&data[..len], &mut buf).unwrap();
++            assert_eq!(h.finalize(), crate::convenience::hash(&data[..len]), "len={len}");
++        }
++        // Error mid-stream still hashes every byte read before returning Err.
++        struct Flaky<'a> {
++            rest: &'a [u8],
++            calls: usize,
++        }
++        impl io::Read for Flaky<'_> {
++            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
++                self.calls += 1;
++                if self.calls == 2 {
++                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "retry"));
++                }
++                let take = self.rest.len().min(dst.len()).min(7000);
++                dst[..take].copy_from_slice(&self.rest[..take]);
++                self.rest = &self.rest[take..];
++                Ok(take)
++            }
++        }
++        let mut r = Flaky { rest: &data[..50_000], calls: 0 };
++        let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
++        while let Err(e) = h.update_reader_with_buf(&mut r, &mut buf) {
++            assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
++        }
++        assert_eq!(h.finalize(), crate::convenience::hash(&data[..50_000]));
++    }
++
++    #[test]
++    #[should_panic(expected = "update_reader_with_buf requires a non-empty buffer")]
++    fn test_update_reader_with_buf_rejects_empty_buffer() {
++        crate::initialize();
++        let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
++        let mut empty = [];
++        let _ = h.update_reader_with_buf(&b"abc"[..], &mut empty);
++    }
++
++    #[test]
++    fn test_hash_reader_multithreaded_hinted_unhinted_lying_and_error() {
++        crate::initialize_multithreaded(None);
++        let key = [0x5Au8; 32];
++        let ctx = crate::ContextKey::new("hash_reader_mt test");
++        let big: Vec<u8> = (0usize..((1 << 20) + 19_001)).map(|i| (i.wrapping_mul(53) ^ (i >> 8)) as u8).collect();
++        for &(len, hint) in &[
++            (0usize, None),
++            (0, Some(1 << 20)),
++            (100, Some(1 << 20)),
++            (16_384, Some(16_384)),
++            (65_536, Some(65_536)),
++            (256 * 1024, Some(256 * 1024)),
++            (big.len(), Some(big.len() as u64)),
++            (big.len(), Some(256 * 1024)),
++            (big.len(), Some(1024)),
++            (big.len(), None),
++        ] {
++            let slice = &big[..len];
++            for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&ctx)] {
++                let got = crate::throughput::hash_reader_multithreaded(mode, slice, hint).unwrap();
++                assert_eq!(got, crate::convenience::hash_with(mode, slice), "len={len} hint={hint:?}");
++            }
++        }
++        // Mid-stream error on the Pipeline (>= 256 KiB hint) path aborts cleanly without fail-stop.
++        struct FailAt<'a> {
++            rest: &'a [u8],
++            reads: usize,
++        }
++        impl io::Read for FailAt<'_> {
++            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
++                self.reads += 1;
++                if self.reads == 3 {
++                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"));
++                }
++                let take = self.rest.len().min(dst.len());
++                dst[..take].copy_from_slice(&self.rest[..take]);
++                self.rest = &self.rest[take..];
++                Ok(take)
++            }
++        }
++        let err = crate::throughput::hash_reader_multithreaded(crate::Mode::Plain, FailAt { rest: &big, reads: 0 }, Some(big.len() as u64)).unwrap_err();
++        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
++    }
+ }
+diff --git a/threads/src/lib.rs b/threads/src/lib.rs
+index 9bcfc8c6..eaaba0e0 100644
+--- a/threads/src/lib.rs
++++ b/threads/src/lib.rs
+@@ -82,7 +82,7 @@
+ //! | Your data | Call |
+ //! |---|---|
+ //! | One message in memory (now and then) | [`convenience::hash`], or for large inputs across cores [`throughput::hash_multithreaded`] |
+-//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] across cores (on any `&[u8]` slice), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) or [`throughput::hash_blocks`] |
++//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] (on `&[u8]`) or [`throughput::hash_blocks_multithreaded`] (on zero-padded [`throughput::Blocks`]) across cores, or on one thread [`throughput::TreeHasher`] (`.hash(..)`) or [`throughput::hash_blocks`] |
+ //! | One message arriving in pieces | [`convenience::Hasher`], or for speed [`throughput::update_multithreaded`] |
+ //! | Many messages of one length, in one buffer | [`throughput::hash_many_multithreaded`] over a [`throughput::Batch`] |
+ //! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX-512, AVX2 [16/32 B], NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::OwnedBatch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
+@@ -209,12 +209,13 @@
+ //!
+ //! - Two breaches, since worker threads may be reading memory that the
+ //!   unwinding would free: a [`Pipeline`](throughput::Pipeline) dropped
+-//!   while its messages are still being hashed, and a
+-//!   [`Lent`](throughput::Lent) guard dropped while its message's hashing
+-//!   has not finished. A server keeps both from happening when a client
+-//!   goes away: see "Giving up a message" on the Pipeline. In a child
+-//!   forked while such work was in flight, either drop ends the child
+-//!   ([`initialize_multithreaded`]).
++//!   while its messages are still being hashed, and unwinding out of
++//!   [`Pipeline::scope`](throughput::Pipeline::scope) after submitting a
++//!   lent slice via [`ScopedPipeline::lent`](throughput::ScopedPipeline::lent).
++//!   A server keeps both from happening when a client goes away: see
++//!   "Giving up a message" on the Pipeline. In a child forked while such
++//!   work was in flight, dropping the Pipeline or unwinding out of `scope`
++//!   ends the child ([`initialize_multithreaded`]).
+ //! - A worker thread that the system refuses to start, and a panic on a
+ //!   worker thread, which speaks through the panic hook first
+ //!   ([`initialize_multithreaded`] tells both).
+@@ -466,9 +467,10 @@ pub(crate) fn ran(kind: Ran) {
+ /// in the child: its calls panic the same way once one needs a worker, including
+ /// while waiting for a free group or piece node when work was in flight at the
+ /// fork. Nor is it to be dropped there with work in flight at the fork, which
+-/// the child never sees finished: that drop, or the drop of a
+-/// [`Lent`](throughput::Lent) guard for such work, stops the child (a child
+-/// that leaves by `_exit` or `exec` drops neither).
++/// the child never sees finished: that drop, or unwinding out of
++/// [`Pipeline::scope`](throughput::Pipeline::scope) after submitting a
++/// lent slice, stops the child (a child that leaves by `_exit` or `exec`
++/// runs neither).
+ ///
+ /// Each thread that makes multithreaded calls keeps a little pool storage for
+ /// them (its piece cut, its job record, and — for pooled tree calls — its
+@@ -576,14 +578,46 @@ pub mod __private {
+ 
+ /// The throughput API: the core's, the owning batch helpers, and the calls that use other cores.
+ pub mod throughput {
+-    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, Part, PipelineBatch, Prepared};
+-    pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
++    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, PipelineBatch, Prepared};
++    pub use crate::pipeline::{Event, Limits, Message, Pipeline, ROOM_LEN, Room, ScopedPipeline, block_on};
+     pub use blake3_servil_core::throughput::{
+-        Compressor, Cv, LastCv, MerklePaths, TreeHasher, context_key, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
++        Compressor, Cv, LastCv, MerklePaths, TreeHasher, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
+     };
+ 
+     use crate::{Hash, Hasher, Mode, OUT_LEN};
+ 
++    /// Hash a [`std::io::Read`] stream in `mode`, eligible to use the worker
++    /// pool when beneficial.
++    ///
++    /// When `length_hint` is `Some(n)` with `n >= 256 KiB` and worker threads
++    /// are available, streams `read(2)` directly through a right-sized
++    /// [`Pipeline`] (`4..=32` rooms) at `t = 0` so I/O overlaps with parallel
++    /// multi-core hashing. Smaller hinted streams (`< 256 KiB`) use the
++    /// single-threaded hinted reader path, while unhinted streams start on the
++    /// zero-alloc 8 KiB stack buffer and promote large inputs progressively via
++    /// [`update_multithreaded`]. `length_hint` is never trusted for correctness
++    /// (inaccurate hints still produce the exact BLAKE3 digest).
++    ///
++    /// # Panics
++    ///
++    /// Panics if [`initialize_multithreaded`](crate::initialize_multithreaded)
++    /// has not been called or if the pool was invalidated by `fork()`. If
++    /// `reader.read` panics while pool workers are hashing an earlier buffer,
++    /// the process terminates immediately via crash-only `fail_stop` (never
++    /// leaving a worker reading freed storage).
++    ///
++    /// ```
++    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
++    /// use blake3_servil_multithreaded::{Mode, convenience, throughput};
++    /// let data = vec![5u8; 512 * 1024];
++    /// let got = throughput::hash_reader_multithreaded(Mode::Plain, &data[..], Some(data.len() as u64)).unwrap();
++    /// assert_eq!(got, convenience::hash(&data));
++    /// ```
++    pub fn hash_reader_multithreaded(mode: Mode<'_>, reader: impl std::io::Read, length_hint: Option<u64>) -> std::io::Result<Hash> {
++        crate::lanes::require();
++        crate::io::hash_reader_mt(mode, reader, length_hint)
++    }
++
+     /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.
+     #[inline]
+     pub fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
+@@ -666,7 +700,7 @@ pub mod throughput {
+     #[inline(always)]
+     pub fn hash_many_multithreaded<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OUT_LEN]]) {
+         crate::lanes::require();
+-        let batch = batch.as_part();
++        let batch = batch.as_batch();
+         // The short path first and inline, so a small batch costs what
+         // hash_many costs (which checks its length against the digests);
+         // everything the pool needs is behind the call after. The admission
+@@ -680,8 +714,8 @@ pub mod throughput {
+         // `batch.part(0..out.len())`, which would otherwise silently hash a
+         // prefix when `out` is too short.
+         assert_eq!(Some(batch.bytes().len()), batch.slot().checked_mul(out.len()), "input holds one slot per output");
+-        let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
+-        crate::lanes::hash_many_in(kind, key, ctx_key, context, batch.part(0..out.len()), out);
++        let (kind, key, ctx_key) = crate::lanes::parts(mode);
++        crate::lanes::hash_many_in(kind, key, ctx_key, batch.part(0..out.len()), out);
+     }
+ 
+     /// [`convenience::hash_with`](crate::convenience::hash_with), eligible to
+@@ -748,8 +782,40 @@ pub mod throughput {
+                 _ => blake3_servil_core::convenience::hash_with(mode, input),
+             };
+         }
+-        let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
+-        crate::lanes::hash_in(kind, key, ctx_key, context, input)
++        let (kind, key, ctx_key) = crate::lanes::parts(mode);
++        crate::lanes::hash_in(kind, key, ctx_key, input)
++    }
++
++    /// [`hash_blocks`], using other CPU cores for inputs of 512 KiB or more
++    /// and returning the same digest.
++    ///
++    /// Use [`hash_multithreaded`] when you hold a plain `&[u8]`; use
++    /// `hash_blocks_multithreaded` when you already hold zero-padded
++    /// [`Blocks`] and want to skip copying a partial final block on short
++    /// (`<= 1 KiB`) inputs while still splitting large inputs across the pool.
++    ///
++    /// ```
++    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
++    /// use blake3_servil_multithreaded::{Mode, throughput::{self, Block, Blocks}};
++    /// let mut buf = vec![Block([0x5a; 64]); 1];
++    /// let blocks = Blocks::from_mut(&mut buf, 32);
++    /// assert_eq!(
++    ///     throughput::hash_blocks_multithreaded(Mode::Plain, blocks),
++    ///     throughput::hash_blocks(Mode::Plain, blocks),
++    /// );
++    /// ```
++    ///
++    /// # Panics
++    ///
++    /// Panics if called before [`initialize_multithreaded`](crate::initialize_multithreaded).
++    #[inline]
++    pub fn hash_blocks_multithreaded(mode: Mode, input: Blocks<'_>) -> Hash {
++        crate::lanes::require();
++        if input.len() < crate::lanes::MIN_SPLIT_LEN {
++            return blake3_servil_core::throughput::hash_blocks(mode, input);
++        }
++        let (kind, key, ctx_key) = crate::lanes::parts(mode);
++        crate::lanes::hash_in(kind, key, ctx_key, input.as_bytes())
+     }
+ 
+     /// [`hash_each`], using other CPU cores for collections whose small items
+diff --git a/threads/src/park.rs b/threads/src/park.rs
+index 08b53c08..c6bc339d 100644
+--- a/threads/src/park.rs
++++ b/threads/src/park.rs
+@@ -105,7 +105,7 @@ impl Park {
+     /// Wake every worker that is parked now, each once: how many. (A
+     /// loop of `wake_one` would wake the first ones again as they park
+     /// again, and never reach the last.)
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
+     pub(crate) fn wake_all(&self) -> usize {
+         let mut woken = 0;
+         for (word, handles) in self.parked.iter().zip(self.handles.chunks(64)) {
+@@ -146,6 +146,14 @@ impl Park {
+         self.wake_one_of_filtered(Some(mine), &mut accept) || self.wake_one_of(Some(mine))
+     }
+ 
++    /// Wake one parked worker of any place (used on 64-bit Windows when a
++    /// `Pipeline` working set exceeds one L3 CCX so waking a worker does not
++    /// evict the caller's hot CCX cache lines).
++    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++    pub(crate) fn wake_one_any(&self) -> bool {
++        self.wake_one_of(None)
++    }
++
+     /// Wake one parked worker of the waker's own place, if any (any
+     /// worker, where the workers have no places): whether one was.
+     pub(crate) fn wake_one_near(&self) -> bool {
+@@ -157,7 +165,7 @@ impl Park {
+ 
+     /// The workers' places, once: `places[p]` the workers of place p,
+     /// `beside[p]` those of p's socket, `here` the asking thread's place.
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
+     pub(crate) fn set_places(&self, places: Box<[Box<[u64]>]>, beside: Box<[Box<[u64]>]>, here: fn() -> usize) {
+         assert!(self.near.set((places, beside, here)).is_ok(), "the workers' places are set once");
+     }
+diff --git a/threads/src/pipeline.rs b/threads/src/pipeline.rs
+index 75dbfdb5..94191311 100644
+--- a/threads/src/pipeline.rs
++++ b/threads/src/pipeline.rs
+@@ -3,7 +3,7 @@
+ //! [`Batch`]es, hashed across this crate's worker pool within a fixed
+ //! memory budget ([`Limits`]).
+ //!
+-//! Every call takes `&mut Pipeline`, and [`Message`], [`Room`], [`Lent`],
++//! Every call takes `&mut Pipeline`, and [`Message`], [`Room`], [`ScopedPipeline`],
+ //! and [`Event`] hold no borrow of the pipeline. Bookkeeping on the
+ //! producer side needs no lock, tasks holding a pipeline and its tokens
+ //! move freely between threads, and worker threads write only into memory
+@@ -114,7 +114,7 @@ pub struct Limits {
+ /// Completion of a message submitted to a [`Pipeline`].
+ pub enum Event<T, B = (), P = OwnedBatch> {
+     Hashed { tag: T, hash: Hash, owner: Option<B> },
+-    Aborted { tag: T, owner: Option<B> },
++    Aborted { tag: T },
+     Batch { tag: T, batch: P, digests: Box<[[u8; 32]]> },
+ }
+ 
+@@ -153,33 +153,29 @@ impl Drop for Message {
+     }
+ }
+ 
+-/// Guard for a message hashed in place on loan ([`Pipeline::lent`]).
++/// Scoped handle to a [`Pipeline`] for zero-copy borrowed-slice hashing
++/// ([`Pipeline::scope`]).
+ ///
+-/// Hold this guard until its message's event has been taken. Dropped
+-/// while a worker may still read the bytes (before the message is
+-/// hashed), it stops the process: no worker reads freed memory.
+-///
+-/// # Trait implementations
+-///
+-/// - `Drop` stops the process (an abort, not a panic) while the loan's
+-///   hashing has not finished, even where no worker has been given it yet
+-///   or its Pipeline is gone; once it has finished, the guard may be
+-///   dropped before its event is taken. The guard reads a monotonic count
+-///   of its slot's finished work: after its Pipeline was dropped with the
+-///   loan still not handed to a worker, and a later Pipeline has reused
+-///   the same slot, the drop may pass though the loan was never hashed,
+-///   and no worker reads its bytes then either.
+-#[must_use = "hold the guard until the message's event; dropping an active loan aborts the process"]
+-pub struct Lent<'a> {
+-    completed: &'static AtomicU64,
+-    epoch: u64,
+-    _bytes: PhantomData<&'a [u8]>,
+-}
+-
+-impl Drop for Lent<'_> {
++/// Inside [`Pipeline::scope`], [`ScopedPipeline::lent`] is **100% safe** (zero
++/// `unsafe` required): every borrowed `&'env [u8]` slice must outlive the
++/// enclosing `scope` call, and `scope` drains all in-flight worker tasks before
++/// returning (or terminates the process via crash-only `fail_stop` if the
++/// closure unwinds after submitting a lent slice). Both `'scope` and `'env` are
++/// invariant, preventing [`core::mem::swap`] between distinct scopes and
++/// preventing borrows local to the closure from escaping into `lent`.
++pub struct ScopedPipeline<'scope, 'env, T, B = (), P = OwnedBatch> {
++    pipe: &'scope mut Pipeline<T, B, P>,
++    lent_active: &'scope core::sync::atomic::AtomicBool,
++    _scope: PhantomData<fn(&'scope ()) -> &'scope ()>,
++    _env: PhantomData<fn(&'env ()) -> &'env ()>,
++}
++
++struct AbortIfLent<'a>(&'a core::sync::atomic::AtomicBool);
++
++impl Drop for AbortIfLent<'_> {
+     #[inline]
+     fn drop(&mut self) {
+-        if self.completed.load(Ordering::Acquire) < self.epoch {
++        if self.0.load(Ordering::Relaxed) {
+             crate::lanes::stop();
+         }
+     }
+@@ -266,41 +262,36 @@ struct MemberGroup {
+ }
+ 
+ /// Recycled `'static` worker-facing slot (`Source`, `WakerSlot`, and monotonic
+-/// completion lines for [`Lent`] guards).
++/// group completion lines).
+ ///
+ /// Pool workers touch `source` (while scanning `REGISTERED`), `waker` (after
+ /// publishing task completion or when `Room::drop` wakes a waiter), and the
+-/// monotonic completion lines (`group_completed`, `loan_completed`). Keeping
+-/// this handle alive for the process lets per-`Pipeline` [`PipeStorage`]
+-/// (`Rooms`, groups, pieces, slots, and hashes) be freed cleanly on drop with
+-/// zero worker-side epoch fences, no worker grace period or join in
+-/// `Pipeline::drop`, and zero `holders` atomics on [`Pipeline::lent`] /
+-/// [`Lent::drop`] (#465). Matched exact-tier first then best-fit via per-tier
+-/// stacks indexed by power-of-two tier capacity (minimum 1,024: a 24 KiB
+-/// action ring on multi-worker pools, or 0 action slots on one-thread pools,
+-/// plus per-tier loan completion lines and up to 256 group completion lines),
+-/// so ascending `Limits` keep retained action-ring and loan-line tier units
+-/// below `2x` the largest tier at peak concurrency (while capped group lines
+-/// and fixed per-slot headers scale linearly with distinct retained tiers) and
+-/// acquisition is O(tiers) independent of peak count.
++/// monotonic group completion lines (`group_completed`). Keeping this handle
++/// alive for the process lets per-`Pipeline` [`PipeStorage`] (`Rooms`, groups,
++/// pieces, slots, and hashes) be freed cleanly on drop with zero worker-side
++/// epoch fences and no worker grace period or join in `Pipeline::drop` (#465).
++/// Matched exact-tier first then best-fit via per-tier stacks indexed by
++/// power-of-two tier capacity (minimum 1,024: a 24 KiB action ring on
++/// multi-worker pools, or 0 action slots on one-thread pools, plus up to 256
++/// group completion lines), so ascending `Limits` keep retained action-ring
++/// tier units below `2x` the largest tier at peak concurrency and acquisition
++/// is O(tiers) independent of peak count.
+ struct PipeSlot {
+     source: Source,
+     waker: WakerSlot,
++    /// Power-of-two action capacity tier of this slot.
++    cap: usize,
+     /// Per-group monotonic completion epochs (at most 256 cache-line-isolated
+-    /// `AtomicU64`s); short `Lent` guards borrow directly from here.
++    /// `AtomicU64`s).
+     group_completed: Box<[Aligned128<AtomicU64>]>,
+-    /// Per-slot monotonic completion epochs for multi-piece (`> TASK_LEN`)
+-    /// `Lent` guards; `cap / MAX_SLOT_PIECES >= Limits.messages` always holds.
+-    loan_completed: Box<[Aligned128<AtomicU64>]>,
+ }
+ 
+ /// Recycled `PipeSlot` entry in `FREE_PIPE_SLOTS`, transferring the slot's
+-/// monotonic group/loan epoch counters under the free-list lock without
+-/// extra atomics on `PipeSlot`.
++/// monotonic group epoch counter under the free-list lock without extra
++/// atomics on `PipeSlot`.
+ struct FreeSlot {
+     slot: &'static PipeSlot,
+     next_group_epoch: u64,
+-    next_loan_epoch: u64,
+ }
+ 
+ const MIN_SLOT_SHIFT: u32 = 10; // 1,024 actions
+@@ -383,8 +374,8 @@ impl PipeSlot {
+         let raw = Box::into_raw(Box::new(PipeSlot {
+             source,
+             waker: WakerSlot::new(),
++            cap,
+             group_completed: (0..max_groups).map(|_| Aligned128(AtomicU64::new(0))).collect(),
+-            loan_completed: (0..max_slots).map(|_| Aligned128(AtomicU64::new(0))).collect(),
+         }));
+         #[cfg(shuttle)]
+         MODEL_OWNED_PIPE_SLOTS.lock().unwrap().push(OwnedPipeSlotPtr(raw));
+@@ -393,19 +384,19 @@ impl PipeSlot {
+         unsafe { &*raw }
+     }
+ 
+-    fn acquire(actions: usize, messages: usize) -> (&'static PipeSlot, u64, u64) {
++    fn acquire(actions: usize, messages: usize) -> (&'static PipeSlot, u64) {
+         let mode = if crate::lanes::pool_has_workers() { DispatchMode::Pooled } else { DispatchMode::CallerOnly };
+         let cap = Self::required_action_capacity(actions, messages, mode);
+         let tier = slot_tier(cap);
+-        if let Some(FreeSlot { slot, next_group_epoch, next_loan_epoch }) = FREE_PIPE_SLOTS.lock().unwrap()[tier..].iter_mut().find_map(Vec::pop) {
+-            return (slot, next_group_epoch, next_loan_epoch);
++        if let Some(FreeSlot { slot, next_group_epoch }) = FREE_PIPE_SLOTS.lock().unwrap()[tier..].iter_mut().find_map(Vec::pop) {
++            return (slot, next_group_epoch);
+         }
+-        (Self::alloc_slot(cap, mode), 1, 1)
++        (Self::alloc_slot(cap, mode), 1)
+     }
+ 
+-    fn release(slot: &'static PipeSlot, next_group_epoch: u64, next_loan_epoch: u64) {
+-        let tier = slot_tier(slot.loan_completed.len() * MAX_SLOT_PIECES);
+-        FREE_PIPE_SLOTS.lock().unwrap()[tier].push(FreeSlot { slot, next_group_epoch, next_loan_epoch });
++    fn release(slot: &'static PipeSlot, next_group_epoch: u64) {
++        let tier = slot_tier(slot.cap);
++        FREE_PIPE_SLOTS.lock().unwrap()[tier].push(FreeSlot { slot, next_group_epoch });
+     }
+ }
+ 
+@@ -669,12 +660,12 @@ struct PieceValues {
+ 
+ /// Split-work payload kind inside [`MultiDesc`]: keeps batch-only fields
+ /// (`message_len`, `slot_len`, `per_part`, `count`, non-null `digests`)
+-/// disjoint from multi-piece slice fields (`total_len`, `piece_level`,
+-/// `loan_epoch`) so mixed combinations are unrepresentable.
++/// disjoint from multi-piece slice fields (`total_len`, `piece_level`) so
++/// mixed combinations are unrepresentable.
+ #[derive(Clone, Copy)]
+ enum MultiKind {
+     Batch { message_len: usize, slot_len: usize, per_part: usize, count: usize, digests: core::ptr::NonNull<[u8; OUT_LEN]> },
+-    Slice { total_len: usize, piece_level: u32, loan_epoch: u64 },
++    Slice { total_len: usize, piece_level: u32 },
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -688,7 +679,7 @@ const _: () = assert!(core::mem::size_of::<MultiDesc>() <= 64);
+ 
+ impl MultiDesc {
+     fn empty() -> Self {
+-        Self { input: core::ptr::null(), pieces: 0, kind: MultiKind::Slice { total_len: 0, piece_level: level_of(TASK_LEN as u64), loan_epoch: 0 } }
++        Self { input: core::ptr::null(), pieces: 0, kind: MultiKind::Slice { total_len: 0, piece_level: level_of(TASK_LEN as u64) } }
+     }
+ }
+ 
+@@ -765,10 +756,7 @@ impl PipeStorage {
+                 if unsafe { (*tasks_left_ptr).fetch_sub(1, Ordering::AcqRel) } == 1 {
+                     // Sound: returning 1 means this worker is the last piece of
+                     // `slot`, so `*st` remains live until `slot_done.swap(SeqCst)` below.
+-                    let (waker, done_ptr, loan_mark) = unsafe { &*st }.finish_multi_slot(slot, custom);
+-                    if let Some((loan_completed, epoch)) = loan_mark {
+-                        loan_completed.store(epoch, Ordering::Release);
+-                    }
++                    let (waker, done_ptr) = unsafe { &*st }.finish_multi_slot(slot, custom);
+                     finished(waker, || {
+                         // Sound: `done_ptr` points to `slot_done[slot]` inside `*st`,
+                         // live until this `SeqCst` swap completes.
+@@ -930,14 +918,14 @@ impl PipeStorage {
+                 // Sound: `MultiKind::Batch` came from a validated `Prepared` batch
+                 // (including zero-length messages padded to `BLOCK_LEN`) held alive
+                 // in `Pipeline::batches[slot]` until `slot_done`.
+-                let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot_len) };
+-                tree.hash_many(&part, digests);
++                let batch = unsafe { blake3_servil_core::__private::batch_from_checked_slots(bytes, message_len, slot_len) };
++                tree.hash_many(&batch, digests);
+                 core::ptr::addr_of!(self.tasks_left[slot].0)
+             }
+-            MultiKind::Slice { total_len, piece_level: level, .. } => {
+-                // Sound: the owner, or the Lent guard, keeps all the message's
+-                // bytes in place until the slot is done. The chunks of this slice
+-                // are the same partition the submitter put in the action list.
++            MultiKind::Slice { total_len, piece_level: level } => {
++                // Sound: the owner, or enclosing `Pipeline::scope`, keeps all the
++                // message's bytes in place until the slot is done. The chunks of
++                // this slice are the same partition the submitter put in the action list.
+                 let input = unsafe { core::slice::from_raw_parts(desc.input, total_len) };
+                 let bytes = input.chunks(CHUNK_LEN << level).nth(piece_idx).expect("a piece within its message");
+                 let values = self.cvs[slot].get();
+@@ -956,24 +944,20 @@ impl PipeStorage {
+         }
+     }
+ 
+-    fn finish_multi_slot(&self, slot: usize, custom: bool) -> (&'static WakerSlot, *const AtomicBool, Option<(&'static AtomicU64, u64)>) {
+-        let mut loan_mark = None;
++    fn finish_multi_slot(&self, slot: usize, custom: bool) -> (&'static WakerSlot, *const AtomicBool) {
+         // Sound: this is the slot's last task (`tasks_left` reached zero),
+         // so every piece's value is written and no one else reads or
+         // writes the slot's descriptor, values, or hash until `slot_done` below.
+         let desc = unsafe { *self.multi[slot].get() };
+-        if let MultiKind::Slice { total_len, loan_epoch, .. } = desc.kind {
++        if let MultiKind::Slice { total_len, .. } = desc.kind {
+             // Sound: last task of `slot` holds exclusive mutable access to `cvs[slot]` until `slot_done` below.
+             let values = unsafe { &mut *self.cvs[slot].get() };
+             let last = values.last.take().expect("the last piece supplied its value");
+             let hash = fold_multi_cvs(self.tree_for(slot, custom), &values.whole[..desc.pieces - 1], last, total_len as u64);
+             // Sound: last task of `slot` holds exclusive write access to `hashes[slot]` until `slot_done` below.
+             unsafe { *self.hashes[slot].get() = *hash.as_bytes() };
+-            if loan_epoch != 0 {
+-                loan_mark = Some((&self.slot.get().loan_completed[slot].0, loan_epoch));
+-            }
+         }
+-        (&self.slot.get().waker, core::ptr::addr_of!(self.slot_done[slot].0), loan_mark)
++        (&self.slot.get().waker, core::ptr::addr_of!(self.slot_done[slot].0))
+     }
+ }
+ 
+@@ -1077,14 +1061,14 @@ process_static! {
+ /// a machine with one CPU) there is no worker, and the calling thread
+ /// hashes: in the calls that hand work over
+ /// ([`commit`](Pipeline::commit), [`end`](Pipeline::end),
+-/// [`owned`](Pipeline::owned), [`lent`](Pipeline::lent) and
++/// [`owned`](Pipeline::owned), [`ScopedPipeline::lent`] and
+ /// [`batch`](Pipeline::batch)), and in the waits
+ /// ([`ready`](Pipeline::ready), [`room`](Pipeline::room) and
+ /// [`message`](Pipeline::message)). Short messages are gathered into
+ /// groups, and a group that is not yet full is hashed by a later call or
+ /// by a wait: so a short message's event may come only after `ready` has
+-/// been awaited, there as with workers, and its [`Lent`] guard is held
+-/// until its event.
++/// been awaited, there as with workers (and [`Pipeline::scope`] always
++/// flushes and drains lent work before returning).
+ ///
+ /// Pipelines, and the other multithreaded calls made beside them, share
+ /// the pool's workers. A worker looks for work among them in one order,
+@@ -1103,37 +1087,34 @@ process_static! {
+ /// though custom allocators that eagerly zero on allocation will fault
+ /// those pages — plus its groups, piece nodes, slots, and completion
+ /// buffers) at construction and frees all of it back to the allocator once
+-/// the Pipeline and any surviving [`Room`]s have dropped. Completed
+-/// [`Lent`] guards do not pin per-pipeline storage. Because freeing
++/// the Pipeline and any surviving [`Room`]s have dropped. Because freeing
+ /// per-pipeline storage on drop makes repeated create/drop of equal limits
+ /// slower than reusing one Pipeline, keep a Pipeline alive across requests
+ /// (as `# Giving up a message` recommends) rather than creating and
+ /// dropping one per short message.
+ ///
+ /// Only the worker-facing action ring (on pools with workers), waker slot, and
+-/// monotonic completion lines (`PipeSlot`) are retained for reuse by later
+-/// Pipelines:
++/// monotonic group completion lines (`PipeSlot`) are retained for reuse by
++/// later Pipelines:
+ /// - **Multi-worker pools (`threads > 1`):** 24 bytes per action (at least
+-///   1,024 actions = 24 KiB) plus 128-byte completion lines sized to the
+-///   rounded power-of-two tier (`cap / 64` slot lines and
+-///   `clamp(cap / 64, 4, 256)` group lines), where `cap` rounds up
+-///   `actions` (`messages * 64` when `rooms == 0`, else
++///   1,024 actions = 24 KiB) plus up to 256 128-byte group completion lines
++///   (`clamp(cap / 64, 4, 256)`), where `cap` rounds up `actions`
++///   (`messages * 64` when `rooms == 0`, else
+ ///   `messages * 64 + rooms + messages + 1 + clamp(messages, 4, 256)`).
+ /// - **One-thread pools (`threads == 1`):** zero ticket slots are allocated or
+-///   retained (`actions_len() == 0`), while waker and completion lines size to
+-///   the power-of-two tier of `(messages * 64).max(1024)` (independent of
+-///   `rooms`).
++///   retained (`actions_len() == 0`), while waker and group completion lines
++///   size to the power-of-two tier of `(messages * 64).max(1024)` (independent
++///   of `rooms`).
+ ///
+ /// Because slots round to powers of two and match exact-tier first then
+-/// best-fit (`loan_completed.len() * 64 >= need`), ascending `Limits` keep
+-/// retained power-of-two tier units (action-ring tickets on worker pools and
+-/// `loan_completed` lines on all pools) below twice the largest tier per peak
+-/// overlapping slot acquisition (counting concurrent constructors/destructors
+-/// from cache lookup through return to the free list; `group_completed` caps
+-/// at 256 lines per slot and fixed per-slot headers scale linearly with the
+-/// number of distinct retained tiers), and varying `Limits.rooms` within a
+-/// power-of-two tier reuses the same slot. As before, no call of this crate
+-/// wipes freed memory or keys.
++/// best-fit (`slot.cap >= need`), ascending `Limits` keep retained
++/// power-of-two tier units (action-ring tickets on worker pools) below twice
++/// the largest tier per peak overlapping slot acquisition (counting concurrent
++/// constructors/destructors from cache lookup through return to the free list;
++/// `group_completed` caps at 256 lines per slot and fixed per-slot headers
++/// scale linearly with the number of distinct retained tiers), and varying
++/// `Limits.rooms` within a power-of-two tier reuses the same slot. As before,
++/// no call of this crate wipes freed memory or keys.
+ ///
+ /// # Giving up a message
+ ///
+@@ -1156,18 +1137,16 @@ process_static! {
+ /// thread's connections, not one a connection), and do not let a
+ /// time-out or a cancelled task drop it mid-message.
+ ///
+-/// # Panics
++/// # Panics (crash-only contract)
+ ///
+-/// Each call says what it refuses. When `owned`, `lent`, or `batch` panics
+-/// on a [`Message`] of this Pipeline (bytes given two ways, a batch of the
+-/// wrong shape, or an owner's `as_ref` panicking), the rejected message's
+-/// slot is aborted cleanly (releasing any Room credit, dropping any
+-/// unwritten owner, and queuing [`Event::Aborted`]) so the Pipeline stays
+-/// usable and later [`message`](Pipeline::message) calls do not hang.
++/// Each call says what it refuses. Consistent with the crate's crash-only
++/// contract (`catch_unwind` recovery is unsupported), any panic inside caller
++/// code (`AsRef::as_ref`, `Prepared::as_batch`) or post-move validation
++/// (`assert_slots`) after `owned` or `batch` has moved into a raw slot
++/// terminates the process immediately via `fail_stop()` rather than unwinding
++/// into a half-initialized `Pipeline`.
+ /// A `Message` given by value to another Pipeline is refused before that
+-/// Pipeline touches its own slots (so the refusing Pipeline goes on as it
+-/// was, while the other Pipeline's slot remains open with no `Message` left
+-/// to name it, and that other Pipeline is good only for dropping).
++/// Pipeline touches its own slots.
+ /// ([`commit`](Pipeline::commit) borrows its `Message`: after its panic
+ /// the `Message` is still the program's, and its drop panics as any open
+ /// Message's does, unless the thread is unwinding already.)
+@@ -1265,10 +1244,6 @@ pub struct Pipeline<T, B = (), P = OwnedBatch> {
+     /// Override slot index in `PipeStorage::slot_trees` for the open group, or
+     /// `NONE` when the open group uses `PipeStorage::tree` (default mode).
+     local_custom_slot: u32,
+-    /// Count of registered split `Pipeline::batch` plans not yet reaped.
+-    /// When zero, `try_reap_one` skips `PipelineBufs::batch_plans`.
+-    batches_in_flight: u32,
+-    next_loan_epoch: u64,
+     next_group_epoch: u64,
+     assigned_group_epoch: Box<[u64]>,
+     seen_group_epoch: Box<[u64]>,
+@@ -1282,16 +1257,12 @@ pub struct Pipeline<T, B = (), P = OwnedBatch> {
+ unsafe impl<T: Send, B: Send, P: Send> Send for Pipeline<T, B, P> {}
+ 
+ /// Per-pipeline staging buffers kept out of line in one `Box<PipelineBufs>`
+-/// (with `batch_plans` boxed separately: two heap allocations instead of three)
+ /// so hot inline `Pipeline` fields stay compact (BLAKE3 #556).
+ struct PipelineBufs {
+     local_members: [Member; MEMBERS],
+     local_rooms: [u32; MEMBERS],
+     local_slots: [u32; MEMBERS],
+     action_buf: [u64; MAX_SLOT_PIECES],
+-    /// Per-slot adaptive locality plan for registered split `Pipeline::batch`
+-    /// submissions (learning covers `[TASK_LEN, places::FAR_LEN)`).
+-    batch_plans: Box<[Option<Plan>]>,
+ }
+ 
+ // `B: 'static`: the workers read an owner's bytes until its message is
+@@ -1299,8 +1270,9 @@ struct PipelineBufs {
+ // do, which no borrow outlives soundly. An owner that borrows nothing
+ // keeps its bytes for as long as the forgotten Pipeline holds it: for
+ // good (BLAKE3 #417: a `&[u8]` was an owner, and safe code could free the
+-// bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
+-// is unsafe for that reason.
++// bytes under the workers). Zero-copy borrowed bytes go through safe
++// [`Pipeline::scope`] / [`ScopedPipeline::lent`], which guarantees all
++// worker reads finish before the scope returns (or fail-stops on unwind).
+ // `P: PipelineBatch`: crate-sealed `'static` move-stable prepared batches
+ // passed to [`Pipeline::batch`] (`OwnedBatch` by default, or `Packed<16>`,
+ // `Packed<32>`, `Packed<64>`) must likewise outlive any forgotten pipeline.
+@@ -1345,6 +1317,19 @@ impl<T, B: 'static, P: PipelineBatch> Pipeline<T, B, P> {
+     }
+ }
+ 
++/// Crash-only fail-stop guard for post-write submission paths (`Pipeline::owned`,
++/// `Pipeline::batch`): if caller code (`AsRef::as_ref`, `Prepared::as_batch`) or
++/// post-move validation (`assert_slots`) unwinds after writing into a raw slot,
++/// terminate immediately via `fail_stop()` rather than attempting `catch_unwind`
++/// recovery (Manual Ch. 3).
++struct FailStopOnUnwind;
++
++impl Drop for FailStopOnUnwind {
++    fn drop(&mut self) {
++        blake3_servil_core::__private::fail_stop()
++    }
++}
++
+ impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
+     /// Hash `owner`'s bytes in place and return `owner` in the message's
+     /// [`Event::Hashed`].
+@@ -1363,38 +1348,14 @@ impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
+         // cannot move or be retagged by moving `Pipeline`, until the slot's
+         // event reads it out or the Pipeline's drop drops it.
+         let slot: *mut B = unsafe { (*self.owners.slot(s)).write(owner) };
+-        let pipe: *mut Self = self;
+-        // `as_ref` is the program's code. Until the slice is submitted
+-        // nothing records that the slot holds an owner, so if `as_ref`
+-        // unwinds, drop the owner in place and abort slot `s` cleanly so
+-        // `open_messages` stays exact and the Pipeline remains usable (#465).
+-        // The pointer fields (`pipe`, `slot`) are raw pointers: an owner may
+-        // hold its bytes inside itself (`[u8; 8]`), and forgetting a guard
+-        // holding `&mut` would retag it after the bytes' pointer was taken
+-        // (Miri, November 20).
+-        struct Unrecorded<T, B, P> {
+-            pipe: *mut Pipeline<T, B, P>,
+-            slot: *mut B,
+-            s: usize,
+-        }
+-        impl<T, B, P> Drop for Unrecorded<T, B, P> {
+-            fn drop(&mut self) {
+-                // Sound: the owner was written just above and nothing else
+-                // holds or records it; `self.pipe` points to this live
+-                // Pipeline; this runs only while `as_ref` unwinds (the guard
+-                // is forgotten once `as_ref` returns).
+-                unsafe {
+-                    core::ptr::drop_in_place(self.slot);
+-                    (*self.pipe).abort_slot(self.s);
+-                }
+-            }
+-        }
+-        let unrecorded = Unrecorded { pipe, slot, s };
++        let guard = FailStopOnUnwind;
+         // Sound: the owner just written, in its slot, read through a
+-        // shared borrow; nothing else names it.
++        // shared borrow; nothing else names it. If `as_ref` panics,
++        // `FailStopOnUnwind` terminates fail-stop so no unwind can observe
++        // a half-initialized slot.
+         let bytes: &[u8] = unsafe { &*slot }.as_ref();
+         let (ptr, len) = (bytes.as_ptr(), bytes.len());
+-        core::mem::forget(unrecorded);
++        core::mem::forget(guard);
+         self.open_messages -= 1;
+         self.submit_slice(s, ptr, len, true);
+         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
+@@ -1416,31 +1377,25 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
+     pub fn batch(&mut self, message: Message, batch: P, digests: Box<[[u8; OUT_LEN]]>) {
+         let s = message.take_for(self.id) as usize;
+         self.require_uncommitted(s);
+-        struct AbortSlotOnUnwind<'a, T, B, P> {
+-            pipe: &'a mut Pipeline<T, B, P>,
+-            s: usize,
+-        }
+-        impl<T, B, P> Drop for AbortSlotOnUnwind<'_, T, B, P> {
+-            fn drop(&mut self) {
+-                self.pipe.abort_slot(self.s);
+-            }
+-        }
+-        let guard = AbortSlotOnUnwind { pipe: self, s };
+-        let checked = batch.as_part();
+-        crate::assert_slots(checked.bytes(), checked.message_len(), checked.slot(), digests.len());
+-        core::mem::forget(guard);
+-        self.open_messages -= 1;
+-
+         // Sound: the slot is open and holds no batch (require_uncommitted); the
+         // batch and digests stay in the move-insensitive raw slot until its
+         // event reads them out or the Pipeline's drop drops them.
+         let hold = unsafe { (*self.batches.slot(s)).write((batch, digests)) };
+-        let part = hold.0.as_part();
++        let guard = FailStopOnUnwind;
++        // Single `as_batch()` call on the post-move value in `batches.slot(s)`:
++        // closes any TOCTOU window and guarantees valid post-move provenance.
++        // Any panic in `as_batch()` or `assert_slots` trips `FailStopOnUnwind`.
++        let part = hold.0.as_batch();
+         let msg_len = part.message_len();
+         let slot_len = part.slot();
+-        let bytes = part.bytes();
++        let bytes_ptr = part.bytes().as_ptr();
++        let bytes_len = part.bytes().len();
+         let count = hold.1.len();
++        crate::assert_slots(part.bytes(), msg_len, slot_len, count);
+         let digests_ptr = hold.1.as_mut_ptr();
++        core::mem::forget(guard);
++        self.open_messages -= 1;
++
+         let work_slot = slot_len.max(crate::BLOCK_LEN);
+         let work_bytes = count.saturating_mul(work_slot);
+ 
+@@ -1448,7 +1403,7 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
+             self.storage().slot_done[s].store(true, Ordering::Relaxed);
+             self.slots[s].kind = SlotKind::WaitBatch { group: NONE, epoch: 0 };
+         } else if work_bytes < TASK_LEN {
+-            let (group, epoch) = self.push_member(s, bytes.as_ptr(), bytes.len(), digests_ptr as *mut u8, NONE, Some((msg_len, slot_len)));
++            let (group, epoch) = self.push_member(s, bytes_ptr, bytes_len, digests_ptr as *mut u8, NONE, Some((msg_len, slot_len)));
+             self.slots[s].kind = SlotKind::WaitBatch { group, epoch };
+         } else {
+             self.slots[s].kind = SlotKind::WaitBatch { group: NONE, epoch: 0 };
+@@ -1463,21 +1418,14 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
+             // description is the owner's to write before the dispatch below.
+             unsafe {
+                 *self.storage().multi[s].get() =
+-                    MultiDesc { input: bytes.as_ptr(), pieces, kind: MultiKind::Batch { message_len: msg_len, slot_len, per_part, count, digests } }
++                    MultiDesc { input: bytes_ptr, pieces, kind: MultiKind::Batch { message_len: msg_len, slot_len, per_part, count, digests } }
+             };
+             self.fill_multi_actions(s, pieces, |p| {
+                 let first = p.saturating_mul(per_part);
+                 (count - first).min(per_part).saturating_mul(work_slot) >= SME2_MIN_LEN
+             });
+-            let near = if self.source_slot.is_some() {
+-                let plan = Plan::new(PlaceKind::PipelineBatch, work_bytes, 1);
+-                let near = plan.near();
+-                self.record_batch_plan(s, plan);
+-                near
+-            } else {
+-                false
+-            };
+-            self.dispatch_many(pieces, near);
++            let near = if self.source_slot.is_some() { Plan::new(PlaceKind::PipelineBatch, work_bytes, 1).near() } else { false };
++            self.dispatch_many(pieces, near, true);
+         }
+         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
+     }
+@@ -1553,7 +1501,6 @@ impl<T, B, P> Pipeline<T, B, P> {
+         let room_streams = vec![RoomStream::EMPTY; m].into_boxed_slice();
+         let owners = RawSlots::new(m);
+         let batches = RawSlots::new(m);
+-        let batch_plans = vec![None; m].into_boxed_slice();
+         let events = EventRing::new(m);
+         let piece_slots = Vec::with_capacity(if limits.rooms == 0 { 0 } else { m });
+         let assigned_group_epoch = vec![0u64; g_cap].into_boxed_slice();
+@@ -1563,10 +1510,9 @@ impl<T, B, P> Pipeline<T, B, P> {
+             local_rooms: [NONE; MEMBERS],
+             local_slots: [NONE; MEMBERS],
+             action_buf: [0; MAX_SLOT_PIECES],
+-            batch_plans,
+         });
+ 
+-        let (pipe_slot, next_group_epoch, next_loan_epoch) = PipeSlot::acquire(actions_cap, m);
++        let (pipe_slot, next_group_epoch) = PipeSlot::acquire(actions_cap, m);
+         let storage = PipeStorage::alloc(pipe_slot, tree, m, limits.rooms, p_cap, g_cap);
+         // A pool of one thread has no worker to take a published action,
+         // and only this crate's block_on would run it: an outside executor
+@@ -1574,6 +1520,8 @@ impl<T, B, P> Pipeline<T, B, P> {
+         // dispatched, as when no slot is free.
+         let source_slot = if crate::lanes::pool_has_workers() { pipe_slot.source.register() } else { None };
+         if source_slot.is_some() {
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            pipe_slot.source.set_room_bytes(limits.rooms.saturating_mul(ROOM_LEN));
+             crate::lanes::sources::opened();
+         }
+ 
+@@ -1603,8 +1551,6 @@ impl<T, B, P> Pipeline<T, B, P> {
+             local_batch: None,
+             local_group_mode: SlotMode::Default,
+             local_custom_slot: NONE,
+-            batches_in_flight: 0,
+-            next_loan_epoch,
+             next_group_epoch,
+             assigned_group_epoch,
+             seen_group_epoch,
+@@ -1615,12 +1561,13 @@ impl<T, B, P> Pipeline<T, B, P> {
+     /// Wait for a free message slot and open a [`Message`] in this pipeline's
+     /// default [`Mode`].
+     ///
+-    /// `length_hint` is a scheduling hint (never part of the hash): when it
+-    /// equals `Some(ROOM_LEN as u64)` (64 KiB), a single full-room `commit`
+-    /// followed by `end` takes the direct one-shot group fast path (skipping
+-    /// multi-room `PieceNode` bookkeeping and producer-side root merging) while
+-    /// still promoting transparently to multi-room streaming if more rooms
+-    /// arrive.
++    /// `length_hint` is a scheduling hint (never part of the hash): it passes
++    /// known stream length from the caller at `t = 0` (measured `-5.5%` on
++    /// native Zen 5 at `64 KiB` via the direct `OpenShort` one-shot fast path,
++    /// skipping multi-room `PieceNode` bookkeeping and producer-side root
++    /// merging while still promoting transparently to multi-room streaming if
++    /// more rooms arrive; see `docs/core-api.md` for why `length_hint` is
++    /// retained).
+     ///
+     /// # Panics
+     ///
+@@ -1930,7 +1877,7 @@ impl<T, B, P> Pipeline<T, B, P> {
+         rs.tail_piece = pnode;
+ 
+         let arg = ActionArg::RoomPiece { pnode, exec: ActionExec::from_flags(self.slots[s].mode != SlotMode::Default, written >= SME2_MIN_LEN) }.encode();
+-        self.dispatch_one(arg, true);
++        self.dispatch_one(arg, true, true);
+     }
+ 
+     fn alloc_piece_node(&mut self, current_slot: usize) -> u32 {
+@@ -2049,36 +1996,66 @@ impl<T, B, P> Pipeline<T, B, P> {
+         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
+     }
+ 
+-    /// Hash `bytes` in place on loan, returning a [`Lent`] guard.
++    /// Run a scoped synchronous block that may submit zero-copy borrowed
++    /// `&'env [u8]` slices via safe [`ScopedPipeline::lent`].
+     ///
+-    /// # Safety
+-    /// The returned [`Lent`] guard must be dropped and never leaked
+-    /// (`core::mem::forget`, `Box::leak`, a reference cycle, or a leaked
+-    /// task holding it).
+-    ///
+-    /// # Panics
++    /// Every borrowed slice passed to [`ScopedPipeline::lent`] must outlive
++    /// this `scope` call. Before `scope` returns, it flushes any open short
++    /// group and waits until every worker task has finished reading the
++    /// borrowed buffers (finished [`Event::Hashed`] events remain queued for
++    /// [`Pipeline::next_event`]). If `f` unwinds after submitting a lent slice,
++    /// the process terminates immediately via crash-only `fail_stop` so no
++    /// worker can ever read freed memory.
+     ///
+-    /// If `message` is another Pipeline's, or has had a commit from a
+-    /// Room already, even one of no bytes: a message's bytes come one way.
++    /// This follows the same lifetime-invariance soundness model as
++    /// [`std::thread::scope`]: zero `unsafe` is required at call sites, and
++    /// neither `core::mem::forget` nor `core::mem::swap` can bypass the drain.
++    #[inline]
++    pub fn scope<'env, R>(&mut self, f: impl for<'scope> FnOnce(&mut ScopedPipeline<'scope, 'env, T, B, P>) -> R) -> R {
++        let lent_active = core::sync::atomic::AtomicBool::new(false);
++        let _guard = AbortIfLent(&lent_active);
++        let mut sp = ScopedPipeline { pipe: self, lent_active: &lent_active, _scope: PhantomData, _env: PhantomData };
++        let ret = f(&mut sp);
++        if lent_active.load(Ordering::Relaxed) {
++            self.drain_lent_work();
++            lent_active.store(false, Ordering::Relaxed);
++        }
++        ret
++    }
++
++    fn drain_lent_work(&mut self) {
++        if self.open_group.is_some() {
++            self.publish_open();
++        }
++        if self.has_in_flight_work() {
++            block_on(core::future::poll_fn(|cx| {
++                self.poll_wait(cx, |p| (!p.has_in_flight_work()).then_some(()), |p| (!p.has_in_flight_work()).then_some(()), |_| {})
++            }));
++        }
++    }
++
+     #[inline(always)]
+-    pub unsafe fn lent<'a>(&mut self, message: Message, bytes: &'a [u8]) -> Lent<'a> {
++    fn submit_lent(&mut self, message: Message, bytes: &[u8], lent_active: &core::sync::atomic::AtomicBool) {
++        // Validation phase: precondition panics here happen before any worker
++        // or open group can observe `bytes.as_ptr()`, so ordinary panics unwind
++        // cleanly without tripping `AbortIfLent`.
+         let s = message.take_for(self.id) as usize;
+         self.require_uncommitted(s);
++
++        // Publication phase: arm `lent_active` BEFORE recording `bytes.as_ptr()`
++        // in any group or multi-piece descriptor so any subsequent panic
++        // terminates via crash-only `fail_stop` before unwinding past `'env`.
++        lent_active.store(true, Ordering::Relaxed);
+         self.open_messages -= 1;
+ 
+-        let (completed, epoch): (&'static AtomicU64, u64) = if bytes.len() <= TASK_LEN {
++        if bytes.len() <= TASK_LEN {
+             let out = self.storage().hashes[s].get() as *mut u8;
+             let (group, epoch) = self.push_member(s, bytes.as_ptr(), bytes.len(), out, NONE, None);
+             self.slots[s].kind = SlotKind::WaitSingle { has_owner: false, group, epoch };
+-            (&self.pipe_slot.group_completed[group as usize].0, epoch)
+         } else {
+-            let epoch = self.next_loan_epoch;
+-            self.next_loan_epoch = epoch.checked_add(1).expect("Pipeline loan epoch counter exhausted");
+-            self.submit_multi_slice(s, bytes.as_ptr(), bytes.len(), false, epoch);
+-            (&self.pipe_slot.loan_completed[s].0, epoch)
+-        };
++            self.submit_multi_slice(s, bytes.as_ptr(), bytes.len(), false);
++        }
+         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
+-        Lent { completed, epoch, _bytes: PhantomData }
+     }
+ 
+     /// Pull the next finished [`Event`], if one is ready.
+@@ -2138,7 +2115,6 @@ impl<T, B, P> Pipeline<T, B, P> {
+         match self.slots[s].kind {
+             SlotKind::OpenEmpty { .. } => {}
+             SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
+-                self.abort_slot(s);
+                 panic!("bytes given two ways: Message already has committed room bytes")
+             }
+             _ => unreachable!("Message token refers to a non-open slot"),
+@@ -2172,11 +2148,11 @@ impl<T, B, P> Pipeline<T, B, P> {
+             self.slots[s].kind = SlotKind::WaitSingle { has_owner, group, epoch };
+             return;
+         }
+-        self.submit_multi_slice(s, ptr, len, has_owner, 0);
++        self.submit_multi_slice(s, ptr, len, has_owner);
+     }
+ 
+     #[inline(never)]
+-    fn submit_multi_slice(&mut self, s: usize, ptr: *const u8, len: usize, has_owner: bool, loan_epoch: u64) {
++    fn submit_multi_slice(&mut self, s: usize, ptr: *const u8, len: usize, has_owner: bool) {
+         let mut piece_len = TASK_LEN;
+         while len.div_ceil(piece_len) > MAX_SLOT_PIECES {
+             piece_len *= 2;
+@@ -2188,11 +2164,11 @@ impl<T, B, P> Pipeline<T, B, P> {
+         // Sound: as `batch`'s, above.
+         unsafe {
+             *self.storage().multi[s].get() =
+-                MultiDesc { input: ptr, pieces, kind: MultiKind::Slice { total_len: len, piece_level: level_of(piece_len as u64), loan_epoch } }
++                MultiDesc { input: ptr, pieces, kind: MultiKind::Slice { total_len: len, piece_level: level_of(piece_len as u64) } }
+         };
+         self.slots[s].kind = SlotKind::WaitMulti { has_owner };
+         self.fill_multi_actions(s, pieces, |_| true);
+-        self.dispatch_many(pieces, false);
++        self.dispatch_many(pieces, false, false);
+     }
+ 
+     fn flush_sealed_short_rooms(&mut self) {
+@@ -2349,16 +2325,16 @@ impl<T, B, P> Pipeline<T, B, P> {
+         let producer_copying = self.bufs.local_rooms[0] != NONE && self.local_bytes >= ROOM_LEN;
+         #[cfg(not(target_os = "linux"))]
+         let producer_copying = false;
+-        self.dispatch_one(arg, producer_copying);
++        self.dispatch_one(arg, producer_copying, self.bufs.local_rooms[0] != NONE);
+     }
+ 
+     #[inline]
+-    fn dispatch_one(&mut self, arg: u64, producer_copying: bool) {
+-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false, producer_copying);
++    fn dispatch_one(&mut self, arg: u64, producer_copying: bool, confine_ccx: bool) {
++        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, core::slice::from_ref(&arg), false, producer_copying, confine_ccx);
+     }
+ 
+-    fn dispatch_many(&mut self, count: usize, near: bool) {
+-        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near, false);
++    fn dispatch_many(&mut self, count: usize, near: bool, confine_ccx: bool) {
++        dispatch_actions(self.pipe_slot, self.source_slot, self.storage, &self.bufs.action_buf[..count], near, false, confine_ccx);
+     }
+ 
+     #[inline(always)]
+@@ -2466,7 +2442,7 @@ impl<T, B, P> Pipeline<T, B, P> {
+         let tag = self.slots[s].tag.take().expect("ended slot holds its tag");
+         let kind = core::mem::replace(&mut self.slots[s].kind, SlotKind::Free);
+         let event = match kind {
+-            SlotKind::WaitAborted { .. } => Event::Aborted { tag, owner: None },
++            SlotKind::WaitAborted { .. } => Event::Aborted { tag },
+             SlotKind::WaitSingle { has_owner, .. } | SlotKind::WaitMulti { has_owner } => {
+                 // Sound: the slot's work is done (`ready`), so its hash has no
+                 // writer; `has_owner` says the slot holds an owner, read out
+@@ -2481,9 +2457,6 @@ impl<T, B, P> Pipeline<T, B, P> {
+                 Event::Hashed { tag, hash, owner: None }
+             }
+             SlotKind::WaitBatch { .. } => {
+-                if self.batches_in_flight != 0 {
+-                    self.finish_batch_plan(s);
+-                }
+                 // Sound: a WaitBatch slot holds its batch and digests (batch
+                 // wrote them), read out here once.
+                 let (batch, digests) = unsafe { (*self.batches.slot(s)).assume_init_read() };
+@@ -2495,23 +2468,6 @@ impl<T, B, P> Pipeline<T, B, P> {
+         return Some(event);
+     }
+ 
+-    #[cold]
+-    #[inline(never)]
+-    fn record_batch_plan(&mut self, s: usize, mut plan: Plan) {
+-        self.batches_in_flight += 1;
+-        plan.in_flight = self.batches_in_flight as usize;
+-        self.bufs.batch_plans[s] = Some(plan);
+-    }
+-
+-    #[cold]
+-    #[inline(never)]
+-    fn finish_batch_plan(&mut self, s: usize) {
+-        if let Some(plan) = self.bufs.batch_plans[s].take() {
+-            self.batches_in_flight -= 1;
+-            plan.done();
+-        }
+-    }
+-
+     fn reap(&mut self) {
+         while self.events.len() < self.limits.messages {
+             let Some(ev) = self.try_reap_one() else { break };
+@@ -2587,17 +2543,15 @@ impl<T, B, P> Drop for Pipeline<T, B, P> {
+         }
+         let release_holds = (room_count - survivors) + 1;
+         let next_group_epoch = self.next_group_epoch;
+-        let next_loan_epoch = self.next_loan_epoch;
+         struct ReleaseStorage {
+             storage: *mut PipeStorage,
+             holds: usize,
+             slot: &'static PipeSlot,
+             next_group_epoch: u64,
+-            next_loan_epoch: u64,
+         }
+         impl Drop for ReleaseStorage {
+             fn drop(&mut self) {
+-                PipeSlot::release(self.slot, self.next_group_epoch, self.next_loan_epoch);
++                PipeSlot::release(self.slot, self.next_group_epoch);
+                 // Sound: `Pipeline::drop` verified zero outstanding worker work,
+                 // returned local room credits, reserved `room_count` holds before
+                 // stamping `ROOM_CLOSING_BIT`, and surrenders
+@@ -2636,12 +2590,98 @@ impl<T, B, P> Drop for Pipeline<T, B, P> {
+         // dropping the saved waker or one owner unwinds, every remaining owner
+         // and batch still drops, `PipeSlot` returns to `FREE_PIPE_SLOTS`, and
+         // `PipeStorage` is released cleanly.
+-        let _release = ReleaseStorage { storage: storage_ptr, holds: release_holds, slot: pipe_slot, next_group_epoch, next_loan_epoch };
++        let _release = ReleaseStorage { storage: storage_ptr, holds: release_holds, slot: pipe_slot, next_group_epoch };
+         let _drain = DrainPending(self);
+         pipe_slot.waker.clear();
+     }
+ }
+ 
++impl<T, B: AsRef<[u8]> + Send + 'static, P> ScopedPipeline<'_, '_, T, B, P> {
++    /// Forward to [`Pipeline::owned`].
++    #[inline(always)]
++    pub fn owned(&mut self, message: Message, owner: B) {
++        self.pipe.owned(message, owner);
++    }
++}
++
++impl<T, B, P: PipelineBatch> ScopedPipeline<'_, '_, T, B, P> {
++    /// Forward to [`Pipeline::batch`].
++    #[inline(always)]
++    pub fn batch(&mut self, message: Message, batch: P, digests: Box<[[u8; OUT_LEN]]>) {
++        self.pipe.batch(message, batch, digests);
++    }
++}
++
++impl<'scope, 'env, T, B, P> ScopedPipeline<'scope, 'env, T, B, P> {
++    /// Hash borrowed `bytes` in place with zero copies and zero `unsafe`.
++    ///
++    /// `bytes` must live for `'env` (outliving the enclosing [`Pipeline::scope`]);
++    /// `scope` drains all workers reading `bytes` before returning.
++    ///
++    /// # Panics
++    ///
++    /// If `message` is another Pipeline's, or has had a commit from a
++    /// [`Room`] already, even one of no bytes: a message's bytes come one way.
++    #[inline(always)]
++    pub fn lent(&mut self, message: Message, bytes: &'env [u8]) {
++        self.pipe.submit_lent(message, bytes, self.lent_active);
++    }
++
++    /// Open a nested scope for inner borrowed buffers.
++    #[inline]
++    pub fn scope<'inner, R>(&mut self, f: impl for<'s> FnOnce(&mut ScopedPipeline<'s, 'inner, T, B, P>) -> R) -> R {
++        self.pipe.scope(f)
++    }
++
++    /// Forward to [`Pipeline::message`].
++    #[inline(always)]
++    pub fn message(&mut self, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + '_ {
++        self.pipe.message(tag, length_hint)
++    }
++
++    /// Forward to [`Pipeline::message_with`].
++    #[inline(always)]
++    pub fn message_with<'p>(&'p mut self, mode: Mode<'_>, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + use<'p, 'scope, 'env, T, B, P> {
++        self.pipe.message_with(mode, tag, length_hint)
++    }
++
++    /// Forward to [`Pipeline::room`].
++    #[inline(always)]
++    pub fn room(&mut self) -> impl Future<Output = Room> + '_ {
++        self.pipe.room()
++    }
++
++    /// Forward to [`Pipeline::commit`].
++    #[inline(always)]
++    pub fn commit(&mut self, message: &mut Message, room: &mut Room, written: usize) {
++        self.pipe.commit(message, room, written);
++    }
++
++    /// Forward to [`Pipeline::end`].
++    #[inline(always)]
++    pub fn end(&mut self, message: Message) {
++        self.pipe.end(message);
++    }
++
++    /// Forward to [`Pipeline::abort`].
++    #[inline(always)]
++    pub fn abort(&mut self, message: Message) {
++        self.pipe.abort(message);
++    }
++
++    /// Forward to [`Pipeline::next_event`].
++    #[inline(always)]
++    pub fn next_event(&mut self) -> Option<Event<T, B, P>> {
++        self.pipe.next_event()
++    }
++
++    /// Forward to [`Pipeline::ready`].
++    #[inline(always)]
++    pub fn ready(&mut self) -> impl Future<Output = ()> + '_ {
++        self.pipe.ready()
++    }
++}
++
+ trait OpenSlotMode {
+     fn install(&mut self, storage: &PipeStorage, slot: usize) -> SlotMode;
+ }
+@@ -2667,7 +2707,15 @@ impl OpenSlotMode for OverrideOpenMode {
+ }
+ 
+ #[inline]
+-fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, storage: *const PipeStorage, args: &[u64], near: bool, producer_copying: bool) {
++fn dispatch_actions(
++    pipe_slot: &'static PipeSlot,
++    source_slot: Option<usize>,
++    storage: *const PipeStorage,
++    args: &[u64],
++    near: bool,
++    producer_copying: bool,
++    confine_ccx: bool,
++) {
+     let ctx = storage as *const ();
+     match source_slot {
+         Some(_) => {
+@@ -2675,7 +2723,7 @@ fn dispatch_actions(pipe_slot: &'static PipeSlot, source_slot: Option<usize>, st
+             // Sound: this Pipeline exclusively publishes to its `PipeSlot`'s
+             // source (whose runner is `PipeStorage::run_action`), and
+             // `*storage` stays live until every published action finishes.
+-            unsafe { pipe_slot.source.publish_actions(ctx, args, near) };
++            unsafe { pipe_slot.source.publish_actions_with_confine(ctx, args, near, confine_ccx) };
+         }
+         None => {
+             for &arg in args {
+@@ -2929,43 +2977,56 @@ fn prepare_thread() {
+ /// }
+ /// ```
+ ///
+-/// A lent buffer cannot be freed while its [`Lent`] guard lives:
+-/// ```compile_fail,E0505
+-/// use blake3_servil_multithreaded::throughput::Pipeline;
+-/// async fn bad(pipeline: &mut Pipeline<u64>) {
+-///     let buffer = vec![0u8; 1024];
+-///     let m = pipeline.message(1, None).await;
+-///     let guard = unsafe { pipeline.lent(m, &buffer) };
+-///     drop(buffer);
+-///     pipeline.ready().await;
+-///     drop(guard);
++/// A buffer created inside [`Pipeline::scope`] cannot be lent (it would drop
++/// before `scope`'s worker drain runs):
++/// ```compile_fail,E0597
++/// use blake3_servil_multithreaded::throughput::{Pipeline, block_on};
++/// fn bad(pipeline: &mut Pipeline<u64>) {
++///     pipeline.scope(|sp| {
++///         let buffer = vec![0u8; 1024];
++///         let m = block_on(sp.message(1, None));
++///         sp.lent(m, &buffer);
++///     });
+ /// }
+ /// ```
+ ///
+-/// nor mutated while its [`Lent`] guard lives:
++/// A lent buffer cannot be mutated inside its [`Pipeline::scope`]:
+ /// ```compile_fail,E0502
+-/// use blake3_servil_multithreaded::throughput::Pipeline;
+-/// async fn bad(pipeline: &mut Pipeline<u64>) {
++/// use blake3_servil_multithreaded::throughput::{Pipeline, block_on};
++/// fn bad(pipeline: &mut Pipeline<u64>) {
+ ///     let mut buffer = vec![0u8; 1024];
+-///     let m = pipeline.message(1, None).await;
+-///     let guard = unsafe { pipeline.lent(m, &buffer) };
+-///     buffer[0] = 1;
+-///     pipeline.ready().await;
+-///     drop(guard);
++///     pipeline.scope(|sp| {
++///         let m = block_on(sp.message(1, None));
++///         sp.lent(m, &buffer);
++///         buffer[0] = 1;
++///     });
+ /// }
+ /// ```
+ ///
+-/// Held until the event exists, `lent` compiles and drops cleanly before the buffer:
++/// Two distinct [`ScopedPipeline`]s cannot be swapped (invariant `'scope`):
++/// ```compile_fail,E0521
++/// use blake3_servil_multithreaded::throughput::Pipeline;
++/// fn bad(p1: &mut Pipeline<u64>, p2: &mut Pipeline<u64>) {
++///     p1.scope(|sp1| {
++///         p2.scope(|sp2| {
++///             core::mem::swap(sp1, sp2);
++///         });
++///     });
++/// }
++/// ```
++///
++/// Borrowed from outside [`Pipeline::scope`], `lent` is 100% safe and `scope`
++/// drains all worker tasks before returning (preserving events for `next_event`):
+ /// ```
+ /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+ /// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
+ /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
+-/// block_on(async {
+-///     let buffer = vec![9u8; 1 << 20];
+-///     let m = pipeline.message(1u64, None).await;
+-///     let _guard = unsafe { pipeline.lent(m, &buffer) };
+-///     pipeline.ready().await;
++/// let buffer = vec![9u8; 1 << 20];
++/// pipeline.scope(|sp| {
++///     let m = block_on(sp.message(1u64, None));
++///     sp.lent(m, &buffer);
+ /// });
++/// drop(buffer); // safe immediately: `scope` already drained every worker!
+ /// match pipeline.next_event() {
+ ///     Some(Event::Hashed { hash, .. }) => assert_eq!(hash, convenience::hash(&vec![9u8; 1 << 20])),
+ ///     _ => panic!("expected Hashed"),
+diff --git a/threads/src/sync.rs b/threads/src/sync.rs
+index 7a029696..93259aab 100644
+--- a/threads/src/sync.rs
++++ b/threads/src/sync.rs
+@@ -58,7 +58,7 @@ impl SeqAtomicU64 {
+     pub(crate) fn store(&self, v: u64) {
+         self.0.store(v, Ordering::SeqCst);
+     }
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
+     #[inline(always)]
+     pub(crate) fn swap(&self, v: u64) -> u64 {
+         self.0.swap(v, Ordering::SeqCst)
+diff --git a/threads/src/wrappers.rs b/threads/src/wrappers.rs
+index 6d1de869..715e34aa 100644
+--- a/threads/src/wrappers.rs
++++ b/threads/src/wrappers.rs
+@@ -239,6 +239,11 @@ impl Hasher {
+     /// starts on an 8 KiB stack buffer and promotes progressively (`64 KiB`,
+     /// up to `1 MiB` on AArch64). Every byte read is hashed before returning
+     /// an error.
++    ///
++    /// For hashing many streams in a loop with zero per-stream allocation, use
++    /// [`Hasher::update_reader_with_buf`]. For single large streams (`>= 256 KiB`),
++    /// [`throughput::hash_reader_multithreaded`](crate::throughput::hash_reader_multithreaded)
++    /// overlaps `read(2)` with multi-core hashing.
+     pub fn update_reader(&mut self, reader: impl std::io::Read, length_hint: Option<u64>) -> std::io::Result<&mut Self> {
+         // Trigger core entry precondition checks before touching the reader, matching `update`.
+         self.0.update(&[]);
+@@ -246,6 +251,22 @@ impl Hasher {
+         Ok(self)
+     }
+ 
++    /// As [`Hasher::update_reader`], reading through a caller-owned `buf` with
++    /// zero heap allocation.
++    ///
++    /// Ideal for hashing many streams or files in a loop: reuse one buffer
++    /// (e.g. `64 KiB`–`256 KiB` on x86-64, or `1 MiB` on AArch64 SME2) across
++    /// calls. Every byte read is hashed before returning an error.
++    ///
++    /// # Panics
++    ///
++    /// Panics if `buf` is empty, or if [`crate::initialize`] has not been called.
++    pub fn update_reader_with_buf(&mut self, reader: impl std::io::Read, buf: &mut [u8]) -> std::io::Result<&mut Self> {
++        self.0.update(&[]);
++        crate::io::copy_with_buf(reader, self, buf)?;
++        Ok(self)
++    }
++
+     #[inline]
+     pub(crate) fn as_core_slice_mut(hashers: &mut [Self]) -> &mut [blake3_servil_core::convenience::Hasher] {
+         // Sound: `Hasher` is `#[repr(transparent)]` over `blake3_servil_core::convenience::Hasher`.
+@@ -280,7 +301,7 @@ mod tests {
+     #[test]
+     fn core_wrapper_interop_roundtrip_and_tree_hasher() {
+         crate::initialize();
+-        let tree = crate::throughput::TreeHasher::new(Mode::DeriveKey("wrapper-interop"));
++        let tree = crate::throughput::TreeHasher::new(Mode::DeriveKey(&crate::ContextKey::new("wrapper-interop")));
+         let mut h: Hasher = tree.hasher().into();
+         h.write_all(b"hello ").unwrap();
+         h.update_reader(Cursor::new(b"world"), None).unwrap();
+

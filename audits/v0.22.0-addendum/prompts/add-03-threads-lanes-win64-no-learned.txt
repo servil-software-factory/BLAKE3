@@ -1,0 +1,2246 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0-addendum`, partition `add-03-threads-lanes-win64-no-learned`, covering changes from `72a025047c0db92479f854808f11ed97b78b000b` to `ab30e086f9e2ad7653d0481e21e63e8e8fcbf1ba` (`b3:g7kpawcwwkr0qexh25y86cvpxbg2j6krdqje1xr87cm73ntqz191`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/threads/src/lanes.rs b/threads/src/lanes.rs
+index 5dc74e93..36ac971d 100644
+--- a/threads/src/lanes.rs
++++ b/threads/src/lanes.rs
+@@ -102,7 +102,7 @@
+ //!   energy at best).
+ 
+ use crate::Sme2Turn;
+-use crate::throughput::{Cv as ChainingValue, LastCv, Prepared, TreeHasher, level_of};
++use crate::throughput::{Cv as ChainingValue, LastCv, TreeHasher, level_of};
+ use crate::{CHUNK_LEN, Hash};
+ #[cfg(test)]
+ use crate::{Hasher, KEY_LEN};
+@@ -221,38 +221,31 @@ fn next_piece_len(remaining: usize, threads: usize) -> usize {
+     1 << (usize::BITS - 1 - want.leading_zeros())
+ }
+ 
+-/// Which mode a public call was given: with a key and a context string,
++/// Which mode a public call was given: with its key pointer,
+ /// a [`crate::Mode`] in parts ([`parts`], [`whole`]).
+ #[derive(Clone, Copy)]
+ pub(crate) enum Kind {
+     Plain,
+     Keyed,
+     DeriveKey,
+-    DeriveKeyWith,
+ }
+ 
+-/// `mode` in parts that travel in registers, for the pool's out-of-line
+-/// calls. A `Mode` itself is three words and travels by address; given
+-/// the caller's own, the compiler kept the caller's in memory, and the
+-/// short path, inlined beside, read it back from there even where it is a
+-/// constant (a store, a load and two compares on every short call).
++/// `mode` in parts that travel in registers, for the pool's out-of-line calls.
+ #[inline(always)]
+-pub(crate) fn parts<'a>(mode: crate::Mode<'a>) -> (Kind, Option<&'a [u8; crate::KEY_LEN]>, Option<&'a crate::ContextKey>, &'a str) {
++pub(crate) fn parts<'a>(mode: crate::Mode<'a>) -> (Kind, Option<&'a [u8; crate::KEY_LEN]>, Option<&'a crate::ContextKey>) {
+     match mode {
+-        crate::Mode::Plain => (Kind::Plain, None, None, ""),
+-        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), None, ""),
+-        crate::Mode::DeriveKey(context) => (Kind::DeriveKey, None, None, context),
+-        crate::Mode::DeriveKeyWith(key) => (Kind::DeriveKeyWith, None, Some(key), ""),
++        crate::Mode::Plain => (Kind::Plain, None, None),
++        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), None),
++        crate::Mode::DeriveKey(key) => (Kind::DeriveKey, None, Some(key)),
+     }
+ }
+ 
+ /// The mode [`parts`] took apart.
+-fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, ctx_key: Option<&'a crate::ContextKey>, context: &'a str) -> crate::Mode<'a> {
++fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, ctx_key: Option<&'a crate::ContextKey>) -> crate::Mode<'a> {
+     match kind {
+         Kind::Plain => crate::Mode::Plain,
+         Kind::Keyed => crate::Mode::Keyed(key.expect("a keyed mode's key")),
+-        Kind::DeriveKey => crate::Mode::DeriveKey(context),
+-        Kind::DeriveKeyWith => crate::Mode::DeriveKeyWith(ctx_key.expect("a context key")),
++        Kind::DeriveKey => crate::Mode::DeriveKey(ctx_key.expect("a context key")),
+     }
+ }
+ 
+@@ -262,8 +255,8 @@ fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, ctx_key: Option<
+ /// `TreeHasher::new` inlined there, hash_multithreaded of 256 B read 6.3%
+ /// slower on a Ryzen 9700X).
+ #[inline(never)]
+-pub(crate) fn hash_in(kind: Kind, key: Option<&[u8; crate::KEY_LEN]>, ctx_key: Option<&crate::ContextKey>, context: &str, input: &[u8]) -> Hash {
+-    hash_over_pool(&TreeHasher::new(whole(kind, key, ctx_key, context)), input)
++pub(crate) fn hash_in(kind: Kind, key: Option<&[u8; crate::KEY_LEN]>, ctx_key: Option<&crate::ContextKey>, input: &[u8]) -> Hash {
++    hash_over_pool(&TreeHasher::new(whole(kind, key, ctx_key)), input)
+ }
+ 
+ /// [`hash_many_over_pool`] in the mode of these [`parts`], out of line as
+@@ -273,11 +266,10 @@ pub(crate) fn hash_many_in(
+     kind: Kind,
+     key: Option<&[u8; crate::KEY_LEN]>,
+     ctx_key: Option<&crate::ContextKey>,
+-    context: &str,
+-    batch: crate::throughput::Part,
++    batch: crate::throughput::Batch,
+     outputs: &mut [[u8; crate::OUT_LEN]],
+ ) {
+-    hash_many_over_pool(&TreeHasher::new(whole(kind, key, ctx_key, context)), batch, outputs)
++    hash_many_over_pool(&TreeHasher::new(whole(kind, key, ctx_key)), batch, outputs)
+ }
+ 
+ /// The hash of `input`, of MIN_SPLIT_LEN bytes or more, in `tree`'s mode,
+@@ -409,7 +401,6 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
+                 narrow: !plan.near() && input.len() >= NARROW_AVX512_MIN_LEN,
+             };
+             pool.run_job(work, pieces.len(), own, threads, plan.near());
+-            plan.done();
+             drop(turn);
+             let whole = pieces.len() - 1;
+             // Sound: `pool.run_job` ran every piece `0..whole`, initializing each `cvs[i]`.
+@@ -438,7 +429,7 @@ pub(crate) fn subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &
+ }
+ 
+ enum RangeInput<'a> {
+-    Messages(crate::throughput::Part<'a>),
++    Messages(crate::throughput::Batch<'a>),
+     Each(&'a [crate::throughput::Blocks<'a>]),
+ }
+ 
+@@ -469,7 +460,6 @@ fn run_ranges(
+                 RangeInput::Each(items) => Work::Each { items, tree, pieces, outputs },
+             };
+             pool.run_job(work, pieces.len(), 0, plan.threads, plan.near());
+-            plan.done();
+         },
+     )
+ }
+@@ -477,8 +467,7 @@ fn run_ranges(
+ /// The hashes of `batch`'s messages, two or more in MIN_SPLIT_LEN bytes
+ /// or more, in `tree`'s mode, over the machine's threads (a smaller batch
+ /// is the caller's, on its own thread: the public call's short path).
+-pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::Part, outputs: &mut [[u8; crate::OUT_LEN]]) {
+-    let batch = batch.as_part();
++pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::Batch, outputs: &mut [[u8; crate::OUT_LEN]]) {
+     let (input, slot) = (batch.bytes(), batch.slot());
+     assert_eq!(Some(input.len()), slot.checked_mul(outputs.len()), "input holds one slot per output");
+     let count = outputs.len();
+@@ -633,9 +622,9 @@ enum Work<'a> {
+         narrow: bool,
+     },
+     /// Ranges of a batch of messages of one length, each in its slot of
+-    /// whole blocks in `input` (`offset` and `len` count messages); one
+-    /// digest each.
+-    Messages { batch: crate::throughput::Part<'a>, tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
++    /// whole blocks or tightly packed 16/32/64-byte records in `batch`
++    /// (`offset` and `len` count messages); one digest each.
++    Messages { batch: crate::throughput::Batch<'a>, tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
+     /// Ranges of a collection's items (`offset` and `len` count items),
+     /// each under MIN_SPLIT_LEN; one digest each.
+     Each { items: &'a [crate::throughput::Blocks<'a>], tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
+@@ -970,9 +959,6 @@ fn cut_items_vec(items: &[&[u8]], threads: usize) -> Vec<Piece> {
+     pieces
+ }
+ 
+-/// The chaining value of the subtree covering `pieces` (in offset order,
+-/// tiling one subtree): the piece's own value for one piece, else the
+-/// parent of its two halves, cut at the subtree's left-subtree boundary.
+ /// The pool: threads - 1 workers (the calling thread hashes too) taking from the registered sources
+ /// ([`sources`]), the SME2 thread beside them where the CPU has SME2, and
+ /// the record of which workers are parked.
+@@ -1093,310 +1079,88 @@ pub(crate) use self::places::test::TempDir;
+ /// woken in any order.
+ ///
+ /// With one such cache, or where the system does not say (any system but
+-/// Linux), nothing is set and the workers run where the system puts
+-/// them. The workers' CPUs are among those the process may run on, and the
+-/// calling threads are left alone.
++/// Linux and 64-bit Windows), nothing is set and the workers run where the
++/// system puts them. The workers' CPUs are among those the process may run
++/// on, and the calling threads are left alone.
++///
++/// **Architectural rationale (retained intentionally):** Library-managed
++/// L3/CCX and NUMA worker placement consistently outperforms leaving
++/// placement to the OS scheduler on multi-CCX servers (measured 3.7x-5x on
++/// 2x EPYC 7443 in #389 and -17.5% to -48.2% on Windows 11 Ryzen 9 3900X
++/// `ContinuousBatches` in #921). Do not remove worker placement in favor of
++/// unpinned OS scheduling.
+ pub(crate) mod places {
+     use super::*;
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
+     use std::vec::Vec;
+ 
+-    /// Which workers a job uses: its caller's place's alone, or all.
+-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+-    pub(crate) enum Reach {
+-        #[default]
+-        All = 0,
+-        Near = 1,
+-    }
+-
+     /// A job's kind: one message's tree, a batch of equal messages, a
+-    /// collection, or a split `Pipeline::batch` submission. A thread learns
+-    /// for each apart.
++    /// collection, or a split `Pipeline::batch` submission.
+     #[derive(Clone, Copy, Debug, PartialEq)]
+     pub(crate) enum Kind {
+-        Tree = 0,
+-        Messages = 1,
+-        Each = 2,
+-        PipelineBatch = 3,
+-    }
+-
+-    /// What a thread has learned about one kind of job in one size class:
+-    /// which reach hashes a byte sooner.
+-    ///
+-    /// Neither is right for every job, and what decides is nothing a call
+-    /// can see: whether the caller has just written the data. Written a
+-    /// moment ago, it is in the caller's cache, and workers under other
+-    /// caches fetch it line by line and leave the lines where the caller's
+-    /// next write must call them back; in memory alone, it is every
+-    /// worker's alike, and the more the sooner. 2x EPYC 7443, a 4 MiB
+-    /// collection written before each call: 0.31 ms near, 1.5 ms all; the
+-    /// same left alone between calls: 0.17 ms near, 0.09 ms all; 16 MiB
+-    /// of it: 1.5 against 5.5 ms written, 0.62 against 0.18 ms left alone
+-    /// (BLAKE3 #389).
+-    ///
+-    /// So each thread tries both and keeps the faster, by the clock from
+-    /// the end of its last such job to the end of this one where the jobs
+-    /// follow closely (what the caller does between them is part of the
+-    /// price: after a job that reached every place, the caller's next
+-    /// write calls its lines back), else by the job's own time.
+-    ///
+-    /// A reach is judged by the fastest of MEASURED jobs on end: one job's
+-    /// time carries whatever else the caller did before it and whatever
+-    /// else the machine did during it, all of which only add (judged by
+-    /// its last job alone, a 1 MiB message hashed between other work ran
+-    /// 12% slower on 2x Xeon 6330: the thread kept changing its mind). A
+-    /// trial is one job more, the first, which is not measured: a reach's
+-    /// first job after the other's pays for the other's leavings (lines
+-    /// to call back, workers asleep).
+-    ///
+-    /// The first TRIAL jobs are all's (a program's only call is then as
+-    /// it would be without places), the next near's. Then come rounds:
+-    /// the faster reach's jobs, the last MEASURED of them measured, then
+-    /// a trial of the other. A round is ROUND jobs, and twice as many
+-    /// after each round whose trial changed nothing, up to ROUND <<
+-    /// LONGEST: where the other reach is six times slower, a trial in
+-    /// every 16 jobs doubled the thread's mean time, and in every 256 it
+-    /// added a tenth. So a trial also ends at its first measured job
+-    /// that is hopeless (HOPELESS), and rounds whose trials end so grow
+-    /// on, up to ROUND << HOPELESS_LONGEST: two such jobs in 4096 add a
+-    /// four-hundredth. A round whose
+-    /// trial wins is followed by a round of ROUND again, the other
+-    /// reach's.
+-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+-    pub(crate) struct Learned {
+-        /// The next job's number: 0 to 2 TRIAL - 1 for the first trials,
+-        /// then around the round from 2 TRIAL.
+-        job: u16,
+-        /// Each reach's nanoseconds a KiB: the least of its last measured
+-        /// jobs (while they are being measured, of those so far).
+-        rate: [u32; 2],
+-        /// This round's reach: the faster as the round began (unused during
+-        /// the initial `job < 2 * TRIAL` phase).
+-        round: Reach,
+-        /// This round is ROUND << longer jobs.
+-        longer: u8,
+-    }
+-
+-    /// The jobs on end by the fastest of which a reach is judged.
+-    pub(crate) const MEASURED: u16 = 4;
+-    /// The jobs on end that try a reach: one unmeasured, then MEASURED.
+-    pub(crate) const TRIAL: u16 = MEASURED + 1;
+-    /// The jobs of the shortest round: the faster reach's, then TRIAL of
+-    /// the other.
+-    pub(crate) const ROUND: u16 = 16;
+-    /// The longest round is ROUND << LONGEST jobs: 256.
+-    pub(crate) const LONGEST: u8 = 4;
+-    /// A trial's measured job more than this many times as slow as the
+-    /// round's reach ends the trial. Without it a trial was TRIAL such jobs: on
+-    /// 2x EPYC 7443 a 64 MiB message lent, where the caller's place alone
+-    /// is several times slower, read 7 to 11% slower than 0.8 (bench-hashes,
+-    /// 64 pairs), the tenth the rounds' doc above names.
+-    pub(crate) const HOPELESS: u32 = 3;
+-    /// The longest round after a hopeless trial is ROUND <<
+-    /// HOPELESS_LONGEST jobs: 4096. Ending the trial early left two jobs
+-    /// in 256 at several times the time: the same cell read 6 to 7%
+-    /// slower than 0.8 still.
+-    pub(crate) const HOPELESS_LONGEST: u8 = 8;
+-
+-    impl Learned {
+-        fn faster(&self) -> Reach {
+-            if self.rate[Reach::Near as usize] < self.rate[Reach::All as usize] { Reach::Near } else { Reach::All }
+-        }
+-
+-        /// The job number that ends this round.
+-        fn round_end(&self) -> u16 {
+-            2 * TRIAL + (ROUND << self.longer) - 1
+-        }
+-
+-        /// Where the next job stands: its reach, and whether it is the
+-        /// first of the measured jobs (the second of a trial, or the
+-        /// first of a round's last MEASURED of its own reach).
+-        fn stands(&self) -> (Reach, bool) {
+-            let other = |reach| match reach {
+-                Reach::Near => Reach::All,
+-                Reach::All => Reach::Near,
+-            };
+-            // The first trials: all's, then near's.
+-            if self.job < 2 * TRIAL {
+-                return (if self.job < TRIAL { Reach::All } else { Reach::Near }, self.job % TRIAL == 1);
+-            }
+-            // A round: its reach's jobs, then a trial of the other.
+-            let round = self.round;
+-            let left = self.round_end() - self.job;
+-            if left < TRIAL { (other(round), left == MEASURED - 1) } else { (round, left == TRIAL + MEASURED - 1) }
+-        }
+-
+-        /// The reach of the next job.
+-        pub(crate) fn choose(&self) -> Reach {
+-            self.stands().0
+-        }
+-
+-        /// The job [`Learned::choose`] gave its reach took `nanos` for `len` bytes.
+-        #[cfg(test)]
+-        pub(crate) fn record(&mut self, nanos: u64, len: usize) {
+-            self.record_for(self.stands().0, nanos, len);
+-        }
+-
+-        /// Record a completed job that ran with `reach` in `nanos` for `len`
+-        /// bytes. Under pipelined submission (`Pipeline::batch`), completions
+-        /// submitted under the previous reach can finish after a phase flip;
+-        /// ignoring mismatched reaches keeps each reach's measured rate pure.
+-        pub(crate) fn record_for(&mut self, reach: Reach, nanos: u64, len: usize) {
+-            let (expected, first) = self.stands();
+-            if reach != expected {
+-                return;
+-            }
+-            let rate = u32::try_from(nanos.saturating_mul(1024) / len.max(1) as u64).unwrap_or(u32::MAX);
+-            // The fastest since the first of the measured jobs. (What the
+-            // jobs before it add is forgotten at that job, before the
+-            // rates are next compared, at a round's end.)
+-            // A round's trial ends at a hopeless job: a measured one (not
+-            // the trial's first, which pays for the other reach's
+-            // leavings) more than HOPELESS times as slow as the round's
+-            // reach. The trial is lost, and its other jobs are not spent
+-            // on learning it again.
+-            // (The first trials' jobs stand further than that from the
+-            // first round's end.)
+-            let measured = self.round_end() - self.job < MEASURED;
+-            let kept = &mut self.rate[reach as usize];
+-            *kept = if first { rate } else { rate.min(*kept) };
+-            let hopeless = measured && rate / HOPELESS > self.rate[self.round as usize];
+-            if hopeless {
+-                self.job = self.round_end();
+-            }
+-            if self.job == 2 * TRIAL - 1 {
+-                // The first trials are over: the first round.
+-                (self.job, self.round) = (2 * TRIAL, self.faster());
+-            } else if self.job == self.round_end() {
+-                let faster = self.faster();
+-                let longest = if hopeless { HOPELESS_LONGEST } else { LONGEST };
+-                self.longer = if faster == self.round { (self.longer + 1).min(longest) } else { 0 };
+-                (self.job, self.round) = (2 * TRIAL, faster);
+-            } else {
+-                self.job += 1;
+-            }
+-        }
+-    }
+-
+-    /// The size classes a thread learns in: jobs of 2^16 (64 KiB) to 2^27
+-    /// bytes and over, by their length's highest bit; shorter jobs with the
+-    /// first, and jobs of FAR_LEN or more are every thread's unasked.
+-    const CLASSES: usize = 12;
+-
+-    /// A job of this many bytes or more is every thread's: 256 MiB, more
+-    /// than any cache holds, where the caller's place alone was never the
+-    /// faster (2x EPYC 7443, 256 MiB written and hashed: 25 against 21 ms).
+-    pub(crate) const FAR_LEN: usize = 1 << 28;
+-
+-    fn class(len: usize) -> usize {
+-        ((usize::BITS - 1 - len.max(1).leading_zeros()) as usize).clamp(16, 16 + CLASSES - 1) - 16
++        Tree,
++        Messages,
++        Each,
++        PipelineBatch,
+     }
+ 
+     std::thread_local! {
+-        static LEARNED: [[core::cell::Cell<Learned>; CLASSES]; 4] = const {
+-            [const { [const { core::cell::Cell::new(Learned { job: 0, rate: [0; 2], round: Reach::All, longer: 0 }) }; CLASSES] }; 4]
+-        };
+-        /// The thread's last learning job: its kind and class, and when it ended.
+-        static LAST: core::cell::Cell<Option<(Kind, usize, std::time::Instant)>> = const { core::cell::Cell::new(None) };
+         /// Whether the thread's previous `Kind::Messages` job on a known-L3
+-        /// multi-CCX place ran across every place (`Reach::All`).
++        /// multi-CCX place ran across every place (`All`).
+         static LAST_MESSAGES_ALL: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
++        /// Test-only deterministic `(near_workers, near_tree_cap)` override for
++        /// `near_info()` so locality and hysteresis tests do not depend on host
++        /// L3 topology.
++        #[cfg(test)]
++        static TEST_NEAR_INFO: core::cell::Cell<Option<(usize, usize)>> = const { core::cell::Cell::new(None) };
++        /// Test-only call recorder for `(Kind, len)` arguments passed to `Plan::new`.
++        #[cfg(test)]
++        static TEST_PLAN_CALLS: core::cell::RefCell<Option<std::vec::Vec<(Kind, usize)>>> = const { core::cell::RefCell::new(None) };
+     }
+ 
+-    /// What a job cost, for learning, in nanoseconds: `job` is its own
+-    /// time and `cycle` the time since the thread's last job of its kind
+-    /// and class ended, if that was the thread's last learning job. The
+-    /// cycle, where the jobs follow closely (it is under CLOSE times the
+-    /// job's own time) and is not a burst drain of already-completed
+-    /// pipelined batches (`cycle * in_flight * 4 < job`); else the job's own
+-    /// time.
+-    fn cost(job: std::time::Duration, cycle: Option<std::time::Duration>, in_flight: usize) -> u64 {
+-        let nanos = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+-        let job_ns = nanos(job);
+-        match cycle {
+-            Some(cycle) => {
+-                let cycle_ns = nanos(cycle);
+-                let burst_drain = in_flight > 1 && cycle_ns.saturating_mul(in_flight as u64).saturating_mul(4) < job_ns;
+-                if !burst_drain && cycle_ns < CLOSE.saturating_mul(job_ns) { cycle_ns } else { job_ns }
+-            }
+-            None => job_ns,
+-        }
+-    }
+-
+-    /// Jobs follow closely when one ends within this many times its own
+-    /// time of the last one's end: 64. (At 8, a 43 MB collection written
+-    /// in 12 ms and hashed in 1.5 by every thread, 2 by the caller's
+-    /// place, was costed by its own time with the one and by its cycle
+-    /// with the other, and the thread kept the slower. Past 64 times
+-    /// its time, the job is under a sixtieth of what the caller spends.)
+-    const CLOSE: u64 = 64;
+-
+-    /// A job's plan, and its clock where the thread is learning.
++    /// A deterministic placement plan for one multithreaded job.
+     #[derive(Clone, Copy)]
+     pub(crate) struct Plan {
+         /// The threads the job is cut for and wakes, its caller among them.
+         pub(crate) threads: usize,
+-        /// Active batches in flight when this plan was created (`1` for sync calls).
+-        pub(crate) in_flight: usize,
+         /// Whether this job stays within the caller's L3 cache place.
+         near: bool,
+-        learning: Option<(Kind, usize, Reach, std::time::Instant)>,
+     }
+ 
+     impl Plan {
+-        /// The plan for a job of `len` bytes of `kind` in a pool of `all`
+-        /// threads: all of them, where the workers have no places, where
+-        /// the caller's place has none, and from FAR_LEN up. On well-staffed
+-        /// multi-CCX places (`>= 8` threads sharing one L3), single-message
+-        /// trees fitting inside `L3 / 4` and message batches whose combined
+-        /// input-and-output working set (`len`) fits inside `3 * L3 / 4` stay
+-        /// local (`Reach::Near`), avoiding cross-CCX coherence bounce and
+-        /// cross-workload `Learned` interference between small-leaf Merkle
+-        /// trees and batch calls.
++        /// Deterministic L3-place plan for a job of `len` bytes of `kind` in a
++        /// pool of `all` threads. On well-staffed multi-CCX places (`>= 8`
++        /// threads sharing one L3), single-message trees (`Kind::Tree`) stay
++        /// local up to `L3 / 2`, collections and split pipeline batches
++        /// (`Kind::Each`, `Kind::PipelineBatch`) stay local up to `L3 / 4`,
++        /// and equal-length message batches (`Kind::Messages`) use `L3 / 4` to
++        /// `3 * L3 / 4` hysteresis via `LAST_MESSAGES_ALL`. Otherwise the job
++        /// uses every thread.
+         pub(crate) fn new(kind: Kind, len: usize, all: usize) -> Plan {
++            #[cfg(test)]
++            TEST_PLAN_CALLS.with(|log| {
++                if let Some(v) = log.borrow_mut().as_mut() {
++                    v.push((kind, len));
++                }
++            });
+             let Some((near, near_tree_cap)) = near_info() else {
+-                return Plan { threads: all, in_flight: 1, near: false, learning: None };
++                return Plan { threads: all, near: false };
+             };
+-            if near_tree_cap != 0 && kind == Kind::Messages {
++            let stay = if near_tree_cap != 0 && kind == Kind::Messages {
+                 let stay = stays_near(kind, len, near_tree_cap, LAST_MESSAGES_ALL.get());
+                 LAST_MESSAGES_ALL.set(!stay);
+-                let threads = if stay { (near + 1).min(all) } else { all };
+-                return Plan { threads, in_flight: 1, near: stay, learning: None };
+-            }
+-            if len >= FAR_LEN {
+-                return Plan { threads: all, in_flight: 1, near: false, learning: None };
+-            }
+-            if stays_near(kind, len, near_tree_cap, false) {
+-                return Plan { threads: (near + 1).min(all), in_flight: 1, near: true, learning: None };
+-            }
+-            let reach = LEARNED.with(|l| l[kind as usize][class(len)].get().choose());
+-            let threads = if reach == Reach::Near { (near + 1).min(all) } else { all };
+-            Plan { threads, in_flight: 1, near: reach == Reach::Near, learning: Some((kind, len, reach, now())) }
++                stay
++            } else {
++                stays_near(kind, len, near_tree_cap, false)
++            };
++            let threads = if stay { (near + 1).min(all) } else { all };
++            Plan { threads, near: stay }
+         }
+ 
+         /// Whether the job stays with the caller's place.
+         pub(crate) fn near(&self) -> bool {
+             self.near
+         }
+-
+-        /// The job is done: the thread learns from it.
+-        pub(crate) fn done(&self) {
+-            if let Some((kind, len, reach, started)) = self.learning {
+-                let ended = now();
+-                let cls = class(len);
+-                let nanos = cost(
+-                    ended - started,
+-                    LAST.with(|l| l.replace(Some((kind, cls, ended)))).filter(|&(k, c, _)| k == kind && c == cls).map(|(_, _, last)| ended - last),
+-                    self.in_flight.max(1),
+-                );
+-                LEARNED.with(|l| {
+-                    let cell = &l[kind as usize][cls];
+-                    let mut cur = cell.get();
+-                    cur.record_for(reach, nanos, len);
+-                    cell.set(cur);
+-                });
+-            }
+-        }
+     }
+ 
+     /// The most CPUs a set names: the most any Linux kernel is built for
+@@ -1411,7 +1175,7 @@ pub(crate) mod places {
+     // Linux reads the machine's caches and places its workers; elsewhere
+     // only the tests call this (BLAKE3 #428: unused, it failed the Apple
+     // build under -D warnings).
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
+     #[derive(Clone, Copy, Debug, PartialEq)]
+     pub(crate) struct Cpu {
+         pub(crate) cpu: usize,
+@@ -1428,6 +1192,17 @@ pub(crate) mod places {
+         cpus: Box<[Set]>,
+         /// Each worker's place.
+         of_worker: Box<[u8]>,
++        /// Each worker's assigned logical CPU (`group * 64 + number`) on
++        /// 64-bit Windows, set once via `SetThreadIdealProcessorEx`.
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        worker_cpu: Box<[u16]>,
++        /// Precomputed `SetThreadSelectedCpuSets` IDs for each L3 CCX place on
++        /// 64-bit Windows (avoids per-transition heap allocation).
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        place_cpu_sets: Box<[Box<[u32]>]>,
++        /// Minimum L3 cache size across detected places on 64-bit Windows (bytes).
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        min_l3_bytes: usize,
+         /// Each place's workers, as bits (crate::park's `parked`).
+         near: Box<[Box<[u64]>]>,
+         /// Each place's socket's workers, as bits.
+@@ -1472,25 +1247,27 @@ pub(crate) mod places {
+     }
+ 
+     /// Whether a job of `kind` and working-set size `len` stays on the caller's
+-    /// place directly without consulting `Learned`. Single-message trees stay
+-    /// local up to `L3 / 4` (`near_tree_cap`). On known-L3 multi-CCX places,
+-    /// equal-length message batches (where `len` counts input plus output
+-    /// bytes) decide directly with `L3 / 4`..`3 * L3 / 4` hysteresis: fresh
+-    /// batches stay local up to `3 * L3 / 4` (`3 * near_tree_cap`), larger
+-    /// batches run across all CCXs without trialing `Reach::Near`, and
+-    /// shrinking layers following an all-CCX batch stay across all CCXs until
+-    /// their working set drops to `L3 / 4` (`near_tree_cap`).
++    /// place directly. Single-message trees (`Kind::Tree`, which write only a
++    /// 32-byte digest) stay local up to `L3 / 2` (`2 * near_tree_cap`);
++    /// multi-message collections and pipeline batches (`Kind::Each`,
++    /// `Kind::PipelineBatch`) stay local up to `L3 / 4` (`near_tree_cap`). On
++    /// known-L3 multi-CCX places, equal-length message batches (`Kind::Messages`,
++    /// where `len` counts input plus output bytes) decide directly with
++    /// `L3 / 4`..`3 * L3 / 4` hysteresis: fresh batches stay local up to
++    /// `3 * L3 / 4` (`3 * near_tree_cap`), larger batches run across all CCXs,
++    /// and shrinking layers following an all-CCX batch stay across all CCXs
++    /// until their working set drops to `L3 / 4` (`near_tree_cap`).
+     pub(super) const fn stays_near(kind: Kind, len: usize, near_tree_cap: usize, prev_messages_all: bool) -> bool {
+         if near_tree_cap == 0 {
+             return false;
+         }
+         match kind {
+-            Kind::Tree => len <= near_tree_cap,
++            Kind::Tree => len <= near_tree_cap.saturating_mul(2),
++            Kind::Each | Kind::PipelineBatch => len <= near_tree_cap,
+             Kind::Messages => {
+                 let limit = if prev_messages_all { near_tree_cap } else { near_tree_cap.saturating_mul(3) };
+                 len <= limit
+             }
+-            Kind::Each | Kind::PipelineBatch => false,
+         }
+     }
+ 
+@@ -1498,7 +1275,7 @@ pub(crate) mod places {
+     /// leaving room for both source and destination buffers inside half of one
+     /// CCX L3) when the place has at least 7 workers (`>= 8` threads with the
+     /// caller). Returns `0` for smaller places or undersized/unknown caches.
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
+     pub(super) const fn near_tree_cap_for(near_workers: usize, l3_bytes: usize) -> usize {
+         if near_workers >= 7 && l3_bytes >= 4 * MIN_SPLIT_LEN { l3_bytes / 4 } else { 0 }
+     }
+@@ -1545,7 +1322,7 @@ pub(crate) mod places {
+     /// socket's first; worker k is of the place of CPU k + 1 in that
+     /// order (one CPU of the starter's place is left for the starter),
+     /// around again where there are more workers than CPUs.
+-    #[cfg(any(target_os = "linux", test))]
++    #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
+     pub(crate) fn assign(cpus: &[Cpu], starter: usize, workers: usize) -> Option<Places> {
+         let mut caches: Vec<usize> = cpus.iter().map(|c| c.cache).collect();
+         caches.sort_unstable();
+@@ -1567,6 +1344,12 @@ pub(crate) mod places {
+             of_cpu: std::vec![u16::MAX; CPUS].into(),
+             cpus: std::vec![[0u64; CPUS / 64]; caches.len()].into(),
+             of_worker: (0..workers).map(|k| u8::try_from(order[(k + 1) % order.len()].0).expect("place fits u8")).collect(),
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            worker_cpu: (0..workers).map(|k| u16::try_from(order[(k + 1) % order.len()].1.cpu).expect("cpu fits u16")).collect(),
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            place_cpu_sets: std::vec![Box::new([]) as Box<[u32]>; caches.len()].into(),
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            min_l3_bytes: 0,
+             near: std::vec![std::vec![0u64; words].into_boxed_slice(); caches.len()].into(),
+             beside: std::vec![std::vec![0u64; words].into_boxed_slice(); caches.len()].into(),
+             count: std::vec![0usize; caches.len()].into(),
+@@ -1852,6 +1635,385 @@ pub(crate) mod places {
+         }
+     }
+ 
++    /// Pure Win64 `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` L3 cache & socket
++    /// topology parser (shared between 64-bit Windows production builds and
++    /// cross-platform unit tests).
++    #[cfg(any(all(target_os = "windows", target_pointer_width = "64"), test))]
++    pub(super) mod windows_topology {
++        use super::{CPUS, Cpu, Vec};
++
++        pub(super) const RELATION_CACHE: u32 = 2;
++        pub(super) const RELATION_PROCESSOR_PACKAGE: u32 = 3;
++        const CACHE_UNIFIED: u32 = 0;
++        const CACHE_DATA: u32 = 2;
++
++        #[inline]
++        fn le_u16(b: &[u8], off: usize) -> Option<u16> {
++            Some(u16::from_le_bytes(b.get(off..off + 2)?.try_into().ok()?))
++        }
++
++        #[inline]
++        fn le_u32(b: &[u8], off: usize) -> Option<u32> {
++            Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
++        }
++
++        #[inline]
++        fn le_u64(b: &[u8], off: usize) -> Option<u64> {
++            Some(u64::from_le_bytes(b.get(off..off + 8)?.try_into().ok()?))
++        }
++
++        /// Parse raw Win64 `SYSTEM_CPU_SET_INFORMATION` records into
++        /// `(flat_cpu_id, cpu_set_id, flat_core_id)` triples, rejecting
++        /// malformed records fail-closed (`None`).
++        pub(super) fn parse_cpu_sets(buf: &[u8]) -> Option<Vec<(usize, u32, u16)>> {
++            const CPU_SET_INFO_TYPE: u32 = 0;
++            const MIN_CPU_SET_SIZE: usize = 32;
++            let mut out = Vec::new();
++            let mut off = 0usize;
++            while off < buf.len() {
++                let sz = usize::try_from(le_u32(buf, off)?).ok()?;
++                if sz < MIN_CPU_SET_SIZE || off.checked_add(sz)? > buf.len() {
++                    return None;
++                }
++                if le_u32(buf, off + 4)? == CPU_SET_INFO_TYPE {
++                    let id = le_u32(buf, off + 8)?;
++                    let group = usize::from(le_u16(buf, off + 12)?);
++                    let lp = usize::from(*buf.get(off + 14)?);
++                    let core = usize::from(*buf.get(off + 15)?);
++                    if lp >= 64 || core >= 64 || group >= CPUS / 64 {
++                        return None;
++                    }
++                    let flat_core = u16::try_from(group * 64 + core).ok()?;
++                    out.push((group * 64 + lp, id, flat_core));
++                }
++                off += sz;
++            }
++            Some(out)
++        }
++
++        /// Order a place's logical CPUs physical-cores-first (all primary SMT
++        /// threads before secondary siblings, placing `starter` first and
++        /// `starter`'s SMT sibling last so the lowest-indexed woken workers
++        /// land on distinct physical cores rather than the caller's sibling).
++        pub(super) fn order_place_cpus_physical_first(place_cpus: &[usize], starter: usize, cpu_sets: &[(usize, u32, u16)]) -> Vec<usize> {
++            let core_of = |cpu: usize| cpu_sets.iter().find(|&&(c, _, _)| c == cpu).map_or(cpu, |&(_, _, core)| usize::from(core));
++            let starter_core = core_of(starter);
++            let mut seen_cores = Vec::new();
++            let mut keyed: Vec<(u8, usize, usize)> = place_cpus
++                .iter()
++                .copied()
++                .map(|cpu| {
++                    let core = core_of(cpu);
++                    let smt_rank = seen_cores.iter().filter(|&&c| c == core).count();
++                    seen_cores.push(core);
++                    let bucket = if cpu == starter {
++                        0
++                    } else if smt_rank == 0 && core != starter_core {
++                        1
++                    } else if core != starter_core {
++                        2
++                    } else {
++                        3
++                    };
++                    (bucket, smt_rank, cpu)
++                })
++                .collect();
++            keyed.sort_unstable();
++            keyed.into_iter().map(|(_, _, cpu)| cpu).collect()
++        }
++
++        /// Parse raw Win64 `RelationCache` and `RelationProcessorPackage`
++        /// buffers into `(cpus, l3_size_by_cache_id)`.
++        /// Flat CPU id is `group * 64 + bit` (`< CPUS = 1024`), matching `Set`'s
++        /// 64-bit words 1-to-1. Respects `allowed_group0` (process affinity mask
++        /// on single-group machines) and `allowed_groups` (allowed groups on
++        /// multi-group machines). Rejects malformed or overlapping records
++        /// fail-closed (`None`).
++        pub(super) fn parse_topology(
++            cache_buf: &[u8],
++            pkg_buf: &[u8],
++            allowed_group0: Option<u64>,
++            allowed_groups: Option<&[u16]>,
++        ) -> Option<(Vec<Cpu>, Vec<usize>)> {
++            // 1. Map each logical CPU to its physical socket (package) id.
++            let mut socket_of_cpu = std::vec![usize::MAX; CPUS];
++            let mut off = 0usize;
++            let mut pkg_id = 0usize;
++            while off < pkg_buf.len() {
++                let rel = le_u32(pkg_buf, off)?;
++                let size = usize::try_from(le_u32(pkg_buf, off + 4)?).ok()?;
++                if size < 32 || off.checked_add(size)? > pkg_buf.len() {
++                    return None;
++                }
++                if rel == RELATION_PROCESSOR_PACKAGE {
++                    let gcount = usize::from(le_u16(pkg_buf, off + 30)?);
++                    if gcount == 0 || 32usize.checked_add(gcount.checked_mul(16)?)? > size {
++                        return None;
++                    }
++                    for g in 0..gcount {
++                        let goff = off + 32 + g * 16;
++                        let mask = le_u64(pkg_buf, goff)?;
++                        let group = usize::from(le_u16(pkg_buf, goff + 8)?);
++                        if group >= CPUS / 64 {
++                            return None;
++                        }
++                        let mut bits = mask;
++                        while bits != 0 {
++                            let bit = bits.trailing_zeros() as usize;
++                            let cpu = group * 64 + bit;
++                            if socket_of_cpu[cpu] != usize::MAX {
++                                return None;
++                            }
++                            socket_of_cpu[cpu] = pkg_id;
++                            bits &= bits - 1;
++                        }
++                    }
++                    pkg_id += 1;
++                }
++                off += size;
++            }
++
++            // 2. Walk L3 unified/data cache records and collect allowed CPUs.
++            let mut cpus = Vec::new();
++            let mut l3_sizes = Vec::new();
++            let mut seen = [0u64; CPUS / 64];
++            let mut off = 0usize;
++            while off < cache_buf.len() {
++                let rel = le_u32(cache_buf, off)?;
++                let size = usize::try_from(le_u32(cache_buf, off + 4)?).ok()?;
++                if size < 56 || off.checked_add(size)? > cache_buf.len() {
++                    return None;
++                }
++                if rel == RELATION_CACHE {
++                    let level = *cache_buf.get(off + 8)?;
++                    let cache_size = usize::try_from(le_u32(cache_buf, off + 12)?).ok()?;
++                    let cache_type = le_u32(cache_buf, off + 16)?;
++                    if level == 3 && (cache_type == CACHE_UNIFIED || cache_type == CACHE_DATA) {
++                        // Win10/11: GroupCount == 0 encodes a single GROUP_AFFINITY at offset 40.
++                        let raw_gc = usize::from(le_u16(cache_buf, off + 38)?);
++                        let gcount = raw_gc.max(1);
++                        if 40usize.checked_add(gcount.checked_mul(16)?)? > size {
++                            return None;
++                        }
++                        let cache_id = l3_sizes.len();
++                        let mut any_in_cache = false;
++                        for g in 0..gcount {
++                            let goff = off + 40 + g * 16;
++                            let mut mask = le_u64(cache_buf, goff)?;
++                            let group = le_u16(cache_buf, goff + 8)?;
++                            let group_idx = usize::from(group);
++                            if group_idx >= CPUS / 64 {
++                                return None;
++                            }
++                            if let Some(groups) = allowed_groups
++                                && !groups.contains(&group)
++                            {
++                                continue;
++                            }
++                            if group == 0
++                                && let Some(amask) = allowed_group0
++                            {
++                                mask &= amask;
++                            }
++                            let mut bits = mask;
++                            while bits != 0 {
++                                let bit = bits.trailing_zeros() as usize;
++                                let cpu = group_idx * 64 + bit;
++                                if (seen[group_idx] >> bit) & 1 != 0 {
++                                    return None;
++                                }
++                                seen[group_idx] |= 1u64 << bit;
++                                let socket = if socket_of_cpu[cpu] == usize::MAX { 0 } else { socket_of_cpu[cpu] };
++                                cpus.push(Cpu { cpu, cache: cache_id, socket });
++                                any_in_cache = true;
++                                bits &= bits - 1;
++                            }
++                        }
++                        if any_in_cache {
++                            l3_sizes.push(cache_size);
++                        }
++                    }
++                }
++                off += size;
++            }
++            if l3_sizes.len() < 2 {
++                return None;
++            }
++            Some((cpus, l3_sizes))
++        }
++    }
++
++    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++    mod windows {
++        use super::windows_topology::{RELATION_CACHE, RELATION_PROCESSOR_PACKAGE, order_place_cpus_physical_first, parse_cpu_sets, parse_topology};
++        use super::{Cpu, Vec};
++
++        #[repr(C)]
++        struct ProcessorNumber {
++            group: u16,
++            number: u8,
++            reserved: u8,
++        }
++
++        #[link(name = "kernel32")]
++        unsafe extern "system" {
++            fn GetLogicalProcessorInformationEx(relationship: u32, buffer: *mut u8, returned_length: *mut u32) -> i32;
++            fn GetCurrentProcessorNumberEx(proc_number: *mut ProcessorNumber);
++            fn GetCurrentProcess() -> *mut core::ffi::c_void;
++            fn GetCurrentThread() -> *mut core::ffi::c_void;
++            fn GetProcessAffinityMask(process: *mut core::ffi::c_void, proc_mask: *mut usize, sys_mask: *mut usize) -> i32;
++            fn GetActiveProcessorGroupCount() -> u16;
++            fn GetProcessGroupAffinity(process: *mut core::ffi::c_void, group_count: *mut u16, group_array: *mut u16) -> i32;
++            fn GetSystemCpuSetInformation(info: *mut u8, buf_len: u32, ret_len: *mut u32, process: *mut core::ffi::c_void, flags: u32) -> i32;
++            fn SetThreadIdealProcessorEx(thread: *mut core::ffi::c_void, ideal: *const ProcessorNumber, prev: *mut ProcessorNumber) -> i32;
++            fn SetThreadSelectedCpuSets(thread: *mut core::ffi::c_void, cpu_set_ids: *const u32, count: u32) -> i32;
++        }
++
++        pub(super) fn set_ideal_cpu(cpu: usize) {
++            if let (Ok(group), Ok(number)) = (u16::try_from(cpu / 64), u8::try_from(cpu % 64)) {
++                let ideal = ProcessorNumber { group, number, reserved: 0 };
++                // Sound: `GetCurrentThread` returns a valid pseudo-handle, `ideal` is initialized, and `prev` may be null.
++                unsafe { SetThreadIdealProcessorEx(GetCurrentThread(), &ideal, core::ptr::null_mut()) };
++            }
++        }
++
++        pub(super) fn clear_cpu_set() -> bool {
++            // Sound: `GetCurrentThread` returns a valid pseudo-handle; null with `count = 0` clears the thread's selected CPU sets.
++            unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), core::ptr::null(), 0) != 0 }
++        }
++
++        pub(super) fn query_cpu_sets() -> Vec<(usize, u32, u16)> {
++            let mut len: u32 = 0;
++            // Sound: null buffer with `len = 0` queries the required byte length.
++            let _ = unsafe { GetSystemCpuSetInformation(core::ptr::null_mut(), 0, &mut len, core::ptr::null_mut(), 0) };
++            for _ in 0..4 {
++                if len == 0 || len > 16 * 1024 * 1024 {
++                    return Vec::new();
++                }
++                let words = (len as usize).div_ceil(8);
++                let mut aligned = std::vec![0u64; words];
++                let Ok(out_len) = u32::try_from(words * 8) else {
++                    return Vec::new();
++                };
++                let mut written = out_len;
++                // Sound: `aligned` is 8-byte aligned and writable for `out_len` bytes, and `written` is a valid out-pointer.
++                let ok = unsafe { GetSystemCpuSetInformation(aligned.as_mut_ptr().cast(), out_len, &mut written, core::ptr::null_mut(), 0) };
++                if ok != 0 {
++                    if written > out_len {
++                        return Vec::new();
++                    }
++                    // Sound: `aligned` holds `written` initialized bytes written by Windows.
++                    let bytes = unsafe { core::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), written as usize) };
++                    return parse_cpu_sets(bytes).unwrap_or_default();
++                }
++                if written <= out_len {
++                    return Vec::new();
++                }
++                len = written;
++            }
++            Vec::new()
++        }
++
++        pub(super) fn assign_physical_first_worker_cpus(places: &mut super::Places, starter: usize, cpu_sets: &[(usize, u32, u16)]) {
++            let mut per_place: Vec<Vec<usize>> = (0..places.cpus.len())
++                .map(|p| {
++                    let mut list = Vec::new();
++                    for (w, &bits) in places.cpus[p].iter().enumerate() {
++                        let mut b = bits;
++                        while b != 0 {
++                            let bit = b.trailing_zeros() as usize;
++                            list.push(w * 64 + bit);
++                            b &= b - 1;
++                        }
++                    }
++                    order_place_cpus_physical_first(&list, starter, cpu_sets)
++                })
++                .collect();
++            // Place 0 skips index 0 (left for the starter thread); other places start at index 0.
++            let mut cursor = std::vec![0usize; places.cpus.len()];
++            if !per_place.is_empty() && per_place[0].len() > 1 {
++                cursor[0] = 1;
++            }
++            for (k, slot) in places.worker_cpu.iter_mut().enumerate() {
++                let p = places.of_worker[k] as usize;
++                let list = &mut per_place[p];
++                if !list.is_empty() {
++                    let cpu = list[cursor[p] % list.len()];
++                    cursor[p] += 1;
++                    *slot = u16::try_from(cpu).expect("cpu fits u16");
++                }
++            }
++        }
++
++        pub(super) fn select_cpu_set_ids(ids: &[u32]) -> bool {
++            let Ok(count) = u32::try_from(ids.len()) else {
++                return false;
++            };
++            if count == 0 {
++                return false;
++            }
++            // Sound: `GetCurrentThread` returns a valid pseudo-handle and `ids` holds `count` valid `u32` CPU set IDs.
++            unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), ids.as_ptr(), count) != 0 }
++        }
++
++        pub(super) fn current_cpu() -> usize {
++            let mut pn = ProcessorNumber { group: 0, number: 0, reserved: 0 };
++            // Sound: `pn` is a valid writable 4-byte `PROCESSOR_NUMBER`.
++            unsafe { GetCurrentProcessorNumberEx(&mut pn) };
++            usize::from(pn.group) * 64 + usize::from(pn.number)
++        }
++
++        fn query_ex(relationship: u32) -> Option<Vec<u8>> {
++            let mut len: u32 = 0;
++            // Sound: null buffer with `len = 0` queries the required buffer size per Win32 contract.
++            let ok = unsafe { GetLogicalProcessorInformationEx(relationship, core::ptr::null_mut(), &mut len) };
++            if ok != 0 || len == 0 || len > 16 * 1024 * 1024 {
++                return None;
++            }
++            let words = (len as usize).div_ceil(8);
++            let mut aligned = std::vec![0u64; words];
++            let mut out_len = u32::try_from(words * 8).ok()?;
++            // Sound: `aligned` is 8-byte aligned and writable for `out_len` bytes.
++            let ok = unsafe { GetLogicalProcessorInformationEx(relationship, aligned.as_mut_ptr().cast(), &mut out_len) };
++            if ok == 0 || (out_len as usize) > words * 8 {
++                return None;
++            }
++            let n = out_len as usize;
++            let mut bytes = std::vec![0u8; n];
++            // Sound: `aligned` holds `n` initialized bytes written by Windows; `bytes` is disjoint.
++            unsafe { core::ptr::copy_nonoverlapping(aligned.as_ptr().cast::<u8>(), bytes.as_mut_ptr(), n) };
++            Some(bytes)
++        }
++
++        pub(super) fn read_with_l3() -> Option<(Vec<Cpu>, Vec<usize>)> {
++            let cache_buf = query_ex(RELATION_CACHE)?;
++            let pkg_buf = query_ex(RELATION_PROCESSOR_PACKAGE)?;
++            // Sound: `GetActiveProcessorGroupCount` takes no arguments and accesses no caller memory.
++            let active_groups = unsafe { GetActiveProcessorGroupCount() };
++            let mut allowed_group0 = None;
++            let mut allowed_groups_vec = Vec::new();
++            if active_groups <= 1 {
++                let mut proc_mask: usize = 0;
++                let mut sys_mask: usize = 0;
++                // Sound: `GetCurrentProcess` returns a valid pseudo-handle; both masks are writable `usize`s.
++                if unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut proc_mask, &mut sys_mask) } == 0 || proc_mask == 0 {
++                    return None;
++                }
++                allowed_group0 = Some(proc_mask as u64);
++            } else {
++                let mut count: u16 = active_groups;
++                allowed_groups_vec.resize(usize::from(count), 0u16);
++                // Sound: `allowed_groups_vec` has `count` writable `u16` elements.
++                if unsafe { GetProcessGroupAffinity(GetCurrentProcess(), &mut count, allowed_groups_vec.as_mut_ptr()) } == 0 || count == 0 {
++                    return None;
++                }
++                allowed_groups_vec.truncate(usize::from(count));
++            }
++            let allowed_groups = (!allowed_groups_vec.is_empty()).then_some(allowed_groups_vec.as_slice());
++            parse_topology(&cache_buf, &pkg_buf, allowed_group0, allowed_groups)
++        }
++    }
++
+     /// The calling thread's place, or an out-of-range index when it has none.
+     fn here() -> usize {
+         #[cfg(target_os = "linux")]
+@@ -1860,15 +2022,16 @@ pub(crate) mod places {
+             let cpu = unsafe { sched_getcpu() };
+             return usize::try_from(cpu).ok().and_then(|c| places.of_cpu.get(c)).map_or(usize::MAX, |&p| p as usize);
+         }
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        if let Some(places) = PLACES.get() {
++            let cpu = windows::current_cpu();
++            return places.of_cpu.get(cpu).map_or(usize::MAX, |&p| p as usize);
++        }
+         0
+     }
+ 
+-    /// Read the machine's caches and give each of the `workers` workers
+-    /// a place: the first worker's work, once it has started the others
+-    /// (two files a CPU, 2 ms on a machine of 96). Each worker moves to
+-    /// its place when it next finds nothing to do (`take`), and every
+-    /// parked worker is woken once so that it does; until the places are
+-    /// set, wakes and jobs are as on a machine without them.
++    /// Build the Linux SMT physical-core map from `/sys/devices/system/cpu`
++    /// so copying `Pipeline` producers can avoid waking their own SMT sibling.
+     #[cfg(target_os = "linux")]
+     fn read_smt() -> Option<Smt> {
+         #[cfg(test)]
+@@ -1947,12 +2110,51 @@ pub(crate) mod places {
+                 park.wake_all();
+             }
+         }
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        {
++            let starter = windows::current_cpu();
++            if let Some((cpus, l3_sizes)) = windows::read_with_l3()
++                && let Some(mut places) = assign(&cpus, starter, workers)
++            {
++                let cpu_sets = windows::query_cpu_sets();
++                if !cpu_sets.is_empty() {
++                    windows::assign_physical_first_worker_cpus(&mut places, starter, &cpu_sets);
++                }
++                places.min_l3_bytes = l3_sizes.iter().copied().min().unwrap_or(0);
++                for (place, cap) in places.near_tree_cap.iter_mut().enumerate() {
++                    if let Some(cpu) = places.cpus[place].iter().enumerate().find_map(|(w, &bits)| (bits != 0).then(|| w * 64 + bits.trailing_zeros() as usize))
++                        && let Some(entry) = cpus.iter().find(|c| c.cpu == cpu)
++                        && let Some(&l3_bytes) = l3_sizes.get(entry.cache)
++                    {
++                        *cap = near_tree_cap_for(places.count[place], l3_bytes);
++                    }
++                    places.place_cpu_sets[place] = cpu_sets
++                        .iter()
++                        .filter_map(|&(cpu, id, _)| {
++                            let word = places.cpus[place].get(cpu / 64).copied().unwrap_or(0);
++                            ((word & (1u64 << (cpu % 64))) != 0).then_some(id)
++                        })
++                        .collect();
++                }
++                if PLACES.set(places).is_ok() {
++                    let places = PLACES.get().expect("just set");
++                    let park = &pool().park;
++                    park.set_places(places.near.clone(), places.beside.clone(), here);
++                    SETTLED.store(true, Ordering::SeqCst);
++                    park.wake_all();
++                }
++            }
++        }
+         let _ = workers;
+         SETTLED.store(true, Ordering::SeqCst);
+     }
+ 
+     /// `(near_workers, near_tree_cap)` for the calling thread's place.
+     fn near_info() -> Option<(usize, usize)> {
++        #[cfg(test)]
++        if let Some(over) = TEST_NEAR_INFO.with(|c| c.get()) {
++            return Some(over);
++        }
+         PLACES.get()?.info_of(here())
+     }
+ 
+@@ -1981,10 +2183,45 @@ pub(crate) mod places {
+             // the worker where the system puts it.
+             unsafe { sched_setaffinity(0, core::mem::size_of::<Set>(), set) };
+         }
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        if let Some(places) = PLACES.get() {
++            windows::set_ideal_cpu(usize::from(places.worker_cpu[me]));
++        }
+         let _ = me;
+         true
+     }
+ 
++    /// Whether a `Pipeline`'s room pool (`room_bytes`) fits within one L3 CCX
++    /// on 64-bit Windows (`false` until `PLACES` has published; otherwise
++    /// `true` when `min_l3_bytes == 0` or `room_bytes <= min_l3_bytes`).
++    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++    #[inline(always)]
++    pub(crate) fn rooms_fit_l3(room_bytes: usize) -> bool {
++        PLACES.get().is_some_and(|p| p.min_l3_bytes == 0 || room_bytes <= p.min_l3_bytes)
++    }
++
++    /// Whether a `Pipeline`'s room pool (`room_bytes`) exceeds one L3 CCX on
++    /// 64-bit Windows (`false` on single-L3 hosts and before `PLACES` settles,
++    /// so oversized-pool routing never triggers without multi-L3 topology).
++    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++    #[inline(always)]
++    pub(crate) fn rooms_exceed_l3(room_bytes: usize) -> bool {
++        PLACES.get().is_some_and(|p| p.min_l3_bytes > 0 && room_bytes > p.min_l3_bytes)
++    }
++
++    /// Confine (`true`) or release (`false`) a 64-bit Windows worker's CCX
++    /// CPU-Set selection, returning whether the OS call succeeded. Active while
++    /// L3-fitting `Pipeline` streams are open so streaming/batching tasks stay
++    /// inside their L3 CCX across short parks, and cleared before parking once
++    /// no stream remains open (or when running non-confining work).
++    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++    pub(crate) fn set_ccx_confined(me: usize, confine: bool) -> bool {
++        let Some(places) = PLACES.get() else {
++            return false;
++        };
++        if confine { windows::select_cpu_set_ids(&places.place_cpu_sets[places.of_worker[me] as usize]) } else { windows::clear_cpu_set() }
++    }
++
+     #[cfg(test)]
+     pub(crate) mod test {
+         use super::*;
+@@ -2001,15 +2238,37 @@ pub(crate) mod places {
+         #[cfg(target_os = "linux")]
+         pub(super) static PRETENDED_NODE: OnceLock<Node> = OnceLock::new();
+ 
+-        /// Snapshot of every `(Kind, class)` cell's `job` counter in this
+-        /// thread's TLS learner table.
+-        pub(crate) fn learned_jobs() -> [[u16; CLASSES]; 4] {
+-            LEARNED.with(|t| core::array::from_fn(|k| core::array::from_fn(|c| t[k][c].get().job)))
++        /// Run `f` with a controlled `(near_workers, near_tree_cap)` for
++        /// `near_info()` on the calling thread, restoring the previous override
++        /// and `LAST_MESSAGES_ALL` even on unwind.
++        pub(crate) fn with_near_info<R>(override_info: Option<(usize, usize)>, f: impl FnOnce() -> R) -> R {
++            struct Reset(Option<(usize, usize)>, bool);
++            impl Drop for Reset {
++                fn drop(&mut self) {
++                    TEST_NEAR_INFO.with(|c| c.set(self.0));
++                    LAST_MESSAGES_ALL.with(|c| c.set(self.1));
++                }
++            }
++            let prev = TEST_NEAR_INFO.with(|c| c.replace(override_info));
++            let prev_msg = LAST_MESSAGES_ALL.with(|c| c.replace(false));
++            let _guard = Reset(prev, prev_msg);
++            f()
+         }
+ 
+-        /// Size class index of `len` in the TLS learner table.
+-        pub(crate) fn size_class(len: usize) -> usize {
+-            class(len)
++        /// Record all `(Kind, len)` planning calls made inside `f` on the
++        /// calling thread.
++        pub(crate) fn record_plan_calls<R>(f: impl FnOnce() -> R) -> (R, std::vec::Vec<(Kind, usize)>) {
++            struct Reset(Option<std::vec::Vec<(Kind, usize)>>);
++            impl Drop for Reset {
++                fn drop(&mut self) {
++                    TEST_PLAN_CALLS.with(|c| *c.borrow_mut() = self.0.take());
++                }
++            }
++            let prev = TEST_PLAN_CALLS.with(|c| c.borrow_mut().replace(std::vec::Vec::new()));
++            let _guard = Reset(prev);
++            let out = f();
++            let calls = TEST_PLAN_CALLS.with(|c| c.borrow_mut().take().unwrap_or_default());
++            (out, calls)
+         }
+ 
+         /// Set up a deterministic two-place topology (using `PRETENDED` when at
+@@ -2609,6 +2868,137 @@ pub(crate) mod places {
+             assert!(seen > 0, "expected at least one bound worker");
+         }
+ 
++        /// Synthetic Win64 `RelationCache` record builder for unit tests.
++        fn win_cache_rec(level: u8, cache_size: u32, cache_type: u32, raw_group_count: u16, groups: &[(u16, u64)]) -> Vec<u8> {
++            let size = 40 + groups.len() * 16;
++            let mut rec = std::vec![0u8; size];
++            rec[0..4].copy_from_slice(&windows_topology::RELATION_CACHE.to_le_bytes());
++            rec[4..8].copy_from_slice(&(size as u32).to_le_bytes());
++            rec[8] = level;
++            rec[12..16].copy_from_slice(&cache_size.to_le_bytes());
++            rec[16..20].copy_from_slice(&cache_type.to_le_bytes());
++            rec[38..40].copy_from_slice(&raw_group_count.to_le_bytes());
++            for (i, &(group, mask)) in groups.iter().enumerate() {
++                let off = 40 + i * 16;
++                rec[off..off + 8].copy_from_slice(&mask.to_le_bytes());
++                rec[off + 8..off + 10].copy_from_slice(&group.to_le_bytes());
++            }
++            rec
++        }
++
++        /// Synthetic Win64 `RelationProcessorPackage` record builder for unit tests.
++        fn win_pkg_rec(groups: &[(u16, u64)]) -> Vec<u8> {
++            let size = 32 + groups.len() * 16;
++            let mut rec = std::vec![0u8; size];
++            rec[0..4].copy_from_slice(&windows_topology::RELATION_PROCESSOR_PACKAGE.to_le_bytes());
++            rec[4..8].copy_from_slice(&(size as u32).to_le_bytes());
++            rec[30..32].copy_from_slice(&(groups.len() as u16).to_le_bytes());
++            for (i, &(group, mask)) in groups.iter().enumerate() {
++                let off = 32 + i * 16;
++                rec[off..off + 8].copy_from_slice(&mask.to_le_bytes());
++                rec[off + 8..off + 10].copy_from_slice(&group.to_le_bytes());
++            }
++            rec
++        }
++
++        #[test]
++        fn windows_topology_parses_ryzen_3900x_multi_group_and_rejects_malformed() {
++            // 1. Ryzen 9 3900X shape: 4 CCXs x 6 threads, 16 MiB L3 each, 1 socket, GroupCount=0 legacy format.
++            let mut caches = Vec::new();
++            caches.extend(win_cache_rec(1, 32 * 1024, 2, 0, &[(0, 0x3)])); // L1 data ignored
++            caches.extend(win_cache_rec(3, 16 << 20, 1, 0, &[(0, 0x3f)])); // L3 instruction ignored
++            for ccx in 0..4u32 {
++                caches.extend(win_cache_rec(3, 16 << 20, 0, 0, &[(0, 0x3fu64 << (ccx * 6))]));
++            }
++            let pkgs = win_pkg_rec(&[(0, (1u64 << 24) - 1)]);
++            let (cpus, l3) = windows_topology::parse_topology(&caches, &pkgs, Some((1u64 << 24) - 1), None).expect("4 CCXs");
++            assert_eq!(cpus.len(), 24);
++            assert_eq!(l3, std::vec![16 << 20; 4]);
++            let p = assign(&cpus, 0, 23).expect("assign 4 places");
++            assert_eq!(p.count.as_ref(), &[5, 6, 6, 6]);
++            assert_eq!(p.of_cpu[0], 0);
++            assert_eq!(p.of_cpu[6], 1);
++            assert_eq!(p.of_cpu[12], 2);
++            assert_eq!(p.of_cpu[18], 3);
++
++            // 2. Process affinity mask restricted to 1 CCX collapses to single cache -> None.
++            assert!(windows_topology::parse_topology(&caches, &pkgs, Some(0x3f), None).is_none());
++
++            // 3. Multi-group dual-socket EPYC: Group 0 socket 0 (2x 32 MiB L3) + Group 1 socket 1 (2x 32 MiB L3).
++            let mut mg_caches = Vec::new();
++            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(0, 0x00ff)]));
++            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(0, 0xff00)]));
++            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(1, 0x00ff)]));
++            mg_caches.extend(win_cache_rec(3, 32 << 20, 0, 1, &[(1, 0xff00)]));
++            let mut mg_pkgs = Vec::new();
++            mg_pkgs.extend(win_pkg_rec(&[(0, 0xffff)]));
++            mg_pkgs.extend(win_pkg_rec(&[(1, 0xffff)]));
++            let (mg_cpus, mg_l3) = windows_topology::parse_topology(&mg_caches, &mg_pkgs, None, Some(&[0, 1])).expect("2-socket multi-group");
++            assert_eq!(mg_cpus.len(), 32);
++            assert_eq!(mg_l3, std::vec![32 << 20; 4]);
++            assert_eq!(mg_cpus.iter().find(|c| c.cpu == 0).unwrap().socket, 0);
++            assert_eq!(mg_cpus.iter().find(|c| c.cpu == 64).unwrap().socket, 1);
++
++            // 4. Truncated / overlapping buffers fail closed.
++            assert!(windows_topology::parse_topology(&caches[..caches.len() - 4], &pkgs, None, None).is_none());
++            let mut overlap = win_cache_rec(3, 16 << 20, 0, 1, &[(0, 0x0f)]);
++            overlap.extend(win_cache_rec(3, 16 << 20, 0, 1, &[(0, 0x3c)]));
++            assert!(windows_topology::parse_topology(&overlap, &pkgs, None, None).is_none());
++
++            // 5. SYSTEM_CPU_SET_INFORMATION parser & physical-cores-first ordering.
++            let mut csets = Vec::new();
++            for &(grp, lp, core, id) in
++                &[(0u16, 0u8, 0u8, 256u32), (0, 1, 0, 257), (0, 2, 2, 258), (0, 3, 2, 259), (0, 4, 4, 260), (0, 5, 4, 261), (1, 2, 2, 322)]
++            {
++                let mut rec = std::vec![0u8; 32];
++                rec[0..4].copy_from_slice(&32u32.to_le_bytes());
++                rec[4..8].copy_from_slice(&0u32.to_le_bytes());
++                rec[8..12].copy_from_slice(&id.to_le_bytes());
++                rec[12..14].copy_from_slice(&grp.to_le_bytes());
++                rec[14] = lp;
++                rec[15] = core;
++                csets.extend(rec);
++            }
++            let parsed = windows_topology::parse_cpu_sets(&csets).expect("valid cpu sets");
++            assert_eq!(parsed.last(), Some(&(66, 322, 66)));
++            assert!(windows_topology::parse_cpu_sets(&csets[..csets.len() - 4]).is_none());
++            // Reject undersized (< 32-byte) SYSTEM_CPU_SET_INFORMATION records.
++            let mut short_rec = std::vec![0u8; 20];
++            short_rec[0..4].copy_from_slice(&20u32.to_le_bytes());
++            assert!(windows_topology::parse_cpu_sets(&short_rec).is_none());
++            // Reject RelationProcessorPackage with GroupCount == 0 or overlapping CPUs
++            // against a valid 2-CCX L3 cache buffer so the failure is causally from package checks.
++            let mut empty_pkg = std::vec![0u8; 32];
++            empty_pkg[0..4].copy_from_slice(&3u32.to_le_bytes());
++            empty_pkg[4..8].copy_from_slice(&32u32.to_le_bytes());
++            assert!(windows_topology::parse_topology(&caches, &empty_pkg, None, None).is_none());
++            let mut dup_pkg = std::vec![0u8; 96];
++            for off in [0usize, 48] {
++                dup_pkg[off..off + 4].copy_from_slice(&3u32.to_le_bytes());
++                dup_pkg[off + 4..off + 8].copy_from_slice(&48u32.to_le_bytes());
++                dup_pkg[off + 30..off + 32].copy_from_slice(&1u16.to_le_bytes());
++                dup_pkg[off + 32..off + 40].copy_from_slice(&1u64.to_le_bytes());
++            }
++            assert!(windows_topology::parse_topology(&caches, &dup_pkg, None, None).is_none());
++            // Physical cores [2, 4] before SMT siblings [3, 5], with starter's sibling [1] last!
++            assert_eq!(windows_topology::order_place_cpus_physical_first(&[0, 1, 2, 3, 4, 5], 0, &parsed), std::vec![0, 2, 4, 3, 5, 1]);
++        }
++
++        /// Live 64-bit Windows verification: `windows::read_with_l3` agrees with
++        /// `current_cpu` and populates `PLACES` on multi-CCX Windows hosts.
++        #[test]
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        fn windows_machine_topology_assigns_cleanly() {
++            let cur = windows::current_cpu();
++            assert!(cur < CPUS, "current CPU {cur} fits CPUS");
++            if let Some((cpus, l3)) = windows::read_with_l3() {
++                assert!(l3.len() >= 2);
++                assert!(cpus.iter().any(|c| c.cpu == cur), "current CPU {cur} present in L3 topology");
++                let places = assign(&cpus, cur, cpus.len().saturating_sub(1).max(1)).expect("multi-L3 assigns");
++                assert_eq!(places.count.len(), l3.len());
++            }
++        }
++
+         /// The machine as the system describes it, read by `read` and read
+         /// again here another way: the CPUs are the ones this process may
+         /// run on, each once, and two share a cache exactly when the
+@@ -2752,102 +3142,54 @@ pub(crate) mod places {
+                 assert_eq!(here(), place);
+                 assert_eq!(near_workers(), (places.count[place] > 0).then_some(places.count[place]));
+             }
+-            // Learning, from place 1 (this thread stays on its CPU there),
+-            // on the tests' clock: every read a millisecond after the last.
++            // Deterministic L3-place planning from place 1 (this thread stays
++            // on its CPU there): without online bandit trials, every `Tree`
++            // job chooses deterministically from `places.near_tree_cap[1]`
++            // (while `Kind::Messages` adds per-thread `LAST_MESSAGES_ALL`
++            // hysteresis).
+             let near = places.count[1];
++            let cap = places.near_tree_cap[1];
+             assert!(near > 0, "four CPUs or more: place 1 has a worker");
+             let all = pool.threads;
+-            let base = now();
+-            TEST_CLOCK.with(|c| c.set(Some((base, std::time::Duration::ZERO, std::time::Duration::from_millis(1)))));
+             let len = 3 << 20;
+-            let learned = |kind: Kind, len: usize| LEARNED.with(|l| l[kind as usize][class(len)].get());
+-            let snapshot_learned = || LEARNED.with(|l| l.each_ref().map(|row| row.each_ref().map(|c| c.get())));
+-            for job in 0..2 * TRIAL {
+-                let plan = Plan::new(Kind::Tree, len, all);
+-                let want_near = job >= TRIAL;
+-                assert_eq!((plan.threads, plan.near()), (if want_near { near + 1 } else { all }, want_near), "job {job}");
+-                plan.done();
+-            }
+-            // Each job's own time is one step of the clock (1 ms); its
+-            // cycle, from the last job's end, two (the plan's read and
+-            // the end's): 2 ms for 3 MiB, 651 ns a KiB.
+-            assert_eq!(learned(Kind::Tree, len).rate, [651, 651]);
+-            // The round is all's (the rates are level), and its jobs are
+-            // not measured before its last MEASURED ahead of the trial.
+-            for job in 0..ROUND - TRIAL - MEASURED {
++            let want_near_tree = stays_near(Kind::Tree, len, cap, false);
++            let want_threads = if want_near_tree { (near + 1).min(all) } else { all };
++            for _ in 0..8 {
+                 let plan = Plan::new(Kind::Tree, len, all);
+-                assert_eq!((plan.threads, plan.near()), (all, false), "the round's job {job}");
+-                plan.done();
+-            }
+-            // The first measured: its cycle, 2 ms.
+-            Plan::new(Kind::Tree, len, all).done();
+-            assert_eq!(learned(Kind::Tree, len).rate, [651, 651]);
+-            // After another kind's job (which teaches that kind nothing
+-            // yet: its first is not measured), a job costs its own time,
+-            // 1 ms, and so after another class's of its own kind.
+-            Plan::new(Kind::Each, len, all).done();
+-            assert_eq!(learned(Kind::Each, len).rate, [0, 0]);
+-            Plan::new(Kind::Tree, len, all).done();
+-            assert_eq!(learned(Kind::Tree, len).rate, [325, 651]);
+-            let mut other_class = learned(Kind::Tree, len);
+-            other_class.rate[Reach::All as usize] = 651;
+-            LEARNED.with(|l| l[Kind::Tree as usize][class(len)].set(other_class));
+-            Plan::new(Kind::Tree, len / 4, all).done();
+-            Plan::new(Kind::Tree, len, all).done();
+-            assert_eq!(learned(Kind::Tree, len).rate, [325, 651]);
+-            // From FAR_LEN up: every thread's, and nothing learned.
+-            let before = snapshot_learned();
+-            let plan = Plan::new(Kind::Tree, FAR_LEN, all);
+-            assert_eq!((plan.threads, plan.near(), plan.learning.is_none()), (all, false, true));
+-            plan.done();
+-            assert_eq!(snapshot_learned(), before);
+-            assert!(Plan::new(Kind::Tree, FAR_LEN - 1, all).learning.is_some());
+-            // Split Pipeline::batch learns its own kind (Kind::PipelineBatch).
+-            for job in 0..2 * TRIAL {
+-                let mut bp = Plan::new(Kind::PipelineBatch, len, all);
+-                bp.in_flight = 2;
+-                assert_eq!(bp.near(), job >= TRIAL, "PipelineBatch job {job}");
+-                bp.done();
+-            }
+-            assert_eq!(learned(Kind::PipelineBatch, len).rate, [651, 651]);
+-            assert!(!Plan::new(Kind::PipelineBatch, FAR_LEN, all).near());
+-            TEST_CLOCK.with(|c| c.set(None));
+-            // Real jobs, of both reaches: the digests are right, and a
+-            // near job asks for no more workers than its place has.
++                assert_eq!((plan.threads, plan.near()), (want_threads, want_near_tree));
++            }
++            let far_plan = Plan::new(Kind::Tree, usize::MAX, all);
++            assert_eq!((far_plan.threads, far_plan.near()), (all, false));
++            assert!(!Plan::new(Kind::PipelineBatch, usize::MAX, all).near());
++            // Real jobs: the digests are right, and a near job wakes at most
++            // its place's workers.
+             let input: Vec<crate::throughput::Block> = (0..(2 << 20) / 64).map(|i| crate::throughput::Block([(i * 7) as u8; 64])).collect();
+             let bytes = crate::throughput::Block::bytes(&input);
+             let want = crate::convenience::hash(bytes);
+-            let mut nears = 0;
+-            for _ in 0..2 * TRIAL + ROUND {
+-                let reach = learned(Kind::Tree, bytes.len()).choose();
+-                assert_eq!(hash_mt(bytes, crate::Mode::Plain), want);
+-                if reach == Reach::Near {
+-                    nears += 1;
+-                    assert!(WAKES_WANTED.with(|w| w.get()).unwrap() <= near, "a near job wakes its place's workers at most");
+-                }
++            assert_eq!(hash_mt(bytes, crate::Mode::Plain), want);
++            if stays_near(Kind::Tree, bytes.len(), cap, false) {
++                assert!(WAKES_WANTED.with(|w| w.get()).unwrap() <= near, "a near job wakes its place's workers at most");
+             }
+-            assert!(nears >= 2, "a trial tries near: two jobs at the least, where the second finds it hopeless");
+             // M6 control: a mixed collection [256 KiB, 512 KiB, 256 KiB] charges
+             // Kind::Each for only the 512 KiB of small items (not the 1 MiB total)
+             // and hashes the 512 KiB large item separately under Kind::Tree.
+             let small_a = &input[..(256 << 10) / 64];
+             let big = &input[(256 << 10) / 64..(768 << 10) / 64];
+             let small_b = &input[(768 << 10) / 64..(1024 << 10) / 64];
+-            let each_before_512k = learned(Kind::Each, 512 << 10);
+-            let each_before_1m = learned(Kind::Each, 1 << 20);
+-            let tree_before_512k = learned(Kind::Tree, 512 << 10);
+             let mut outs = [[0u8; crate::OUT_LEN]; 3];
+-            crate::throughput::hash_each_multithreaded(
+-                crate::Mode::Plain,
+-                &[crate::throughput::Blocks::from(small_a), crate::throughput::Blocks::from(big), crate::throughput::Blocks::from(small_b)],
+-                &mut outs,
+-            );
++            let ((), calls) = record_plan_calls(|| {
++                crate::throughput::hash_each_multithreaded(
++                    crate::Mode::Plain,
++                    &[crate::throughput::Blocks::from(small_a), crate::throughput::Blocks::from(big), crate::throughput::Blocks::from(small_b)],
++                    &mut outs,
++                );
++            });
+             assert_eq!(outs[0], *crate::convenience::hash(crate::throughput::Block::bytes(small_a)).as_bytes());
+             assert_eq!(outs[1], *crate::convenience::hash(crate::throughput::Block::bytes(big)).as_bytes());
+             assert_eq!(outs[2], *crate::convenience::hash(crate::throughput::Block::bytes(small_b)).as_bytes());
+-            assert_ne!(learned(Kind::Each, 512 << 10), each_before_512k, "Each must charge small_bytes (512 KiB)");
+-            assert_eq!(learned(Kind::Each, 1 << 20), each_before_1m, "Each must not charge total bytes (1 MiB)");
+-            assert_ne!(learned(Kind::Tree, 512 << 10), tree_before_512k, "large item must charge Tree (512 KiB)");
++            assert!(calls.contains(&(Kind::Each, 512 << 10)), "Each must charge small_bytes (512 KiB), got {calls:?}");
++            assert!(!calls.contains(&(Kind::Each, 1 << 20)), "Each must not charge total bytes (1 MiB), got {calls:?}");
++            assert!(calls.contains(&(Kind::Tree, 512 << 10)), "large item must charge Tree (512 KiB), got {calls:?}");
+         }
+ 
+         /// A machine of `sockets` sockets, each of `caches` caches of
+@@ -2862,220 +3204,6 @@ pub(crate) mod places {
+             (0..64 * words.len()).filter(|k| words[k / 64] >> (k % 64) & 1 == 1).collect()
+         }
+ 
+-        /// A thread tries all for TRIAL jobs, then near for TRIAL, each
+-        /// judged by the fastest of its last MEASURED jobs; then it runs
+-        /// the faster, judged anew by the fastest of its last MEASURED
+-        /// jobs before the trial, and the other for the last TRIAL jobs
+-        /// of each round; a round whose trial changes nothing is followed
+-        /// by one twice as long, up to ROUND << LONGEST; when the trial
+-        /// is the faster, the thread follows from the next round, a
+-        /// round of ROUND again.
+-        #[test]
+-        fn a_thread_keeps_the_faster_reach_and_tries_the_other_each_round() {
+-            let mib = 1 << 20;
+-            let mut l = Learned::default();
+-            // What a job of a reach takes: its steady time, ten times
+-            // that for a reach's first job after the other's, and half as
+-            // much again for every third job (something else the machine
+-            // did): neither is to count.
+-            let (mut last, mut jobs) = (None, 0u32);
+-            let mut run = |l: &mut Learned, near_nanos: u64, all_nanos: u64| {
+-                let reach = l.choose();
+-                let steady = if reach == Reach::Near { near_nanos } else { all_nanos };
+-                jobs += 1;
+-                l.record(
+-                    if last != Some(reach) {
+-                        10 * steady
+-                    } else if jobs % 3 == 0 {
+-                        steady + steady / 2
+-                    } else {
+-                        steady
+-                    },
+-                    mib,
+-                );
+-                last = Some(reach);
+-                reach
+-            };
+-            // Near is nearly twice as fast (all is not hopeless, a job
+-            // half as slow again included).
+-            let first: Vec<Reach> = (0..2 * TRIAL).map(|_| run(&mut l, 100_000, 190_000)).collect();
+-            assert_eq!(first[..TRIAL as usize], [Reach::All; TRIAL as usize]);
+-            assert_eq!(first[TRIAL as usize..], [Reach::Near; TRIAL as usize]);
+-            // Nanoseconds a KiB, the fastest of each trial's measured jobs.
+-            assert_eq!(l.rate, [185, 97]);
+-            // Rounds of 16, 32, 64, 128, 256 and 256 jobs.
+-            for round in [16, 32, 64, 128, 256, 256] {
+-                for job in 0..round {
+-                    let want = if job < round - TRIAL { Reach::Near } else { Reach::All };
+-                    assert_eq!(run(&mut l, 100_000, 190_000), want, "a round of {round}, job {job}");
+-                }
+-                assert_eq!(l.rate, [185, 97], "the fastest of the measured jobs, each round");
+-            }
+-            // Near's rate is measured anew each round, by its last
+-            // MEASURED jobs before the trial: a round of slower near jobs
+-            // raises it (and all's trial, slower still, changes nothing).
+-            for _ in 0..256 {
+-                run(&mut l, 150_000, 190_000);
+-            }
+-            assert_eq!(l.rate, [185, 146]);
+-            // Now all is the faster by far: this round (256 jobs) is still
+-            // near's, its trial finds all at 9 a KiB, and the next round is
+-            // all's, of 16 jobs, then 32. Near is now hopeless (ten times
+-            // as slow): its trial ends at its first measured job, the
+-            // second, and the round with it.
+-            for job in 0..256 {
+-                let want = if job < 256 - TRIAL { Reach::Near } else { Reach::All };
+-                assert_eq!(run(&mut l, 100_000, 10_000), want, "job {job}");
+-            }
+-            assert_eq!(l.rate, [9, 97]);
+-            for round in [16, 32] {
+-                for job in 0..round - TRIAL + 2 {
+-                    let want = if job < round - TRIAL { Reach::All } else { Reach::Near };
+-                    assert_eq!(run(&mut l, 100_000, 10_000), want, "a round of {round}, job {job}");
+-                }
+-                // Near's one measured job: steady, or half as slow again.
+-                assert!(l.rate == [9, 97] || l.rate == [9, 146], "{:?}", l.rate);
+-            }
+-            // A trial twice as slow is not hopeless (nor is its job half
+-            // as slow again) and runs whole; its first job, ten times as
+-            // slow, ends nothing.
+-            for job in 0..64 {
+-                let want = if job < 64 - TRIAL { Reach::All } else { Reach::Near };
+-                assert_eq!(run(&mut l, 19_000, 10_000), want, "a round of 64, job {job}");
+-            }
+-            assert_eq!(l.rate, [9, 18]);
+-            // Hopeless again, round after round: the rounds grow on past
+-            // 256 jobs, to 4096 and no further, each trial two jobs.
+-            for round in [128, 256, 512, 1024, 2048, 4096, 4096] {
+-                for job in 0..round - TRIAL + 2 {
+-                    let want = if job < round - TRIAL { Reach::All } else { Reach::Near };
+-                    assert_eq!(run(&mut l, 100_000, 10_000), want, "a round of {round}, job {job}");
+-                }
+-            }
+-            // A trial that loses without being hopeless runs whole, and
+-            // the round after it is the longest of such rounds, 256.
+-            for round in [4096, 256, 256] {
+-                for job in 0..round {
+-                    let want = if job < round - TRIAL { Reach::All } else { Reach::Near };
+-                    assert_eq!(run(&mut l, 19_000, 10_000), want, "a round of {round}, job {job}");
+-                }
+-            }
+-            // The rates do not wrap: the longest job, the shortest length.
+-            let mut l = Learned::default();
+-            for _ in 0..2 * TRIAL + 2 {
+-                l.record(u64::MAX, 0);
+-            }
+-            assert_eq!(l.rate, [u32::MAX, u32::MAX]);
+-            assert_eq!(l.choose(), Reach::All, "level: all");
+-        }
+-
+-        /// Which jobs are measured, exactly: of each first trial's five
+-        /// jobs the last four; of a round of 16, its jobs 7 to 10 (the
+-        /// round's reach, the four before the trial) and 12 to 15 (the
+-        /// trial's last four), and no other. A measured job counts when
+-        /// it is the fastest of its four, and the first of the four
+-        /// forgets what was measured before.
+-        #[test]
+-        fn the_measured_jobs_exactly() {
+-            let mib = 1 << 20;
+-            // Every job takes 1024 ns a KiB but the one numbered `fast`,
+-            // which takes 1: the rates after `jobs` jobs.
+-            let rates = |jobs: usize, fast: usize| {
+-                let mut l = Learned::default();
+-                for job in 0..jobs {
+-                    l.record(if job == fast { 1024 } else { mib as u64 }, mib);
+-                }
+-                l.rate
+-            };
+-            // The first trials: five jobs of all, then five of near.
+-            let mut l = Learned::default();
+-            let mut first = Vec::new();
+-            for _ in 0..10 {
+-                first.push(l.choose());
+-                l.record(1, mib);
+-            }
+-            assert_eq!(first, [Reach::All, Reach::All, Reach::All, Reach::All, Reach::All, Reach::Near, Reach::Near, Reach::Near, Reach::Near, Reach::Near]);
+-            for fast in 0..10 {
+-                let want = match fast {
+-                    0 | 5 => [1024, 1024],
+-                    1..=4 => [1, 1024],
+-                    _ => [1024, 1],
+-                };
+-                assert_eq!(rates(10, fast), want, "the fast job is job {fast}");
+-            }
+-            // Level rates: the first round is all's, 16 jobs, numbered
+-            // from 10: its reach's four measured are 17 to 20, its trial
+-            // (near's) 21 to 25, of which 22 to 25 are measured.
+-            for fast in 10..26 {
+-                let want = match fast {
+-                    17..=20 => [1, 1024],
+-                    22..=25 => [1024, 1],
+-                    _ => [1024, 1024],
+-                };
+-                assert_eq!(rates(26, fast), want, "the fast job is job {fast}");
+-            }
+-            // The first of the measured forgets the old rate: a fast job
+-            // in the first trial is forgotten once the round's four are
+-            // measured, and a fast job in the round's four once the next
+-            // round's are (32 jobs: its reach's four are its jobs 23 to 26).
+-            assert_eq!(rates(16, 2), [1, 1024]);
+-            assert_eq!(rates(17, 2), [1, 1024], "job 16 is not measured");
+-            assert_eq!(rates(18, 2), [1024, 1024], "job 17 is the first of the round's four");
+-            // A trial's first measured job forgets that reach's last
+-            // trial. Near takes 10 a KiB and all 1024, but for all's job 2,
+-            // which takes 512: the rounds are near's, and the first one's
+-            // trial of all (jobs 21 to 25) forgets the 512 at job 22.
+-            let rates_near = |jobs: usize| {
+-                let mut l = Learned::default();
+-                for job in 0..jobs {
+-                    let reach = l.choose();
+-                    l.record(
+-                        if reach == Reach::Near {
+-                            10 * 1024
+-                        } else if job == 2 {
+-                            mib as u64 / 2
+-                        } else {
+-                            mib as u64
+-                        },
+-                        mib,
+-                    );
+-                }
+-                l.rate
+-            };
+-            assert_eq!(rates_near(22), [512, 10]);
+-            assert_eq!(rates_near(23), [1024, 10]);
+-            // (That round's trial is hopeless beside the fast job's rate,
+-            // and ends at its first measured job, 22: the next round
+-            // starts at job 23.)
+-            assert_eq!(rates(23 + 23, 18), [1, 1024]);
+-            assert_eq!(rates(23 + 24, 18), [1024, 1024]);
+-            // A fast job in near's trial makes the next round near's, of
+-            // 16 jobs again, whose own four (26 + 7 to 10) forget it.
+-            assert_eq!(rates(26 + 7, 23), [1024, 1]);
+-            assert_eq!(rates(26 + 8, 23), [1024, 1024]);
+-            let mut l = Learned::default();
+-            for job in 0..26 + 16 {
+-                if job >= 26 {
+-                    assert_eq!(l.choose(), if job < 26 + 11 { Reach::Near } else { Reach::All }, "job {job}");
+-                }
+-                l.record(if job == 23 { 1024 } else { mib as u64 }, mib);
+-            }
+-        }
+-
+-        /// A job's cost for learning: the time since the last such job
+-        /// ended where that is under CLOSE times the job's own, else the
+-        /// job's own.
+-        #[test]
+-        fn a_jobs_cost_is_its_cycle_where_jobs_follow_closely() {
+-            let us = std::time::Duration::from_micros;
+-            assert_eq!(cost(us(100), None, 1), 100_000);
+-            assert_eq!(cost(us(100), Some(us(150)), 1), 150_000);
+-            assert_eq!(cost(us(100), Some(us(6399)), 1), 6_399_000);
+-            assert_eq!(cost(us(100), Some(us(6400)), 1), 100_000, "CLOSE times the job: a gap");
+-            assert_eq!(cost(us(100), Some(us(5_000_000)), 1), 100_000);
+-            assert_eq!(cost(us(0), Some(us(0)), 1), 0);
+-        }
+-
+         #[test]
+         fn cache_size_parsing_and_near_tree_cap_thresholds() {
+             assert_eq!(parse_cache_size("32768K\n"), Some(32 * 1024 * 1024));
+@@ -3087,12 +3215,23 @@ pub(crate) mod places {
+             assert_eq!(parse_cache_size("badK"), None);
+             assert_eq!(near_tree_cap_for(15, 32 * 1024 * 1024), 8 * 1024 * 1024);
+             assert_eq!(near_tree_cap_for(7, 32 * 1024 * 1024), 8 * 1024 * 1024);
+-            assert_eq!(near_tree_cap_for(6, 32 * 1024 * 1024), 0, "places under 8 threads keep learning");
+-            assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN - 1), 0, "undersized L3 keeps learning");
++            assert_eq!(near_tree_cap_for(6, 32 * 1024 * 1024), 0, "places under 8 threads run across all places");
++            assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN - 1), 0, "undersized L3 runs across all places");
+             assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN), MIN_SPLIT_LEN);
+-            let cap = near_tree_cap_for(15, 32 * 1024 * 1024);
+-            assert!(stays_near(Kind::Tree, cap, cap, false));
+-            assert!(!stays_near(Kind::Tree, cap + 1, cap, false));
++            let cap = near_tree_cap_for(15, 32 * 1024 * 1024); // 8 MiB (L3 / 4 of 32 MiB CCX)
++            // Kind::Tree writes only a 32-byte digest and stays local up to L3 / 2 (16 MiB).
++            assert!(stays_near(Kind::Tree, 16 * 1024 * 1024, cap, false), "16 MiB fits half of 32 MiB L3");
++            assert!(!stays_near(Kind::Tree, 16 * 1024 * 1024 + 1, cap, false), "> L3 / 2 spans all CCXs");
++            assert!(!stays_near(Kind::Tree, 32 * 1024 * 1024, cap, false));
++            assert!(!stays_near(Kind::Tree, 4 * 1024 * 1024, 0, false));
++            // Kind::Each and Kind::PipelineBatch stay local up to L3 / 4 (8 MiB).
++            assert!(stays_near(Kind::Each, cap, cap, false));
++            assert!(!stays_near(Kind::Each, cap + 1, cap, false));
++            assert!(!stays_near(Kind::Each, 4 * 1024 * 1024, 0, false));
++            assert!(stays_near(Kind::PipelineBatch, cap, cap, false));
++            assert!(!stays_near(Kind::PipelineBatch, cap + 1, cap, false));
++            assert!(!stays_near(Kind::PipelineBatch, 4 * 1024 * 1024, 0, false));
++            // Kind::Messages uses L3/4..3*L3/4 hysteresis.
+             assert!(stays_near(Kind::Messages, 24 * 1024 * 1024, cap, false), "16 MiB + 8 MiB digests fits 3/4 of 32 MiB L3");
+             assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024 + 1, cap, false));
+             assert!(stays_near(Kind::Messages, 8 * 1024 * 1024, cap, true), "after an all-CCX layer, <= L3/4 returns near");
+@@ -3100,8 +3239,79 @@ pub(crate) mod places {
+             assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024, cap, true), "after an all-CCX layer, 24 MiB stays all-CCX");
+             assert!(!stays_near(Kind::Messages, 48 * 1024 * 1024, cap, false), "1M x 16 B leaves + 32 MiB digests exceeds L3");
+             assert!(!stays_near(Kind::Messages, 4 * 1024 * 1024, 0, false));
+-            assert!(!stays_near(Kind::Each, 4 * 1024 * 1024, cap, false));
+-            assert!(!stays_near(Kind::PipelineBatch, 4 * 1024 * 1024, cap, false));
++            // Zero-length/zero-cap guard and extreme lengths across all kinds.
++            for kind in [Kind::Tree, Kind::Each, Kind::PipelineBatch, Kind::Messages] {
++                assert!(!stays_near(kind, 0, 0, false));
++                assert!(!stays_near(kind, 0, 0, true));
++                assert!(stays_near(kind, 0, cap, false));
++                assert!(stays_near(kind, 0, cap, true));
++                assert!(!stays_near(kind, usize::MAX, cap, false));
++                assert!(!stays_near(kind, usize::MAX, cap, true));
++            }
++            // Artificial oversized caps exercise saturating arithmetic cleanly.
++            assert!(stays_near(Kind::Tree, usize::MAX, usize::MAX / 2 + 1, false));
++            assert!(stays_near(Kind::Messages, usize::MAX, usize::MAX / 3 + 1, false));
++
++            // Full `Plan::new` integration test on a controlled 32 MiB L3 CCX
++            // (11 near workers -> 12 threads, cap = 8 MiB): verifies `all == 1`
++            // preserves locality (used by Pipeline::batch), `Tree` <= 16 MiB,
++            // and `Kind::Messages` TLS hysteresis unaffected by interleaved
++            // `Tree`/`Each`/`PipelineBatch` calls.
++            with_near_info(Some((11, cap)), || {
++                let p_pipe_in = Plan::new(Kind::PipelineBatch, 8 << 20, 1);
++                assert_eq!((p_pipe_in.threads, p_pipe_in.near()), (1, true), "all == 1 must preserve near hint");
++                let p_pipe_over = Plan::new(Kind::PipelineBatch, (8 << 20) + 1, 1);
++                assert_eq!((p_pipe_over.threads, p_pipe_over.near()), (1, false));
++
++                let p_tree_16 = Plan::new(Kind::Tree, 16 << 20, 48);
++                assert_eq!((p_tree_16.threads, p_tree_16.near()), (12, true));
++                let p_tree_over = Plan::new(Kind::Tree, (16 << 20) + 1, 48);
++                assert_eq!((p_tree_over.threads, p_tree_over.near()), (48, false));
++
++                // Messages hysteresis sequence with interleaved non-message calls:
++                // 16 MiB (fresh -> Near), 25 MiB (> 24 MiB -> All), 16 MiB (stays All),
++                // interleaved Tree/Each/PipelineBatch do not reset LAST_MESSAGES_ALL,
++                // 16 MiB (still All), 8 MiB (<= L3/4 -> Near), 16 MiB (now Near).
++                let p_msg_fresh = Plan::new(Kind::Messages, 16 << 20, 48);
++                assert_eq!((p_msg_fresh.threads, p_msg_fresh.near()), (12, true));
++                assert!(!Plan::new(Kind::Messages, 25 << 20, 48).near());
++                assert!(!Plan::new(Kind::Messages, 16 << 20, 48).near(), "previous All keeps 16 MiB All");
++                assert!(Plan::new(Kind::Tree, 8 << 20, 48).near());
++                assert!(Plan::new(Kind::Each, 4 << 20, 48).near());
++                assert!(Plan::new(Kind::PipelineBatch, 4 << 20, 1).near());
++                assert!(!Plan::new(Kind::Messages, 16 << 20, 48).near(), "interleaved non-message jobs must not clear hysteresis");
++                assert!(Plan::new(Kind::Messages, 8 << 20, 48).near(), "<= L3/4 returns Near");
++                assert!(Plan::new(Kind::Messages, 16 << 20, 48).near(), "after returning Near, 16 MiB stays Near");
++            });
++        }
++
++        /// Mixed collection `[256 KiB, 512 KiB, 256 KiB]` charges `Kind::Each`
++        /// only for the 512 KiB of small items (not the 1 MiB total) and plans
++        /// the 512 KiB large item separately under `Kind::Tree`, independent
++        /// of native multi-CCX topology on multithreaded pools.
++        #[test]
++        fn mixed_collection_plans_small_bytes_separately_from_large_items() {
++            crate::initialize_multithreaded(None);
++            let input: Vec<crate::throughput::Block> = (0..(1 << 20) / 64).map(|i| crate::throughput::Block([(i * 11) as u8; 64])).collect();
++            let small_a = &input[..(256 << 10) / 64];
++            let big = &input[(256 << 10) / 64..(768 << 10) / 64];
++            let small_b = &input[(768 << 10) / 64..(1024 << 10) / 64];
++            let mut outs = [[0u8; crate::OUT_LEN]; 3];
++            let ((), calls) = record_plan_calls(|| {
++                crate::throughput::hash_each_multithreaded(
++                    crate::Mode::Plain,
++                    &[crate::throughput::Blocks::from(small_a), crate::throughput::Blocks::from(big), crate::throughput::Blocks::from(small_b)],
++                    &mut outs,
++                );
++            });
++            assert_eq!(outs[0], *crate::convenience::hash(crate::throughput::Block::bytes(small_a)).as_bytes());
++            assert_eq!(outs[1], *crate::convenience::hash(crate::throughput::Block::bytes(big)).as_bytes());
++            assert_eq!(outs[2], *crate::convenience::hash(crate::throughput::Block::bytes(small_b)).as_bytes());
++            if pool().threads > 1 {
++                assert!(calls.contains(&(Kind::Each, 512 << 10)), "Each must plan small_bytes (512 KiB), got {calls:?}");
++                assert!(!calls.contains(&(Kind::Each, 1 << 20)), "Each must not plan total bytes (1 MiB), got {calls:?}");
++                assert!(calls.contains(&(Kind::Tree, 512 << 10)), "large item must plan Tree (512 KiB), got {calls:?}");
++            }
+         }
+ 
+         /// On every system the pool settles (with places or without), and
+@@ -3121,75 +3331,13 @@ pub(crate) mod places {
+             assert!(!stays(true) && stays(false));
+         }
+ 
+-        /// The size classes: by the length's highest bit from 512 KiB to
+-        /// 128 MiB, shorter and longer with the first and the last.
+-        #[test]
+-        fn the_size_classes() {
+-            for (len, want) in [
+-                (0usize, 0),
+-                (1, 0),
+-                (1 << 16, 0),
+-                ((1 << 17) - 1, 0),
+-                (1 << 17, 1),
+-                (1 << 18, 2),
+-                (1 << 19, 3),
+-                (1 << 20, 4),
+-                (3 << 20, 5),
+-                (1 << 26, 10),
+-                ((1 << 27) - 1, 10),
+-                (1 << 27, 11),
+-                (1 << 30, 11),
+-                (usize::MAX, 11),
+-            ] {
+-                assert_eq!(class(len), want, "len={len}");
+-            }
+-        }
+-
+-        #[test]
+-        fn pipelined_learning_ignores_stale_reach_and_burst_drains() {
+-            let mut l = Learned::default();
+-            for _ in 0..TRIAL {
+-                assert_eq!(l.choose(), Reach::All);
+-                l.record_for(Reach::All, 200, 1024);
+-            }
+-            assert_eq!(l.choose(), Reach::Near);
+-            // A stale in-flight All completion after flipping to Near must not
+-            // advance or corrupt Near's measurement.
+-            l.record_for(Reach::All, 5, 1024);
+-            assert_eq!(l.choose(), Reach::Near);
+-            for _ in 0..TRIAL {
+-                l.record_for(Reach::Near, 100, 1024);
+-            }
+-            assert_eq!(l.choose(), Reach::Near, "Near won (100 < 200 ns/KiB)");
+-
+-            let mut reuse = Learned::default();
+-            for _ in 0..TRIAL {
+-                reuse.record_for(Reach::All, 50, 1024);
+-            }
+-            for _ in 0..TRIAL {
+-                reuse.record_for(Reach::Near, 250, 1024);
+-            }
+-            assert_eq!(reuse.choose(), Reach::All, "All won (50 < 250 ns/KiB)");
+-
+-            let job = std::time::Duration::from_micros(800);
+-            let burst = std::time::Duration::from_nanos(99_999);
+-            let edge = std::time::Duration::from_micros(100); // 100 * 2 * 4 == 800
+-            let steady = std::time::Duration::from_micros(400);
+-            assert_eq!(cost(job, Some(burst), 2), 800_000, "burst drain falls back to job time");
+-            assert_eq!(cost(job, Some(edge), 2), 100_000, "exact cycle*in_flight*4 == job is kept");
+-            assert_eq!(cost(job, Some(steady), 2), 400_000, "steady pipelined cycle is kept");
+-            assert_eq!(cost(job, Some(burst), 1), 99_999, "sequential in_flight=1 preserves cost");
+-        }
+-
+         /// Where the workers have no places (this machine's tests: none
+-        /// are set under test), a plan is every thread's and learns
+-        /// nothing.
++        /// are set under test), a plan uses every thread deterministically.
+         #[test]
+         fn without_places_a_plan_is_every_threads() {
+             if PLACES.get().is_none() {
+                 let plan = Plan::new(Kind::Tree, 1 << 20, 7);
+-                assert_eq!((plan.threads, plan.near(), plan.learning.is_none()), (7, false, true));
+-                plan.done();
++                assert_eq!((plan.threads, plan.near()), (7, false));
+             }
+         }
+ 
+@@ -3462,9 +3610,9 @@ impl Pool {
+     }
+ 
+     /// How a job of `len` bytes of `kind` runs: the threads it is cut
+-    /// for and wakes, its caller among them. Where the workers have places
+-    /// that is every thread or the caller's place's alone, whichever this
+-    /// thread has found faster for such jobs (`places::Learned`).
++    /// for and wakes, its caller among them. On well-staffed multi-CCX
++    /// places, chooses deterministically from detected L3 cache size
++    /// (`places::stays_near`); otherwise uses every thread.
+     fn plan(&self, kind: places::Kind, len: usize) -> places::Plan {
+         places::Plan::new(kind, len, self.threads)
+     }
+@@ -3488,6 +3636,8 @@ impl Pool {
+     /// finds nothing.
+     fn serve(&self, me: usize) -> ! {
+         let mut placed = false;
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        let mut ccx_confined = false;
+         let mut turn = sources::Turn::default();
+         loop {
+             #[cfg(target_os = "linux")]
+@@ -3505,6 +3655,10 @@ impl Pool {
+                         placed = places::take(me);
+                     }
+                     let woke = self.park.park_unless(me, || stays_avoiding(placed, me, skipped_src));
++                    // Clear the deferral core tag on wake so this worker is not
++                    // permanently blacklisted from SMT-avoidance wakeups after
++                    // migrating to another physical core.
++                    self.worker_cores[me].store(places::NO_CORE, Ordering::Relaxed);
+                     skipped_src.release_sibling_slot(me);
+                     if woke {
+                         self.park.pay_owed();
+@@ -3513,7 +3667,11 @@ impl Pool {
+                 }
+                 sources::Step::Empty => {}
+             }
+-            #[cfg(not(target_os = "linux"))]
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            if sources::run_one_win(&mut turn, me, &mut ccx_confined) {
++                continue;
++            }
++            #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
+             if sources::run_one(&mut turn) {
+                 continue;
+             }
+@@ -3525,6 +3683,13 @@ impl Pool {
+             if !placed {
+                 placed = places::take(me);
+             }
++            // On 64-bit Windows, release CCX confinement before parking once no
++            // stream remains open (while staying confined across short parks
++            // while a stream is open).
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            if ccx_confined && !sources::open() && places::set_ccx_confined(me, false) {
++                ccx_confined = false;
++            }
+             // Park unless work shows (crate::park's handshake); woken, pay
+             // the wakes owed before working.
+             // (A worker not yet in its place does not park once the places
+@@ -3630,6 +3795,11 @@ pub(crate) mod sources {
+         /// Whether the current job stays with the workers of its caller's
+         /// place (a job under FAR_LEN, where workers have places).
+         near: core::sync::atomic::AtomicBool,
++        /// On 64-bit Windows, byte footprint of this `Pipeline`'s room pool
++        /// (`limits.rooms * ROOM_LEN`), set once at registration so wakes
++        /// avoid pinning oversized room pools (`> min_l3_bytes`) onto one CCX.
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        room_bytes: AtomicUsize,
+         /// Physical core of the active pipeline publisher on Linux SMT hosts
+         /// (`places::NO_CORE` when inactive; BLAKE3 #237), isolated on its own
+         /// 128-byte line to prevent false sharing with `finish.published`.
+@@ -3657,7 +3827,13 @@ pub(crate) mod sources {
+     /// What a claim takes: a stream's task, a pipeline's action, or a run
+     /// of a job's pieces (`n` from `index`, consecutive).
+     pub(crate) enum Item {
+-        Action { run: unsafe fn(*const (), u64, bool), context: *const (), arg: u64 },
++        Action {
++            run: unsafe fn(*const (), u64, bool),
++            context: *const (),
++            arg: u64,
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            confine_ccx: bool,
++        },
+         Pieces(*const Job<'static>, usize, usize),
+     }
+ 
+@@ -3671,6 +3847,8 @@ pub(crate) mod sources {
+                 job: AtomicPtr::new(core::ptr::null_mut()),
+                 base: AtomicUsize::new(0),
+                 near: core::sync::atomic::AtomicBool::new(false),
++                #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++                room_bytes: AtomicUsize::new(0),
+                 #[cfg(target_os = "linux")]
+                 producer_core: Aligned128(core::sync::atomic::AtomicU16::new(places::NO_CORE)),
+                 #[cfg(target_os = "linux")]
+@@ -3726,17 +3904,48 @@ pub(crate) mod sources {
+             let _ = copying;
+         }
+ 
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        #[inline(always)]
++        pub(crate) fn set_room_bytes(&self, bytes: usize) {
++            self.room_bytes.store(bytes, Ordering::Relaxed);
++        }
++
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        #[inline(always)]
++        fn rooms_fit_l3(&self) -> bool {
++            places::rooms_fit_l3(self.room_bytes.load(Ordering::Relaxed))
++        }
++
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        #[inline(always)]
++        fn rooms_exceed_l3(&self) -> bool {
++            places::rooms_exceed_l3(self.room_bytes.load(Ordering::Relaxed))
++        }
++
++        /// Test convenience wrapper around [`Self::publish_actions_with_confine`]
++        /// with `confine_ccx = false`.
++        ///
++        /// # Safety
++        ///
++        /// Same as [`Self::publish_actions_with_confine`].
++        #[cfg(test)]
++        pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], near: bool) {
++            // Sound: caller upholds `publish_actions_with_confine`'s identical safety contract.
++            unsafe { self.publish_actions_with_confine(context, args, near, false) };
++        }
++
+         /// Publish one or more pipeline actions in order with one Release
+-        /// store and one fence, then wake parked workers only where awake
+-        /// workers fall short of the items waiting.
++        /// store and one fence, recording each ticket's 64-bit Windows CCX
++        /// confinement policy (`confine_ccx`), then wake parked workers only
++        /// where awake workers fall short of the items waiting.
+         ///
+         /// # Safety
+         ///
+         /// This source must be an action source with a single publisher at a
+         /// time, and every `(context, arg)` pair published must be safe for the
+         /// source's bound runner to invoke once with its `use_sme2` flag.
+-        pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], near: bool) {
+-            crate::action_ring::publish_slice(&self.actions, &self.finish.published, &self.claimed, context, args, near);
++        pub(crate) unsafe fn publish_actions_with_confine(&self, context: *const (), args: &[u64], near: bool, confine_ccx: bool) {
++            crate::action_ring::publish_slice_with_confine(&self.actions, &self.finish.published, &self.claimed, context, args, near, confine_ccx);
+             core::sync::atomic::fence(Ordering::SeqCst);
+             let pool = pool();
+             if pool.sme2 {
+@@ -3774,7 +3983,7 @@ pub(crate) mod sources {
+         /// if any remains.
+         pub(crate) fn run_waiting_action(&self) -> bool {
+             match self.take() {
+-                Some(Item::Action { run, context, arg }) => {
++                Some(Item::Action { run, context, arg, .. }) => {
+                     // Sound: `publish_actions` published live `(context, arg)` valid until completion for `self.action_run`.
+                     unsafe { run(context, arg & !ACTION_SME2, false) };
+                     true
+@@ -3817,8 +4026,16 @@ pub(crate) mod sources {
+         /// Claim the next published item, if any.
+         pub(crate) fn take(&self) -> Option<Item> {
+             if let Some(run) = self.action_run {
+-                let (_, context, arg) = crate::action_ring::take_one(&self.actions, &self.finish.published, &self.claimed)?;
+-                return Some(Item::Action { run, context, arg });
++                #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++                {
++                    let (_, context, arg, confine_ccx) = crate::action_ring::take_one_win(&self.actions, &self.finish.published, &self.claimed)?;
++                    return Some(Item::Action { run, context, arg, confine_ccx });
++                }
++                #[cfg(not(all(target_os = "windows", target_pointer_width = "64")))]
++                {
++                    let (_, context, arg) = crate::action_ring::take_one(&self.actions, &self.finish.published, &self.claimed)?;
++                    return Some(Item::Action { run, context, arg });
++                }
+             }
+             let mut c = self.claimed.load(Ordering::Acquire);
+             loop {
+@@ -3869,13 +4086,20 @@ pub(crate) mod sources {
+                     let pc = self.producer_core.load(Ordering::Relaxed);
+                     if pc != places::NO_CORE {
+                         let cores = &pool.worker_cores;
+-                        let all_asleep = pool.park.parked_count() == pool.workers();
+-                        if !pool.park.wake_one_filtered(false, all_asleep, |w| cores[w].load(Ordering::Relaxed) != pc) && all_asleep {
++                        // Prefer a parked worker off the producer's physical core,
++                        // but always fall back to an unconditional wake so
++                        // `wake_for_waiting` upholds its progress guarantee.
++                        if !pool.park.wake_one_filtered(false, true, |w| cores[w].load(Ordering::Relaxed) != pc) {
+                             pool.park.wake_one();
+                         }
+                         return;
+                     }
+                 }
++                #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++                if self.rooms_exceed_l3() {
++                    pool.park.wake_one_any();
++                    return;
++                }
+                 pool.park.wake_one();
+             }
+         }
+@@ -4017,29 +4241,7 @@ pub(crate) mod sources {
+         cursor: u32,
+     }
+ 
+-    /// Run one item from any source: whether there was one. The walk
+-    /// begins at slot 0 every time, so a worker serves the lowest
+-    /// registered source until it holds no item, then the next: each call
+-    /// gets the whole pool and finishes soon, and its caller submits the
+-    /// next; the shares two callers get are fair because a job's pieces
+-    /// are claimed in microseconds and the next job is published later
+-    /// (pool_fairness: 1.0-1.1, #213, #215). Serving the sources in turn
+-    /// instead cost the shared cells 6-16% on an i7-12700K (lent 1 MiB
+-    /// +15.6% in every one of 64 pairs; #241): each call then waits for
+-    /// the other's pieces before its last one finishes. When two or more
+-    /// wait and a worker is parked, this one wakes the next first (the
+-    /// chain).
+-    ///
+-    /// That argument is of calls that end. A Pipeline that streams
+-    /// publishes its next item before its last is taken, so a source in a
+-    /// higher slot could wait behind it for as long as it streamed (a
+-    /// 1 MiB message of a second Pipeline, waited for under an executor
+-    /// that sleeps: from 9 ms to 8 s on a Ryzen 7 7700X, where alone it
+-    /// took 50 us; an audit's measurement of November 19). So after every [`TURN`] items a worker
+-    /// takes one in turn: that walk begins where its last such walk ended,
+-    /// and goes round. One source alone is served as before, and several
+-    /// each get a share of every worker that their slot does not decide
+-    /// (the same message then took about 1 ms).
++    /// Outcome of one Linux worker poll (`run_one_for`).
+     #[cfg(target_os = "linux")]
+     pub(crate) enum Step {
+         Ran,
+@@ -4129,11 +4331,22 @@ pub(crate) mod sources {
+         Step::Ran
+     }
+ 
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
+     pub(crate) fn run_one(turn: &mut Turn) -> bool {
+         run_one_from(turn, serve)
+     }
+ 
++    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++    pub(crate) fn run_one_win(turn: &mut Turn, me: usize, ccx_confined: &mut bool) -> bool {
++        run_one_from(turn, |source, item| {
++            let want = matches!(item, Item::Action { confine_ccx: true, .. }) && source.rooms_fit_l3();
++            if want != *ccx_confined && places::set_ccx_confined(me, want) {
++                *ccx_confined = want;
++            }
++            serve(source, item);
++        })
++    }
++
+     /// [`run_one`]'s walk, with `serve` what is done with the item taken
+     /// (the test's way in: a recording `serve`).
+     #[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
+@@ -4175,7 +4388,20 @@ pub(crate) mod sources {
+                 park.wake_if_place_asleep();
+             }
+         }
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++        {
++            if source.rooms_exceed_l3() {
++                if waiting >= 2 {
++                    noted(Noted::WakeTry);
++                    park.wake_one_any();
++                }
++            } else if waiting >= 2 {
++                wake_speculative(park, source.front_action_near());
++            } else if waiting == 1 {
++                park.wake_if_place_asleep();
++            }
++        }
++        #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
+         if waiting >= 2 {
+             wake_speculative(park, source.front_action_near());
+         } else if waiting == 1 {
+@@ -4225,7 +4451,18 @@ pub(crate) mod sources {
+                 };
+                 wake_speculative_avoiding(&pool().park, near, waiting >= 12, avoid_core);
+             }
+-            #[cfg(not(target_os = "linux"))]
++            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
++            {
++                match item {
++                    Item::Action { .. } if source.rooms_exceed_l3() => {
++                        noted(Noted::WakeTry);
++                        pool().park.wake_one_any();
++                    }
++                    Item::Action { .. } => wake_speculative(&pool().park, source.front_action_near()),
++                    Item::Pieces(..) => wake_speculative(&pool().park, source.near.load(Ordering::Relaxed)),
++                }
++            }
++            #[cfg(not(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"))))]
+             {
+                 let near = match item {
+                     Item::Action { .. } => source.front_action_near(),
+@@ -4235,7 +4472,7 @@ pub(crate) mod sources {
+             }
+         }
+         match item {
+-            Item::Action { run, context, arg } => {
++            Item::Action { run, context, arg, .. } => {
+                 // Sound: `publish_actions` published live `(context, arg)` valid until completion for this source's runner.
+                 unsafe { run(context, arg & !ACTION_SME2, false) };
+             }
+@@ -4812,8 +5049,8 @@ impl Task {
+                 let digests = unsafe { core::slice::from_raw_parts_mut(m.out as *mut [u8; crate::OUT_LEN], count) };
+                 // Sound: the Pipeline keeps a validated `Prepared` batch's
+                 // slots alive until the group publishes `completed_epoch`.
+-                let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot) };
+-                tree.hash_many(&part, digests);
++                let batch = unsafe { blake3_servil_core::__private::batch_from_checked_slots(bytes, message_len, slot) };
++                tree.hash_many(&batch, digests);
+             }
+             return;
+         }
+@@ -4863,7 +5100,7 @@ fn sme2_serve() -> ! {
+     loop {
+         if let Some(item) = sources::take_stream_item() {
+             match item {
+-                sources::Item::Action { run, context, arg } => {
++                sources::Item::Action { run, context, arg, .. } => {
+                     let sme2 = arg & sources::ACTION_SME2 != 0;
+                     // Sound: `publish_actions` published live `(context, arg)` valid until completion for this source's runner.
+                     unsafe { run(context, arg & !sources::ACTION_SME2, sme2) };
+@@ -4955,7 +5192,7 @@ mod test {
+         // The core's own tests initialize on their first call; a test here says so.
+         crate::initialize();
+         let key = [93u8; KEY_LEN];
+-        let context_key = crate::throughput::context_key("parallel merge test");
++        let context_key = crate::ContextKey::new("parallel merge test");
+         let mut golden = crate::test::Golden::new("threads_lanes_simd_merge");
+         for (threads, len) in [(3, MIN_SPLIT_LEN + 1025), (2, (64 << 20) + 1)] {
+             let pieces = cut_subtrees(len, threads);
+@@ -4965,7 +5202,7 @@ mod test {
+             let placed: Vec<ChainingValue> =
+                 whole.iter().zip(&cvs).map(|(p, bytes)| ChainingValue::at(level_of(p.len as u64), (p.offset / p.len) as u64, *bytes)).collect();
+             let last = LastCv::at((end.offset / CHUNK_LEN) as u64, end.len as u64, cvs[whole.len()]);
+-            for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKeyWith(&context_key)] {
++            for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&context_key)] {
+                 let got = merge_root(&pieces, &mut placed.clone(), last, &TreeHasher::new(mode), len);
+                 golden.add(got.as_bytes());
+             }
+@@ -5035,7 +5272,8 @@ mod test {
+         let context = "equal queue members";
+         let counts: &[usize] = &[2, 3, 4, 7, 8, 15, 16, 17, 63, MEMBERS];
+         let offsets: &[usize] = &[0, 1, 7, 63];
+-        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(context)];
++        let ck = crate::ContextKey::new(context);
++        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&ck)];
+         let mut golden = crate::test::Golden::new("equal_members");
+         for len in [64, 128, 192, 256, 512, 1024] {
+             for &count in counts {
+@@ -5101,7 +5339,7 @@ mod test {
+     fn grouped_variable_members_dispatch_and_match_reference() {
+         crate::initialize();
+         let key = [0x42u8; 32];
+-        let modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("grouped variable members")];
++        let modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&crate::ContextKey::new("grouped variable members"))];
+         let cases: &[(&str, &[usize], bool)] = &[
+             ("32B x 16", &[32; 16], true),
+             ("100B x 8", &[100; 8], true),
+@@ -5341,7 +5579,6 @@ mod test {
+         assert_eq!(saturated, usize::MAX);
+         let plan = pool().plan(places::Kind::Each, saturated);
+         assert!(plan.threads >= 1);
+-        plan.done();
+     }
+ 
+     /// In an ordinary (un-forked) subprocess where the fork flag is marked,
+@@ -6050,15 +6287,15 @@ mod test {
+                 hash_mt(&input[..len], crate::Mode::Keyed(&key)),
+                 "keyed len = {len}"
+             );
+-            let context_key = crate::throughput::context_key("lanes test");
++            let context_key = crate::ContextKey::new("lanes test");
+             assert_eq!(
+                 *{
+-                    let mut hasher = Hasher::new(crate::Mode::DeriveKeyWith(&context_key));
++                    let mut hasher = Hasher::new(crate::Mode::DeriveKey(&context_key));
+                     hasher.update(&input[..len]);
+                     hasher.finalize()
+                 }
+                 .as_bytes(),
+-                *hash_mt(&input[..len], crate::Mode::DeriveKeyWith(&context_key)).as_bytes(),
++                *hash_mt(&input[..len], crate::Mode::DeriveKey(&context_key)).as_bytes(),
+                 "derive len = {len}"
+             );
+         }
+

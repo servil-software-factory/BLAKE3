@@ -1,0 +1,1646 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0-addendum`, partition `add-04-fv-tcb-asm-generators`, covering changes from `72a025047c0db92479f854808f11ed97b78b000b` to `ab30e086f9e2ad7653d0481e21e63e8e8fcbf1ba` (`b3:g7kpawcwwkr0qexh25y86cvpxbg2j6krdqje1xr87cm73ntqz191`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/docs/verification-scorecard.md b/docs/verification-scorecard.md
+index fd86c65c..22013999 100644
+--- a/docs/verification-scorecard.md
++++ b/docs/verification-scorecard.md
+@@ -22,7 +22,7 @@ and assumption ledger.
+ | Gate | Current Count | Source |
+ | --- | --- | --- |
+ | C2SP BLAKE3 Lean 4 specification lemmas/theorems | **7** | `c2sp/BLAKE3/*.lean` |
+-| Standalone Rust API specification claims | **25** | `spec/lean/AxiomCheck.lean` |
++| Standalone Rust API specification claims | **26** | `spec/lean/AxiomCheck.lean` |
+ | Shipped Rust files audited for `Sound:` / `Debug-only:` | **52** | `tools/unsafe_reasons.py` |
+ | Crash-only MIR Drop configs (`standard` / `build-std`) | **14** / **4** | `tools/verify/check_mir_drops.py` |
+ | Allowlisted MIR `Drop` impls | **2** (`src/platform.rs` (`Sme2Turn`), `src/self_test.rs` (`Failed`)) | `tools/verify/check_mir_drops.py` |
+@@ -32,32 +32,32 @@ and assumption ledger.
+ 
+ | Suite | Driver | Entry Roots | Proved Claims | Planted Controls |
+ | --- | --- | ---: | ---: | ---: |
+-| `aarch64` | `tools/verify/api/check.py` | 22 | 141 | 68 |
++| `aarch64` | `tools/verify/api/check.py` | 22 | 138 | 68 |
+ | `hasher` | `tools/verify/api/hasher_check.py` | 9 | 16 | 6 |
+-| `extra` | `tools/verify/api/extra_check.py` | 21 | 27 | 11 |
++| `extra` | `tools/verify/api/extra_check.py` | 21 | 26 | 11 |
+ | `threads` | `tools/verify/api/threads_check.py` | 24 | 26 | 12 |
+ | `inc` | `tools/verify/api/inc_check.py` | 13 | 25 | 11 |
+ | `tree` | `tools/verify/api/tree_check.py` | 16 | 29 | 17 |
+-| `batch` | `tools/verify/api/batch_check.py` | 19 | 32 | 19 |
++| `batch` | `tools/verify/api/batch_check.py` | 20 | 32 | 19 |
+ | `range` | `tools/verify/api/range_check.py` | 5 | 7 | 13 |
+ | `merkle` | `tools/verify/api/merkle_check.py` | 15 | 20 | 21 |
+-| `hex` | `tools/verify/api/hex_check.py` | 13 | 16 | 20 |
++| `hex` | `tools/verify/api/hex_check.py` | 12 | 14 | 16 |
+ | `output` | `tools/verify/api/output_check.py` | 15 | 26 | 25 |
+-| `core_complete` | `tools/verify/api/core_complete_check.py` | 32 | 72 | 39 |
+-| `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
++| `core_complete` | `tools/verify/api/core_complete_check.py` | 31 | 70 | 37 |
++| `stdio` | `tools/verify/api/stdio_check.py` | 13 | 44 | 23 |
+ | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
+-| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **480** | **291** |
++| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **475** | **285** |
+ 
+ ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
+ 
+-Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`) under release machine-code checks supported by `run.py`:
++Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/475** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**337/475** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
+ 
+ | Classification | Count | Premises |
+ | --- | ---: | --- |
+-| Checked against release machine code | **5** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short` |
++| Checkable against release machine code (`--arm-chunk`, CI) | **5** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short` |
+ | Open assumptions (`assumed`) | **7** | `Dispatch.Laws`, `HashAll.Pairs`, `Serial.Prefetch`, `Tweak.Groups`, `Walk.Batches`, `Walk.Laws`, `pair result` |
+ | Caller obligations (`caller`) | **1** | `Ready` |
+-| Standard-library axioms (`std`) | **1** | `HashAll.Flag` |
++| Standard-library hypotheses (`std`) | **1** | `HashAll.Flag` |
+ 
+ ## Layer 3 — Z3 Assembly & Machine-Code Kernel Proofs
+ 
+diff --git a/spec/lean/AxiomCheck.lean b/spec/lean/AxiomCheck.lean
+index 0169657b..fb99f60d 100644
+--- a/spec/lean/AxiomCheck.lean
++++ b/spec/lean/AxiomCheck.lean
+@@ -2,9 +2,10 @@ import Theorems
+ 
+ /-! Strict axiom audit for `Blake3ServilCore` and `Theorems`. -/
+ 
+-#print axioms Blake3ServilCore.deriveKey_eq_deriveKeyWith_contextKey
+-#print axioms Blake3ServilCore.hash_deriveKey_eq_deriveKeyWith
+-#print axioms Blake3ServilCore.compressAt_deriveKey_eq_deriveKeyWith
++#print axioms Blake3ServilCore.domain_fromMode_plain
++#print axioms Blake3ServilCore.domain_fromMode_keyed
++#print axioms Blake3ServilCore.domain_fromMode_deriveKey
++#print axioms Blake3ServilCore.treeHasher_deriveKey_eq_c2sp
+ #print axioms Blake3ServilCore.compressor_onThisCore_compressAt
+ #print axioms Blake3ServilCore.compressor_onThisCore_compressAtTrunc16
+ #print axioms Blake3ServilCore.compressor_onThisCore_compressManyAt
+diff --git a/spec/lean/Blake3ServilCore.lean b/spec/lean/Blake3ServilCore.lean
+index c707bae1..01adaad8 100644
+--- a/spec/lean/Blake3ServilCore.lean
++++ b/spec/lean/Blake3ServilCore.lean
+@@ -33,16 +33,16 @@ def MAX_MESSAGE_LEN : Nat := 2 ^ 64 - 1
+     offset `64 * t` (`64 * t < 2^64`, i.e., `t < 2^58`). -/
+ def XOF_COUNTER_LIMIT : Nat := 2 ^ 58
+ 
+-/-! ## Modes, Prepared Domains, and `context_key` -/
++/-! ## Modes, Prepared Domains, and `ContextKey::new` -/
+ 
+-/-- Exact model of `blake3_servil_core::Mode<'a>`. -/
++/-- Executable byte-array model of `blake3_servil_core::Mode<'a>`, restricted
++    to its fixed-width key inputs by `Mode.valid`. -/
+ inductive Mode where
+   | plain
+   | keyed (key : ByteArray)
+-  | deriveKey (context : ByteArray)
+-  | deriveKeyWith (contextKey : ByteArray)
++  | deriveKey (contextKey : ByteArray)
+ 
+-/-- `throughput::context_key(context) -> ContextKey`:
++/-- `ContextKey::new(context) -> ContextKey`:
+     32-byte key derived from `context` under `IV` with `DERIVE_KEY_CONTEXT`. -/
+ def contextKey (context : ByteArray) : ByteArray :=
+   Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT context OUT_LEN
+@@ -52,15 +52,13 @@ structure Domain where
+   key : Vector Blake3.Word 8
+   flags : Blake3.Word
+ 
+-/-- Derive the prepared 8-word key and domain flag word for `mode`. -/
++/-- Derive the prepared 8-word key and domain flag word for `mode` in `O(1)`. -/
+ def Domain.fromMode : Mode → Domain
+   | .plain =>
+       { key := Blake3.IV, flags := 0 }
+   | .keyed k =>
+       { key := Blake3.wordsLE k 0 8, flags := Blake3.KEYED_HASH }
+-  | .deriveKey ctx =>
+-      { key := Blake3.wordsLE (contextKey ctx) 0 8, flags := Blake3.DERIVE_KEY_MATERIAL }
+-  | .deriveKeyWith ck =>
++  | .deriveKey ck =>
+       { key := Blake3.wordsLE ck 0 8, flags := Blake3.DERIVE_KEY_MATERIAL }
+ 
+ /-! ## Low-level Single-Block Compression (`Compressor`) -/
+@@ -281,18 +279,23 @@ structure CoreApiImpl where
+   xofRead : Mode → ByteArray → Nat → Nat → ByteArray
+ 
+ /-- Rust input-domain validity predicate for `Mode`:
+-    `Mode.keyed` and `Mode.deriveKeyWith` require a 32-byte (`KEY_LEN`) key/context key;
+-    `Mode.plain` and `Mode.deriveKey` accept any byte string. -/
++    `Mode.keyed` and `Mode.deriveKey` require a 32-byte (`KEY_LEN`) key/context key;
++    `Mode.plain` carries no key. -/
+ def Mode.valid : Mode → Prop
+   | .plain => True
+   | .keyed k => k.size = KEY_LEN
+-  | .deriveKey _ => True
+-  | .deriveKeyWith ck => ck.size = KEY_LEN
++  | .deriveKey ck => ck.size = KEY_LEN
++
++/-- Fixed input widths accepted by `Compressor::compress_many_at<N, OUT>`
++    in Rust (matching `tools/verify/api/Tweak.lean`: `16`, `32`, or `64` bytes). -/
++def TweakWidth (n : Nat) : Prop :=
++  n = 16 ∨ n = 32 ∨ n = 64
+ 
+ /-- Soundness contract tying any `CoreApiImpl` to the normative C2SP BLAKE3
+     specification in `Blake3ServilCore` across Rust's exact input domain:
+-    - `m.valid`: `k.size = 32` for `Mode.keyed` / `Mode.deriveKeyWith`,
++    - `m.valid`: `k.size = 32` for `Mode.keyed` / `Mode.deriveKey` (`ContextKey`),
+     - `inp.size ≤ 64` for `Compressor` single-block operations,
++    - uniform `TweakWidth n` (`16`, `32`, or `64` bytes) for `compress_many_at`,
+     - `steps < 2^32` (`u32`) and non-wrapping `u64` counters for iterated chains
+       and Merkle paths (`auth.length ≤ 32`),
+     - uniform message lengths `≤ MAX_MESSAGE_LEN` for `TreeHasher::hash_many`,
+@@ -303,10 +306,10 @@ structure CoreApiContract (impl : CoreApiImpl) : Prop where
+   compressAtTrunc16_spec : ∀ m own inp ctr, m.valid → inp.size ≤ BLOCK_LEN →
+     impl.compressAtTrunc16 m own inp ctr = (Compressor.new m).compressAtTrunc16 inp ctr
+   compressManyAt_spec : ∀ m own inps ctrs, m.valid →
+-    inps.length = ctrs.length → (∀ x ∈ inps, x.size ≤ BLOCK_LEN) →
++    inps.length = ctrs.length → (∃ n, TweakWidth n ∧ ∀ x ∈ inps, x.size = n) →
+     impl.compressManyAt m own inps ctrs = (Compressor.new m).compressManyAt inps ctrs
+   compressManyAtTrunc16_spec : ∀ m own inps ctrs, m.valid →
+-    inps.length = ctrs.length → (∀ x ∈ inps, x.size ≤ BLOCK_LEN) →
++    inps.length = ctrs.length → (∃ n, TweakWidth n ∧ ∀ x ∈ inps, x.size = n) →
+     impl.compressManyAtTrunc16 m own inps ctrs = (Compressor.new m).compressManyAtTrunc16 inps ctrs
+   compressChains16Trunc16_spec : ∀ m own init ctrs steps, m.valid →
+     init.length = ctrs.length → (∀ x ∈ init, x.size = 16) →
+diff --git a/spec/lean/Theorems.lean b/spec/lean/Theorems.lean
+index a7f95823..da50b48b 100644
+--- a/spec/lean/Theorems.lean
++++ b/spec/lean/Theorems.lean
+@@ -4,7 +4,7 @@ import Blake3ServilCore
+ # Theorems for `Blake3ServilCore`
+ 
+ Machine-checked Lean 4.36.0 theorems establishing:
+-1. Mode/context-key equivalence (`Mode.deriveKey ctx` ≡ `Mode.deriveKeyWith (contextKey ctx)`).
++1. Mode/context-key domain flags (`Domain.fromMode` on `.plain`, `.keyed`, `.deriveKey`).
+ 2. Observational transparency of `.onThisCore` across `Compressor`, `TreeHasher`, and `Hasher`.
+ 3. Output sizes and 16-byte truncation identity (`compressAtTrunc16 = (compressAt ...).extract 0 16`).
+ 4. **Single-block counter-tweak XOF equivalence (`compressAt_eq_xof_for_counter_lt_2_58`)**:
+@@ -43,18 +43,27 @@ theorem byteArray_extract_extract (b : ByteArray) (n m : Nat) (h : m ≤ n) :
+   simp only [Array.toList_extract, List.extract_eq_take_drop, List.drop_zero,
+              Nat.sub_zero, List.take_take, Nat.min_eq_left h]
+ 
+-/-! ## 1. Mode & Context-Key Equivalence -/
++/-! ## 1. Mode & Context-Key Domain Flags -/
+ 
+-theorem deriveKey_eq_deriveKeyWith_contextKey (ctx : ByteArray) :
+-    Domain.fromMode (.deriveKey ctx) = Domain.fromMode (.deriveKeyWith (contextKey ctx)) := rfl
++theorem domain_fromMode_plain :
++    Domain.fromMode .plain = { key := Blake3.IV, flags := 0 } := rfl
+ 
+-theorem hash_deriveKey_eq_deriveKeyWith (ctx msg : ByteArray) :
+-    (TreeHasher.new (.deriveKey ctx)).hash msg =
+-    (TreeHasher.new (.deriveKeyWith (contextKey ctx))).hash msg := rfl
++theorem domain_fromMode_keyed (k : ByteArray) :
++    Domain.fromMode (.keyed k) = { key := Blake3.wordsLE k 0 8, flags := Blake3.KEYED_HASH } := rfl
+ 
+-theorem compressAt_deriveKey_eq_deriveKeyWith (ctx inp : ByteArray) (ctr : UInt64) :
+-    (Compressor.new (.deriveKey ctx)).compressAt inp ctr =
+-    (Compressor.new (.deriveKeyWith (contextKey ctx))).compressAt inp ctr := rfl
++theorem domain_fromMode_deriveKey (ck : ByteArray) :
++    Domain.fromMode (.deriveKey ck) = { key := Blake3.wordsLE ck 0 8, flags := Blake3.DERIVE_KEY_MATERIAL } := rfl
++
++/-- End-to-end key-derivation composition: `ContextKey::new(context)` followed by
++    `TreeHasher::new(Mode::DeriveKey(&ck)).hash(material)` equals C2SP BLAKE3
++    key derivation (`BLAKE3(wordsLE(BLAKE3(IV, DERIVE_KEY_CONTEXT, context, 32)), DERIVE_KEY_MATERIAL, material, 32)`). -/
++theorem treeHasher_deriveKey_eq_c2sp (context material : ByteArray) :
++    (TreeHasher.new (.deriveKey (contextKey context))).hash material =
++      Blake3.blake3
++        (Blake3.wordsLE (Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT context OUT_LEN) 0 8)
++        Blake3.DERIVE_KEY_MATERIAL
++        material
++        OUT_LEN := rfl
+ 
+ /-! ## 2. Observational Transparency of `onThisCore` -/
+ 
+diff --git a/tools/api.py b/tools/api.py
+index 5338f2a6..b841faf2 100644
+--- a/tools/api.py
++++ b/tools/api.py
+@@ -43,7 +43,7 @@ from pathlib import Path
+ 
+ LIFECYCLES = {
+     "blake3_servil_core": ("tests/lifecycle.rs", {"Hasher", "OutputReader"}),
+-    "blake3_servil_multithreaded": ("threads/tests/lifecycle.rs", {"Pipeline", "Room", "Message", "Lent"}),
++    "blake3_servil_multithreaded": ("threads/tests/lifecycle.rs", {"Pipeline", "ScopedPipeline", "Room", "Message"}),
+ }
+ 
+ 
+@@ -328,11 +328,14 @@ def check_page(page_path, page, listed):
+     and exact parity with rustdoc's generated listing."""
+     import difflib
+ 
+-    matches = list(re.finditer(r"(?m)^## Crate root\n\n", page))
+-    if len(matches) != 1:
+-        raise ValueError(f'{page_path}: expected one "## Crate root" heading, found {len(matches)}')
+-    preamble = page[: matches[0].start()]
+-    shown = page[matches[0].end() :]
++    headings = list(re.finditer(r"(?m)^## Crate root[ \t]*$", page))
++    if len(headings) != 1:
++        raise ValueError(f'{page_path}: expected one "## Crate root" heading, found {len(headings)}')
++    heading = headings[0]
++    if not page[heading.end() :].startswith("\n\n"):
++        raise ValueError(f'{page_path}: expected a blank line after "## Crate root"')
++    preamble = page[: heading.start()]
++    shown = page[heading.end() + 2 :]
+     if re.search(r"(?m)^(### |```rust$)", preamble):
+         raise ValueError(
+             f'{page_path}: found generated API heading or rust code block before "## Crate root" '
+diff --git a/tools/gen_output_neon.py b/tools/gen_output_neon.py
+index 7c71bc5f..ebe735d5 100644
+--- a/tools/gen_output_neon.py
++++ b/tools/gen_output_neon.py
+@@ -84,7 +84,10 @@ def emit_load_cv_quad(lane_base, dst_base):
+     return L
+ 
+ 
+-def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
++SCHED_REGS = (5, 6, 7, 8, 11, 12, 13, 14)
++
++
++def neon_quad_g_rolled(base_reg, ai, bi, ci, di, msg_reg, rx, ry):
+     a = f"v{base_reg + ai}"
+     b = f"v{base_reg + bi}"
+     c = f"v{base_reg + ci}"
+@@ -93,7 +96,7 @@ def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
+     e = lambda inst: L.append(f"    {inst}")
+     doff = F_DSPILL + 16 * (di - 12)
+     e(f"ldr q29, [sp, #{doff}]")
+-    e(f"ldr q28, [sp, #{msg_base + 16 * mx}]")
++    e(f"ldr q28, [{msg_reg}, x{rx}]")
+     e(f"add {a}.4s, {a}.4s, v28.4s")
+     e(f"add {a}.4s, {a}.4s, {b}.4s")
+     e(f"eor v29.16b, v29.16b, {a}.16b")
+@@ -102,7 +105,7 @@ def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
+     e(f"eor {b}.16b, {b}.16b, {c}.16b")
+     e(f"shl {t}.4s, {b}.4s, #20")
+     e(f"sri {t}.4s, {b}.4s, #12")
+-    e(f"ldr q28, [sp, #{msg_base + 16 * my}]")
++    e(f"ldr q28, [{msg_reg}, x{ry}]")
+     e(f"add {a}.4s, {a}.4s, v28.4s")
+     e(f"add {a}.4s, {a}.4s, {t}.4s")
+     e(f"eor v29.16b, v29.16b, {a}.16b")
+@@ -115,20 +118,20 @@ def neon_quad_g(base_reg, ai, bi, ci, di, msg_base, mx, my):
+     return L
+ 
+ 
+-def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base):
++def neon_quad_half_step_rolled(base_reg, spill_d, quads, msg_reg):
+     if spill_d:
+         out = []
+         for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
+-            out.extend(neon_quad_g(base_reg, ai, bi, ci, di, msg_base, sched[base + k], sched[base + k + 1]))
++            out.extend(neon_quad_g_rolled(base_reg, ai, bi, ci, di, msg_reg, SCHED_REGS[k], SCHED_REGS[k + 1]))
+         return out
+-    cols = [(f"v{base_reg + ai}", f"v{base_reg + bi}", f"v{base_reg + ci}", f"v{base_reg + di}", sched[base + k], sched[base + k + 1])
++    cols = [(f"v{base_reg + ai}", f"v{base_reg + bi}", f"v{base_reg + ci}", f"v{base_reg + di}", SCHED_REGS[k], SCHED_REGS[k + 1])
+             for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
+     home = [b for _, b, _, _, _, _ in cols]
+     at, spare = list(home), "v30"
+     out = []
+     e = lambda inst: out.append(f"    {inst}")
+-    for a, _, _, _, mx, _ in cols:
+-        e(f"ldr q28, [sp, #{msg_base + 16 * mx}]")
++    for a, _, _, _, rx, _ in cols:
++        e(f"ldr q28, [{msg_reg}, x{rx}]")
+         e(f"add {a}.4s, {a}.4s, v28.4s")
+     for a, b, _, _, _, _ in cols:
+         e(f"add {a}.4s, {a}.4s, {b}.4s")
+@@ -144,8 +147,8 @@ def neon_quad_half_step(base_reg, spill_d, quads, sched, base, msg_base):
+         e(f"shl {spare}.4s, {at[j]}.4s, #20")
+         e(f"sri {spare}.4s, {at[j]}.4s, #12")
+         at[j], spare = spare, at[j]
+-    for a, _, _, _, _, my in cols:
+-        e(f"ldr q28, [sp, #{msg_base + 16 * my}]")
++    for a, _, _, _, _, ry in cols:
++        e(f"ldr q28, [{msg_reg}, x{ry}]")
+         e(f"add {a}.4s, {a}.4s, v28.4s")
+     for j in range(4):
+         e(f"add {cols[j][0]}.4s, {cols[j][0]}.4s, {at[j]}.4s")
+@@ -214,6 +217,8 @@ def emit_kernel(name):
+         e(f"movk w6, #{w >> 16}, lsl #16")
+         e(f"str w6, [sp, #{F_ROT8 + i}]")
+     e(f"ldr q31, [sp, #{F_ROT8}]")
++    e(f"add x9, sp, #{F_MSG0}")
++    e(f"add x10, sp, #{F_MSG1}")
+ 
+     L.append(f"{loop_lbl}:")
+ 
+@@ -248,12 +253,22 @@ def emit_kernel(name):
+         e(f"ldrb w6, [x0, #{24 * (4 + i) + 17}]")
+         e(f"str w6, [sp, #{F_DSPILL + 48 + 4 * i}]")
+ 
+-    # 4. 7 dual-quad NEON rounds.
+-    for r in range(7):
+-        sched = SCHEDULE[r]
+-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+-            L.extend(neon_quad_half_step(0, False, quads, sched, base, F_MSG0))
+-            L.extend(neon_quad_half_step(16, True, quads, sched, base, F_MSG1))
++    # 4. Rolled 7 dual-quad NEON rounds (-1,730 lines / -7 KiB L1i).
++    # Load the 8 byte offsets for each half-step once into caller-saved GPRs
++    # and reuse them across both units via register-indexed `ldr q28, [x9/x10, xR]`.
++    rnd_lbl = f"L_{name}_rnd"
++    sched_lbl = f"L_{name}_sched"
++    e(f"adr x4, {sched_lbl}")
++    e("mov w3, #7")
++    L.append(f"{rnd_lbl}:")
++    for quads, base in ((COLS, 0), (DIAGS, 8)):
++        for k, r in enumerate(SCHED_REGS):
++            e(f"ldrb w{r}, [x4, #{base + k}]")
++        L.extend(neon_quad_half_step_rolled(0, False, quads, "x9"))
++        L.extend(neon_quad_half_step_rolled(16, True, quads, "x10"))
++    e("add x4, x4, #16")
++    e("subs w3, w3, #1")
++    e(f"b.ne {rnd_lbl}")
+ 
+     # 5. Feed-forward & store 8 contiguous 32-byte digests.
+     for i in range(8):
+@@ -276,6 +291,10 @@ def emit_kernel(name):
+     e(f"add sp, sp, #{FRAME}")
+     L.append(f"{done_lbl}:")
+     e("ret")
++    L.append(".p2align 4")
++    L.append(f"{sched_lbl}:")
++    for row in SCHEDULE:
++        L.append("    .byte " + ", ".join(str(16 * w) for w in row))
+     L.append(f".globl _{name}_end")
+     L.append(f".globl {name}_end")
+     L.append(f"_{name}_end:")
+diff --git a/tools/gen_packed_x86.py b/tools/gen_packed_x86.py
+index b41db032..5b264044 100644
+--- a/tools/gen_packed_x86.py
++++ b/tools/gen_packed_x86.py
+@@ -852,142 +852,6 @@ def emit_hoist_r0_col_ymm(L, col, key_reg, d_init_insn, stack_offs, mx_expr=None
+         e(f"vmovdqa ymmword ptr [rsp + {off}], ymm0")
+ 
+ 
+-def emit_avx512_tweak_chain16(name):
+-    """16-lane AVX-512 fused multi-step chain kernel (trunc16):
+-    16 B counter-tweak chain (t increments +1/step, blen=16, R0 Cols 2&3 hoisted).
+-    Zero stack spills inside step loop: m0..3 in zmm16..19, ctr in zmm20..21."""
+-    L = [
+-        ".p2align 6",
+-        f".global {name}",
+-        f".hidden {name}",
+-        f".type {name}, @function",
+-        f"{name}:",
+-        ".cfi_startproc",
+-    ]
+-    e = lambda s: L.append(f"    {s}")
+-    done_lbl = f".L_{name}_done"
+-    g_lbl = f".L_{name}_grp"
+-    s_lbl = f".L_{name}_step"
+-    nwords = 4
+-
+-    e("endbr64")
+-    e("test rsi, rsi")
+-    e(f"jz {done_lbl}")
+-    e("mov rax, rcx")
+-    e("shr rax, 32")
+-    e("test eax, eax")
+-    e(f"jz {done_lbl}")
+-
+-    e("push r12")
+-    L.append(".cfi_def_cfa_offset 16")
+-    L.append(".cfi_offset r12, -16")
+-    e("push r13")
+-    L.append(".cfi_def_cfa_offset 24")
+-    L.append(".cfi_offset r13, -24")
+-    e("mov r13d, eax")  # r13d = steps
+-
+-    emit_hoist_r0_col_zmm(L, 2, "rdx", "mov r12d, 16", ("zmm22", "zmm23", "zmm24", "zmm25"))
+-    emit_hoist_r0_col_zmm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", ("zmm26", "zmm27", "zmm28", "zmm29"))
+-    e("mov eax, 1")
+-    e("vpbroadcastd zmm30, eax")
+-    e("vpxord zmm31, zmm31, zmm31")
+-
+-    L.append(".p2align 5")
+-    L.append(f"{g_lbl}:")
+-    for p in range(4):
+-        e(f"vmovdqu32 zmm{16 + p}, zmmword ptr [rdi + {64 * p}]")
+-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm0", "zmm1", "zmm2", "zmm3"))
+-    emit_avx512_load_counters(L, "zmm20", "zmm21", "zmm0", "zmm1", 0)
+-
+-    e("mov r10d, r13d")  # step counter
+-    L.append(".p2align 5")
+-    L.append(f"{s_lbl}:")
+-    for i in (0, 1, 4, 5):
+-        e(f"vpbroadcastd zmm{i}, dword ptr [rdx + {4 * i}]")
+-    for i in (0, 1):
+-        e(f"mov eax, {IV[i]}")
+-        e(f"vpbroadcastd zmm{8 + i}, eax")
+-    e("vmovdqa32 zmm12, zmm20")
+-    e("vmovdqa32 zmm13, zmm21")
+-    e("vmovdqa32 zmm2, zmm22")
+-    e("vmovdqa32 zmm6, zmm23")
+-    e("vmovdqa32 zmm10, zmm24")
+-    e("vmovdqa32 zmm14, zmm25")
+-    e("vmovdqa32 zmm3, zmm26")
+-    e("vmovdqa32 zmm7, zmm27")
+-    e("vmovdqa32 zmm11, zmm28")
+-    e("vmovdqa32 zmm15, zmm29")
+-
+-    for r in range(7):
+-        sched = SCHEDULE[r]
+-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+-            active = quads[:2] if (r == 0 and base == 0) else quads
+-            cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
+-                    for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2))]
+-            for a, _, _, _, mx, _ in cols:
+-                if mx < nwords:
+-                    e(f"vpaddd {a}, {a}, zmm{16 + mx}")
+-            for a, b, _, _, _, _ in cols:
+-                e(f"vpaddd {a}, {a}, {b}")
+-            for a, _, _, d, _, _ in cols:
+-                e(f"vpxord {d}, {d}, {a}")
+-            for _, _, _, d, _, _ in cols:
+-                e(f"vprord {d}, {d}, 16")
+-            for _, _, c, d, _, _ in cols:
+-                e(f"vpaddd {c}, {c}, {d}")
+-            for _, b, c, _, _, _ in cols:
+-                e(f"vpxord {b}, {b}, {c}")
+-            for _, b, _, _, _, _ in cols:
+-                e(f"vprord {b}, {b}, 12")
+-            for a, _, _, _, _, my in cols:
+-                if my < nwords:
+-                    e(f"vpaddd {a}, {a}, zmm{16 + my}")
+-            for a, b, _, _, _, _ in cols:
+-                e(f"vpaddd {a}, {a}, {b}")
+-            for a, _, _, d, _, _ in cols:
+-                e(f"vpxord {d}, {d}, {a}")
+-            for _, _, _, d, _, _ in cols:
+-                e(f"vprord {d}, {d}, 8")
+-            for _, _, c, d, _, _ in cols:
+-                e(f"vpaddd {c}, {c}, {d}")
+-            for _, b, c, _, _, _ in cols:
+-                e(f"vpxord {b}, {b}, {c}")
+-            for _, b, _, _, _, _ in cols:
+-                e(f"vprord {b}, {b}, 7")
+-
+-    for i in range(4):
+-        e(f"vpxord zmm{16 + i}, zmm{i}, zmm{8 + i}")
+-    e("dec r10d")
+-    e(f"jz .L_{name}_store")
+-    e("vpaddd zmm20, zmm20, zmm30")
+-    e("vpcmpeqd k1, zmm20, zmm31")
+-    e("vpaddd zmm21{k1}, zmm21, zmm30")
+-    e(f"jmp {s_lbl}")
+-
+-    L.append(f".L_{name}_store:")
+-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm0", "zmm1", "zmm2", "zmm3"))
+-    for p in range(4):
+-        e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{16 + p}")
+-    e("add rdi, 256")
+-    e("add r8, 256")
+-    e("add r9, 128")
+-    e("dec rsi")
+-    e(f"jnz {g_lbl}")
+-
+-    e("vzeroupper")
+-    e("pop r13")
+-    L.append(".cfi_def_cfa_offset 16")
+-    L.append(".cfi_restore r13")
+-    e("pop r12")
+-    L.append(".cfi_def_cfa_offset 8")
+-    L.append(".cfi_restore r12")
+-    L.append(f"{done_lbl}:")
+-    e("ret")
+-    L.append(".cfi_endproc")
+-    L.append(f".size {name}, .-{name}")
+-    return "\n".join(L)
+-
+-
+ def emit_avx512_mem_rolled_rounds(L, name, x32, sched_sym, rounds, f_mb, ptr_reg, cnt_reg, idx0_reg, idx1_reg, bcast_off=None):
+     """Emit rolled AVX-512 rounds (6 for rounds 1..6 after hoisted Round 0, or 7 for
+     all rounds 0..6) reading clamped message offsets from `sched_sym`."""
+@@ -1064,395 +928,6 @@ def emit_avx512_mem_rolled_rounds(L, name, x32, sched_sym, rounds, f_mb, ptr_reg
+     e(f"jnz {rnd_lbl}")
+ 
+ 
+-def emit_avx512_tweak_chain16_x32(name):
+-    """32-lane double-pumped (2x16 interleaved) AVX-512 fused multi-step chain kernel (trunc16):
+-    Group A in zmm0..15, Group B in zmm16..31 (zero state spills)."""
+-    nwords = 4
+-    F_MA = 0       # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +256
+-    F_MB = 320     # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +576
+-    F_TA = 640     # 2 x 64 = 128 B
+-    F_TB = 768     # 2 x 64 = 128 B
+-    F_C23 = 896    # 8 x 64 = 512 B (Col 2 & Col 3)
+-    F_K01 = 1408   # 6 x 64 = 384 B (k0, k1, k4, k5, iv0, iv1)
+-    F_ONE = 1792   # 64 B
+-    F_ZER = 1856   # 64 B
+-    FRAME = 1920
+-    L = [
+-        ".p2align 6",
+-        f".global {name}",
+-        f".hidden {name}",
+-        f".type {name}, @function",
+-        f"{name}:",
+-        ".cfi_startproc",
+-    ]
+-    e = lambda s: L.append(f"    {s}")
+-    done_lbl = f".L_{name}_done"
+-    g_lbl = f".L_{name}_grp"
+-    s_lbl = f".L_{name}_step"
+-
+-    e("endbr64")
+-    e("test rsi, rsi")
+-    e(f"jz {done_lbl}")
+-    e("mov rax, rcx")
+-    e("shr rax, 32")
+-    e("test eax, eax")
+-    e(f"jz {done_lbl}")
+-
+-    e("push rbp")
+-    L.append(".cfi_def_cfa_offset 16")
+-    L.append(".cfi_offset rbp, -16")
+-    e("push r12")
+-    L.append(".cfi_def_cfa_offset 24")
+-    L.append(".cfi_offset r12, -24")
+-    e("push r13")
+-    L.append(".cfi_def_cfa_offset 32")
+-    L.append(".cfi_offset r13, -32")
+-    e("mov rbp, rsp")
+-    L.append(".cfi_def_cfa_register rbp")
+-    e("mov r13d, eax")
+-    e("and rsp, -64")
+-    e(f"sub rsp, {FRAME}")
+-
+-    emit_hoist_r0_col_zmm(L, 2, "rdx", "mov r12d, 16", [F_C23 + 64 * i for i in range(4)], use_stack=True)
+-    emit_hoist_r0_col_zmm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", [F_C23 + 256 + 64 * i for i in range(4)], use_stack=True)
+-    for idx, ki in enumerate((0, 1, 4, 5)):
+-        e(f"vpbroadcastd zmm0, dword ptr [rdx + {4 * ki}]")
+-        e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 64 * idx}], zmm0")
+-    for idx in (0, 1):
+-        e(f"mov eax, {IV[idx]}")
+-        e("vpbroadcastd zmm0, eax")
+-        e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 256 + 64 * idx}], zmm0")
+-    e("mov eax, 1")
+-    e("vpbroadcastd zmm0, eax")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_ONE}], zmm0")
+-    e("vpxord zmm0, zmm0, zmm0")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_ZER}], zmm0")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 256}], zmm0")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 256}], zmm0")
+-
+-    L.append(".p2align 5")
+-    L.append(f"{g_lbl}:")
+-    for in_off, dst_off in ((0, F_MA), (256, F_MB)):
+-        emit_avx512_load(L, 16, in_off=in_off)
+-        for i in range(4):
+-            e(f"vmovdqa32 zmmword ptr [rsp + {dst_off + 64 * i}], zmm{16 + i}")
+-    emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 0)
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TA}], zmm0")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TA + 64}], zmm1")
+-    emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 128)
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TB}], zmm0")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_TB + 64}], zmm1")
+-
+-    e("mov r10d, r13d")
+-    L.append(".p2align 5")
+-    L.append(f"{s_lbl}:")
+-    for idx, zi in enumerate((0, 1, 4, 5)):
+-        e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_K01 + 64 * idx}]")
+-        e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
+-    for idx, zi in enumerate((8, 9)):
+-        e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_K01 + 256 + 64 * idx}]")
+-        e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
+-    e(f"vmovdqa32 zmm12, zmmword ptr [rsp + {F_TA}]")
+-    e(f"vmovdqa32 zmm13, zmmword ptr [rsp + {F_TA + 64}]")
+-    e(f"vmovdqa32 zmm28, zmmword ptr [rsp + {F_TB}]")
+-    e(f"vmovdqa32 zmm29, zmmword ptr [rsp + {F_TB + 64}]")
+-    for idx, zi in enumerate((2, 6, 10, 14, 3, 7, 11, 15)):
+-        e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_C23 + 64 * idx}]")
+-        e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
+-
+-    # Round 0 (Columns 2 & 3 hoisted), then rolled Rounds 1..6 via .Lsched_packed16.
+-    sched = SCHEDULE[0]
+-    for quads, base in ((COLS, 0), (DIAGS, 8)):
+-        active = quads[:2] if base == 0 else quads
+-        colsA = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
+-                 for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2))]
+-        colsB = [(f"zmm{16 + ai}", f"zmm{16 + bi}", f"zmm{16 + ci}", f"zmm{16 + di}", sched[base + k], sched[base + k + 1])
+-                 for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2))]
+-        for (aA, _, _, _, mx, _), (aB, _, _, _, _, _) in zip(colsA, colsB):
+-            if mx < nwords:
+-                e(f"vpaddd {aA}, {aA}, zmmword ptr [rsp + {F_MA + 64 * mx}]")
+-                e(f"vpaddd {aB}, {aB}, zmmword ptr [rsp + {F_MB + 64 * mx}]")
+-        for (aA, bA, _, _, _, _), (aB, bB, _, _, _, _) in zip(colsA, colsB):
+-            e(f"vpaddd {aA}, {aA}, {bA}")
+-            e(f"vpaddd {aB}, {aB}, {bB}")
+-        for (aA, _, _, dA, _, _), (aB, _, _, dB, _, _) in zip(colsA, colsB):
+-            e(f"vpxord {dA}, {dA}, {aA}")
+-            e(f"vpxord {dB}, {dB}, {aB}")
+-        for (_, _, _, dA, _, _), (_, _, _, dB, _, _) in zip(colsA, colsB):
+-            e(f"vprord {dA}, {dA}, 16")
+-            e(f"vprord {dB}, {dB}, 16")
+-        for (_, _, cA, dA, _, _), (_, _, cB, dB, _, _) in zip(colsA, colsB):
+-            e(f"vpaddd {cA}, {cA}, {dA}")
+-            e(f"vpaddd {cB}, {cB}, {dB}")
+-        for (_, bA, cA, _, _, _), (_, bB, cB, _, _, _) in zip(colsA, colsB):
+-            e(f"vpxord {bA}, {bA}, {cA}")
+-            e(f"vpxord {bB}, {bB}, {cB}")
+-        for (_, bA, _, _, _, _), (_, bB, _, _, _, _) in zip(colsA, colsB):
+-            e(f"vprord {bA}, {bA}, 12")
+-            e(f"vprord {bB}, {bB}, 12")
+-        for (aA, _, _, _, _, my), (aB, _, _, _, _, _) in zip(colsA, colsB):
+-            if my < nwords:
+-                e(f"vpaddd {aA}, {aA}, zmmword ptr [rsp + {F_MA + 64 * my}]")
+-                e(f"vpaddd {aB}, {aB}, zmmword ptr [rsp + {F_MB + 64 * my}]")
+-        for (aA, bA, _, _, _, _), (aB, bB, _, _, _, _) in zip(colsA, colsB):
+-            e(f"vpaddd {aA}, {aA}, {bA}")
+-            e(f"vpaddd {aB}, {aB}, {bB}")
+-        for (aA, _, _, dA, _, _), (aB, _, _, dB, _, _) in zip(colsA, colsB):
+-            e(f"vpxord {dA}, {dA}, {aA}")
+-            e(f"vpxord {dB}, {dB}, {aB}")
+-        for (_, _, _, dA, _, _), (_, _, _, dB, _, _) in zip(colsA, colsB):
+-            e(f"vprord {dA}, {dA}, 8")
+-            e(f"vprord {dB}, {dB}, 8")
+-        for (_, _, cA, dA, _, _), (_, _, cB, dB, _, _) in zip(colsA, colsB):
+-            e(f"vpaddd {cA}, {cA}, {dA}")
+-            e(f"vpaddd {cB}, {cB}, {dB}")
+-        for (_, bA, cA, _, _, _), (_, bB, cB, _, _, _) in zip(colsA, colsB):
+-            e(f"vpxord {bA}, {bA}, {cA}")
+-            e(f"vpxord {bB}, {bB}, {cB}")
+-        for (_, bA, _, _, _, _), (_, bB, _, _, _, _) in zip(colsA, colsB):
+-            e(f"vprord {bA}, {bA}, 7")
+-            e(f"vprord {bB}, {bB}, 7")
+-    emit_avx512_mem_rolled_rounds(L, name, True, ".Lsched_packed16", 6, F_MB, "r11", "r12d", "rax", "rcx")
+-
+-    for i in range(4):
+-        e(f"vpxord zmm{i}, zmm{i}, zmm{8 + i}")
+-        e(f"vpxord zmm{16 + i}, zmm{16 + i}, zmm{24 + i}")
+-    e("dec r10d")
+-    e(f"jz .L_{name}_store")
+-    for i in range(4):
+-        e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 64 * i}], zmm{i}")
+-        e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * i}], zmm{16 + i}")
+-    e(f"vmovdqa32 zmm4, zmmword ptr [rsp + {F_ONE}]")
+-    e(f"vmovdqa32 zmm5, zmmword ptr [rsp + {F_ZER}]")
+-    for ft in (F_TA, F_TB):
+-        e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {ft}]")
+-        e("vpaddd zmm0, zmm0, zmm4")
+-        e("vpcmpeqd k1, zmm0, zmm5")
+-        e(f"vmovdqa32 zmm1, zmmword ptr [rsp + {ft + 64}]")
+-        e("vpaddd zmm1{k1}, zmm1, zmm4")
+-        e(f"vmovdqa32 zmmword ptr [rsp + {ft}], zmm0")
+-        e(f"vmovdqa32 zmmword ptr [rsp + {ft + 64}], zmm1")
+-    e(f"jmp {s_lbl}")
+-
+-    L.append(f".L_{name}_store:")
+-    L.extend(transpose4x4("zmm0", "zmm1", "zmm2", "zmm3", "zmm8", "zmm9", "zmm10", "zmm11"))
+-    for p in range(4):
+-        e(f"vmovdqu32 zmmword ptr [r8 + {64 * p}], zmm{p}")
+-    L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm0", "zmm1", "zmm2", "zmm3"))
+-    for p in range(4):
+-        e(f"vmovdqu32 zmmword ptr [r8 + {256 + 64 * p}], zmm{16 + p}")
+-    e("add rdi, 512")
+-    e("add r8, 512")
+-    e("add r9, 256")
+-    e("dec rsi")
+-    e(f"jnz {g_lbl}")
+-
+-    e("vzeroupper")
+-    e("mov rsp, rbp")
+-    L.append(".cfi_def_cfa_register rsp")
+-    e("pop r13")
+-    L.append(".cfi_def_cfa_offset 24")
+-    L.append(".cfi_restore r13")
+-    e("pop r12")
+-    L.append(".cfi_def_cfa_offset 16")
+-    L.append(".cfi_restore r12")
+-    e("pop rbp")
+-    L.append(".cfi_def_cfa_offset 8")
+-    L.append(".cfi_restore rbp")
+-    e("ret")
+-    L.append(f"{done_lbl}:")
+-    e("ret")
+-    L.append(".cfi_endproc")
+-    L.append(f".size {name}, .-{name}")
+-    return "\n".join(L)
+-
+-
+-def emit_avx2_tweak_chain16(name):
+-    """8-lane AVX2 fused multi-step chain kernel (trunc16)."""
+-    nwords = 4
+-    F_M = 0       # 4 x 32 = 128 B + 32 B prologue-zeroed slot at +128
+-    F_TD = 160    # 4 x 32 = 128 B
+-    F_T = 288     # 2 x 32 = 64 B
+-    F_C23 = 352   # 8 x 32 = 256 B
+-    F_K01 = 608   # 6 x 32 = 192 B
+-    F_ONE = 800   # 32 B
+-    F_ZER = 832   # 32 B
+-    F_SCR = 864   # 32 B
+-    FRAME = 896
+-    L = [
+-        ".p2align 6",
+-        f".global {name}",
+-        f".hidden {name}",
+-        f".type {name}, @function",
+-        f"{name}:",
+-        ".cfi_startproc",
+-    ]
+-    e = lambda s: L.append(f"    {s}")
+-    done_lbl = f".L_{name}_done"
+-    g_lbl = f".L_{name}_grp"
+-    s_lbl = f".L_{name}_step"
+-
+-    e("endbr64")
+-    e("test rsi, rsi")
+-    e(f"jz {done_lbl}")
+-    e("mov rax, rcx")
+-    e("shr rax, 32")
+-    e("test eax, eax")
+-    e(f"jz {done_lbl}")
+-
+-    e("push rbp")
+-    L.append(".cfi_def_cfa_offset 16")
+-    L.append(".cfi_offset rbp, -16")
+-    e("push r12")
+-    L.append(".cfi_def_cfa_offset 24")
+-    L.append(".cfi_offset r12, -24")
+-    e("push r13")
+-    L.append(".cfi_def_cfa_offset 32")
+-    L.append(".cfi_offset r13, -32")
+-    e("mov rbp, rsp")
+-    L.append(".cfi_def_cfa_register rbp")
+-    e("mov r13d, eax")
+-    e("and rsp, -32")
+-    e(f"sub rsp, {FRAME}")
+-
+-    emit_hoist_r0_col_ymm(L, 2, "rdx", "mov r12d, 16", [F_C23 + 32 * i for i in range(4)])
+-    emit_hoist_r0_col_ymm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", [F_C23 + 128 + 32 * i for i in range(4)])
+-    for idx, ki in enumerate((0, 1, 4, 5)):
+-        e(f"vpbroadcastd ymm0, dword ptr [rdx + {4 * ki}]")
+-        e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 32 * idx}], ymm0")
+-    for idx in (0, 1):
+-        e(f"mov eax, {IV[idx]}")
+-        e("vmovd xmm0, eax")
+-        e("vpbroadcastd ymm0, xmm0")
+-        e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 128 + 32 * idx}], ymm0")
+-    e("mov eax, 1")
+-    e("vmovd xmm0, eax")
+-    e("vpbroadcastd ymm0, xmm0")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_ONE}], ymm0")
+-    e("vpxor ymm0, ymm0, ymm0")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_ZER}], ymm0")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
+-
+-    e(f"mov rax, {ROT16_LO}")
+-    e(f"mov qword ptr [rsp + {F_SCR}], rax")
+-    e(f"mov rax, {ROT16_HI}")
+-    e(f"mov qword ptr [rsp + {F_SCR + 8}], rax")
+-    e(f"vbroadcasti128 ymm13, xmmword ptr [rsp + {F_SCR}]")
+-    e(f"mov rax, {ROT8_LO}")
+-    e(f"mov qword ptr [rsp + {F_SCR}], rax")
+-    e(f"mov rax, {ROT8_HI}")
+-    e(f"mov qword ptr [rsp + {F_SCR + 8}], rax")
+-    e(f"vbroadcasti128 ymm14, xmmword ptr [rsp + {F_SCR}]")
+-
+-    L.append(".p2align 5")
+-    L.append(f"{g_lbl}:")
+-    for p in range(4):
+-        e(f"vmovdqu xmm{p}, xmmword ptr [rdi + {32 * p}]")
+-        e(f"vinserti128 ymm{p}, ymm{p}, xmmword ptr [rdi + {32 * p + 16}], 1")
+-    L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
+-    for i in range(4):
+-        e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
+-
+-    e("vmovdqu ymm0, ymmword ptr [r9]")
+-    e("vmovdqu ymm1, ymmword ptr [r9 + 32]")
+-    emit_avx2_deinterleave_u64_to_msg(L, F_T)
+-
+-    e("mov r10d, r13d")
+-    L.append(".p2align 5")
+-    L.append(f"{s_lbl}:")
+-    for idx, yi in enumerate((0, 1, 4, 5)):
+-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_K01 + 32 * idx}]")
+-    for idx, yi in enumerate((8, 9)):
+-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_K01 + 128 + 32 * idx}]")
+-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_T}]")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_TD}], ymm12")
+-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_T + 32}]")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32}], ymm12")
+-    for idx, yi in enumerate((2, 6, 10)):
+-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_C23 + 32 * idx}]")
+-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_C23 + 96}]")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_TD + 64}], ymm12")
+-    for idx, yi in enumerate((3, 7, 11)):
+-        e(f"vmovdqa ymm{yi}, ymmword ptr [rsp + {F_C23 + 128 + 32 * idx}]")
+-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_C23 + 224}]")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_TD + 96}], ymm12")
+-
+-    sched = SCHEDULE[0]
+-    for quads, base in ((COLS, 0), (DIAGS, 8)):
+-        active = quads[:2] if base == 0 else quads
+-        for (ai, bi, ci, di), k in zip(active, range(0, 2 * len(active), 2)):
+-            a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
+-            doff = F_TD + 32 * (di - 12)
+-            mx, my = sched[base + k], sched[base + k + 1]
+-            e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
+-            if mx < nwords:
+-                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * mx}]")
+-            e(f"vpaddd {a}, {a}, {b}")
+-            e(f"vpxor ymm12, ymm12, {a}")
+-            e("vpshufb ymm12, ymm12, ymm13")
+-            e(f"vpaddd {c}, {c}, ymm12")
+-            e(f"vpxor {b}, {b}, {c}")
+-            e(f"vpsrld ymm15, {b}, 12")
+-            e(f"vpslld {b}, {b}, 20")
+-            e(f"vpor {b}, {b}, ymm15")
+-            if my < nwords:
+-                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {F_M + 32 * my}]")
+-            e(f"vpaddd {a}, {a}, {b}")
+-            e(f"vpxor ymm12, ymm12, {a}")
+-            e("vpshufb ymm12, ymm12, ymm14")
+-            e(f"vpaddd {c}, {c}, ymm12")
+-            e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
+-            e(f"vpxor {b}, {b}, {c}")
+-            e(f"vpsrld ymm15, {b}, 7")
+-            e(f"vpslld {b}, {b}, 25")
+-            e(f"vpor {b}, {b}, ymm15")
+-    emit_avx2_rolled_7rounds(L, name, F_TD, sched_sym=".Lsched_avx2_16", start_off=16, ptr_reg="r11")
+-
+-    for i in range(4):
+-        e(f"vpxor ymm{i}, ymm{i}, ymm{8 + i}")
+-    e("dec r10d")
+-    e(f"jz .L_{name}_store")
+-    for i in range(4):
+-        e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
+-    e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_T}]")
+-    e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_ONE}]")
+-    e(f"vpcmpeqd ymm1, ymm0, ymmword ptr [rsp + {F_ZER}]")
+-    e(f"vmovdqa ymm2, ymmword ptr [rsp + {F_T + 32}]")
+-    e("vpsubd ymm2, ymm2, ymm1")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_T}], ymm0")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_T + 32}], ymm2")
+-    e(f"jmp {s_lbl}")
+-
+-    L.append(f".L_{name}_store:")
+-    L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
+-    for p in range(4):
+-        e(f"vmovdqu ymmword ptr [r8 + {32 * p}], ymm{p}")
+-    e("add rdi, 128")
+-    e("add r8, 128")
+-    e("add r9, 64")
+-    e("dec rsi")
+-    e(f"jnz {g_lbl}")
+-
+-    e("vzeroupper")
+-    e("mov rsp, rbp")
+-    L.append(".cfi_def_cfa_register rsp")
+-    e("pop r13")
+-    L.append(".cfi_def_cfa_offset 24")
+-    L.append(".cfi_restore r13")
+-    e("pop r12")
+-    L.append(".cfi_def_cfa_offset 16")
+-    L.append(".cfi_restore r12")
+-    e("pop rbp")
+-    L.append(".cfi_def_cfa_offset 8")
+-    L.append(".cfi_restore rbp")
+-    e("ret")
+-    L.append(f"{done_lbl}:")
+-    e("ret")
+-    L.append(".cfi_endproc")
+-    L.append(f".size {name}, .-{name}")
+-    return "\n".join(L)
+-
+-
+ def emit_avx512_xof0(name, x32=False):
+     """Sequential 0 B kernel (16 or 32 lanes/group, 64 B XOF blocks when flags bit 9 = 0x200
+     is set, 16 B truncated outputs when bit 8 = 0x100 is set, or 32 B folded outputs otherwise;
+@@ -2768,13 +2243,14 @@ def emit_avx512_store_f32_half(L, base, tmp, out_off=0):
+         e(f"vmovdqu32 zmmword ptr [r8 + {out_off + 128 * p + 64}], zmm{tmp + 1}")
+ 
+ 
+-def emit_avx512_tweak_chain16_strided(name, x32=False):
+-    """Strided 16-lane or 32-lane double-pumped AVX-512 fused multi-step 16 B counter-tweak chain
+-    kernel (trunc16): initial counters are `start_ctr + lane * stride` (constant `t_hi`, zero counter
+-    array loads, zero 64-bit carry!).
+-    ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64)
+-            rdi                rsi          rdx              rcx                      r8            r9
+-    flags_steps_stride = flags_u8 | (steps_u24 << 8) | (stride_u32 << 32)."""
++def emit_avx512_tweak_chain16(name, x32=False):
++    """Unified 16-lane or 32-lane double-pumped AVX-512 fused multi-step 16 B counter-tweak chain
++    kernel (trunc16): bit 31 of `ecx` selects mode:
++      - bit 31 == 0 (strided, hot straight-line path): `rcx = flags_u8 | (steps_u23 << 8) | (stride_u32 << 32)`,
++        `r9 = start_ctr` (constant `t_hi`, zero counter array loads, zero 64-bit carry).
++      - bit 31 == 1 (arbitrary per-lane counters, out-of-line blocks after `ret`):
++        `rcx = flags_u8 | 0x80000000 | (steps_u32 << 32)`, `r9 = counters: *const u64` (full 64-bit carry).
++    ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps: u64, out: *mut u8, ctr_or_start: *const u64)"""
+     W = 32 if x32 else 16
+     lane_perm = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+     L = [
+@@ -2788,27 +2264,42 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+     e = lambda s: L.append(f"    {s}")
+     done_lbl = f".L_{name}_done"
+     g_lbl = f".L_{name}_grp"
++    s_init_lbl = f".L_{name}_sinit"
+     s_lbl = f".L_{name}_step"
++    steps_ok_lbl = f".L_{name}_steps_ok"
++    strided_tag_lbl = f".L_{name}_stag"
++    c_init_lbl = f".L_{name}_cinit"
++    c_grp_lbl = f".L_{name}_cgrp"
++    c_step_lbl = f".L_{name}_cstep"
+ 
+     e("endbr64")
+     e("test rsi, rsi")
+     e(f"jz {done_lbl}")
+     e("mov eax, ecx")
+     e("shr eax, 8")
++    e("test ecx, 0x80000000")
++    e(f"jz {steps_ok_lbl}")
++    e("mov rax, rcx")
++    e("shr rax, 32")
++    L.append(f"{steps_ok_lbl}:")
+     e("test eax, eax")
+     e(f"jz {done_lbl}")
+ 
+     F_MA = 0        # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +256
+     F_MB = 320      # 4 x 64 = 256 B + 64 B prologue-zeroed slot at +576 (x32)
+-    F_TLO_A = 640   # 64 B (group base A)
+-    F_TLO_B = 704   # 64 B (group base B)
+-    F_CUR_A = 768   # 64 B (step cur A)
+-    F_CUR_B = 832   # 64 B (step cur B)
++    F_TLO_A = 640   # 64 B (strided group base A)
++    F_TLO_B = 704   # 64 B (strided group base B)
++    F_CUR_A = 768   # 64 B (step cur t_lo A)
++    F_CUR_B = 832   # 64 B (step cur t_lo B)
+     F_GSTEP = 896   # 64 B (W * stride)
+     F_ONE = 960     # 64 B (1)
+     F_C23 = 1024    # 8 x 64 = 512 B (hoisted R0 Col 2 & Col 3)
+-    F_K01 = 1536    # 7 x 64 = 448 B (k0, k1, k4, k5, iv0, iv1, t_hi)
+-    FRAME = 1984
++    F_K01 = 1536    # 6 x 64 = 384 B (k0, k1, k4, k5, iv0, iv1)
++    F_THI_A = 1920  # 64 B (t_hi A: constant in strided, carried in chain16)
++    F_THI_B = 1984  # 64 B (t_hi B: constant in strided, carried in chain16)
++    F_ZER = 2048    # 64 B (0, for chain16 carry check)
++    F_CTRPTR = 2112 # 8 B (saved r9 counters ptr for chain16)
++    FRAME = 2176
+ 
+     e("push rbp")
+     L.append(".cfi_def_cfa_offset 16")
+@@ -2821,10 +2312,17 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+     L.append(".cfi_offset r13, -32")
+     e("mov rbp, rsp")
+     L.append(".cfi_def_cfa_register rbp")
+-    e("mov r13d, eax")  # steps_u24
++    e("mov r13d, eax")  # steps (bit 63 == 0 for strided)
+     e("and rsp, -64")
+     e(f"sub rsp, {FRAME}")
+ 
++    e("test ecx, 0x80000000")
++    e(f"jz {strided_tag_lbl}")
++    e("mov rax, 1")
++    e("shl rax, 63")
++    e("or r13, rax")    # bit 63 of r13 = 1 for arbitrary-counter chain16
++    L.append(f"{strided_tag_lbl}:")
++
+     emit_hoist_r0_col_zmm(L, 2, "rdx", "mov r12d, 16", [F_C23 + 64 * i for i in range(4)], use_stack=True)
+     emit_hoist_r0_col_zmm(L, 3, "rdx", "mov r12d, ecx\n    and r12d, 255", [F_C23 + 256 + 64 * i for i in range(4)], use_stack=True)
+     for idx, ki in enumerate((0, 1, 4, 5)):
+@@ -2834,10 +2332,22 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+         e(f"mov eax, {IV[idx]}")
+         e("vpbroadcastd zmm0, eax")
+         e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 256 + 64 * idx}], zmm0")
++    e("mov eax, 1")
++    e("vpbroadcastd zmm0, eax")
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_ONE}], zmm0")
++    e("vpxord zmm0, zmm0, zmm0")
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 256}], zmm0")
++    if x32:
++        e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 256}], zmm0")
++
++    e("test r13, r13")
++    e(f"js {c_init_lbl}")
+     e("mov rax, r9")
+     e("shr rax, 32")
+     e("vpbroadcastd zmm0, eax")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_K01 + 384}], zmm0")  # constant t_hi
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_A}], zmm0")  # constant t_hi
++    if x32:
++        e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_B}], zmm0")
+ 
+     # Build initial per-lane t_lo vectors in exact AVX-512 lane_perm order.
+     e("mov r10d, r9d")      # running base_lo + lane * stride
+@@ -2853,13 +2363,6 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+     e(f"shl r11d, {sh}")    # W * stride
+     e("vpbroadcastd zmm0, r11d")
+     e(f"vmovdqa32 zmmword ptr [rsp + {F_GSTEP}], zmm0")
+-    e("mov eax, 1")
+-    e("vpbroadcastd zmm0, eax")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_ONE}], zmm0")
+-    e("vpxord zmm0, zmm0, zmm0")
+-    e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 256}], zmm0")
+-    if x32:
+-        e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 256}], zmm0")
+ 
+     L.append(".p2align 5")
+     L.append(f"{g_lbl}:")
+@@ -2870,6 +2373,8 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+         emit_avx512_load(L, 16, in_off=256)
+         for i in range(4):
+             e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * i}], zmm{16 + i}")
++    e("test r13, r13")
++    e(f"js {c_grp_lbl}")
+     e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_TLO_A}]")
+     e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
+     e(f"vpaddd zmm0, zmm0, zmmword ptr [rsp + {F_GSTEP}]")
+@@ -2880,6 +2385,7 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+         e(f"vpaddd zmm0, zmm0, zmmword ptr [rsp + {F_GSTEP}]")
+         e(f"vmovdqa32 zmmword ptr [rsp + {F_TLO_B}], zmm0")
+ 
++    L.append(f"{s_init_lbl}:")
+     e("mov r10d, r13d")
+     L.append(".p2align 5")
+     L.append(f"{s_lbl}:")
+@@ -2892,10 +2398,10 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+         if x32:
+             e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
+     e(f"vmovdqa32 zmm12, zmmword ptr [rsp + {F_CUR_A}]")
+-    e(f"vmovdqa32 zmm13, zmmword ptr [rsp + {F_K01 + 384}]")
++    e(f"vmovdqa32 zmm13, zmmword ptr [rsp + {F_THI_A}]")
+     if x32:
+         e(f"vmovdqa32 zmm28, zmmword ptr [rsp + {F_CUR_B}]")
+-        e("vmovdqa32 zmm29, zmm13")
++        e(f"vmovdqa32 zmm29, zmmword ptr [rsp + {F_THI_B}]")
+     for idx, zi in enumerate((2, 6, 10, 14, 3, 7, 11, 15)):
+         e(f"vmovdqa32 zmm{zi}, zmmword ptr [rsp + {F_C23 + 64 * idx}]")
+         if x32:
+@@ -2999,6 +2505,8 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+         e(f"vmovdqa32 zmmword ptr [rsp + {F_MA + 64 * i}], zmm{i}")
+         if x32:
+             e(f"vmovdqa32 zmmword ptr [rsp + {F_MB + 64 * i}], zmm{16 + i}")
++    e("test r13, r13")
++    e(f"js {c_step_lbl}")
+     e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_CUR_A}]")
+     e(f"vpaddd zmm0, zmm0, zmmword ptr [rsp + {F_ONE}]")
+     e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
+@@ -3018,6 +2526,7 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+     e(f"jnz {g_lbl}")
+ 
+     e("vzeroupper")
++    L.append(".cfi_remember_state")
+     e("mov rsp, rbp")
+     L.append(".cfi_def_cfa_register rsp")
+     e("pop r13")
+@@ -3032,25 +2541,63 @@ def emit_avx512_tweak_chain16_strided(name, x32=False):
+     e("ret")
+     L.append(f"{done_lbl}:")
+     e("ret")
++    L.append(".cfi_restore_state")
++    L.append(f"{c_init_lbl}:")
++    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
++    e("vpxord zmm0, zmm0, zmm0")
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_ZER}], zmm0")
++    e(f"jmp {g_lbl}")
++    L.append(f"{c_grp_lbl}:")
++    e(f"mov r9, qword ptr [rsp + {F_CTRPTR}]")
++    emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 0)
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_A}], zmm1")
++    if x32:
++        emit_avx512_load_counters(L, "zmm0", "zmm1", "zmm2", "zmm3", 128)
++        e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_B}], zmm0")
++        e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_B}], zmm1")
++    e(f"add r9, {8 * W}")
++    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
++    e(f"jmp {s_init_lbl}")
++    L.append(f"{c_step_lbl}:")
++    e(f"vmovdqa32 zmm2, zmmword ptr [rsp + {F_ONE}]")
++    e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_CUR_A}]")
++    e("vpaddd zmm0, zmm0, zmm2")
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_A}], zmm0")
++    e(f"vpcmpeqd k1, zmm0, zmmword ptr [rsp + {F_ZER}]")
++    e(f"vmovdqa32 zmm1, zmmword ptr [rsp + {F_THI_A}]")
++    e("vpaddd zmm1{k1}, zmm1, zmm2")
++    e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_A}], zmm1")
++    if x32:
++        e(f"vmovdqa32 zmm0, zmmword ptr [rsp + {F_CUR_B}]")
++        e("vpaddd zmm0, zmm0, zmm2")
++        e(f"vmovdqa32 zmmword ptr [rsp + {F_CUR_B}], zmm0")
++        e(f"vpcmpeqd k1, zmm0, zmmword ptr [rsp + {F_ZER}]")
++        e(f"vmovdqa32 zmm1, zmmword ptr [rsp + {F_THI_B}]")
++        e("vpaddd zmm1{k1}, zmm1, zmm2")
++        e(f"vmovdqa32 zmmword ptr [rsp + {F_THI_B}], zmm1")
++    e(f"jmp {s_lbl}")
+     L.append(".cfi_endproc")
+     L.append(f".size {name}, .-{name}")
+     return "\n".join(L)
+ 
+ 
+-def emit_avx2_tweak_chain16_strided(name):
+-    """8-lane AVX2 strided fused multi-step 16 B counter-tweak chain (trunc16):
+-    fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64)
+-    flags_steps_stride = flags_u8 | (steps_u24 << 8) | (stride_u32 << 32)."""
++def emit_avx2_tweak_chain16(name):
++    """Unified 8-lane AVX2 fused multi-step 16 B counter-tweak chain (trunc16):
++    bit 31 of `ecx` selects strided (0, hot straight-line) vs arbitrary per-lane counters (1, out-of-line)."""
+     lane_perm = [0, 2, 4, 6, 1, 3, 5, 7]
+     F_M = 0        # 4 x 32 = 128 B + 32 B prologue-zeroed slot at +128
+     F_TD = 160     # 4 x 32 = 128 B
+-    F_TLO = 288    # 32 B (group base)
+-    F_CUR = 320    # 32 B (step cur)
+-    F_GSTEP = 352  # 32 B (8 * stride)
+-    F_ONE = 384    # 32 B (1)
+-    F_C23 = 416    # 8 x 32 = 256 B
+-    F_K01 = 672    # 7 x 32 = 224 B (k0, k1, k4, k5, iv0, iv1, t_hi)
+-    FRAME = 896
++    F_TLO = 288    # 32 B (strided group base)
++    F_CUR = 320    # 32 B (step cur t_lo)
++    F_THI = 352    # 32 B (t_hi: right after F_CUR so emit_avx2_deinterleave_u64_to_msg(F_CUR) writes both!)
++    F_GSTEP = 384  # 32 B (8 * stride)
++    F_ONE = 416    # 32 B (1)
++    F_C23 = 448    # 8 x 32 = 256 B
++    F_K01 = 704    # 6 x 32 = 192 B (k0, k1, k4, k5, iv0, iv1)
++    F_ZER = 896    # 32 B (0, for chain16 carry check)
++    F_CTRPTR = 928 # 8 B (saved r9 counters ptr for chain16)
++    FRAME = 960
+     L = [
+         ".p2align 5",
+         f".global {name}",
+@@ -3062,13 +2609,24 @@ def emit_avx2_tweak_chain16_strided(name):
+     e = lambda s: L.append(f"    {s}")
+     done_lbl = f".L_{name}_done"
+     g_lbl = f".L_{name}_grp"
++    s_init_lbl = f".L_{name}_sinit"
+     s_lbl = f".L_{name}_step"
++    steps_ok_lbl = f".L_{name}_steps_ok"
++    strided_tag_lbl = f".L_{name}_stag"
++    c_init_lbl = f".L_{name}_cinit"
++    c_grp_lbl = f".L_{name}_cgrp"
++    c_step_lbl = f".L_{name}_cstep"
+ 
+     e("endbr64")
+     e("test rsi, rsi")
+     e(f"jz {done_lbl}")
+     e("mov eax, ecx")
+     e("shr eax, 8")
++    e("test ecx, 0x80000000")
++    e(f"jz {steps_ok_lbl}")
++    e("mov rax, rcx")
++    e("shr rax, 32")
++    L.append(f"{steps_ok_lbl}:")
+     e("test eax, eax")
+     e(f"jz {done_lbl}")
+ 
+@@ -3087,6 +2645,13 @@ def emit_avx2_tweak_chain16_strided(name):
+     e("and rsp, -32")
+     e(f"sub rsp, {FRAME}")
+ 
++    e("test ecx, 0x80000000")
++    e(f"jz {strided_tag_lbl}")
++    e("mov rax, 1")
++    e("shl rax, 63")
++    e("or r13, rax")
++    L.append(f"{strided_tag_lbl}:")
++
+     e(f"mov rax, {ROT16_LO}")
+     e(f"mov qword ptr [rsp + {F_TD}], rax")
+     e(f"mov rax, {ROT16_HI}")
+@@ -3107,11 +2672,20 @@ def emit_avx2_tweak_chain16_strided(name):
+         e("vmovd xmm0, eax")
+         e("vpbroadcastd ymm0, xmm0")
+         e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 128 + 32 * idx}], ymm0")
++    e("vpxor ymm0, ymm0, ymm0")
++    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
++    e("mov eax, 1")
++    e("vmovd xmm0, eax")
++    e("vpbroadcastd ymm0, xmm0")
++    e(f"vmovdqa ymmword ptr [rsp + {F_ONE}], ymm0")
++
++    e("test r13, r13")
++    e(f"js {c_init_lbl}")
+     e("mov rax, r9")
+     e("shr rax, 32")
+     e("vmovd xmm0, eax")
+     e("vpbroadcastd ymm0, xmm0")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_K01 + 192}], ymm0")  # constant t_hi
++    e(f"vmovdqa ymmword ptr [rsp + {F_THI}], ymm0")  # constant t_hi
+ 
+     e("mov r10d, r9d")
+     e("mov r11, rcx")
+@@ -3125,12 +2699,6 @@ def emit_avx2_tweak_chain16_strided(name):
+     e("vmovd xmm0, r11d")
+     e("vpbroadcastd ymm0, xmm0")
+     e(f"vmovdqa ymmword ptr [rsp + {F_GSTEP}], ymm0")
+-    e("vpxor ymm0, ymm0, ymm0")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_M + 128}], ymm0")
+-    e("mov eax, 1")
+-    e("vmovd xmm0, eax")
+-    e("vpbroadcastd ymm0, xmm0")
+-    e(f"vmovdqa ymmword ptr [rsp + {F_ONE}], ymm0")
+ 
+     L.append(".p2align 5")
+     L.append(f"{g_lbl}:")
+@@ -3141,11 +2709,14 @@ def emit_avx2_tweak_chain16_strided(name):
+     L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
+     for i in range(4):
+         e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
++    e("test r13, r13")
++    e(f"js {c_grp_lbl}")
+     e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_TLO}]")
+     e(f"vmovdqa ymmword ptr [rsp + {F_CUR}], ymm0")
+     e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_GSTEP}]")
+     e(f"vmovdqa ymmword ptr [rsp + {F_TLO}], ymm0")
+ 
++    L.append(f"{s_init_lbl}:")
+     e("mov r10d, r13d")
+     L.append(".p2align 5")
+     L.append(f"{s_lbl}:")
+@@ -3155,7 +2726,7 @@ def emit_avx2_tweak_chain16_strided(name):
+     e(f"vmovdqa ymm9, ymmword ptr [rsp + {F_K01 + 160}]")
+     e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_CUR}]")
+     e(f"vmovdqa ymmword ptr [rsp + {F_TD}], ymm12")
+-    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_K01 + 192}]")
++    e(f"vmovdqa ymm12, ymmword ptr [rsp + {F_THI}]")
+     e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32}], ymm12")
+     for ci, (r0, r1, r2, d_idx) in enumerate(((2, 6, 10, 2), (3, 7, 11, 3))):
+         base_c = F_C23 + 128 * ci
+@@ -3202,6 +2773,8 @@ def emit_avx2_tweak_chain16_strided(name):
+     e(f"jz .L_{name}_store")
+     for i in range(4):
+         e(f"vmovdqa ymmword ptr [rsp + {F_M + 32 * i}], ymm{i}")
++    e("test r13, r13")
++    e(f"js {c_step_lbl}")
+     e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_CUR}]")
+     e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_ONE}]")
+     e(f"vmovdqa ymmword ptr [rsp + {F_CUR}], ymm0")
+@@ -3219,6 +2792,7 @@ def emit_avx2_tweak_chain16_strided(name):
+     e(f"jnz {g_lbl}")
+ 
+     e("vzeroupper")
++    L.append(".cfi_remember_state")
+     e("mov rsp, rbp")
+     L.append(".cfi_def_cfa_register rsp")
+     e("pop r13")
+@@ -3233,6 +2807,29 @@ def emit_avx2_tweak_chain16_strided(name):
+     e("ret")
+     L.append(f"{done_lbl}:")
+     e("ret")
++    L.append(".cfi_restore_state")
++    L.append(f"{c_init_lbl}:")
++    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
++    e("vpxor ymm0, ymm0, ymm0")
++    e(f"vmovdqa ymmword ptr [rsp + {F_ZER}], ymm0")
++    e(f"jmp {g_lbl}")
++    L.append(f"{c_grp_lbl}:")
++    e(f"mov r9, qword ptr [rsp + {F_CTRPTR}]")
++    e("vmovdqu ymm0, ymmword ptr [r9]")
++    e("vmovdqu ymm1, ymmword ptr [r9 + 32]")
++    emit_avx2_deinterleave_u64_to_msg(L, F_CUR)
++    e("add r9, 64")
++    e(f"mov qword ptr [rsp + {F_CTRPTR}], r9")
++    e(f"jmp {s_init_lbl}")
++    L.append(f"{c_step_lbl}:")
++    e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_CUR}]")
++    e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_ONE}]")
++    e(f"vpcmpeqd ymm1, ymm0, ymmword ptr [rsp + {F_ZER}]")
++    e(f"vmovdqa ymm2, ymmword ptr [rsp + {F_THI}]")
++    e("vpsubd ymm2, ymm2, ymm1")
++    e(f"vmovdqa ymmword ptr [rsp + {F_CUR}], ymm0")
++    e(f"vmovdqa ymmword ptr [rsp + {F_THI}], ymm2")
++    e(f"jmp {s_lbl}")
+     L.append(".cfi_endproc")
+     L.append(f".size {name}, .-{name}")
+     return "\n".join(L)
+@@ -5656,13 +5253,10 @@ def main():
+     for n in (16, 32, 64):
+         parts.append(emit_avx2(f"blake3_servil_avx2_packed_tweak{n}", n))
+         parts.append(emit_avx2_packed_tweak_p9(f"blake3_servil_avx2_packed_tweak{n}_p9", n))
+-    parts.append(emit_avx512_tweak_chain16_x32("blake3_servil_avx512_tweak_chain16_x32"))
+-    parts.append(emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16"))
+-    parts.append(emit_avx2_tweak_chain16("blake3_servil_avx2_tweak_chain16"))
+-    parts.append(emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided_x32", x32=True))
+-    parts.append(emit_avx512_tweak_chain16_strided("blake3_servil_avx512_tweak_chain16_strided", x32=False))
++    parts.append(emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16_x32", x32=True))
++    parts.append(emit_avx512_tweak_chain16("blake3_servil_avx512_tweak_chain16", x32=False))
+     parts.append(emit_avx2_tweak_chain16_strided_p9("blake3_servil_avx2_tweak_chain16_strided_p9"))
+-    parts.append(emit_avx2_tweak_chain16_strided("blake3_servil_avx2_tweak_chain16_strided"))
++    parts.append(emit_avx2_tweak_chain16("blake3_servil_avx2_tweak_chain16"))
+     parts.append(emit_avx512_xof0("blake3_servil_avx512_xof0_x32", x32=True))
+     parts.append(emit_avx512_xof0("blake3_servil_avx512_xof0", x32=False))
+     parts.append(emit_avx2_tweak_range0_p9("blake3_servil_avx2_tweak_range0_p9"))
+diff --git a/tools/gen_thumb_scalar.py b/tools/gen_thumb_scalar.py
+index 293bb587..d30691a6 100644
+--- a/tools/gen_thumb_scalar.py
++++ b/tools/gen_thumb_scalar.py
+@@ -3,7 +3,8 @@
+ compression cores (#616) for Armv8-M Mainline and Armv8.1-M (Cortex-M33, M52,
+ M55, M85; soft-float and hard-float ABIs).
+ 
+-Three straight-line Thumb-2 functions (zero branches, strictly 4-byte aligned
++Three Thumb-2 functions (straight-line rounds; `compress16a` has two
++public-selector branches on `out == NULL`; strictly 4-byte aligned
+ word loads except `unpack16` which uses byte-only `ldrb.w` — 100% safe under
+ CCR.UNALIGN_TRP = 1):
+ 
+diff --git a/tools/verify/api/Guarantee.lean b/tools/verify/api/Guarantee.lean
+index f655cb8b..7d0f8432 100644
+--- a/tools/verify/api/Guarantee.lean
++++ b/tools/verify/api/Guarantee.lean
+@@ -9,22 +9,24 @@ import Short
+ import Started
+ 
+ /-! Lean-kernel-checked end-to-end public-API contract and explicit assumption ledger
+-    for `blake3-servil-core` (AArch64 entry suite).
++    for `blake3-servil-core`'s AArch64 entry suite (`tools/verify/api/check.py`,
++    141 claims). The other 13 API proof suites carry suite-local `Runtime`/`Host`
++    contracts checked independently under `tools/verify/api/run.py --suite all`.
+ 
+-    Every assumption required across all public-API proofs lives explicitly in one of
+-    the four typed `Prop` structures below, checked directly by Lean's kernel
+-    (`leanchecker` + `leanchecker-paranoid`, axioms restricted to
+-    `[propext, Classical.choice, Quot.sound]`):
++    Every assumption required by the top-level theorems in this file lives
++    explicitly in one of the four typed `Prop` structures below, checked
++    directly by Lean's kernel (`leanchecker` + `leanchecker-paranoid`, axioms
++    restricted to `[propext, Classical.choice, Quot.sound]`):
+ 
+     1. `CallerObligation` — the crate's stated caller contract (`initialize()` ran).
+-    2. `StdAxioms`        — standard-library `AtomicBool` load/store reply axioms.
++    2. `StdAxioms`        — standard-library `AtomicBool` load/store reply hypotheses.
+     3. `MachineChecked`   — the 5 kernel/shim premises mechanically checked against
+                             compiled release machine code under `run.py --arm-chunk`.
+     4. `OpenAssumptions`  — the remaining open kernel/dispatch premises not yet
+                             mechanically discharged from compiled release machine code.
+ 
+-    Any new assumption introduced anywhere in the sub-theorems fails to typecheck
+-    here unless explicitly declared in one of these four structures.
++    Any new assumption introduced anywhere in the sub-theorems invoked here
++    fails to typecheck unless explicitly declared in one of these four structures.
+ -/
+ open Aeneas Aeneas.Std Result actual_api actual_api.throughput OneBlock Walk Checked
+ open tree.PlatformKernels.Insts
+@@ -181,7 +183,7 @@ theorem machine_checked_api [host : Runtime] [pending : Pending] [hot : RootCall
+       x.val.length ≤ 1024 →
+       Launch.invoke r before now checks seen (fun h => @convenience.hash h pending hot x) =
+         Launch.expected now checks seen (Blake3.hash (bytes x.val) 32).data.toList ∧
+-      ∀ m : Mode, (match m with | .DeriveKey c => c.val.length ≤ 1024 | _ => True) →
++      ∀ m : Mode,
+         Launch.invoke r before now checks seen (fun h => @convenience.hash_with h pending hot m x) =
+           Launch.expected now checks seen (Entry.output m x)) ∧
+     -- 2. `TreeHasher::hash` (0..=1024 B)
+@@ -214,11 +216,10 @@ theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot
+       ∃ v, convenience.hash_with (.Keyed k) x = ok v ∧
+         v.val.map byte = (Blake3.keyed_hash (bytes k.val) (bytes x.val) 32).data.toList) ∧
+     (∀ (ctx : Str), ctx.val.length ≤ 1024 →
+-      ∃ ck, context_key ctx = ok ck ∧
++      ∃ ck, ContextKey.new ctx = ok ck ∧
+         bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32 ∧
+         ∀ x : Input, x.val.length ≤ 1024 → ∃ v,
+-          convenience.hash_with (.DeriveKey ctx) x = ok v ∧
+-          convenience.hash_with (.DeriveKeyWith ck) x = ok v ∧
++          convenience.hash_with (.DeriveKey ck) x = ok v ∧
+           v.val.map byte = (Blake3.derive_key (bytes ctx.val) (bytes x.val) 32).data.toList) ∧
+     (∀ (own : Bool) (x : S U8) (t : U64), x.val.length ≤ 64 → t.val < 2^58 →
+       OneBlock.call .Plain own x t = ok ((Blake3.hash (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
+@@ -226,7 +227,7 @@ theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot
+       OneBlock.call (.Keyed k) own x t =
+         ok ((Blake3.keyed_hash (bytes k.val) (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
+     (∀ (ck : ContextKey) (own : Bool) (x : S U8) (t : U64), x.val.length ≤ 64 → t.val < 2^58 →
+-      OneBlock.call (.DeriveKeyWith ck) own x t =
++      OneBlock.call (.DeriveKey ck) own x t =
+         ok ((Blake3.blake3 (Blake3.wordsLE (bytes ck.val) 0 8) Blake3.DERIVE_KEY_MATERIAL
+           (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) :=
+   ⟨fun x small => Serial.plain_short hc.ready hm.chunk_ordinary x small,
+@@ -234,7 +235,7 @@ theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot
+    fun ctx fits => Serial.derive_short hc.ready hm.chunk_ordinary ctx fits,
+    fun own x t h ht => OneBlock.plain hc.ready hm.c1 hm.short_le32 own x t h ht,
+    fun k own x t h ht => OneBlock.keyed hc.ready hm.c1 hm.short_le32 k own x t h ht,
+-   fun ck own x t h ht => OneBlock.prepared hc.ready hm.c1 hm.short_le32 ck own x t h ht⟩
++   fun ck own x t h ht => OneBlock.derive hc.ready hm.c1 hm.short_le32 ck own x t h ht⟩
+ 
+ /-- Full arbitrary-length public API contract for the AArch64 entry suite, explicitly
+     parameterized by the four typed assumption records (`CallerObligation`, `StdAxioms`,
+@@ -245,26 +246,26 @@ theorem full_public_api [host : Runtime] [pending : Pending] [hot : RootCalls] [
+     -- 1. `convenience::hash` (all lengths)
+     (∀ x : Input, ∃ v, convenience.hash x = ok v ∧ convenience.hash_with .Plain x = ok v ∧
+       v.val.map byte = (Blake3.hash (bytes x.val) 32).data.toList) ∧
+-    -- 2. `convenience::hash_with` (all 4 modes, all lengths)
++    -- 2. `convenience::hash_with` (all 3 modes, all lengths)
+     (∀ (m : Mode) (x : Input), ∃ v, convenience.hash_with m x = ok v ∧ v.val.map byte = Entry.output m x) ∧
+-    -- 3. `throughput::context_key` (all UTF-8 context strings, all lengths)
+-    (∀ ctx : Str, ∃ ck, context_key ctx = ok ck ∧
++    -- 3. `ContextKey::new` (all UTF-8 context strings, all lengths)
++    (∀ ctx : Str, ∃ ck, ContextKey.new ctx = ok ck ∧
+       bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32) ∧
+     -- 4. `TreeHasher::new` (+ optional `on_this_core`) + `hash` == `convenience::hash_with` == C2SP (all lengths)
+     (∀ (m : Mode) (own : Bool), ∃ s, Entry.prepare m own = ok s ∧ (own = true → s.platform = .NEON) ∧
+       ∀ x : Input, ∃ v, s.hash x = ok v ∧ convenience.hash_with m x = ok v ∧
+         Hash.as_bytes v = ok v ∧ v.val.map byte = Entry.output m x) ∧
+-    -- 5. Single derived `ContextKey` & `TreeHasher` matches raw `Mode::DeriveKey` for all inputs
+-    (∀ (ctx : Str) (own : Bool), ∃ ck s, context_key ctx = ok ck ∧
++    -- 5. Single `ContextKey::new` & `TreeHasher` matches C2SP `Blake3.derive_key` for all inputs
++    (∀ (ctx : Str) (own : Bool), ∃ ck s, ContextKey.new ctx = ok ck ∧
+       bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32 ∧
+-      Entry.prepare (.DeriveKey ctx) own = ok s ∧ Entry.prepare (.DeriveKeyWith ck) own = ok s ∧
+-      ∀ x : Input, ∃ v, s.hash x = ok v ∧ convenience.hash_with (.DeriveKey ctx) x = ok v ∧
+-        convenience.hash_with (.DeriveKeyWith ck) x = ok v ∧
++      Entry.prepare (.DeriveKey ck) own = ok s ∧
++      ∀ x : Input, ∃ v, s.hash x = ok v ∧ convenience.hash_with (.DeriveKey ck) x = ok v ∧
+         v.val.map byte = (Blake3.derive_key (bytes ctx.val) (bytes x.val) 32).data.toList) ∧
+-    -- 6. Raw `Mode::DeriveKey` + `Compressor::compress_at` XOF window (all `t < 2^58`)
++    -- 6. `ContextKey::new` + `Compressor::compress_at` XOF window (all `t < 2^58`)
+     (∀ (ctx : Str) (own : Bool) (x : Input) (t : U64), x.val.length ≤ 64 → t.val < 2^58 →
+-      OneBlock.call (.DeriveKey ctx) own x t =
+-        ok ((Blake3.derive_key (bytes ctx.val) (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
++      ∃ ck, ContextKey.new ctx = ok ck ∧
++        OneBlock.call (.DeriveKey ck) own x t =
++          ok ((Blake3.derive_key (bytes ctx.val) (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
+     -- 7. `Compressor::compress_many_at<N, 16>` (exact 16-byte C2SP root prefix + XOF window + mismatch panic)
+     (∀ {n : Usize} (s : Compressor) (xs : Tweak.Inputs n) (ts : S U64) (ys : Tweak.Outputs),
+       Tweak.Width n → xs.val.length = ys.val.length → ts.val.length = ys.val.length →
+diff --git a/tools/verify/prove_hybrid_loop.py b/tools/verify/prove_hybrid_loop.py
+index 9919b29a..9ad21437 100644
+--- a/tools/verify/prove_hybrid_loop.py
++++ b/tools/verify/prove_hybrid_loop.py
+@@ -224,13 +224,21 @@ def half_b(obj, gen_a, s1_a, groups=1):
+             pbl.compare(e, [e.v[i][l] for i in range(8)], comp(h[l], lanes[l], 64 * K, counter + l, f_lane), f"lane {l} after pass K")
+         c = comp(comp(hi, lanes[17], 128 * (K - 8), counter + 17, flags), lanes[17], 128 * (K - 8) + 64, counter + 17, flags | end if last else flags)
+         pbl.compare(e, integer_state(e), c, "chunk 17 after pass K (its blocks 2K - 16 and 2K - 15)")
+-        if not last and len(e.regions["out"].bytes) != len(mk.regions["out"].bytes):
+-            raise Unproved("a pass of half B before pass 15 writes the output")
++        from z3 import eq as z3_eq
++        prev_out = mk.regions["out"].bytes
++        cur_out = e.regions["out"].bytes
++        if not last:
++            if cur_out.keys() != prev_out.keys() or any(not z3_eq(cur_out[o], v) for o, v in prev_out.items()):
++                raise Unproved("a pass of half B before pass 15 writes the output")
+         if last:
+             if not aarch64.holds(e, e.x[9] == 64):
+                 raise Unproved("pass 15 did not clamp x9 to 64")
+-            if len(e.regions["out"].bytes) != 32 + len(mk.regions["out"].bytes):
+-                raise Unproved("pass 15 writes the output beyond chunk 17's chaining value")
++            if (
++                len(cur_out) != 32 + len(prev_out)
++                or not (prev_out.keys() <= cur_out.keys())
++                or any(not z3_eq(cur_out[o], v) for o, v in prev_out.items())
++            ):
++                raise Unproved("pass 15 writes the output beyond chunk 17's chaining value or overwrites chunk 16")
+             got = stored(e, 32 * 17)
+             if got is None:
+                 raise Unproved("pass 15 leaves chunk 17's chaining value unstored")
+@@ -302,14 +310,13 @@ def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lam
+                 seen.add((w[0].decl().name(), j))
+         if len(seen) != 256:
+             raise Unproved("ZA tile 0 holds other than every SME2 chunk's block 0 entering the loop")
+-        # Chunk 17's pointer and counter as pass 8 sets them (table entry
+-        # 17, the counter saved at sp + 0xa8, plus 17), the pointer two
+-        # blocks a pass on to pass 15's blocks 14 and 15.
++        # Post-loop summary state at EXIT: havoc all loop-modified general
++        # registers (explicitly including x7, x9, x27, x28, and INT), set v0..v7
++        # to the 16 SME2 chunk chaining values, and store chunk 16 and chunk 17
++        # chaining values at out + 32*16 and out + 32*17.
+         out = m.load(sp + 0xb8, 8)
+-        for r in xs:
++        for r in sorted(set(xs) | {7, 9, 27, 28} | set(INT)):
+             m.x[r] = unknown(64)
+-        m.x[7] = unknown(64)
+-        m.x[9] = unknown(64)
+         for r in range(32):
+             m.v[r] = [chains(l, base)[r] for l in range(16)] if r < 8 else [unknown(32) for _ in range(16)]
+         for row in range(len(m.za[0])):
+diff --git a/tools/verify/prove_packed_x86.py b/tools/verify/prove_packed_x86.py
+index 35440e04..c8b8bcab 100644
+--- a/tools/verify/prove_packed_x86.py
++++ b/tools/verify/prove_packed_x86.py
+@@ -99,7 +99,7 @@ def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
+         "counters": Region("counters", max(8 * n, 1), False, lambda o: ctr_raw[o]),
+     }
+     flags = BitVec("flags", 8)
+-    flags_and_steps = ZeroExt(56, flags) | BitVecVal(steps << 32, 64)
++    flags_and_steps = ZeroExt(56, flags) | BitVecVal(0x80000000 | (steps << 32), 64)
+     args = [
+         Ptr("input", 0),
+         BitVecVal(groups, 64),
+@@ -708,10 +708,10 @@ def main():
+                 jobs.append(("xof0", so, name, lpg, groups, True, trunc16))
+     if not r3_only:
+         for name, lpg in (
+-            ("blake3_servil_avx512_tweak_chain16_strided_x32", 32),
+-            ("blake3_servil_avx512_tweak_chain16_strided", 16),
++            ("blake3_servil_avx512_tweak_chain16_x32", 32),
++            ("blake3_servil_avx512_tweak_chain16", 16),
+             ("blake3_servil_avx2_tweak_chain16_strided_p9", 9),
+-            ("blake3_servil_avx2_tweak_chain16_strided", 8),
++            ("blake3_servil_avx2_tweak_chain16", 8),
+         ):
+             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
+                 jobs.append(("strided", so, name, lpg, groups, st))
+diff --git a/tools/verify/prove_thumb.py b/tools/verify/prove_thumb.py
+index de0764e8..ea1a9e59 100644
+--- a/tools/verify/prove_thumb.py
++++ b/tools/verify/prove_thumb.py
+@@ -165,7 +165,6 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
+         return out_bytes
+ 
+     cv4_init_bytes = pack_transposed([[cv_lanes[l][w] for l in range(4)] for w in range(8)])
+-    cv4_bytes = cv4_init_bytes + [BitVecVal(0, 8)] * (16 * (out_words - 8))
+     msg4_bytes = pack_transposed([[msg_lanes[l][w] for l in range(4)] for w in range(active_words)])
+     meta4_bytes = pack_transposed([
+         [Extract(31, 0, counters[l]) for l in range(4)],
+@@ -175,12 +174,16 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
+     ])
+ 
+     regions = {
+-        "cv4": Region("cv4", 16 * out_words, True, lambda o: cv4_bytes[o] if o < len(cv4_init_bytes) else None, align=4),
++        "cv4": Region("cv4", 128, True, lambda o: cv4_init_bytes[o], align=4),
+         "msg4": Region("msg4", 16 * active_words, False, lambda o: msg4_bytes[o], align=4),
+         "meta4": Region("meta4", 64, False, lambda o: meta4_bytes[o], align=4),
+         "stack": Region("stack", STACK, True, None, align=8),
+         "return": Region("return", 0, False, None, align=4),
+     }
++    if active_words == 16 and out_words == 16:
++        # Allocate a disjoint 128-byte `hi_out` region for `r3` so the proof
++        # verifies the general 4-argument ABI rather than aliasing `r3 == r0 + 128`.
++        regions["hi_out"] = Region("hi_out", 128, True, None, align=4)
+     m = Machine(code, regions)
+     sp0, saved_r = _seed_abi(m, tag)
+     m.r["r3"] = BitVec(f"{tag}_r3_in", 32)
+@@ -196,7 +199,7 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
+     m.r["r1"] = Ptr("msg4", 0)
+     m.r["r2"] = Ptr("meta4", 0)
+     if active_words == 16:
+-        m.r["r3"] = Ptr("cv4", 128) if out_words == 16 else BitVecVal(0, 32)
++        m.r["r3"] = Ptr("hi_out", 0) if out_words == 16 else BitVecVal(0, 32)
+ 
+     thumb.run(m, entry)
+ 
+@@ -216,8 +219,13 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
+             ZeroExt(24, flags_list[l]),
+         )[:out_words]
+         for w in range(out_words):
+-            off = 16 * w + 4 * l
+-            got_w = Concat(*reversed([regions["cv4"].read_byte(off + b) for b in range(4)]))
++            if w < 8:
++                reg = regions["cv4"]
++                off = 16 * w + 4 * l
++            else:
++                reg = regions["hi_out"]
++                off = 16 * (w - 8) + 4 * l
++            got_w = Concat(*reversed([reg.read_byte(off + b) for b in range(4)]))
+             if not same(got_w, want[w]):
+                 raise Unproved(f"{tag} lane {l} output word {w} differs from BLAKE3 Lean specification")
+     return len(code)
+diff --git a/tools/verify/scorecard.py b/tools/verify/scorecard.py
+index 19390422..6db276fb 100644
+--- a/tools/verify/scorecard.py
++++ b/tools/verify/scorecard.py
+@@ -792,19 +792,31 @@ def render_markdown(data: dict) -> str:
+             f'| `{row["suite"]}` | `{row["driver"]}` | {row["roots"]} | {row["claims"]} | {row["controls"]} |'
+         )
+     fams_lbl = ', '.join(f'`{f}`' for f in l2['active_guarantee_families'])
++    family_claims = sum(
++        row['claims'] for row in l2['suites']
++        if any(row['driver'].endswith('/' + f.split(' ')[0]) for f in l2['active_guarantee_families'])
++    )
++    other_suites = l2['total_suites'] - len(l2['active_guarantee_families'])
++    other_claims = l2['total_claims'] - family_claims
+     lines.extend([
+-        f'| **Total ({l2["total_suites"]} suites)** | `tools/verify/api/run.py --suite all` | — | **{l2["total_claims"]}** | **{l2["total_controls"]}** |',
++        f'| **Total ({l2["total_suites"]} suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **{l2["total_claims"]}** | **{l2["total_controls"]}** |',
+         '',
+         '### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)',
+         '',
+-        f'Expanded from active `guarantee.FAMILY` drivers ({fams_lbl}) under release machine-code checks supported by `run.py`:',
++        (
++            f'Expanded from active `guarantee.FAMILY` drivers ({fams_lbl}, '
++            f'**{family_claims}/{l2["total_claims"]}** claims) under release machine-code checks '
++            f'(`--arm-chunk`, enabled in CI). The remaining **{other_suites}** suites '
++            f'(**{other_claims}/{l2["total_claims"]}** claims) carry suite-local `Runtime`/`Host` '
++            'contracts not aggregated in `guarantee.FAMILY`:'
++        ),
+         '',
+         '| Classification | Count | Premises |',
+         '| --- | ---: | --- |',
+-        f'| Checked against release machine code | **{len(prem.get("checked", []))}** | {", ".join(f"`{p}`" for p in prem.get("checked", [])) or "—"} |',
++        f'| Checkable against release machine code (`--arm-chunk`, CI) | **{len(prem.get("checked", []))}** | {", ".join(f"`{p}`" for p in prem.get("checked", [])) or "—"} |',
+         f'| Open assumptions (`assumed`) | **{len(prem.get("assumed", []))}** | {", ".join(f"`{p}`" for p in prem.get("assumed", [])) or "—"} |',
+         f'| Caller obligations (`caller`) | **{len(prem.get("caller", []))}** | {", ".join(f"`{p}`" for p in prem.get("caller", [])) or "—"} |',
+-        f'| Standard-library axioms (`std`) | **{len(prem.get("std", []))}** | {", ".join(f"`{p}`" for p in prem.get("std", [])) or "—"} |',
++        f'| Standard-library hypotheses (`std`) | **{len(prem.get("std", []))}** | {", ".join(f"`{p}`" for p in prem.get("std", [])) or "—"} |',
+         '',
+         '## Layer 3 — Z3 Assembly & Machine-Code Kernel Proofs',
+         '',
+

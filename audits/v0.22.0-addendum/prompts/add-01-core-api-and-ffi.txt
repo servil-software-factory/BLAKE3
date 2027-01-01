@@ -1,0 +1,1860 @@
+You are conducting an independent **Pre-Registered FV-Aware Delta Security & Correctness Audit** of `BLAKE3-Servil` (`https://github.com/servil-software-factory/BLAKE3`) for release `v0.22.0-addendum`, partition `add-01-core-api-and-ffi`, covering changes from `72a025047c0db92479f854808f11ed97b78b000b` to `ab30e086f9e2ad7653d0481e21e63e8e8fcbf1ba` (`b3:g7kpawcwwkr0qexh25y86cvpxbg2j6krdqje1xr87cm73ntqz191`).
+
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks (Lean 4 `leanchecker-paranoid` across all 14 Rust-to-C2SP API suites, Z3 kernel equivalence across all 13 assembly drivers, hardware cross-checks, and CI proof-completeness / MIR Drop gates) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel / `leanchecker` or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. **Our verification TCB:** inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries (`docs/verification-scorecard.md`, `tools/verify/api/Guarantee.lean`, `spec/lean/`), and our custom extraction / ISA-model / generator ABI glue (`tools/verify/*.py`, `tools/gen_*.py`) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, ABI/CFI/callee-saved/red-zone/memory-bounds gaps, or modeling bugs.
+2. **Unverified surfaces:** hunt aggressively for concrete bugs in everything outside the proof boundary — concurrency/threading (`threads/`), memory-ordering & Dekker wake handshakes, fork safety, runtime CPU/OS feature detection (`platform.rs`, `self_test.rs`), crash-only unwind/abort contracts, FFI/ABI/CFI boundaries, `unsafe` pointer/aliasing/Stacked-Borrows rules, `build.rs` & platform `cfg` gates, key-dependent timing regressions, supply-chain/CI config, and public-contract edge cases.
+
+The diff below is generated deterministically with `git diff --no-ext-diff`. For every confirmed defect, cite:
+- Exact `file:line` and primary-source quote
+- Exact concrete trigger / input / interleaving
+- Severity (`Critical` / `High` / `Medium` / `Low`)
+- Recommended minimal fix
+
+If none, state: **No confirmed defects in this delta partition.**
+
+---
+
+diff --git a/src/block.rs b/src/block.rs
+index 3d6f94fc..36afe0cb 100644
+--- a/src/block.rs
++++ b/src/block.rs
+@@ -129,7 +129,7 @@ pub(crate) fn blocks_per(message_len: usize) -> usize {
+ ///
+ /// - `Clone` copies the read-only borrow and byte length without copying blocks.
+ /// - `Copy` preserves the read-only borrow and byte length.
+-/// - `Debug` prints the message length and its constituent blocks.
++/// - `Debug` prints the message length and active block count.
+ /// - `Eq` treats values as equal when their active blocks and byte lengths match.
+ /// - `From` borrows a whole-block slice `&'a [Block]` with length `blocks.len() * 64`.
+ /// - `PartialEq` compares active blocks and byte length without a constant-time guarantee.
+@@ -232,8 +232,8 @@ impl<'a> Blocks<'a> {
+     pub(crate) fn from_trusted_slot(blocks: &'a [Block], len: usize) -> Self {
+         let used = len.div_ceil(BLOCK_LEN);
+         assert!(used <= blocks.len(), "trusted slot length exceeds block count");
+-        // Debug-only: O(64) tail-zero scan verifying `Batch`'s construction-time
+-        // invariant on every `Batch::message_blocks` hot-path borrow.
++        // Debug-only: O(64) tail-zero scan verifying the trusted slot's
++        // construction-time padding invariant.
+         debug_assert!(len % BLOCK_LEN == 0 || blocks[used - 1].0[len % BLOCK_LEN..].iter().all(|&b| b == 0));
+         Self::from_parts(&blocks[..used], len)
+     }
+@@ -329,14 +329,19 @@ impl core::fmt::Debug for Blocks<'_> {
+     }
+ }
+ 
+-/// Messages of one length borrowed in [`Block`]s, the batch calls' block-aligned
+-/// input: each message starts a block, and every byte past each nonempty
+-/// message's end is zero.
++/// Messages of one length borrowed in place: the sole kernel-facing batch
++/// representation in `blake3-servil-core`.
++///
++/// Holds either 64-byte-aligned whole-[`Block`] slots (each message starting a
++/// block, with every byte past each nonempty message's end zero) or tightly
++/// packed `16`- / `32`- / `64`-byte message slots (via `Prepared` on
++/// `&[[u8; 16]]`, `&[[u8; 32]]`, `&[[u8; 64]]`, or `Packed<N>`).
+ ///
+ /// Construct with [`Batch::from_blocks`] when messages already fill whole
+ /// 64-byte blocks (such as a Merkle layer's 64-byte parent pairs or fixed-size
+-/// records), or [`Batch::from_blocks_with`] for arbitrary message lengths in
+-/// caller-owned mutable `[Block]` storage with zero heap allocation.
++/// records), [`Batch::from_blocks_with`] for arbitrary message lengths in
++/// caller-owned mutable `[Block]` storage with zero heap allocation, or narrow
++/// any batch to a subrange with [`Batch::part`].
+ ///
+ /// ```
+ /// # blake3_servil_core::initialize();
+@@ -350,15 +355,15 @@ impl core::fmt::Debug for Blocks<'_> {
+ ///
+ /// # Trait implementations
+ ///
+-/// - `Clone` copies the read-only borrow and message length without copying
+-///   blocks.
+-/// - `Copy` preserves the read-only borrow and message length.
+-/// - `Prepared` presents the messages in order in whole-block slots, with
+-///   at least one block per slot.
++/// - `Clone` copies the read-only borrow, message length, and slot stride
++///   without copying bytes.
++/// - `Copy` preserves the read-only borrow, message length, and slot stride.
++/// - `Prepared` returns `self`.
+ #[derive(Clone, Copy)]
+ pub struct Batch<'a> {
+-    blocks: &'a [Block],
++    bytes: &'a [u8],
+     message_len: usize,
++    slot: usize,
+ }
+ 
+ #[inline]
+@@ -381,14 +386,16 @@ impl<'a> Batch<'a> {
+             message_len % BLOCK_LEN == 0,
+             "Batch::from_blocks takes messages that fill their blocks, not {message_len} B (use Batch::from_blocks_with for arbitrary lengths)"
+         );
+-        batch_slot_bytes(blocks.len(), message_len);
+-        Batch { blocks, message_len }
++        let slot = batch_slot_bytes(blocks.len(), message_len);
++        Batch { bytes: Block::bytes(blocks), message_len, slot }
+     }
+ 
+     /// Initialize `blocks` in place as a batch of `message_len`-byte messages
+-    /// with zero allocation: zeroes every padding byte past `message_len` in
+-    /// each slot and calls `write_message(i, msg)` with only message `i`'s
+-    /// `message_len` bytes so padding bytes can never be left nonzero.
++    /// with zero allocation: zeroes every trailing padding byte past
++    /// `message_len` in each nonempty message's slot (for zero-length messages,
++    /// each logical slot retains its original bytes, which empty-message
++    /// hashing ignores) and calls `write_message(i, msg)` with only message
++    /// `i`'s `message_len` bytes so padding bytes can never be left nonzero.
+     ///
+     /// Panics if `message_len` overflows a whole-block slot length or `blocks`
+     /// does not hold a whole number of slots (validated before mutating
+@@ -408,7 +415,7 @@ impl<'a> Batch<'a> {
+         }
+         drop(write_message);
+         core::mem::forget(guard);
+-        Batch { blocks, message_len }
++        Batch { bytes: Block::bytes(blocks), message_len, slot }
+     }
+ 
+     /// For the crate's own tests: `blocks` as a batch of `message_len`-byte
+@@ -416,108 +423,24 @@ impl<'a> Batch<'a> {
+     #[cfg(test)]
+     pub(crate) fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
+         let slot = batch_slot_bytes(blocks.len(), message_len);
++        let bytes = Block::bytes(blocks);
+         assert!(
+-            Block::bytes(blocks).chunks_exact(slot).all(|s| message_len == 0 || s[message_len..].iter().all(|&b| b == 0)),
++            bytes.chunks_exact(slot).all(|s| message_len == 0 || s[message_len..].iter().all(|&b| b == 0)),
+             "a test's batch has a nonzero byte past a message"
+         );
+-        Batch { blocks, message_len }
+-    }
+-
+-    /// The messages' length.
+-    #[inline]
+-    pub fn message_len(&self) -> usize {
+-        self.message_len
++        Batch { bytes, message_len, slot }
+     }
+ 
+-    /// How many whole messages it holds.
+-    #[inline]
+-    pub fn len(&self) -> usize {
+-        self.blocks.len() / blocks_per(self.message_len)
+-    }
+-
+-    /// Whether it holds no messages.
+-    #[inline]
+-    pub fn is_empty(&self) -> bool {
+-        self.blocks.is_empty()
+-    }
+-
+-    /// Its blocks, as the kernels read them: each message at the start of
+-    /// its blocks, with every byte past a nonempty message's end zero (a
+-    /// borrowed zero-length batch preserves its caller's original block
+-    /// bytes, which empty-message hashing ignores).
+-    #[inline]
+-    pub fn blocks(&self) -> &'a [Block] {
+-        self.blocks
+-    }
+-
+-    /// Borrow message `i` directly as zero-padded [`Blocks`] with no copy and
+-    /// no trailing-zero scan.
+-    #[inline]
+-    pub fn message_blocks(&self, i: usize) -> Blocks<'a> {
+-        let per = blocks_per(self.message_len);
+-        let end = i.checked_add(1).and_then(|next| next.checked_mul(per));
+-        assert!(end.is_some_and(|end| end <= self.blocks.len()), "message {i} of a batch of {}", self.len());
+-        Blocks::from_trusted_slot(&self.blocks[i * per..][..per], self.message_len)
+-    }
+-}
+-
+-/// A batch of messages ready to borrow as a checked [`Part`] view for
+-/// [`hash_many`](crate::throughput::hash_many) and
+-/// [`TreeHasher::hash_many`](crate::throughput::TreeHasher::hash_many).
+-///
+-/// [`Batch`] borrows aligned [`Block`] storage for messages of any single
+-/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 64) hold fixed-width
+-/// messages end to end; [`Part`] borrows a checked subrange; and
+-/// `blake3-servil-multithreaded` implements `Prepared` for its owning `OwnedBatch` and
+-/// `Packed<N>` types. Because every implementor can only return a checked
+-/// [`Part`], this trait is completely safe to implement.
+-pub trait Prepared {
+-    /// Borrow this batch as a checked [`Part`] view.
+-    fn as_part(&self) -> Part<'_>;
+-
+-    /// The messages `messages` of this batch, as a [`Part`] view: for a
+-    /// program that hashes a batch in parts (each part on a thread of its own).
+-    ///
+-    /// Requires a range within the batch.
++    /// The complete physical storage of this batch, including any trailing
++    /// zero padding past `message_len()`. Consecutive messages begin
++    /// `self.slot()` bytes apart; address alignment depends on the underlying
++    /// storage (64-byte-aligned for [`Batch::from_blocks`] /
++    /// [`Batch::from_blocks_with`], element-aligned for packed `&[[u8; N]]`
++    /// slices).
+     ///
+-    /// ```
+-    /// # blake3_servil_core::initialize();
+-    /// use blake3_servil_core::{Mode, throughput::{self, Batch, Block, Prepared}};
+-    /// let mut storage = [Block::ZERO; 16];
+-    /// let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| msg.fill(i as u8));
+-    /// let (mut whole, mut parts) = ([[0u8; 32]; 8], [[0u8; 32]; 8]);
+-    /// throughput::hash_many(Mode::Plain, &batch, &mut whole);
+-    /// throughput::hash_many(Mode::Plain, &batch.part(0..3), &mut parts[..3]);
+-    /// throughput::hash_many(Mode::Plain, &batch.part(3..8), &mut parts[3..]);
+-    /// assert_eq!(whole, parts);
+-    /// ```
+-    #[inline]
+-    fn part(&self, messages: core::ops::Range<usize>) -> Part<'_> {
+-        self.as_part().part(messages)
+-    }
+-}
+-
+-/// Checked borrowed view of a batch's messages, in place: the sole
+-/// kernel-facing batch representation in `blake3-servil-core`.
+-///
+-/// Enforces valid whole-block padded or tightly packed (`16`/`32`-byte) slot
+-/// geometry at construction time so callers and kernel dispatchers share one
+-/// validated view.
+-///
+-/// # Trait implementations
+-///
+-/// - `Clone` borrows the same range without copying its messages.
+-/// - `Copy` preserves the read-only view and its stride.
+-/// - `Prepared` returns `self`.
+-#[derive(Clone, Copy)]
+-pub struct Part<'a> {
+-    bytes: &'a [u8],
+-    message_len: usize,
+-    slot: usize,
+-}
+-
+-impl<'a> Part<'a> {
+-    /// The underlying slot-aligned message bytes.
++    /// Note that a batch of zero-length messages (`message_len() == 0`) can
++    /// still be non-empty (`len() > 0`): each empty message occupies one
++    /// logical slot whose stored bytes are ignored by empty-message hashing.
+     #[inline]
+     pub fn bytes(&self) -> &'a [u8] {
+         self.bytes
+@@ -535,13 +458,13 @@ impl<'a> Part<'a> {
+         self.slot
+     }
+ 
+-    /// Number of messages in this view.
++    /// Number of messages in this batch.
+     #[inline]
+     pub fn len(&self) -> usize {
+         self.bytes.len() / self.slot
+     }
+ 
+-    /// True if this view contains zero messages.
++    /// Whether this batch holds zero messages.
+     #[inline]
+     pub fn is_empty(&self) -> bool {
+         self.bytes.is_empty()
+@@ -551,29 +474,34 @@ impl<'a> Part<'a> {
+     ///
+     /// Panics if `messages` is inverted or extends past `self.len()`.
+     #[inline]
+-    pub fn part(&self, messages: core::ops::Range<usize>) -> Part<'a> {
++    pub fn part(&self, messages: core::ops::Range<usize>) -> Batch<'a> {
+         let slot = self.slot;
+         assert!(messages.start <= messages.end && messages.end <= self.bytes.len() / slot, "the part {messages:?} lies within the batch");
+-        Part { bytes: &self.bytes[messages.start * slot..messages.end * slot], message_len: self.message_len, slot }
++        Batch { bytes: &self.bytes[messages.start * slot..messages.end * slot], message_len: self.message_len, slot }
+     }
+ 
+-    /// Reconstruct a checked `Part` from raw bytes, message length, and slot
++    /// Reconstruct a checked `Batch` from raw bytes, message length, and slot
+     /// width previously obtained from a validated batch (such as
+-    /// `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458). Exposed cross-crate only
+-    /// through `crate::__private::part_from_checked_slots`.
++    /// `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458). Exposed
++    /// cross-crate only through `crate::__private::batch_from_checked_slots`.
++    ///
++    /// Slot geometry (`slot > 0`, `slot == blocks_per(message_len) * BLOCK_LEN`
++    /// or tightly packed `slot == message_len ∈ {16, 32}`, and
++    /// `bytes.len() % slot == 0`) is unconditionally checked in every build and
++    /// panics on invalid geometry before constructing the `Batch`.
+     ///
+     /// # Safety
+     ///
+-    /// `bytes`, `message_len`, and `slot` must designate a slot-aligned
+-    /// subrange (starting on a message boundary, whole `slot` bytes per
+-    /// message) with either block-padded whole `BLOCK_LEN` slots whose
+-    /// trailing bytes `slot_bytes[message_len..slot]` are zero when
+-    /// `message_len > 0`, or tightly packed `16`/`32`-byte slots.
++    /// Whenever `bytes` is non-empty, `message_len > 0`, and `slot != message_len`
++    /// (block-padded slots), every trailing padding byte
++    /// `slot_bytes[message_len..slot]` in every slot of `bytes` must be zero.
++    /// (For empty `bytes`, `message_len == 0`, or tightly packed `16`/`32`-byte
++    /// slots, this padding obligation holds vacuously.)
+     #[inline]
+     pub(crate) unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
+         let valid_layout = (blocks_per(message_len).checked_mul(BLOCK_LEN) == Some(slot)) || (slot == message_len && matches!(message_len, 16 | 32));
+-        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");
+-        Part { bytes, message_len, slot }
++        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked batch must hold whole valid slots");
++        Batch { bytes, message_len, slot }
+     }
+ 
+     /// Safe test-only constructor that checks both slot geometry and trailing
+@@ -586,29 +514,56 @@ impl<'a> Part<'a> {
+             message_len % BLOCK_LEN == 0 || slot == message_len || bytes.chunks_exact(slot).all(|s| s[message_len..].iter().all(|&b| b == 0)),
+             "every slot's bytes past its message are zero"
+         );
+-        Part { bytes, message_len, slot }
++        Batch { bytes, message_len, slot }
+     }
+ }
+ 
+-impl Prepared for Part<'_> {
+-    #[inline]
+-    fn as_part(&self) -> Part<'_> {
+-        *self
+-    }
+-}
++/// A batch of messages ready to borrow as a checked [`Batch`] view for
++/// [`hash_many`](crate::throughput::hash_many) and
++/// [`TreeHasher::hash_many`](crate::throughput::TreeHasher::hash_many).
++///
++/// [`Batch`] borrows aligned [`Block`] storage or a checked subrange for
++/// messages of any single length; borrowed `&[[u8; N]]` slices (`N` = 16, 32,
++/// or 64) hold fixed-width messages end to end; and
++/// `blake3-servil-multithreaded` implements `Prepared` for its owning
++/// `OwnedBatch` and `Packed<N>` types. Because every implementor can only
++/// return a checked [`Batch`], this trait is completely safe to implement.
++pub trait Prepared {
++    /// Borrow this batch as a checked [`Batch`] view.
++    fn as_batch(&self) -> Batch<'_>;
+ 
+-impl<'a> Batch<'a> {
+-    /// Borrow this whole batch as a checked [`Part`] view preserving lifetime `'a`.
++    /// The messages `messages` of this batch, as a [`Batch`] view: for a
++    /// program that hashes a batch in parts (each part on a thread of its own).
++    ///
++    /// Requires a range within the batch.
++    ///
++    /// ```
++    /// # blake3_servil_core::initialize();
++    /// use blake3_servil_core::{Mode, throughput::{self, Batch, Block, Prepared}};
++    /// let mut storage = [Block::ZERO; 16];
++    /// let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| msg.fill(i as u8));
++    /// let (mut whole, mut parts) = ([[0u8; 32]; 8], [[0u8; 32]; 8]);
++    /// throughput::hash_many(Mode::Plain, &batch, &mut whole);
++    /// throughput::hash_many(Mode::Plain, &Prepared::part(&batch, 0..3), &mut parts[..3]);
++    /// throughput::hash_many(Mode::Plain, &Prepared::part(&batch, 3..8), &mut parts[3..]);
++    /// assert_eq!(whole, parts);
++    ///
++    /// // Also works directly on packed fixed-width slices via `Prepared`:
++    /// let packed: [[u8; 32]; 4] = core::array::from_fn(|i| [i as u8; 32]);
++    /// let mut sub = [[0u8; 32]; 2];
++    /// throughput::hash_many(Mode::Plain, &Prepared::part(packed.as_slice(), 1..3), &mut sub);
++    /// assert_eq!(sub[0], *blake3_servil_core::convenience::hash(&packed[1]).as_bytes());
++    /// ```
+     #[inline]
+-    pub fn as_part(&self) -> Part<'a> {
+-        Part { bytes: Block::bytes(self.blocks), message_len: self.message_len, slot: blocks_per(self.message_len) * BLOCK_LEN }
++    fn part(&self, messages: core::ops::Range<usize>) -> Batch<'_> {
++        self.as_batch().part(messages)
+     }
+ }
+ 
+ impl Prepared for Batch<'_> {
+     #[inline]
+-    fn as_part(&self) -> Part<'_> {
+-        Batch::as_part(self)
++    fn as_batch(&self) -> Batch<'_> {
++        *self
+     }
+ }
+ 
+@@ -617,8 +572,8 @@ macro_rules! impl_prepared_slice {
+         $(
+             impl Prepared for [[u8; $n]] {
+                 #[inline]
+-                fn as_part(&self) -> Part<'_> {
+-                    Part { bytes: self.as_flattened(), message_len: $n, slot: $n }
++                fn as_batch(&self) -> Batch<'_> {
++                    Batch { bytes: self.as_flattened(), message_len: $n, slot: $n }
+                 }
+             }
+         )+
+@@ -649,9 +604,19 @@ mod test {
+         crate::initialize();
+         let blocks: std::vec::Vec<Block> = (0..4).map(|i| Block([i as u8; 64])).collect();
+         let batch = Batch::from_blocks(&blocks, 128);
+-        assert_eq!((batch.len(), batch.is_empty(), batch.blocks().as_ptr()), (2, false, blocks.as_ptr()), "borrowed, not copied");
++        assert_eq!((batch.len(), batch.is_empty()), (2, false));
++        assert_eq!(batch.bytes().as_ptr(), blocks.as_ptr().cast::<u8>(), "borrowed, not copied");
++        assert_eq!(batch.bytes().len(), core::mem::size_of_val(blocks.as_slice()));
+         let empty = Batch::from_blocks(&[], 128);
+         assert_eq!((empty.len(), empty.is_empty()), (0, true));
++        // Non-empty batch of zero-length messages: one logical slot per block,
++        // preserving physical bytes that empty-message hashing ignores.
++        let zeros = Batch::from_blocks(&blocks, 0);
++        assert_eq!((zeros.len(), zeros.is_empty(), zeros.message_len(), zeros.slot()), (4, false, 0, BLOCK_LEN));
++        let mut zout = [[0u8; 32]; 4];
++        hash_many(Mode::Plain, &zeros, &mut zout);
++        let empty_hash = *crate::convenience::hash(&[]).as_bytes();
++        assert!(zout.iter().all(|d| *d == empty_hash));
+         let mut out = [[0u8; 32]; 2];
+         hash_many(Mode::Plain, &batch, &mut out);
+         assert_eq!(out[1], *crate::convenience::hash(Block::bytes(&blocks[2..])).as_bytes());
+@@ -660,6 +625,37 @@ mod test {
+         assert!(std::panic::catch_unwind(|| Batch::from_blocks(&blocks[..3], 128)).is_err(), "three blocks of 128-byte messages");
+     }
+ 
++    #[test]
++    fn prepared_part_trait_dispatch_matches_whole_for_blocks_and_packed() {
++        crate::initialize();
++        fn check_prepared<P: Prepared + ?Sized>(input: &P) {
++            let whole = input.as_batch();
++            let selected = Prepared::part(input, 1..3);
++            assert_eq!(selected.len(), 2);
++            assert_eq!(selected.slot(), whole.slot());
++            assert_eq!(selected.message_len(), whole.message_len());
++            assert_eq!(selected.bytes(), &whole.bytes()[whole.slot()..3 * whole.slot()]);
++            let empty = Prepared::part(input, 2..2);
++            assert_eq!((empty.len(), empty.is_empty(), empty.message_len(), empty.slot()), (0, true, whole.message_len(), whole.slot()));
++            let mut full_out = std::vec![[0u8; 32]; whole.len()];
++            let mut part_out = [[0u8; 32]; 2];
++            hash_many(Mode::Plain, input, &mut full_out);
++            hash_many(Mode::Plain, &selected, &mut part_out);
++            assert_eq!(part_out, full_out[1..3]);
++        }
++
++        let mut storage = [Block::ZERO; 10];
++        let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| msg.fill(0x10 + i as u8));
++        check_prepared(&batch);
++
++        let packed16: [[u8; 16]; 5] = core::array::from_fn(|i| [0x20 + i as u8; 16]);
++        let packed32: [[u8; 32]; 5] = core::array::from_fn(|i| [0x30 + i as u8; 32]);
++        let packed64: [[u8; 64]; 5] = core::array::from_fn(|i| [0x40 + i as u8; 64]);
++        check_prepared(packed16.as_slice());
++        check_prepared(packed32.as_slice());
++        check_prepared(packed64.as_slice());
++    }
++
+     #[test]
+     fn test_from_blocks_with_zeroes_padding_and_hashes_all_lengths() {
+         crate::initialize();
+@@ -673,7 +669,7 @@ mod test {
+             });
+             assert_eq!((batch.message_len(), batch.len(), batch.is_empty()), (len, 5, false));
+             let slot = per * BLOCK_LEN;
+-            for (i, s) in Block::bytes(batch.blocks()).chunks_exact(slot).enumerate() {
++            for (i, s) in batch.bytes().chunks_exact(slot).enumerate() {
+                 if len > 0 {
+                     assert!(s[len..].iter().all(|&b| b == 0), "{len} B msg {i}: padding not zeroed");
+                 }
+@@ -705,7 +701,7 @@ mod test {
+     fn borrowed_array_slices_hash_as_packed() {
+         crate::initialize();
+         let key = [0x42u8; 32];
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("slice packed")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("slice packed"))] {
+             for count in [0, 1, 2, 7, 16, 17, 129, 260] {
+                 let s16: Vec<[u8; 16]> = (0..count).map(|i| [(i as u8).wrapping_mul(3); 16]).collect();
+                 let mut out16 = vec![[0u8; 32]; count];
+@@ -730,13 +726,16 @@ mod test {
+                 }
+             }
+         }
+-        // Verify odd-byte-aligned `[u8; 64]` slices (alignment 1) work cleanly.
++        // Verify odd-byte-aligned `[u8; 64]` slices (alignment 1) work cleanly,
++        // using an explicitly 64-byte-aligned `Block` backing buffer so `+1` is
++        // deterministically odd regardless of allocator behavior.
+         let count = 17;
+-        let mut raw = vec![0u8; 1 + count * 64];
++        let mut backing = vec![Block::ZERO; count + 1];
++        let raw = Block::bytes_mut(&mut backing);
+         for i in 0..count {
+             raw[1 + i * 64..1 + (i + 1) * 64].fill((i as u8).wrapping_mul(29).wrapping_add(3));
+         }
+-        let (chunks, rem) = raw[1..].as_chunks::<64>();
++        let (chunks, rem) = raw[1..1 + count * 64].as_chunks::<64>();
+         assert!(rem.is_empty());
+         assert_eq!((chunks.as_ptr() as usize) & 1, 1);
+         let mut out = vec![[0u8; 32]; count];
+@@ -748,19 +747,22 @@ mod test {
+     }
+ 
+     #[test]
+-    fn part_from_checked_slots_refuses_overflow_near_usize_max() {
++    fn batch_from_checked_slots_refuses_overflow_near_usize_max() {
+         for message_len in [usize::MAX, usize::MAX - 62, usize::MAX - 63] {
+             for slot in [0usize, 16, 32, 64] {
+                 let Err(err) = std::panic::catch_unwind(|| {
+-                    // Sound: testing the refusal panic on overflowing `message_len`; empty slice has no elements.
+-                    unsafe { Part::from_checked_slots(&[], message_len, slot) }
++                    // Sound: `Batch::from_checked_slots` unconditionally rejects invalid
++                    // geometry via runtime `assert!`, and its sole `unsafe` precondition
++                    // (trailing zero padding on nonempty block-padded slots) holds vacuously
++                    // for `&[]`.
++                    unsafe { Batch::from_checked_slots(&[], message_len, slot) }
+                 }) else {
+-                    panic!("Part::from_checked_slots must refuse message_len={message_len}, slot={slot}");
++                    panic!("Batch::from_checked_slots must refuse message_len={message_len}, slot={slot}");
+                 };
+                 let msg =
+                     err.downcast_ref::<&str>().copied().or_else(|| err.downcast_ref::<std::string::String>().map(std::string::String::as_str)).unwrap_or("");
+                 assert!(
+-                    msg.contains("checked part must hold whole valid slots"),
++                    msg.contains("checked batch must hold whole valid slots"),
+                     "expected layout assertion for message_len={message_len}, slot={slot}, got: {msg:?}"
+                 );
+             }
+@@ -784,7 +786,8 @@ mod test {
+         assert_eq!(crate::throughput::hash_blocks(Mode::Plain, wb), crate::convenience::hash(&[0x5au8; 192]));
+ 
+         // from_mut zeros dirty trailing bytes in place across every remainder 0..=63
+-        for len in [0usize, 1, 31, 32, 33, 63, 64, 65, 100, 127, 128, 1023, 1024, 1025] {
++        // plus multi-block and chunk-boundary lengths
++        for len in (0usize..=65).chain([100, 127, 128, 1023, 1024, 1025]) {
+             let mut storage = std::vec![Block([0xffu8; 64]); len.div_ceil(64) + 1];
+             for (i, b) in Block::bytes_mut(&mut storage)[..len].iter_mut().enumerate() {
+                 *b = (i.wrapping_mul(31) ^ 0xa5) as u8;
+@@ -814,11 +817,11 @@ mod test {
+         assert!(Blocks::from_bytes_zero_padded(&Block::bytes(&two)[1..], 64).is_none(), "misaligned bytes rejected");
+         assert!(Blocks::from_bytes_zero_padded(&Block::bytes(&two)[..64], 65).is_none(), "short bytes rejected");
+ 
+-        // Batch::message_blocks preserves zero-padded tails cleanly
++        // Blocks::from_trusted_slot preserves zero-padded tails cleanly
+         let mut batch_storage = [Block([0xee; 64]); 6];
+-        let batch = Batch::from_blocks_with(&mut batch_storage, 100, |i, m| m.fill((i + 1) as u8));
++        let _batch = Batch::from_blocks_with(&mut batch_storage, 100, |i, m| m.fill((i + 1) as u8));
+         for i in 0..3 {
+-            let mb = batch.message_blocks(i);
++            let mb = Blocks::from_trusted_slot(&batch_storage[i * 2..][..2], 100);
+             assert_eq!(mb.len(), 100);
+             assert_eq!(crate::throughput::hash_blocks(Mode::Plain, mb), crate::convenience::hash(&[(i + 1) as u8; 100]));
+         }
+diff --git a/src/convenience.rs b/src/convenience.rs
+index 89262e77..bd54848f 100644
+--- a/src/convenience.rs
++++ b/src/convenience.rs
+@@ -1,9 +1,11 @@
+ //! The convenience API: one call per hash, every feature of BLAKE3 (the
+ //! plain hash, the keyed hash, key derivation, extended output), any
+ //! slice, the result returned, and a [`Hasher`] for a message fed in
+-//! pieces, on the calling thread. It does without what makes hashing fast:
+-//! other cores, batches, streams. Those are the
+-//! [`throughput`](crate::throughput) calls, for power users.
++//! pieces, on the calling thread.
++//!
++//! For sustained workloads, batch processing, and caller-managed aligned
++//! buffers, see [`crate::throughput`] (and `blake3-servil-multithreaded` for
++//! multithreading and `Pipeline`).
+ 
+ pub use crate::incremental::Hasher;
+ 
+diff --git a/src/each.rs b/src/each.rs
+index f733727b..ebbaeb4b 100644
+--- a/src/each.rs
++++ b/src/each.rs
+@@ -1315,8 +1315,12 @@ mod test {
+         let mut input = vec![0u8; 4 * crate::STAGE_LEN];
+         crate::test::paint_test_input(&mut input);
+         let key = [0x5a; 32];
+-        let mut hashers =
+-            [Hasher::new(Mode::Plain), Hasher::new(Mode::Keyed(&key)), Hasher::new(Mode::Plain), Hasher::new(Mode::DeriveKey("cohort separation"))];
++        let mut hashers = [
++            Hasher::new(Mode::Plain),
++            Hasher::new(Mode::Keyed(&key)),
++            Hasher::new(Mode::Plain),
++            Hasher::new(Mode::DeriveKey(&crate::ContextKey::new("cohort separation"))),
++        ];
+         assert_eq!(hashers[0].domain().key(), crate::IV);
+         assert_eq!(hashers[2].domain().key(), crate::IV);
+         for piece in input.chunks(4096) {
+@@ -1907,7 +1911,7 @@ mod test {
+         for n in [2, 16, 17, 64, 128, 130] {
+             for len in [0, 1, 63, 64, 65, 255, 1023, 1024, 1025, 2048, 16385] {
+                 for width in [17, 256] {
+-                    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("grouped first chunk")] {
++                    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("grouped first chunk"))] {
+                         let data: Vec<Vec<u8>> = (0..n).map(|i| (0..len).map(|j| (i * 37 + j * 13) as u8).collect()).collect();
+                         let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode)).collect();
+                         for start in (0..len).step_by(width) {
+@@ -2006,7 +2010,7 @@ mod test {
+         let entry = crate::sme2::ffi::blake3_servil_sme2_hash16_messages_512 as *const () as usize;
+         let ran = || crate::RAN_ENTRIES.with(|r| r.borrow().contains(&entry));
+         let mut golden = crate::test::Golden::new("each_sme2_whole_block_table");
+-        for mode in [Mode::Plain, Mode::Keyed(&secret), Mode::DeriveKey("a table of whole blocks")] {
++        for mode in [Mode::Plain, Mode::Keyed(&secret), Mode::DeriveKey(&crate::ContextKey::new("a table of whole blocks"))] {
+             let mut room = core::mem::MaybeUninit::uninit();
+             let (key, flags) = mode.key(&mut room);
+             for len in (64usize..=1024).step_by(64) {
+@@ -2106,8 +2110,15 @@ mod test {
+         // Two held hashers stay below the lanes' count: each keyed one alone.
+         assert_eq!(passes(&[Mode::Keyed(&a), Mode::Keyed(&b)]), 2, "a pair of keyed hashers, on either route");
+         assert_eq!(passes(&[Mode::Keyed(&a); 2]), 2, "equal keys take the same two passes");
+-        let derived = passes(&[Mode::DeriveKey("shared context"); 3]);
+-        assert_eq!(derived, passes(&[Mode::DeriveKey("context a"), Mode::DeriveKey("context b"), Mode::DeriveKey("context c")]));
++        let derived = passes(&[Mode::DeriveKey(&crate::ContextKey::new("shared context")); 3]);
++        assert_eq!(
++            derived,
++            passes(&[
++                Mode::DeriveKey(&crate::ContextKey::new("context a")),
++                Mode::DeriveKey(&crate::ContextKey::new("context b")),
++                Mode::DeriveKey(&crate::ContextKey::new("context c"))
++            ])
++        );
+         assert_eq!(derived, if independent { 1 } else { 3 }, "derived-key equality stays private");
+         // Public routing and the ready-table bound fix the pass count.
+         let bounded = 600usize.div_ceil(TABLE) as u64;
+@@ -2130,6 +2141,7 @@ mod test {
+             let inputs: Vec<Vec<u8>> =
+                 (0..n).map(|i| (0..2 * crate::STAGE_LEN + i % 71).map(|j| ((i * 37 + j * 17 + (j >> 8)) % 251) as u8).collect()).collect();
+             let keys: Vec<[u8; 32]> = (0..n).map(|i| core::array::from_fn(|j| (i * 37 + j * 11) as u8)).collect();
++            let dk = crate::ContextKey::new("distinct held rows");
+             for flavor in 0..4 {
+                 let mode = |i: usize| match flavor {
+                     0 => Mode::Plain,
+@@ -2138,7 +2150,7 @@ mod test {
+                     _ => match i % 3 {
+                         0 => Mode::Plain,
+                         1 => Mode::Keyed(&keys[i]),
+-                        _ => Mode::DeriveKey("distinct held rows"),
++                        _ => Mode::DeriveKey(&dk),
+                     },
+                 };
+                 let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i))).collect();
+@@ -2182,13 +2194,14 @@ mod test {
+                                 key
+                             })
+                             .collect();
++                        let dk = crate::ContextKey::new("held key-prefix regression");
+                         let mode = |i: usize| {
+                             if !mixed || i % 3 == 1 {
+                                 Mode::Keyed(&keys[i])
+                             } else if i % 3 == 0 {
+                                 Mode::Plain
+                             } else {
+-                                Mode::DeriveKey("held key-prefix regression")
++                                Mode::DeriveKey(&dk)
+                             }
+                         };
+                         let mut hashers: Vec<_> = (0..n)
+@@ -2245,6 +2258,7 @@ mod test {
+             for n in [2usize, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
+                 for flavor in 0..4 {
+                     let keys: Vec<[u8; 32]> = (0..n).map(|i| core::array::from_fn(|j| (i * 37 + j * 11) as u8)).collect();
++                    let dk = crate::ContextKey::new("held parent lanes");
+                     let modes: Vec<Mode<'_>> = (0..n)
+                         .map(|i| match flavor {
+                             0 => Mode::Plain,
+@@ -2253,7 +2267,7 @@ mod test {
+                             _ => match i % 3 {
+                                 0 => Mode::Plain,
+                                 1 => Mode::Keyed(&keys[i]),
+-                                _ => Mode::DeriveKey("held parent lanes"),
++                                _ => Mode::DeriveKey(&dk),
+                             },
+                         })
+                         .collect();
+@@ -2446,7 +2460,7 @@ mod test {
+         }
+         let items: Vec<&[u8]> = lens.iter().enumerate().map(|(j, &l)| &input[j % 3..j % 3 + l.min(input.len() - 2)]).collect();
+         let key = [9u8; 32];
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("hash_each test")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("hash_each test"))] {
+             let mut out = vec![[0u8; OUT_LEN]; items.len()];
+             crate::throughput::hash_each(mode, &crate::test::items(&crate::test::messages(&items), &items), &mut out);
+             for (item, digest) in items.iter().zip(&out) {
+@@ -2575,7 +2589,7 @@ mod test {
+         let blocks = crate::test::messages(&slices);
+         let items = crate::test::items(&blocks, &slices);
+         let mut golden = crate::test::Golden::new("each_middle_all_chunk_counts");
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("each middle simd")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("each middle simd"))] {
+             let mut out = std::vec![[0u8; OUT_LEN]; items.len()];
+             crate::throughput::hash_each(mode, &items, &mut out);
+             for got in &out {
+diff --git a/src/ffi_chunk_root.rs b/src/ffi_chunk_root.rs
+index 8b8a9faa..3b9950a5 100644
+--- a/src/ffi_chunk_root.rs
++++ b/src/ffi_chunk_root.rs
+@@ -306,7 +306,7 @@ mod test {
+         let mut buf = vec![0u8; CHUNK_LEN + 3];
+         crate::test::paint_test_input(&mut buf);
+         let keyed = crate::platform::words_from_le_bytes_32(&[0x42; 32]);
+-        let derive = crate::platform::words_from_le_bytes_32(crate::throughput::context_key("chunk root").as_bytes());
++        let derive = crate::platform::words_from_le_bytes_32(crate::ContextKey::new("chunk root").as_bytes());
+         let modes = [(crate::IV, 0), (&keyed, crate::KEYED_HASH), (&derive, crate::DERIVE_KEY_MATERIAL)];
+         for &platform in &variants {
+             for offset in 0..4 {
+diff --git a/src/ffi_output.rs b/src/ffi_output.rs
+index cb240907..652418e9 100644
+--- a/src/ffi_output.rs
++++ b/src/ffi_output.rs
+@@ -663,7 +663,7 @@ mod tests {
+                 }
+                 let mut out = std::vec![[0u8; OUT_LEN]; count];
+                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&bytes, len, len), crate::IV, 0, &mut out, platform);
++                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&bytes, len, len), crate::IV, 0, &mut out, platform);
+                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                 assert!(!ran.contains(&e16) && !ran.contains(&e8), "Packed<{len}> count={count} must not expand into output16/output8: {ran:?}");
+                 if width == 16 {
+@@ -699,19 +699,14 @@ mod tests {
+                         }
+                     });
+                     let mut out = std::vec![[0u8; OUT_LEN]; count];
+-                    let part = batch.as_part();
+-                    for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("x86-short-last")] {
++                    for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&crate::ContextKey::new("x86-short-last"))] {
+                         let (kw, fl) = match mode {
+                             crate::Mode::Plain => (*crate::IV, 0u8),
+                             crate::Mode::Keyed(k) => (crate::platform::words_from_le_bytes_32(k), crate::KEYED_HASH),
+-                            crate::Mode::DeriveKey(ctx) => (
+-                                crate::platform::words_from_le_bytes_32(crate::hash_serial(ctx.as_bytes(), crate::IV, crate::DERIVE_KEY_CONTEXT).as_bytes()),
+-                                crate::DERIVE_KEY_MATERIAL,
+-                            ),
+-                            crate::Mode::DeriveKeyWith(_) => unreachable!(),
++                            crate::Mode::DeriveKey(ck) => (crate::platform::words_from_le_bytes_32(ck.as_bytes()), crate::DERIVE_KEY_MATERIAL),
+                         };
+                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-                        crate::many::hash_many_on(part, &kw, fl, &mut out, plat);
++                        crate::many::hash_many_on(batch, &kw, fl, &mut out, plat);
+                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                         if pw == 0 || count < 4 {
+                             assert!(!ran.contains(&e16) && !ran.contains(&e8), "{plat:?} {count} x {len} B should stay serial");
+@@ -789,7 +784,7 @@ mod tests {
+                 let mode = match i % 3 {
+                     0 => crate::Mode::Plain,
+                     1 => crate::Mode::Keyed(&key),
+-                    _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
++                    _ => crate::Mode::DeriveKey(&crate::ContextKey::new("BLAKE3-Servil bulk-root test")),
+                 };
+                 let mut h = Hasher::new(mode);
+                 if len <= BLOCK_LEN && i % 2 == 0 {
+diff --git a/src/ffi_output_aarch64.rs b/src/ffi_output_aarch64.rs
+index 02a0b479..5d5ba1cd 100644
+--- a/src/ffi_output_aarch64.rs
++++ b/src/ffi_output_aarch64.rs
+@@ -367,7 +367,7 @@ mod tests {
+                 let mode = match i % 3 {
+                     0 => crate::Mode::Plain,
+                     1 => crate::Mode::Keyed(&key),
+-                    _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
++                    _ => crate::Mode::DeriveKey(&crate::ContextKey::new("BLAKE3-Servil bulk-root test")),
+                 };
+                 let mut h = Hasher::new(mode);
+                 if len <= BLOCK_LEN && i % 2 == 0 {
+diff --git a/src/ffi_packed.rs b/src/ffi_packed.rs
+index 024c3e28..117ca9b0 100644
+--- a/src/ffi_packed.rs
++++ b/src/ffi_packed.rs
+@@ -1293,7 +1293,8 @@ pub(crate) mod tests {
+         let key = [0x42u8; 32];
+         let ctx = "blake3-servil packed direct-load test";
+         let mut golden = crate::test::Golden::new(golden_name);
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
++        let ck = crate::ContextKey::new(ctx);
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&ck)] {
+             for count in [0usize, 1, 7, 8, 9, 10, 11, 12, 15, 16, 17, 22, 24, 27, 32, 33, 43] {
+                 let mut packed = std::vec![[0u8; N]; count];
+                 for (i, slot) in packed.iter_mut().enumerate() {
+@@ -1365,7 +1366,7 @@ pub(crate) mod tests {
+                 }
+                 let mut out = std::vec![[0u8; OUT_LEN]; count];
+                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, len, len), &crate::IV, 0, &mut out, platform);
++                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&input, len, len), &crate::IV, 0, &mut out, platform);
+                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                 #[cfg(target_arch = "x86_64")]
+                 let expected = if matches!(platform, Platform::AVX512) && count == 32 { x32_entry } else { entries[idx] };
+@@ -1389,7 +1390,7 @@ pub(crate) mod tests {
+                 let input = std::vec![0x5Au8; count * 64];
+                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
++                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
+                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                 assert!(ran32.contains(&expected) && ran32.len() == 1, "avx512 packed64 full32 count={count}: {ran32:?}");
+             }
+@@ -1401,7 +1402,7 @@ pub(crate) mod tests {
+                 let input = std::vec![0x5Au8; count * 64];
+                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
++                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
+                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                 assert!(ran32.contains(&expected64) && ran32.len() == 1, "non-Apple NEON packed64 full32 count={count}: {ran32:?}");
+             }
+@@ -1481,7 +1482,8 @@ pub(crate) mod tests {
+         let key_bytes = [0x42u8; 32];
+         let ctx = "blake3-servil neon packed tail test";
+         let mut golden = crate::test::Golden::new("ffi_packed_neon_padded_tail");
+-        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(ctx)] {
++        let ck = crate::ContextKey::new(ctx);
++        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&ck)] {
+             let (key, flags) = mode.key_and_flags();
+             for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
+                 for (count, want_done, want_ran) in [
+@@ -1600,7 +1602,7 @@ pub(crate) mod tests {
+                         }
+                         let mut out = Guarded::new(count * OUT_LEN, at_end);
+                         let out_slice = out.bytes().as_chunks_mut::<OUT_LEN>().0;
+-                        crate::many::hash_many_on(crate::throughput::Part::from_test_slots(input.bytes(), len, len), &crate::IV, 0, out_slice, platform);
++                        crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(input.bytes(), len, len), &crate::IV, 0, out_slice, platform);
+                         for got in out_slice.iter() {
+                             golden.add(got);
+                         }
+@@ -1944,7 +1946,7 @@ pub(crate) mod tests {
+         let at32 = ffi_neon::blake3_servil_aarch64_compress_at32 as *const () as usize;
+ 
+         let mut golden = crate::test::Golden::new("ffi_packed_aarch64_compress_one_at");
+-        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil compress_at16/32 test")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil compress_at16/32 test"))] {
+             let (key, flags) = mode.key_and_flags();
+             for len in 0usize..=64 {
+                 for &ctr in &[0u64, 1, 0xFFFF_FFFF, 0x1_0000_0000, ((0xCu64) << 54) | 0x42, u64::MAX] {
+@@ -2116,7 +2118,7 @@ pub(crate) mod tests {
+         let x4_ob = ffi_neon::blake3_servil_neon_x4_one_block as *const () as usize;
+         let x3_ob = ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const () as usize;
+         let has_sha3 = crate::neon_hybrid::sha3_detected();
+-        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x4_one_block test")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil x4_one_block test"))] {
+             let (mk, mf) = mode.key_and_flags();
+             for count in 3usize..=15 {
+                 let want_entry = if count % 4 != 0 && has_sha3 { x3_ob } else { x4_ob };
+@@ -2148,7 +2150,7 @@ pub(crate) mod tests {
+         // across all modes, `last_len in 0..=64`, and both guard-page alignments.
+         if has_sha3 {
+             let x2_ob = ffi_neon::blake3_servil_neon_x2_sha3_one_block as *const () as usize;
+-            for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x2_sha3_one_block test")] {
++            for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil x2_sha3_one_block test"))] {
+                 let (mk, mf) = mode.key_and_flags();
+                 for last_len in [0usize, 1, 16, 31, 32, 48, 63, 64] {
+                     for at_end in [false, true] {
+diff --git a/src/ffi_tweak.rs b/src/ffi_tweak.rs
+index 9573edba..929efc58 100644
+--- a/src/ffi_tweak.rs
++++ b/src/ffi_tweak.rs
+@@ -412,7 +412,7 @@ fn compress_range16_on<const OUT: usize>(input: &[u8], start_counter: u64, key:
+ #[cfg(target_arch = "x86_64")]
+ #[inline(always)]
+ fn x86_tweak_chain16_strided_tail<const W: usize>(
+-    kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, u64),
++    kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, *const u64),
+     init: &[[u8; 16]],
+     start_counter: u64,
+     key: &CVWords,
+@@ -420,10 +420,12 @@ fn x86_tweak_chain16_strided_tail<const W: usize>(
+     out: &mut [[u8; 16]],
+ ) {
+     crate::ran_kernel(kernel as *const ());
+-    // Sound: caller verified the target ISA; 1 group writes all `W` slots from `W` padded lanes.
++    // Sound: caller verified the target ISA; 1 group writes all `W` slots from `W` padded lanes;
++    // bit 31 of `flags_steps_stride` is 0 so the kernel treats `start_counter` as a raw u64, never dereferenced.
++    const { assert!(core::mem::size_of::<usize>() == core::mem::size_of::<u64>()) };
+     unsafe {
+         crate::ffi_packed::padded_one_group::<16, 16, W>(init, out, |in_ptr, out_ptr| {
+-            kernel(in_ptr, 1, key.as_ptr(), flags_steps_stride, out_ptr, start_counter);
++            kernel(in_ptr, 1, key.as_ptr(), flags_steps_stride, out_ptr, core::ptr::without_provenance(start_counter as usize));
+         });
+     }
+ }
+@@ -453,9 +455,9 @@ pub(crate) fn compress_chains_16_strided_on(
+     #[allow(unused_variables)]
+     let root_flags = flags | CHUNK_START | CHUNK_END | ROOT;
+     #[allow(unused_variables)]
+-    let can_strided_kernel = steps < (1u32 << 24);
++    let can_strided_kernel = steps < (1u32 << 23);
+     #[allow(unused_variables)]
+-    let flags_steps_stride = u64::from(root_flags) | (u64::from(steps & 0x00FF_FFFF) << 8) | (u64::from(lane_stride) << 32);
++    let flags_steps_stride = u64::from(root_flags) | (u64::from(steps & 0x007F_FFFF) << 8) | (u64::from(lane_stride) << 32);
+ 
+     let mut offset = 0usize;
+     while offset < out.len() {
+@@ -485,18 +487,27 @@ pub(crate) fn compress_chains_16_strided_on(
+         #[cfg(target_arch = "x86_64")]
+         {
+             let ctr_at = |i: usize| cur_ctr.wrapping_add((i as u64).wrapping_mul(u64::from(lane_stride)));
+-            let call_strided = |kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, u64),
+-                                start: usize,
+-                                g: usize,
+-                                out: &mut [[u8; 16]]| {
+-                crate::ran_kernel(kernel as *const ());
+-                // Sound: caller verified CPU ISA; `seg_in[start..]` and `out[start..]` cover `w * g` non-wrapping lanes.
+-                unsafe { kernel(seg_in[start..].as_ptr().cast(), g as u64, key.as_ptr(), flags_steps_stride, out[start..].as_mut_ptr().cast(), ctr_at(start)) };
+-            };
++            let call_strided =
++                |kernel: unsafe extern "sysv64" fn(*const u8, u64, *const u32, u64, *mut u8, *const u64), start: usize, g: usize, out: &mut [[u8; 16]]| {
++                    crate::ran_kernel(kernel as *const ());
++                    // Sound: caller verified CPU ISA; `seg_in[start..]` and `out[start..]` cover `w * g` non-wrapping lanes;
++                    // bit 31 of `flags_steps_stride` is 0 so the unified kernel interprets arg5 as raw `start_ctr` (never dereferenced).
++                    const { assert!(core::mem::size_of::<usize>() == core::mem::size_of::<u64>()) };
++                    unsafe {
++                        kernel(
++                            seg_in[start..].as_ptr().cast(),
++                            g as u64,
++                            key.as_ptr(),
++                            flags_steps_stride,
++                            out[start..].as_mut_ptr().cast(),
++                            core::ptr::without_provenance(ctr_at(start) as usize),
++                        )
++                    };
++                };
+             if matches!(platform, Platform::AVX512) {
+-                let k32 = ffi_x86::blake3_servil_avx512_tweak_chain16_strided_x32;
+-                let k16 = ffi_x86::blake3_servil_avx512_tweak_chain16_strided;
+-                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16_strided;
++                let k32 = ffi_x86::blake3_servil_avx512_tweak_chain16_x32;
++                let k16 = ffi_x86::blake3_servil_avx512_tweak_chain16;
++                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16;
+                 done = run_packed_x86(
+                     seg_out,
+                     platform,
+@@ -512,10 +523,21 @@ pub(crate) fn compress_chains_16_strided_on(
+             } else if matches!(platform, Platform::AVX2) {
+                 let g9 = (seg_len - done) / 9;
+                 if g9 >= 2 {
+-                    call_strided(ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9, done, g9, seg_out);
++                    crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9 as *const ());
++                    // Sound: caller verified AVX2; slices cover `9 * g9` non-wrapping lanes.
++                    unsafe {
++                        ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9(
++                            seg_in[done..].as_ptr().cast(),
++                            g9 as u64,
++                            key.as_ptr(),
++                            flags_steps_stride,
++                            seg_out[done..].as_mut_ptr().cast(),
++                            ctr_at(done),
++                        )
++                    };
+                     done += g9 * 9;
+                 }
+-                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16_strided;
++                let k8 = ffi_x86::blake3_servil_avx2_tweak_chain16;
+                 let g8 = (seg_len - done) / 8;
+                 if g8 > 0 {
+                     call_strided(k8, done, g8, seg_out);
+@@ -774,6 +796,8 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
+ 
+     #[cfg(target_arch = "x86_64")]
+     {
++        // Bit 31 (0x8000_0000) selects arbitrary-counter chain16 mode in the unified x86-64 kernels.
++        let x86_flags_and_steps = flags_and_steps | 0x8000_0000;
+         let k512_x32: Chain16Fn = ffi_x86::blake3_servil_avx512_tweak_chain16_x32;
+         let k512: Chain16Fn = ffi_x86::blake3_servil_avx512_tweak_chain16;
+         let kavx2: Chain16Fn = ffi_x86::blake3_servil_avx2_tweak_chain16;
+@@ -785,7 +809,7 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
+                     init[start..].as_ptr().cast(),
+                     g as u64,
+                     key.as_ptr(),
+-                    flags_and_steps,
++                    x86_flags_and_steps,
+                     out[start..].as_mut_ptr().cast(),
+                     base_counters[start..].as_ptr(),
+                 )
+@@ -797,11 +821,11 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
+             crate::platform::wide_avx512(),
+             true,
+             |o, s, g| call_c16(k512_x32, o, s, g),
+-            Some(|o: &mut [[u8; 16]]| chain16_tail::<32>(k512_x32, init, base_counters, key, flags_and_steps, o)),
++            Some(|o: &mut [[u8; 16]]| chain16_tail::<32>(k512_x32, init, base_counters, key, x86_flags_and_steps, o)),
+             |o, s, g| call_c16(k512, o, s, g),
+-            |o| chain16_tail::<16>(k512, init, base_counters, key, flags_and_steps, o),
++            |o| chain16_tail::<16>(k512, init, base_counters, key, x86_flags_and_steps, o),
+             |o, s, g| call_c16(kavx2, o, s, g),
+-            |o| chain16_tail::<8>(kavx2, init, base_counters, key, flags_and_steps, o),
++            |o| chain16_tail::<8>(kavx2, init, base_counters, key, x86_flags_and_steps, o),
+         );
+     }
+ 
+@@ -1304,22 +1328,6 @@ mod ffi_x86 {
+         pub fn blake3_servil_avx512_tweak_chain16(input: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64);
+         pub fn blake3_servil_avx2_tweak_chain16(input: *const u8, groups: u64, key: *const u32, flags_and_steps: u64, out: *mut u8, counters: *const u64);
+ 
+-        pub fn blake3_servil_avx512_tweak_chain16_strided_x32(
+-            input: *const u8,
+-            groups: u64,
+-            key: *const u32,
+-            flags_steps_stride: u64,
+-            out: *mut u8,
+-            start_ctr: u64,
+-        );
+-        pub fn blake3_servil_avx512_tweak_chain16_strided(
+-            input: *const u8,
+-            groups: u64,
+-            key: *const u32,
+-            flags_steps_stride: u64,
+-            out: *mut u8,
+-            start_ctr: u64,
+-        );
+         pub fn blake3_servil_avx2_tweak_chain16_strided_p9(
+             input: *const u8,
+             groups: u64,
+@@ -1328,7 +1336,6 @@ mod ffi_x86 {
+             out: *mut u8,
+             start_ctr: u64,
+         );
+-        pub fn blake3_servil_avx2_tweak_chain16_strided(input: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64);
+ 
+         pub fn blake3_servil_avx512_xof0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+         pub fn blake3_servil_avx512_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+diff --git a/src/incremental.rs b/src/incremental.rs
+index d2e081f2..b27d4d32 100644
+--- a/src/incremental.rs
++++ b/src/incremental.rs
+@@ -1066,7 +1066,7 @@ mod test {
+         #[cfg(not(target_arch = "aarch64"))]
+         let flat_here = false;
+         let mut golden = crate::test::Golden::new("incremental_below_pool_threshold");
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("below the pool's threshold")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("below the pool's threshold"))] {
+             let (mut serial, mut pooled) = (Hasher::new(mode), Hasher::new(mode));
+             let (mut fed, mut seen) = (0, [0u64; 2]);
+             // A group; a group and a part; the rest of that group; a
+@@ -1186,7 +1186,7 @@ mod test {
+         let key = [0x42u8; 32];
+         let other_key = [0x73u8; 32];
+         let mut golden = crate::test::Golden::new("incremental_clone_from_prefix");
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("in-place prefix checkpoint")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("in-place prefix checkpoint"))] {
+             for len in [0usize, 64, 1024, 1025, 2048, STAGE_LEN - 1, STAGE_LEN, 2 * STAGE_LEN + 17] {
+                 let mut source = Hasher::new(mode);
+                 for part in input[..len].chunks(17) {
+@@ -1254,7 +1254,7 @@ mod test {
+         let input = painted();
+         let key = [0x5a; 32];
+         let mut golden = crate::test::Golden::new("incremental_finalize_and_extend");
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("finalize, then more")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("finalize, then more"))] {
+             for first in [0usize, 1, 17, 63, 64, 65, 1000, 1024, 1025, STAGE_LEN - 1, STAGE_LEN, STAGE_LEN + 1, 2 * STAGE_LEN - 300] {
+                 for more in [0usize, 1, 64, 1500, STAGE_LEN] {
+                     for piece in [usize::MAX, 7] {
+@@ -1458,7 +1458,7 @@ mod test {
+         let key = [0x51u8; 32];
+         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
+         let mut golden = crate::test::Golden::new("incremental_later_groups_rows_and_tail");
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("rows and tails")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("rows and tails"))] {
+             let mut h = Hasher::new(mode);
+             let (mut fed, mut rows) = (0, 0);
+             for (n, new_rows) in [(STAGE_LEN, 0), (STAGE_LEN + 100, 1), (STAGE_LEN - 100, 1), (2 * STAGE_LEN + 7, 2), (STAGE_LEN - 7, 1)] {
+@@ -1764,7 +1764,7 @@ mod test {
+         let mut data = std::vec![0u8; max_len];
+         crate::test::paint_test_input(&mut data);
+         let key = [0x6du8; KEY_LEN];
+-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil #782 framed test")];
++        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil #782 framed test"))];
+ 
+         // 1. Causal invariant: exact multiple-of-16 KiB total after a short
+         //    prefix must incur 0 stage copies during the body update (and a
+diff --git a/src/lib.rs b/src/lib.rs
+index a02992de..00c0bcc7 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -279,6 +279,12 @@ mod test_support;
+ 
+ mod asm;
+ mod block;
++/// Convenience hashing API (`hash`, `hash_with`, `hash_xof`, `Hasher`).
++///
++/// Kept as an explicit submodule separate from [`throughput`] so callers see
++/// both ordinary slice-based hashing (`convenience`) and sustained/batched
++/// hashing (`throughput`, plus multithreaded `Pipeline` in
++/// `blake3-servil-multithreaded`).
+ pub mod convenience;
+ mod ct;
+ mod each;
+@@ -510,10 +516,19 @@ impl PartialEq<[u8]> for Hash {
+ 
+ impl fmt::Debug for Hash {
+     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+-        f.write_str("Hash(\"")?;
+-        for &b in &self.0 {
+-            write!(f, "{b:02x}")?;
++        // Branchless constant-time nibble encoding into a stack buffer (no table
++        // lookup, no byte-dependent branches — a `Hash` may be a keyed tag or
++        // derived key).
++        let mut hex = [0u8; 2 * OUT_LEN];
++        for (i, &b) in self.0.iter().enumerate() {
++            let hi = b >> 4;
++            let lo = b & 0x0f;
++            hex[2 * i] = b'0' + hi + ((hi + 6) >> 4) * 39;
++            hex[2 * i + 1] = b'0' + lo + ((lo + 6) >> 4) * 39;
+         }
++        let s = core::str::from_utf8(&hex).expect("branchless hex is valid UTF-8");
++        f.write_str("Hash(\"")?;
++        f.write_str(s)?;
+         f.write_str("\")")
+     }
+ }
+@@ -946,8 +961,8 @@ pub fn initialize() {
+ /// let _ = Batch::in_place;
+ /// ```
+ /// ```compile_fail,E0624
+-/// use blake3_servil_core::throughput::Part;
+-/// let _ = Part::from_checked_slots;
++/// use blake3_servil_core::throughput::Batch;
++/// let _ = Batch::from_checked_slots;
+ /// ```
+ /// ```compile_fail,E0599
+ /// use blake3_servil_core::throughput::TreeHasher;
+@@ -1006,16 +1021,16 @@ pub mod __private {
+         crate::block::blocks_per(message_len)
+     }
+ 
+-    /// Reconstruct a checked `Part` from raw slot-aligned bytes of a validated
++    /// Reconstruct a checked `Batch` from raw slot-aligned bytes of a validated
+     /// `Prepared` batch (used by `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458).
+     ///
+     /// # Safety
+     ///
+-    /// Same safety contract as `Part::from_checked_slots`.
++    /// Same safety contract as `Batch::from_checked_slots`.
+     #[inline]
+-    pub unsafe fn part_from_checked_slots(bytes: &[u8], message_len: usize, slot: usize) -> crate::throughput::Part<'_> {
++    pub unsafe fn batch_from_checked_slots(bytes: &[u8], message_len: usize, slot: usize) -> crate::throughput::Batch<'_> {
+         // Sound: caller upholds the slot-alignment and zero-padding contract.
+-        unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) }
++        unsafe { crate::throughput::Batch::from_checked_slots(bytes, message_len, slot) }
+     }
+ 
+     /// Borrow a single already-validated zero-padded batch slot as
+@@ -1125,17 +1140,18 @@ pub mod __private {
+     }
+ }
+ 
+-/// A hashed key-derivation context returned by [`throughput::context_key`],
+-/// for passing to [`Mode::DeriveKeyWith`].
++/// A hashed key-derivation context constructed via [`ContextKey::new`],
++/// for passing to [`Mode::DeriveKey`].
+ ///
+ /// Wrapping the 32-byte key in a distinct type prevents accidentally passing a
+-/// raw `[u8; 32]` key or digest where a derived context key is required, and
+-/// prevents constructing a `ContextKey` except via [`throughput::context_key`]:
++/// raw `[u8; 32]` key or digest where a derived context key is required,
++/// eliminates hidden `O(|context|)` context hashing inside [`Mode`], and
++/// prevents constructing a `ContextKey` except via [`ContextKey::new`]:
+ ///
+ /// ```compile_fail,E0308
+ /// use blake3_servil_core::Mode;
+ /// let raw = [0u8; 32];
+-/// let _ = Mode::DeriveKeyWith(&raw);
++/// let _ = Mode::DeriveKey(&raw);
+ /// ```
+ /// ```compile_fail,E0423
+ /// use blake3_servil_core::ContextKey;
+@@ -1163,6 +1179,27 @@ pub mod __private {
+ pub struct ContextKey([u8; KEY_LEN]);
+ 
+ impl ContextKey {
++    /// Hash a key-derivation context string in `O(context.len())` time and
++    /// return a [`ContextKey`].
++    ///
++    /// **The context string should be hardcoded, globally unique, and
++    /// application-specific.** Construct the `ContextKey` once and pass it to
++    /// [`Mode::DeriveKey`], which prepares in `O(1)` time.
++    ///
++    /// # Example
++    ///
++    /// ```
++    /// # blake3_servil_core::initialize();
++    /// use blake3_servil_core::{ContextKey, Mode, convenience};
++    ///
++    /// let ck = ContextKey::new("example app 2026 key derivation");
++    /// let derived = convenience::hash_with(Mode::DeriveKey(&ck), b"key material");
++    /// assert_eq!(derived.as_bytes().len(), 32);
++    /// ```
++    pub fn new(context: &str) -> Self {
++        Self::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0)
++    }
++
+     /// The 32-byte derived context key.
+     #[inline]
+     pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
+@@ -1185,7 +1222,7 @@ impl fmt::Debug for ContextKey {
+ /// nothing outside `domain` can mutate them independently or pair non-IV
+ /// words with plain-mode flags.
+ pub(crate) mod domain {
+-    use super::{CVWords, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, Mode, platform, throughput};
++    use super::{CVWords, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, Mode, platform};
+ 
+     #[derive(Clone, Copy)]
+     pub(crate) struct Domain {
+@@ -1204,10 +1241,7 @@ pub(crate) mod domain {
+             match mode {
+                 Mode::Plain => Self::plain(),
+                 Mode::Keyed(key) => Self { key: platform::words_from_le_bytes_32(key), flags: KEYED_HASH },
+-                Mode::DeriveKey(context) => {
+-                    Self { key: platform::words_from_le_bytes_32(throughput::context_key(context).as_bytes()), flags: DERIVE_KEY_MATERIAL }
+-                }
+-                Mode::DeriveKeyWith(context_key) => Self { key: platform::words_from_le_bytes_32(context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL },
++                Mode::DeriveKey(context_key) => Self { key: platform::words_from_le_bytes_32(context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL },
+             }
+         }
+ 
+@@ -1231,15 +1265,14 @@ pub(crate) mod domain {
+ pub(crate) use domain::Domain;
+ 
+ /// Which of BLAKE3's three functions a call computes: the plain hash
+-/// ([`hash`](convenience::hash)), the keyed hash, or key derivation. Every call that takes a mode runs each one at the same
+-/// speed, but for `DeriveKey`, which first hashes its context string (once
+-/// per call; [`DeriveKeyWith`](Mode::DeriveKeyWith) takes it hashed
+-/// once for many calls).
++/// ([`hash`](convenience::hash)), the keyed hash, or key derivation (using a
++/// pre-derived [`ContextKey`] from [`ContextKey::new`]). Constructing a
++/// `ContextKey` takes `O(context.len())` time; preparing a `Mode` from an
++/// existing key or `ContextKey` takes `O(1)` time.
+ ///
+ /// # Trait implementations
+ ///
+-/// - `Clone` preserves the function selected and any borrowed key or
+-///   context.
++/// - `Clone` preserves the function selected and any borrowed key.
+ /// - `Copy` copies the selection without copying the bytes it borrows.
+ #[derive(Clone, Copy)]
+ pub enum Mode<'a> {
+@@ -1247,12 +1280,9 @@ pub enum Mode<'a> {
+     Plain,
+     /// The keyed hash function with this key.
+     Keyed(&'a [u8; KEY_LEN]),
+-    /// The key derivation function with this context string; the input
+-    /// is the key material.
+-    DeriveKey(&'a str),
+-    /// The key derivation function with its context string already hashed
+-    /// ([`context_key`](throughput::context_key)); the input is the key material.
+-    DeriveKeyWith(&'a ContextKey),
++    /// The key derivation function with a derived [`ContextKey`]
++    /// ([`ContextKey::new`]); the input is the key material.
++    DeriveKey(&'a ContextKey),
+ }
+ 
+ impl Mode<'_> {
+@@ -1486,16 +1516,16 @@ pub(crate) fn hash_serial_on(input: &[u8], key: &CVWords, flags: u8, platform: P
+ 
+ /// [`hash_many`] in the mode of `key` and `flags`, on the calling thread.
+ #[inline]
+-pub(crate) fn hash_many_serial(part: throughput::Part<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
+-    hash_many_serial_from(Platform::detect(), part, key, flags, out);
++pub(crate) fn hash_many_serial(batch: throughput::Batch<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
++    hash_many_serial_from(Platform::detect(), batch, key, flags, out);
+ }
+ 
+ /// [`hash_many_serial`] from `platform` (the self-test's way in, as
+ /// [`hash_serial_from`]).
+ #[inline]
+-fn hash_many_serial_from(platform: Platform, part: throughput::Part<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
+-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(part.message_len(), part.slot(), out.len()));
+-    many::hash_many_on(part, key, flags, out, turn.platform());
++fn hash_many_serial_from(platform: Platform, batch: throughput::Batch<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
++    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
++    many::hash_many_on(batch, key, flags, out, turn.platform());
+ }
+ 
+ mod hasher;
+diff --git a/src/many.rs b/src/many.rs
+index 8733f522..9ece47e2 100644
+--- a/src/many.rs
++++ b/src/many.rs
+@@ -54,8 +54,8 @@ pub fn assert_slots(input: &[u8], len: usize, slot: usize, count: usize) {
+     // zero past each nonempty message (BLAKE3 #205; empty messages ignore
+     // their slot bytes per `Batch::from_blocks`): checked in debug builds.
+     // Debug-only: O(count * padding) scan over every batch slot's padding
+-    // bytes; too expensive per batch call in release, where Batch/Part types
+-    // guarantee zero padding for safe callers.
++    // bytes; too expensive per batch call in release, where `Batch` guarantees
++    // zero padding for safe callers.
+     debug_assert!(
+         len % BLOCK_LEN == 0 || slot == len || input.chunks_exact(slot).all(|s| s[len..].iter().all(|&b| b == 0)),
+         "every slot's bytes past its message are zero"
+@@ -87,6 +87,17 @@ fn hash_many_block_run_checked(input: &[u8], key: &CVWords, flags: u8, outputs:
+     if matches!(platform, Platform::NEON) && !crate::neon_hybrid::apple_cores() && outputs.len() >= 11 {
+         return hash_run_packed64(input, key, flags, outputs, platform);
+     }
++    // SME2's `hash_block_run` (`blake3_servil_sme2_packed64`) reads contiguous
++    // 64-byte blocks directly through one pointer with no pointer table; skip
++    // `TABLE = 128` chunking so large batches pay `smstart`/`smstop` and
++    // key/IV tile loads once instead of every 128 messages.
++    #[cfg(target_arch = "aarch64")]
++    if platform.is_sme2() && outputs.len() >= crate::sme2::GROUP {
++        let run = input.as_chunks::<BLOCK_LEN>().0[..outputs.len()].as_flattened();
++        // Sound: caller verified SME2 (`platform.is_sme2()`).
++        let _ = unsafe { crate::sme2::hash_block_run(run, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs.as_flattened_mut()) };
++        return;
++    }
+     for (messages, digests) in input.chunks(BLOCK_LEN * TABLE).zip(outputs.chunks_mut(TABLE)) {
+         let _ = hash_run(messages, key, flags, digests, platform);
+     }
+@@ -151,14 +162,14 @@ fn hash_many_multi_checked(input: &[u8], len: usize, slot: usize, key: &CVWords,
+     }
+ }
+ 
+-/// `outputs[i] = hash(part.bytes()[i * part.slot()..][..part.message_len()])`
+-/// for every message in the checked [`Part`](crate::throughput::Part), in the
++/// `outputs[i] = hash(batch.bytes()[i * batch.slot()..][..batch.message_len()])`
++/// for every message in the checked [`Batch`](crate::throughput::Batch), in the
+ /// mode of `key` and `flags` (IV and 0 for plain hashing), on `platform`:
+ /// messages of up to a chunk go to the kernels TABLE at a time, 2 to 15 chunks
+ /// side by side on SME2, others through the one-message path. Requires one
+-/// output per message in `part` (`part.len() == outputs.len()`).
+-pub fn hash_many_on(part: crate::throughput::Part<'_>, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+-    let (input, len, slot) = (part.bytes(), part.message_len(), part.slot());
++/// output per message in `batch` (`batch.len() == outputs.len()`).
++pub fn hash_many_on(batch: crate::throughput::Batch<'_>, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
++    let (input, len, slot) = (batch.bytes(), batch.message_len(), batch.slot());
+     // One-block messages first, on the path they took before slots (a
+     // shared entry cost 64 B x 3 7% in the regression check).
+     if len == BLOCK_LEN && outputs.len() >= 2 {
+@@ -1277,9 +1288,9 @@ mod test {
+         bytes
+     }
+ 
+-    /// Test helper: wrap raw slot bytes in a checked `Part` and dispatch to `hash_many_on`.
++    /// Test helper: wrap raw slot bytes in a checked `Batch` and dispatch to `hash_many_on`.
+     fn hash_many_raw(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+-        hash_many_on(crate::throughput::Part::from_test_slots(input, len, slot), key, flags, outputs, platform);
++        hash_many_on(crate::throughput::Batch::from_test_slots(input, len, slot), key, flags, outputs, platform);
+     }
+ 
+     /// Message `i` of a batch of `len`-byte messages.
+@@ -1780,13 +1791,13 @@ mod test {
+         platforms.extend(Platform::avx512());
+         let key = [0x5Au8; crate::KEY_LEN];
+         let context = "Linux whole-block batch dispatch";
+-        let context_key = crate::throughput::context_key(context);
++        let context_key = crate::ContextKey::new(context);
+         let modes = [
+             (*crate::IV, 0),
+             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH),
+             (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
+         ];
+-        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(context)];
++        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&context_key)];
+         let mut golden = crate::test::Golden::new("whole_blocks_x86_full_width");
+         for len in [128, 256, 512, CHUNK_LEN, 2047, 2048, 2049, 4095, 4096, 4097] {
+             for count in (0..=33).chain([63, 64, 127, 128, 129, 255]) {
+@@ -1832,7 +1843,7 @@ mod test {
+         crate::initialize();
+         let key = b"whats the Elvish word for friend";
+         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
+-        let context_key = crate::throughput::context_key(context);
++        let context_key = crate::ContextKey::new(context);
+         let modes = [
+             (*crate::IV, 0),
+             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
+@@ -1892,7 +1903,7 @@ mod test {
+         crate::initialize();
+         let key = b"whats the Elvish word for friend";
+         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
+-        let context_key = crate::throughput::context_key(context);
++        let context_key = crate::ContextKey::new(context);
+         let modes = [
+             (*crate::IV, 0),
+             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
+@@ -1924,7 +1935,7 @@ mod test {
+         crate::initialize();
+         let key = b"whats the Elvish word for friend";
+         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
+-        let context_key = crate::throughput::context_key(context);
++        let context_key = crate::ContextKey::new(context);
+         let modes = [
+             (*crate::IV, 0),
+             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
+@@ -1990,11 +2001,11 @@ mod test {
+         platforms.push(Platform::neon().expect("NEON on AArch64"));
+         let key = [0x5Au8; crate::KEY_LEN];
+         let context = "blake3-servil many modes test";
+-        let context_key = crate::throughput::context_key(context);
++        let context_key = crate::ContextKey::new(context);
+         let modes: [(CVWords, u8, &dyn Fn(&[u8]) -> [u8; OUT_LEN]); 2] = [
+             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH, &|m| *crate::convenience::hash_with(crate::Mode::Keyed(&key), m).as_bytes()),
+             (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL, &|m| {
+-                *crate::convenience::hash_with(crate::Mode::DeriveKey(context), m).as_bytes()
++                *crate::convenience::hash_with(crate::Mode::DeriveKey(&context_key), m).as_bytes()
+             }),
+         ];
+         for len in [0, 1, 63, BLOCK_LEN, 100, 256, 1000, CHUNK_LEN, CHUNK_LEN + 1, 2000, 2 * CHUNK_LEN, 4000, 15 * CHUNK_LEN, 16 * CHUNK_LEN + 5] {
+@@ -2019,7 +2030,7 @@ mod test {
+     fn test_small_batches_after_a_pause() {
+         crate::initialize();
+         let key = [7u8; 32];
+-        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("after a pause")] {
++        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&crate::ContextKey::new("after a pause"))] {
+             for len in [0, 1, 31, 63, 64] {
+                 for count in 1..=17 {
+                     let slot = slot_len(len);
+@@ -2095,12 +2106,12 @@ mod test {
+         let key_bytes = [0x5Au8; 32];
+         let keyed = crate::platform::words_from_le_bytes_32(&key_bytes);
+         let ctx = "single batch";
+-        let derive_key = crate::throughput::context_key(ctx);
++        let derive_key = crate::ContextKey::new(ctx);
+         let derive = crate::platform::words_from_le_bytes_32(derive_key.as_bytes());
+         let modes = [
+             (crate::Mode::Plain, crate::IV, 0u8),
+             (crate::Mode::Keyed(&key_bytes), &keyed, crate::KEYED_HASH),
+-            (crate::Mode::DeriveKey(ctx), &derive, crate::DERIVE_KEY_MATERIAL),
++            (crate::Mode::DeriveKey(&derive_key), &derive, crate::DERIVE_KEY_MATERIAL),
+         ];
+         // Empty output slices do no hashing.
+         for (len, slot) in [(0usize, BLOCK_LEN), (32, 32), (64, BLOCK_LEN)] {
+diff --git a/src/platform.rs b/src/platform.rs
+index c42cbe00..b01b880a 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -204,7 +204,7 @@ pub(crate) enum InitClaim {
+ 
+ /// Read the high-byte auxiliary cache bits (`bits 8..15`) of `DETECTED`
+ /// without exposing the low platform byte.
+-#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
++#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+ #[inline]
+ fn high_bits() -> u16 {
+     DETECTED.load(core::sync::atomic::Ordering::Relaxed) & 0xff00
+@@ -212,9 +212,9 @@ fn high_bits() -> u16 {
+ 
+ #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+ const AARCH64_APPLE_CORES: u16 = 1 << 8;
+-#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
++#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+ const AARCH64_PROBED: u16 = 1 << 9;
+-#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
++#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+ const AARCH64_SHA3_YES: u16 = 1 << 10;
+ 
+ /// Cached AArch64 Apple-core flag populated eagerly during `initialize()`
+@@ -222,7 +222,7 @@ const AARCH64_SHA3_YES: u16 = 1 << 10;
+ #[cfg(target_arch = "aarch64")]
+ #[inline]
+ pub(crate) fn apple_cores_cached() -> bool {
+-    #[cfg(target_vendor = "apple")]
++    #[cfg(target_os = "macos")]
+     {
+         true
+     }
+@@ -249,7 +249,7 @@ pub(crate) fn sha3_cached() -> bool {
+     {
+         cfg!(target_feature = "sha3")
+     }
+-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
++    #[cfg(any(target_os = "macos", target_os = "linux"))]
+     {
+         let hi = high_bits();
+         // Debug-only: catches test callers reading cached feature bits before `initialize()`.
+@@ -1185,7 +1185,7 @@ mod probe {
+         }
+         #[cfg(target_arch = "aarch64")]
+         {
+-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
++            #[cfg(any(target_os = "macos", target_os = "linux"))]
+             {
+                 let mut hi = AARCH64_PROBED;
+                 #[cfg(target_os = "linux")]
+@@ -1259,7 +1259,7 @@ mod probe {
+         Some(((midr >> 24) & 0xff) as u8)
+     }
+ 
+-    #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
++    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+     fn sha3_uncached() -> bool {
+         use core::ffi::c_void;
+         let mut value: u32 = 0;
+@@ -1533,8 +1533,8 @@ mod detected_test {
+         let _ = crate::convenience::hash(&buf[..4096]);
+         let _ = crate::convenience::hash(&buf);
+         let _ = crate::convenience::hash_with(crate::Mode::Keyed(&key), &buf[..2048]);
+-        let ctx_key = crate::throughput::context_key("post-init-probe-check");
+-        let _ = crate::convenience::hash_with(crate::Mode::DeriveKeyWith(&ctx_key), &buf[..1024]);
++        let ctx_key = crate::ContextKey::new("post-init-probe-check");
++        let _ = crate::convenience::hash_with(crate::Mode::DeriveKey(&ctx_key), &buf[..1024]);
+         let mut xof = [0u8; 256];
+         crate::convenience::hash_xof(crate::Mode::Plain, &buf[..100]).fill(&mut xof);
+         let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain);
+diff --git a/src/self_test.rs b/src/self_test.rs
+index 2263e830..b4e95d60 100644
+--- a/src/self_test.rs
++++ b/src/self_test.rs
+@@ -206,18 +206,18 @@ fn many(platform: Platform, messages: &[u8], offset: usize, len: usize, out: &mu
+     // Sound: `buffer` is zero-initialized, `batch` spans `count` whole
+     // `slot`-byte slots (`slot = slot_len(len)`), and only `message[..len]`
+     // was written so trailing padding bytes `message[len..slot]` remain zero.
+-    let part = unsafe { crate::throughput::Part::from_checked_slots(batch, len, slot) };
++    let batch = unsafe { crate::throughput::Batch::from_checked_slots(batch, len, slot) };
+     #[cfg(target_arch = "aarch64")]
+     let sme2_verified = if matches!(platform, Platform::SME2) && len == crate::BLOCK_LEN && count >= 2 {
+         let turn = crate::platform::Sme2Turn::take(platform, true);
+-        crate::many::hash_run(batch, crate::IV, 0, &mut digests[..count], turn.platform())
++        crate::many::hash_run(batch.bytes(), crate::IV, 0, &mut digests[..count], turn.platform())
+     } else {
+-        crate::hash_many_serial_from(platform, part, crate::IV, 0, &mut digests[..count]);
++        crate::hash_many_serial_from(platform, batch, crate::IV, 0, &mut digests[..count]);
+         false
+     };
+     #[cfg(not(target_arch = "aarch64"))]
+     let sme2_verified = {
+-        crate::hash_many_serial_from(platform, part, crate::IV, 0, &mut digests[..count]);
++        crate::hash_many_serial_from(platform, batch, crate::IV, 0, &mut digests[..count]);
+         false
+     };
+     for (to, digest) in out.chunks_mut(crate::OUT_LEN).zip(&digests) {
+@@ -304,10 +304,12 @@ fn compiled_features_present() {
+     crate::platform::compiled_features_present();
+ }
+ 
+-/// Uncatchable crash-only termination: performs no diagnostic I/O, starts no
+-/// threads, installs no signal handlers, and arms or disarms no timers.
++/// Crash-only termination (uncatchable by Rust unwinding): performs no
++/// diagnostic I/O, starts no threads, installs no signal handlers, and arms
++/// or disarms no timers.
+ ///
+-/// - Unix: calls `abort()` (`SIGABRT`).
++/// - Unix: calls `abort()` (`SIGABRT`; a host `SIGABRT` handler that does not
++///   return can still intercept it).
+ /// - Windows: calls `TerminateProcess(GetCurrentProcess(), 0xC000_0409)`
+ ///   (`STATUS_STACK_BUFFER_OVERRUN`, uncatchable by unwind/SEH), falling back
+ ///   to a looping architectural trap.
+@@ -421,7 +423,8 @@ impl Drop for Failed {
+ /// concurrent `initialize()` call while another thread is still running the
+ /// startup self-test violates the single-threaded startup-coordination contract
+ /// and immediately `fail_stop()`s (`ConcurrentInit`), eliminating OS wait
+-/// primitives and fork-mid-init state from `blake3-servil-core`.
++/// primitives and PID-tracked locks from `blake3-servil-core` (forking
++/// mid-initialization is likewise unsupported under the startup contract).
+ #[cold]
+ #[inline(never)]
+ fn ensure_slow() {
+@@ -586,7 +589,7 @@ mod test {
+                 .args(["--exact", "self_test::test::test_detected_init_publication_and_concurrent_init_aborts_fail_stop", "--nocapture", "--test-threads", "1"])
+                 .env(CHILD, mode)
+                 .stdout(std::process::Stdio::null())
+-                .stderr(std::process::Stdio::piped())
++                .stderr(std::process::Stdio::null())
+                 .spawn()
+                 .expect("spawn child");
+             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(if under_emulator!() { 30 } else { 10 });
+@@ -614,7 +617,6 @@ mod test {
+         assert_eq!(race_status.code(), Some(0xC000_0409u32 as i32), "concurrent uninitialized initialize() must fail-fast: {race_status:?}");
+     }
+ 
+-    /// `outputs` as `chain` takes it: the bytes written into its buffer.
+     /// On an SME2 host, if the SME2 kernel declines during startup (e.g., due
+     /// to an unexpected SVL or TPIDR2 state), public `initialize()`
+     /// must downgrade the verified platform to `Platform::NEON` and keep it
+diff --git a/src/throughput.rs b/src/throughput.rs
+index 876feb2b..7f61271f 100644
+--- a/src/throughput.rs
++++ b/src/throughput.rs
+@@ -23,10 +23,10 @@
+ //! For one call per hash, any slice, the result returned, see the
+ //! [`convenience`](crate::convenience) API.
+ 
+-pub use crate::block::{Batch, Block, Blocks, Part, Prepared};
++pub use crate::block::{Batch, Block, Blocks, Prepared};
+ pub use crate::each::{finalize_each, hash_each, update_each};
+ 
+-use crate::{BLOCK_LEN, CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, KEY_LEN, KEYED_HASH, Mode, OUT_LEN};
++use crate::{BLOCK_LEN, CHUNK_LEN, Hash, KEY_LEN, KEYED_HASH, Mode, OUT_LEN};
+ 
+ /// The hash in `mode` of a block-aligned, zero-padded [`Blocks`] message:
+ /// a batch of one. The message starts on a cache line and carries zero
+@@ -90,7 +90,7 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
+ /// A borrowed `&[[u8; N]]` slice of 16-, 32-, or 64-byte messages is a batch
+ /// too, hashed directly from contiguous caller memory on full SIMD groups with
+ /// no copy into [`Block`]s (and `blake3-servil-multithreaded` provides heap-allocated
+-/// 128-byte-aligned `Packed<N>` storage):
++/// 128-byte-aligned `Packed<N>` storage).
+ ///
+ /// On Apple M4/M6 or AArch64 SME2 hosts, this free function uses the shared
+ /// SME2 unit when a batch reaches SME2 threshold (`>= 16` lanes). Latency-sensitive
+@@ -98,6 +98,8 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
+ /// prefer [`TreeHasher::new(mode).on_this_core().hash_many(...)`](TreeHasher::on_this_core)
+ /// to avoid SME2 mode-switch overhead.
+ ///
++/// Example using contiguous `&[[u8; 32]]` messages:
++///
+ /// ```
+ /// # blake3_servil_core::initialize();
+ /// use blake3_servil_core::{Mode, convenience, throughput};
+@@ -115,7 +117,7 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
+ pub fn hash_many<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OUT_LEN]]) {
+     let mut room = core::mem::MaybeUninit::uninit();
+     let (key, flags) = mode.key(&mut room);
+-    crate::hash_many_serial(batch.as_part(), key, flags, out);
++    crate::hash_many_serial(batch.as_batch(), key, flags, out);
+ }
+ 
+ /// Hash one `input` slice under `keys.len()` independent 32-byte keys
+@@ -171,28 +173,6 @@ pub fn hash_many_keyed_one(keys: &[[u8; KEY_LEN]], input: &[u8], out: &mut [[u8;
+     }
+ }
+ 
+-/// Hash a key-derivation context string and return a [`ContextKey`].
+-///
+-/// This has the same security requirement as key derivation. **The context
+-/// string should be hardcoded, globally unique, and application-specific.**
+-///
+-/// Its one use is [`Mode::DeriveKeyWith`]: a program that derives many
+-/// keys from one context hashes the context once.
+-///
+-/// # Example
+-///
+-/// ```
+-/// # blake3_servil_core::initialize();
+-/// use blake3_servil_core::Mode;
+-///
+-/// let context_key = blake3_servil_core::throughput::context_key("foo");
+-/// let derived = blake3_servil_core::convenience::hash_with(Mode::DeriveKeyWith(&context_key), b"bar");
+-/// assert_eq!(derived, blake3_servil_core::convenience::hash_with(Mode::DeriveKey("foo"), b"bar"));
+-/// ```
+-pub fn context_key(context: &str) -> ContextKey {
+-    ContextKey::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0)
+-}
+-
+ const CHUNK: u64 = CHUNK_LEN as u64;
+ 
+ /// The highest level of a whole subtree: 2^53 chunks, 2^63 bytes, the left
+@@ -285,7 +265,10 @@ const fn last_max(first_chunk: u64) -> u64 {
+ ///
+ /// Equality compares the place and, in constant time, the bytes. `Debug`
+ /// shows the place alone, so that a refusal's message carries no chaining
+-/// value of a keyed tree.
++/// value of a keyed tree. Because `Cv` stores its encoded place in a
++/// non-zero integer, all-zero bytes are not a valid `Cv` representation
++/// (use `MaybeUninit<Cv>` for uninitialized storage, or `Option<Cv>`
++/// initialized to `None` for optional slots).
+ ///
+ /// # Trait implementations
+ ///
+@@ -1016,9 +999,10 @@ impl TreeHasher {
+     ///
+     /// ```
+     /// # blake3_servil_core::initialize();
+-    /// use blake3_servil_core::{Mode, convenience, throughput::TreeHasher};
+-    /// let tree = TreeHasher::new(Mode::DeriveKey("example.com 2026-11-16 session keys"));
+-    /// assert_eq!(tree.hash(b"material"), convenience::hash_with(Mode::DeriveKey("example.com 2026-11-16 session keys"), b"material"));
++    /// use blake3_servil_core::{ContextKey, Mode, convenience, throughput::TreeHasher};
++    /// let ck = ContextKey::new("example.com 2026-11-16 session keys");
++    /// let tree = TreeHasher::new(Mode::DeriveKey(&ck));
++    /// assert_eq!(tree.hash(b"material"), convenience::hash_with(Mode::DeriveKey(&ck), b"material"));
+     /// ```
+     #[inline]
+     pub fn hash(&self, input: &[u8]) -> Hash {
+@@ -1187,9 +1171,9 @@ impl TreeHasher {
+     /// with scalar work should prefer [`Self::on_this_core`] to avoid SME2
+     /// mode-switch overhead.
+     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
+-        let part = batch.as_part();
+-        let turn = self.turn_if(crate::many::sme2_sized(part.message_len(), part.slot(), out.len()));
+-        crate::many::hash_many_on(part, self.domain.key(), self.domain.flags(), out, turn.platform());
++        let batch = batch.as_batch();
++        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
++        crate::many::hash_many_on(batch, self.domain.key(), self.domain.flags(), out, turn.platform());
+     }
+ 
+     /// Derive a streaming [`crate::convenience::Hasher`] sharing this
+@@ -1532,12 +1516,15 @@ pub const fn left_len(len: u64) -> u64 {
+ #[cfg(test)]
+ mod tree_test {
+     use super::*;
++    use crate::ContextKey;
+     use std::vec::Vec;
+ 
+     const KEY: [u8; 32] = [0x6b; 32];
+ 
+     fn modes() -> [Mode<'static>; 3] {
+-        [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey("blake3-servil tree api test")]
++        static CTX: std::sync::OnceLock<ContextKey> = std::sync::OnceLock::new();
++        let ck = CTX.get_or_init(|| ContextKey::new("blake3-servil tree api test"));
++        [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey(ck)]
+     }
+ 
+     fn painted(len: usize) -> Vec<u8> {
+@@ -1917,10 +1904,10 @@ mod tree_test {
+ 
+         // 16 distinct two-chunk messages -> one full SME2 message group per round.
+         let mut block_storage = std::vec![Block::ZERO; 32 * 16];
+-        let blocks = Batch::from_blocks_with(&mut block_storage, 2 * CHUNK_LEN, |i, msg| {
++        let _blocks = Batch::from_blocks_with(&mut block_storage, 2 * CHUNK_LEN, |i, msg| {
+             msg.copy_from_slice(&input[i * 37..i * 37 + 2 * CHUNK_LEN]);
+         });
+-        let items: std::vec::Vec<Blocks<'_>> = (0..16).map(|i| blocks.message_blocks(i)).collect();
++        let items: std::vec::Vec<Blocks<'_>> = (0..16).map(|i| Blocks::from(&block_storage[i * 32..(i + 1) * 32])).collect();
+         let mut expected_each = std::vec![[0u8; OUT_LEN]; 16];
+         tree.clone().on_this_core().hash_each(&items, &mut expected_each);
+         // Few-message parent-round boundary: 3 x 15 KiB = 21 pairs (>= 16),
+@@ -2039,7 +2026,7 @@ mod tree_test {
+     fn tree_hasher_compressor_preserves_domain_and_on_this_core() {
+         crate::initialize();
+         let key = [0x42u8; 32];
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("compressor conversion test")] {
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("compressor conversion test"))] {
+             let bulk = TreeHasher::new(mode);
+             let pinned = TreeHasher::new(mode).on_this_core();
+             let c_bulk = bulk.compressor();
+@@ -2128,7 +2115,8 @@ mod tree_test {
+             *b = ((i.wrapping_mul(41) ^ 0x5c) & 0xff) as u8;
+         }
+         let mut golden = crate::test::Golden::new("throughput_short_and_boundary");
+-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
++        let ck = ContextKey::new(ctx);
++        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&ck)] {
+             let tree = TreeHasher::new(mode);
+             let local = TreeHasher::new(mode).on_this_core();
+             for len in (0usize..=65).chain([127, 128, 1023, 1024, 1025]) {
+@@ -2245,18 +2233,66 @@ mod tree_test {
+     }
+ 
+     #[test]
+-    fn context_key_is_opaque_redacted_and_matches_derive_key() {
++    fn context_key_is_opaque_redacted_and_matches_c2sp_spec_vectors() {
+         crate::initialize();
+-        let a = context_key("opaque context key test A");
+-        let b = context_key("opaque context key test B");
++        let a = ContextKey::new("opaque context key test A");
++        let b = ContextKey::new("opaque context key test B");
+         assert_eq!(a, a);
+         assert_ne!(a, b);
+         assert_eq!(std::format!("{a:?}"), "ContextKey([..])");
+         assert_eq!(a.as_bytes().len(), crate::KEY_LEN);
+-        assert_eq!(
+-            crate::convenience::hash_with(Mode::DeriveKeyWith(&a), b"material"),
+-            crate::convenience::hash_with(Mode::DeriveKey("opaque context key test A"), b"material")
+-        );
++
++        // Independent known-answer vectors computed directly from the
++        // mathematical C2SP BLAKE3 Lean 4 specification (`c2sp/BLAKE3/Blake3.lean`),
++        // covering empty, non-ASCII UTF-8, multi-block (65 B), and multi-chunk
++        // (1025 B) contexts plus repeated derivations reusing one `ContextKey`.
++        let repeat_az = |n: usize| -> std::string::String { (0..n).map(|i| (b'a' + (i % 26) as u8) as char).collect() };
++        let ctx65 = repeat_az(65);
++        let ctx1025 = repeat_az(1025);
++        let cases: &[(&str, &str, &str, &str)] = &[
++            (
++                "empty",
++                "",
++                "c4dfce4369ccda99e5b170eaff755cf0af0fa41c6e46413e9493258d0be73a60",
++                "cee19426a06b3703e753380fa558db4a9388860596e99c83763cecb60a903e23",
++            ),
++            (
++                "utf8",
++                "café 2026 — 日本語",
++                "8bd4a2e53469d4fd1961f2750fa6e9aa618e88eda1b017c1911a7804bc28ee21",
++                "4c687e35329948fb163ce1df409e99e98c9f7b5511ed9762b70ff69b1033d6aa",
++            ),
++            (
++                "65B",
++                &ctx65,
++                "ac86f82521eb5db4e105091754496ea36ffb19dec4396a0712c0bec38b373751",
++                "5595ddcbc797af634e65332ccbc8bcf7dbd4baa27dc6231144fc43269f8ae00a",
++            ),
++            (
++                "1025B",
++                &ctx1025,
++                "16cca4ea5cd54e71fcc8aa7db37795d20ed65689287f84d864223e1df197b191",
++                "262bddf3c63809599ae986f530436342e56689256e0f96ac7547a8d132470c85",
++            ),
++        ];
++        for &(label, ctx, want_ck_hex, want_out_hex) in cases {
++            let ck = ContextKey::new(ctx);
++            let ck_hex: std::string::String = ck.as_bytes().iter().map(|b| std::format!("{b:02x}")).collect();
++            assert_eq!(ck_hex, want_ck_hex, "{label}: ContextKey::new mismatch vs C2SP spec");
++            let mode = Mode::DeriveKey(&ck);
++            let out_conv = crate::convenience::hash_with(mode, b"material");
++            let out_tree = TreeHasher::new(mode).hash(b"material");
++            let mut hasher = crate::Hasher::new(mode);
++            hasher.update(b"mat");
++            hasher.update(b"erial");
++            let out_stream = hasher.finalize();
++            let out_hex: std::string::String = out_conv.as_bytes().iter().map(|b| std::format!("{b:02x}")).collect();
++            assert_eq!(out_hex, want_out_hex, "{label}: derived digest mismatch vs C2SP spec");
++            assert_eq!(out_tree, out_conv, "{label}: TreeHasher mismatch");
++            assert_eq!(out_stream, out_conv, "{label}: streaming Hasher mismatch");
++            // Reuse the same ContextKey for distinct material.
++            assert_ne!(crate::convenience::hash_with(mode, b"other"), out_conv, "{label}: reuse separation");
++        }
+     }
+ 
+     #[test]
+@@ -2265,25 +2301,23 @@ mod tree_test {
+         let inp32: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(41).wrapping_add(7));
+         let key: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(19).wrapping_add(3));
+         let ctx = "blake3-servil root32 domain separation test";
+-        let ck = context_key(ctx);
++        let ck = ContextKey::new(ctx);
+ 
+         let plain = crate::convenience::hash(&inp32);
+         let keyed = crate::convenience::hash_with(Mode::Keyed(&key), &inp32);
+-        let derived = crate::convenience::hash_with(Mode::DeriveKey(ctx), &inp32);
+-        let derived_ck = crate::convenience::hash_with(Mode::DeriveKeyWith(&ck), &inp32);
++        let derived = crate::convenience::hash_with(Mode::DeriveKey(&ck), &inp32);
+ 
+         let mut golden = crate::test::Golden::new("throughput_root32_modes");
+         golden.add(plain.as_bytes());
+         golden.add(keyed.as_bytes());
+         golden.add(derived.as_bytes());
+         golden.check(0x007f52e28c21f884);
+-        assert_eq!(derived_ck, derived);
+         assert_ne!(plain, keyed);
+         assert_ne!(plain, derived);
+         assert_ne!(keyed, derived);
+         assert_eq!(TreeHasher::new(Mode::Plain).hash(&inp32), plain);
+         assert_eq!(TreeHasher::new(Mode::Keyed(&key)).hash(&inp32), keyed);
+-        assert_eq!(TreeHasher::new(Mode::DeriveKeyWith(&ck)).hash(&inp32), derived);
++        assert_eq!(TreeHasher::new(Mode::DeriveKey(&ck)).hash(&inp32), derived);
+     }
+ 
+     #[test]
+@@ -2359,7 +2393,7 @@ mod tree_test {
+         }
+ 
+         // Verify Mode::Plain and Mode::DeriveKey domain-flag propagation on Compressor methods.
+-        for mode in [Mode::Plain, Mode::DeriveKey("blake3-servil-core mode test")] {
++        for mode in [Mode::Plain, Mode::DeriveKey(&crate::ContextKey::new("blake3-servil-core mode test"))] {
+             let mtree = Compressor::new(mode);
+             let mut m_at = [[0u8; OUT_LEN]; 11];
+             let mut m_seq = [[0u8; OUT_LEN]; 11];
+@@ -2472,7 +2506,7 @@ mod tree_test {
+     fn compress_at_16_matches_compress_at() {
+         crate::initialize();
+         let key = [0x5Au8; KEY_LEN];
+-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil trunc16 test")];
++        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil trunc16 test"))];
+         let buf: Vec<u8> = (0..=BLOCK_LEN).map(|i| (i * 37 + 11) as u8).collect();
+         for mode in modes {
+             for on_core in [false, true] {
+@@ -2495,7 +2529,7 @@ mod tree_test {
+     fn hash_slices_matches_single_buffer_across_all_tiers() {
+         crate::initialize();
+         let key = [0xA3u8; KEY_LEN];
+-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil hash_slices test")];
++        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil hash_slices test"))];
+         let payload: Vec<u8> = (0..66_000).map(|i| ((i * 251 + 17) & 0xff) as u8).collect();
+         for mode in modes {
+             for on_core in [false, true] {
+@@ -2525,7 +2559,7 @@ mod tree_test {
+     fn tree_hasher_hasher_and_on_this_core_propagate_platform_and_match() {
+         crate::initialize();
+         let key = [0x7Cu8; KEY_LEN];
+-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil hasher on_this_core test")];
++        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil hasher on_this_core test"))];
+         let payload: Vec<u8> = (0..40_000).map(|i| ((i * 131 + 3) & 0xff) as u8).collect();
+         for mode in modes {
+             let th_oc = TreeHasher::new(mode).on_this_core();
+@@ -2548,7 +2582,7 @@ mod tree_test {
+     fn subtree_cv_narrow_matches_subtree_cv_across_modes_and_levels() {
+         crate::initialize();
+         let key = [0x42u8; KEY_LEN];
+-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil narrow avx512 subtree test")];
++        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil narrow avx512 subtree test"))];
+         for level in [0u32, 1, 2, 4, 5, 6] {
+             let len = (1usize << level) * CHUNK_LEN;
+             let buf: Vec<u8> = (0..len).map(|i| ((i.wrapping_mul(73) ^ (i >> 8).wrapping_mul(31) ^ (i >> 10).wrapping_mul(17) ^ 19) & 0xff) as u8).collect();
+
