@@ -207,12 +207,17 @@
 //! mutating path regardless of panic strategy), and this crate also ends the
 //! whole process immediately with zero fail-stop I/O in the cases below:
 //!
-//! - Two breaches, since worker threads may be reading memory that the
-//!   unwinding would free: a [`Pipeline`](throughput::Pipeline) dropped
-//!   while its messages are still being hashed, and unwinding out of
+//! - Three breaches on a [`Pipeline`](throughput::Pipeline), since worker
+//!   threads may read memory that unwinding would free or a moved-in owner
+//!   or batch would be left in a half-submitted slot: dropping a `Pipeline`
+//!   while its messages are still being hashed, unwinding out of
 //!   [`Pipeline::scope`](throughput::Pipeline::scope) after submitting a
-//!   lent slice via [`ScopedPipeline::lent`](throughput::ScopedPipeline::lent).
-//!   A server keeps both from happening when a client goes away: see
+//!   lent slice via [`ScopedPipeline::lent`](throughput::ScopedPipeline::lent),
+//!   and a panic inside `AsRef::as_ref` (for [`Pipeline::owned`](throughput::Pipeline::owned)) or
+//!   [`Prepared::as_batch`](crate::throughput::Prepared::as_batch) /
+//!   slot-geometry validation (for [`Pipeline::batch`](throughput::Pipeline::batch)) after the owner or
+//!   batch has been moved into its slot. A server keeps active-work drops
+//!   and lent-scope unwinds from happening when a client goes away: see
 //!   "Giving up a message" on the Pipeline. In a child forked while such
 //!   work was in flight, dropping the Pipeline or unwinding out of `scope`
 //!   ends the child ([`initialize_multithreaded`]).

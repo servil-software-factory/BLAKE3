@@ -326,6 +326,18 @@ class ScorecardTests(unittest.TestCase):
         self.assertIn('`tools/verify/api/run.py --suite all --arm-chunk`', md)
         self.assertIn('Standard-library hypotheses (`std`)', md)
 
+        # Unmatched active guarantee family label must fail closed in render_markdown.
+        bad = json.loads(json.dumps(data))
+        bad['layer2']['active_guarantee_families'] = ['missing_driver.py (aarch64)']
+        with self.assertRaisesRegex(RuntimeError, 'matched 0 Layer 2 suite rows'):
+            scorecard.render_markdown(bad)
+
+        # Duplicate active guarantee family match must fail closed too.
+        dup = json.loads(json.dumps(data))
+        dup['layer2']['active_guarantee_families'] = dup['layer2']['active_guarantee_families'] * 2
+        with self.assertRaisesRegex(RuntimeError, 'duplicate active guarantee family match'):
+            scorecard.render_markdown(dup)
+
 
 if __name__ == '__main__':
     unittest.main()

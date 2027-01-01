@@ -437,7 +437,8 @@ class Object:
     def __init__(self, tools, path):
         self.path = path
         names = run(tools/'llvm-nm', '--defined-only', path).decode().splitlines()
-        self.symbols = {n: int(pc, 16) for pc, kind, n in (line.split() for line in names) if kind == 'T'}
+        parsed_names = [line.split() for line in names]
+        self.symbols = {n: int(pc, 16) for pc, kind, n in parsed_names if kind == 'T'}
         dump = run(tools/'llvm-objdump', '-r', '-j', '__text', path).decode()
         header, rows = dump.split('RELOCATION RECORDS FOR [__text]:\n')
         assert 'file format mach-o arm64' in header
@@ -448,6 +449,49 @@ class Object:
         text = path.with_suffix('.text')
         run(tools/'llvm-objcopy', '--dump-section', f'__TEXT,__text={text}', path, text.with_suffix('.copy'))
         self.text = text.read_bytes()
+        # Locate `__TEXT,__const` unambiguously via Mach-O section headers
+        # (`__DATA_CONST,__const` also has sectname `__const` and must not alias).
+        self.const_base = 0
+        self.const_size = 0
+        self.const_sim_base = 0x1000_0100
+        self.const = {}
+        self.const_symbols = {}
+        priv = run(tools/'llvm-objdump', '--macho', '--private-headers', path).decode().splitlines()
+        text_const_sections = []
+        cur = None
+        for line in priv:
+            s = line.strip()
+            if s == 'Section':
+                if cur is not None:
+                    text_const_sections.append(cur)
+                cur = {}
+            elif cur is not None:
+                parts = s.split(maxsplit=1)
+                if len(parts) == 2 and parts[0] in ('sectname', 'segname', 'addr', 'size'):
+                    cur[parts[0]] = parts[1].strip()
+                elif s.startswith('Load command'):
+                    text_const_sections.append(cur)
+                    cur = None
+        if cur is not None:
+            text_const_sections.append(cur)
+        matches = [sec for sec in text_const_sections if sec.get('segname') == '__TEXT' and sec.get('sectname') == '__const']
+        assert len(matches) <= 1, f'unexpected multiple __TEXT,__const sections: {matches}'
+        if matches:
+            base = int(matches[0]['addr'], 16)
+            size = int(matches[0]['size'], 16)
+            if size > 0:
+                const_p = path.with_suffix('.const')
+                run(tools/'llvm-objcopy', '--dump-section', f'__TEXT,__const={const_p}', path, const_p.with_suffix('.copy'))
+                raw = const_p.read_bytes()
+                assert len(raw) == size, f'__TEXT,__const size mismatch: {len(raw)} != {size}'
+                self.const_base = base
+                self.const_size = size
+                self.const = {self.const_sim_base + i: b for i, b in enumerate(raw)}
+                self.const_symbols = {
+                    n: int(pc, 16)
+                    for pc, kind, n in parsed_names
+                    if kind in ('s', 'S') and base <= int(pc, 16) < base + size
+                }
 
     def shim(self, choice, kernel, arguments=None):
         start = self.symbols['_probe_' + choice]
@@ -498,9 +542,44 @@ class Object:
     def kernel(self, name, stop):
         start, end = self.symbols[name], self.symbols[stop]
         assert 0 <= start < end <= len(self.text)
-        assert not any(start <= pc < end for pc, _, _ in self.reloc)
+        code = arm.disassemble(self.path, start, end, llvm=True)
+        rels = [(pc, kind, target) for pc, kind, target in self.reloc if start <= pc < end]
+        # Only read-only `__TEXT,__const` `adrp`/`add` pairs (from `.section .rodata`
+        # schedule tables) are permitted inside proved AArch64 kernels.
+        by_pc = {}
+        for pc, kind, target in rels:
+            by_pc.setdefault(pc, []).append((kind, target))
+        for pc, entries in by_pc.items():
+            addends = [target for kind, target in entries if kind == 'ARM64_RELOC_ADDEND']
+            filtered = [(kind, target) for kind, target in entries if kind != 'ARM64_RELOC_ADDEND']
+            assert len(addends) <= 1, (pc, entries)
+            assert len(filtered) == 1, (pc, entries)
+            addend = 0
+            if addends:
+                raw_addend = int(addends[0], 0)
+                assert 0 <= raw_addend < (1 << 24), (pc, addends[0])
+                addend = raw_addend - (1 << 24) if raw_addend >= (1 << 23) else raw_addend
+            kind, target = filtered[0]
+            assert target in self.const_symbols, (pc, kind, target)
+            addr = self.const_symbols[target] + addend
+            assert self.const_base <= addr < self.const_base + self.const_size, (pc, kind, target, hex(addr))
+            # Use the non-page-aligned simulated `__TEXT,__const` address so a
+            # missing `ARM64_RELOC_PAGEOFF12` always lands at the wrong offset.
+            sim_addr = self.const_sim_base + (addr - self.const_base)
+            assert (sim_addr & 0xfff) != 0, (pc, target, hex(sim_addr))
+            op, ops = code[pc]
+            if kind == 'ARM64_RELOC_PAGE21':
+                assert op == 'adrp', (pc, op, ops)
+                code[pc] = ('adrp', [ops[0], f'{sim_addr & ~0xfff:#x}'])
+            elif kind == 'ARM64_RELOC_PAGEOFF12':
+                assert op == 'add' and len(ops) == 3, (pc, op, ops)
+                cur_imm = int(ops[2].lstrip('#'), 0)
+                assert cur_imm == 0, (pc, op, ops, 'non-zero inline addend unexpected')
+                code[pc] = ('add', [ops[0], ops[1], f'#{sim_addr & 0xfff:#x}'])
+            else:
+                raise AssertionError(f'unexpected relocation in kernel {name}: {(pc, kind, target)}')
         text = dict(enumerate(self.text[start:end], start))
-        return hybrid.Image({name: start, stop: end}, text, arm.disassemble(self.path, start, end, llvm=True))
+        return hybrid.Image({name: start, stop: end}, text, code, self.const or None)
 
 
 def prove(case):

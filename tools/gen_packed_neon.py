@@ -2221,7 +2221,16 @@ def emit_neon_x3_sha3_one_block():
         e(f"stp x{r}, x{r + 1}, [sp, #{f_x19 + 16 * i}]")
     for i, r in enumerate(range(8, 16, 2)):
         e(f"stp d{r}, d{r + 1}, [sp, #{f_d8 + 16 * i}]")
-    e("adr x6, L_x3s_sched_end")
+    # Load the schedule end address once from `.rodata` so execute-only `.text`
+    # targets (OpenBSD/arm64 XOM) never read data from executable pages.
+    L.append("#ifdef __APPLE__")
+    e("adrp x6, L_x3s_sched@PAGE")
+    e("add x6, x6, L_x3s_sched@PAGEOFF")
+    L.append("#else")
+    e("adrp x6, L_x3s_sched")
+    e("add x6, x6, :lo12:L_x3s_sched")
+    L.append("#endif")
+    e("add x6, x6, #112")
 
     L.append("L_x3s_loop:")
     # Transpose lane 1 ([x0, #64..128)) and lane 2 ([x0, #128..192)) into dup layout:
@@ -2270,7 +2279,7 @@ def emit_neon_x3_sha3_one_block():
     e("dup v14.4s, w24")
     e("dup v15.4s, w25")
 
-    e("adr x5, L_x3s_sched")
+    e("sub x5, x6, #112")
     L.append("L_x3s_rnd:")
 
     def sc_half(quads, base):
@@ -2412,17 +2421,18 @@ def emit_neon_x3_sha3_one_block():
     L.append("L_x3s_done:")
     e("ret")
 
-    L.append(".p2align 4")
-    L.append("L_x3s_sched:")
-    for row in SCHEDULE:
-        L.append("    .byte " + ", ".join(str(4 * w) for w in row))
-    L.append("L_x3s_sched_end:")
     L.extend([
         f".globl _{name}_end",
         f".globl {name}_end",
         f"_{name}_end:",
         f"{name}_end:",
     ])
+    L.append(".section .rodata")
+    L.append(".p2align 4")
+    L.append("L_x3s_sched:")
+    for row in SCHEDULE:
+        L.append("    .byte " + ", ".join(str(4 * w) for w in row))
+    L.append(".section .text")
     return "\n".join(L)
 
 

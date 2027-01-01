@@ -56,14 +56,10 @@ theorem domain_fromMode_deriveKey (ck : ByteArray) :
 
 /-- End-to-end key-derivation composition: `ContextKey::new(context)` followed by
     `TreeHasher::new(Mode::DeriveKey(&ck)).hash(material)` equals C2SP BLAKE3
-    key derivation (`BLAKE3(wordsLE(BLAKE3(IV, DERIVE_KEY_CONTEXT, context, 32)), DERIVE_KEY_MATERIAL, material, 32)`). -/
+    key derivation (`Blake3.derive_key context material OUT_LEN`). -/
 theorem treeHasher_deriveKey_eq_c2sp (context material : ByteArray) :
     (TreeHasher.new (.deriveKey (contextKey context))).hash material =
-      Blake3.blake3
-        (Blake3.wordsLE (Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT context OUT_LEN) 0 8)
-        Blake3.DERIVE_KEY_MATERIAL
-        material
-        OUT_LEN := rfl
+      Blake3.derive_key context material OUT_LEN := rfl
 
 /-! ## 2. Observational Transparency of `onThisCore` -/
 

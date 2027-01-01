@@ -25,10 +25,10 @@ CLANG = next(c for c in ("clang-19", "clang-18", "clang-17", "clang") if shutil.
 
 
 def assemble(src_name, march=None):
-    obj = os.path.join(tempfile.mkdtemp(), src_name + ".o")
+    obj = os.path.join(tempfile.mkdtemp(), src_name + ".so")
     src = os.path.join(ROOT, "c", src_name)
     aarch64.OBJDUMP = aarch64.LLVM_OBJDUMP or "llvm-objdump"
-    cmd = [CLANG, "-c", "--target=aarch64-linux-gnu"]
+    cmd = [CLANG, "-shared", "-nostdlib", "--target=aarch64-linux-gnu"]
     if march:
         cmd.append(f"-march={march}")
     cmd += [src, "-o", obj]

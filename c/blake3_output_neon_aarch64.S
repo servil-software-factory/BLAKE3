@@ -314,7 +314,13 @@ L_blake3_servil_neon_output8_loop:
     str w6, [sp, #140]
     ldrb w6, [x0, #185]
     str w6, [sp, #156]
-    adr x4, L_blake3_servil_neon_output8_sched
+#ifdef __APPLE__
+    adrp x4, L_blake3_servil_neon_output8_sched@PAGE
+    add x4, x4, L_blake3_servil_neon_output8_sched@PAGEOFF
+#else
+    adrp x4, L_blake3_servil_neon_output8_sched
+    add x4, x4, :lo12:L_blake3_servil_neon_output8_sched
+#endif
     mov w3, #7
 L_blake3_servil_neon_output8_rnd:
     ldrb w5, [x4, #0]
@@ -719,6 +725,11 @@ L_blake3_servil_neon_output8_rnd:
     add sp, sp, #704
 L_blake3_servil_neon_output8_done:
     ret
+.globl _blake3_servil_neon_output8_end
+.globl blake3_servil_neon_output8_end
+_blake3_servil_neon_output8_end:
+blake3_servil_neon_output8_end:
+.section .rodata
 .p2align 4
 L_blake3_servil_neon_output8_sched:
     .byte 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240
@@ -728,10 +739,7 @@ L_blake3_servil_neon_output8_sched:
     .byte 192, 208, 144, 176, 240, 160, 224, 128, 112, 32, 80, 48, 0, 16, 96, 64
     .byte 144, 224, 176, 80, 128, 192, 240, 16, 208, 48, 0, 160, 32, 96, 64, 112
     .byte 176, 240, 80, 0, 16, 144, 128, 96, 224, 160, 32, 192, 48, 64, 112, 208
-.globl _blake3_servil_neon_output8_end
-.globl blake3_servil_neon_output8_end
-_blake3_servil_neon_output8_end:
-blake3_servil_neon_output8_end:
+.section .text
 
 #if defined(__ELF__) && defined(__linux__)
 .section .note.GNU-stack,"",@progbits

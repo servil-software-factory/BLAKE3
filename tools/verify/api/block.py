@@ -80,9 +80,9 @@ def entry_claims(arm):
 # files. The proofs are conditional on the stated service contracts.
 COMMON = {
     'tools/verify/workers.py': '90b622407c166ea8a4610337cf66b9397671928d2eec9670cee46f35e41ea959',
-    'tools/verify/prove_hybrid.py': 'daafed5b4c860eb31f94717f294f969d3bc73ed4bd1b0f1f52dda79b18f26601',
+    'tools/verify/prove_hybrid.py': '41e6226e071c7acfcc72f0be130ede62aeeeb2dc1d5d6e619105b324c20dfb0f',
     'tools/verify/c1.py': 'f0d9433ad4d007180528cbaca4197f50c9ef707f57ac9b1b6c787f3f4f02939c',
-    'tools/verify/aarch64.py': '68667600c074ad3430cd9824bd4757b3ff36b76e6a766c6422c22c8bbc438393',
+    'tools/verify/aarch64.py': 'cf641ea0268642b33a51166e7cc6076e21adbb072f9f2e159d0e61d3dcf0f7b1',
     'tools/verify/canon.py': '54eca59a839ee764baacc348cc973001169e43aef0d1348d6c7bad482c3b9d1a',
     'tools/verify/mem_contract.py': 'd15aa699cc54f20240873b398568972a580e9c89502010d7f526b64478795aff',
     'tools/verify/terms.py': 'a0c9c171163bfb4fc90aafe0d1d8b4a3d1cb778cc702959c69ce74e693d972eb',
@@ -93,7 +93,7 @@ COMMON = {
 
 
 NATIVE = COMMON | {
-    'c/blake3_neon_hybrid_aarch64.S': 'fc4a614ea3d500e8ff5603b6b971438ea7a1bcf9eb2ff161d5c2c0f04427c37a',
+    'c/blake3_neon_hybrid_aarch64.S': '2528c94c69724365603884dd1f0525e3e6c13461f8e004bea80698d27e5a174d',
 }
 
 
