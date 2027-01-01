@@ -1,4 +1,4 @@
-# blake3-servil 0.21.0+dev, against blake3-servil 0.21.0
+# blake3-servil 0.22.0+b3-fg5yq1f5jzsjrwf32pvjwpcpbh8tnejznjtaas0hvzfxga0n1swh, against blake3-servil 0.21.0
 
 ## Faster
 

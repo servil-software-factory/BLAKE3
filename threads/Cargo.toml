@@ -1,6 +1,6 @@
 [package]
 name = "blake3-servil-multithreaded"
-version = "0.21.0+dev"
+version = "0.22.0+b3-fg5yq1f5jzsjrwf32pvjwpcpbh8tnejznjtaas0hvzfxga0n1swh"
 authors = ["John Servil", "Devon Jonte", "Sam Shackleton"]
 description = "Multithreaded BLAKE3 hashing, std::io adapters, and streaming Pipeline built on blake3-servil-core"
 repository = "https://github.com/servil-software-factory/BLAKE3"
@@ -13,7 +13,7 @@ include = ["/src", "/LICENSE-*"]
 [dependencies]
 # The one-thread library: the kernels and their proofs, the Hasher, the
 # direct and grouped calls. This crate re-exports it whole.
-blake3-servil-core = { version = "=0.21.0+dev", path = ".." }
+blake3-servil-core = { version = "=0.22.0+b3-fg5yq1f5jzsjrwf32pvjwpcpbh8tnejznjtaas0hvzfxga0n1swh", path = ".." }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = { version = "0.2", default-features = false }
