@@ -54,8 +54,8 @@ Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/475
 
 | Classification | Count | Premises |
 | --- | ---: | --- |
-| Checkable against release machine code (`--arm-chunk`, CI) | **5** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short` |
-| Open assumptions (`assumed`) | **7** | `Dispatch.Laws`, `HashAll.Pairs`, `Serial.Prefetch`, `Tweak.Groups`, `Walk.Batches`, `Walk.Laws`, `pair result` |
+| Checkable against release machine code (`--arm-chunk`, CI) | **7** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `HashAll.Pairs`, `OneBlock.Short`, `Serial.Prefetch` |
+| Open assumptions (`assumed`) | **5** | `Dispatch.Laws`, `Tweak.Groups`, `Walk.Batches`, `Walk.Laws`, `pair result` |
 | Caller obligations (`caller`) | **1** | `Ready` |
 | Standard-library hypotheses (`std`) | **1** | `HashAll.Flag` |
 
@@ -73,7 +73,7 @@ All **13** `tools/verify/prove_*.py` drivers are accounted for below:
 | x86-64 (`hash_many` induction) | `prove_x86_loop.py` | 51 live arbitrary-count induction cases (`cases()`) | Arbitrary input counts within 64-bit address space |
 | x86-64 (AVX-512 / AVX2 output) | `prove_output.py`, `prove_output8.py` | 1 + 1 called output provers (4 + 4 planted fault controls) | 16-way AVX-512 & 8-way AVX2 independent per-lane output compression |
 | x86-64 (packed/tweak/xof0) | `prove_packed_x86.py` | 10 called `prove_*` kernel/tweak/Merkle/`xof_many` routines | AVX2 + AVX-512 packed, tweak, Merkle, `xof0`/`xof_many` |
-| RISC-V 64 (RV64I + RVV) | `prove_riscv.py` | scalar + `rvv_vlenb` (128,256) + 2 RVV kernels x 8 `(vlen, vl)` cases | Scalar complete; RVV proved at VLEN 128 (`vl` 3,4) & VLEN 256 (`vl` 5,8); open: VLEN 128 `vl` 2; VLEN 256 `vl` 2,3,4,6,7; VLEN >= 512 |
+| RISC-V 64 (RV64I + RVV) | `prove_riscv.py` | scalar + `rvv_vlenb` (128,256,512+symbolic) + 2 RVV kernels x (34 concrete + 17 parametric `VLEN>=512`) cases | Scalar complete; RVV proved at VLEN 128 (`vl` 1..4), VLEN 256 (`vl` 1..8), VLEN 512 (`vl` 1..16), parametric VLEN >= 512 (`vl` 1..16); complete for all crate-callable shapes (`vl <= min(VLEN/32, 16)`) |
 | Arm Cortex-M (Thumb-2 + MVE) | `prove_thumb.py` | 9/9 exported `.global` entries proved + planted fault control | 9/9 exported Cortex-M entry points proved |
 
 ---

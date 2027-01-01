@@ -398,19 +398,17 @@ class RiscvRvvModelTests(unittest.TestCase):
         import prove_riscv
 
         require = os.environ.get("RISCV_REQUIRE_ASM_TESTS") == "1"
-        has_tools = shutil.which(riscv64.CC) is not None and shutil.which("llvm-objdump") is not None
-        if has_tools:
-            probe = subprocess.run(
-                [riscv64.CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-x", "assembler", "-c", "-", "-o", os.devnull],
-                input=".text\nret\n",
-                text=True,
-                capture_output=True,
-            )
-            has_tools = probe.returncode == 0
+        objdump = riscv64._llvm_objdump()
+        has_objdump = shutil.which(objdump) is not None or os.path.isfile(objdump)
+        has_asm = riscv64._has_clang_riscv()
+        if not has_asm and shutil.which("rustc") is not None:
+            r = subprocess.run(["rustup", "target", "list", "--installed"], capture_output=True, text=True)
+            has_asm = r.returncode == 0 and "riscv64gc-unknown-linux-gnu" in r.stdout.splitlines()
+        has_tools = has_objdump and has_asm
         if not has_tools:
             if require:
-                self.fail("RISCV_REQUIRE_ASM_TESTS=1 but riscv64 clang/llvm-objdump unavailable")
-            self.skipTest("riscv64 clang/llvm-objdump not installed on this runner")
+                self.fail("RISCV_REQUIRE_ASM_TESTS=1 but riscv64 assembler/llvm-objdump unavailable")
+            self.skipTest("riscv64 assembler/llvm-objdump not installed on this runner")
 
         asm_path = Path(__file__).resolve().parents[2] / "c" / "blake3_rvv_riscv64.S"
         src = asm_path.read_text()
@@ -455,6 +453,31 @@ class RiscvRvvModelTests(unittest.TestCase):
                 prove_riscv.prove_compress_rvv(obj, "blake3_servil_compress_rvv_zve32x", vlen=128, vl=5)
         finally:
             Path(bad_guard_path).unlink(missing_ok=True)
+
+    def test_parametric_vlen_ge512_bounds(self):
+        """Parametric VLEN>=512 mode accepts AVL<=16 and rejects AVL>16."""
+        code = {
+            0: ("vsetvli", ["t0", "a0", "e32", "m1", "ta", "ma"]),
+            4: ("ret", []),
+        }
+        regs = {"stack": riscv64.Region("stack", 4096, True, None), "return": riscv64.Region("return", 0, False, None)}
+        m_ok = riscv64.Machine(code, regs, vlen=None, vlen_min=512)
+        m_ok.x["a0"] = BitVecVal(16, 64)
+        riscv64.run(m_ok, 0)
+        self.assertEqual(m_ok.vl, 16)
+
+        m_bad = riscv64.Machine(code, regs, vlen=None, vlen_min=512)
+        m_bad.x["a0"] = BitVecVal(17, 64)
+        with self.assertRaisesRegex(riscv64.Unproved, "exceeds parametric lower bound"):
+            riscv64.run(m_bad, 0)
+
+    def test_symbolic_vlenb(self):
+        """`csrr a0, vlenb; ret` returns exact symbolic `vlenb` when `vlen=None`."""
+        code = {0: ("csrr", ["a0", "vlenb"]), 4: ("ret", [])}
+        regs = {"stack": riscv64.Region("stack", 4096, True, None), "return": riscv64.Region("return", 0, False, None)}
+        m = riscv64.Machine(code, regs, vlen=None)
+        riscv64.run(m, 0)
+        self.assertTrue(m.x["a0"].eq(m.vlenb_sym))
 
 
 if __name__ == "__main__":

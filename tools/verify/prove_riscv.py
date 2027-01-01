@@ -21,6 +21,7 @@ from z3 import BitVec, BitVecVal, Extract, ZeroExt, Solver, sat, unsat
 import riscv64
 from riscv64 import Machine, Ptr, Region, Unproved
 import lean_spec as spec
+import workers
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STACK = 1 << 16
@@ -159,7 +160,7 @@ def _read_u32_le(region, off):
     return spec.words([region.read_byte(off + i) for i in range(4)])[0]
 
 
-def prove_rvv_vlenb(obj, vlen, timeout_ms=120_000):
+def prove_rvv_vlenb(obj, vlen=None, timeout_ms=120_000):
     entry, code = _load_rvv_symbol(obj, "blake3_servil_rvv_vlenb")
     regions = {
         "stack": Region("stack", STACK, True, None),
@@ -169,15 +170,15 @@ def prove_rvv_vlenb(obj, vlen, timeout_ms=120_000):
     saved, sp0 = _init_abi_state(m)
     riscv64.run(m, entry)
     _check_abi_preserved(m, saved, sp0, timeout_ms=timeout_ms)
-    if not same(m.x["a0"], BitVecVal(vlen // 8, 64), timeout_ms=timeout_ms):
-        raise Unproved(f"vlenb returned {m.x['a0']}, expected {vlen // 8}")
+    if not same(m.x["a0"], m.vlenb_sym, timeout_ms=timeout_ms):
+        raise Unproved(f"vlenb returned {m.x['a0']}, expected {m.vlenb_sym}")
     return len(code)
 
 
-def prove_compress_rvv(obj, name, vlen, vl, timeout_ms=120_000):
+def prove_compress_rvv(obj, name, vlen, vl, timeout_ms=120_000, vlen_min=None):
     entry, code = _load_rvv_symbol(obj, name)
-    vlmax = vlen // 32
-    fail_expected = (vl == 0) or (vl > vlmax)
+    vlmax = (vlen // 32) if vlen is not None else (vlen_min // 32)
+    fail_expected = (vl == 0) or (vlen is not None and vl > vlmax)
 
     if fail_expected:
         # Strict no-touch regions: read-only with initial=None so any read or write raises Unproved.
@@ -188,7 +189,7 @@ def prove_compress_rvv(obj, name, vlen, vl, timeout_ms=120_000):
             "stack": Region("stack", STACK, True, None),
             "return": Region("return", 0, False, None),
         }
-        m = Machine(code, regions, vlen=vlen)
+        m = Machine(code, regions, vlen=vlen, vlen_min=vlen_min)
         saved, sp0 = _init_abi_state(m)
         m.x["a0"] = Ptr("cv", 0)
         m.x["a1"] = Ptr("msg", 0)
@@ -245,7 +246,7 @@ def prove_compress_rvv(obj, name, vlen, vl, timeout_ms=120_000):
         "stack": Region("stack", STACK, True, None),
         "return": Region("return", 0, False, None),
     }
-    m = Machine(code, regions, vlen=vlen)
+    m = Machine(code, regions, vlen=vlen, vlen_min=vlen_min)
     saved, sp0 = _init_abi_state(m)
     m.x["a0"] = Ptr("cv", 0)
     m.x["a1"] = Ptr("msg", 0)
@@ -280,6 +281,11 @@ def prove_compress_rvv(obj, name, vlen, vl, timeout_ms=120_000):
     return len(code)
 
 
+def _prove_rvv_item(item):
+    rvv_obj, name, vlen, vl, vlen_min = item
+    return prove_compress_rvv(rvv_obj, name, vlen, vl, vlen_min=vlen_min)
+
+
 def main():
     t0 = time.time()
     obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_riscv64.S"))
@@ -287,16 +293,30 @@ def main():
     print(f"prove_riscv: compress16 proved ({n} instructions, {time.time() - t0:.1f}s)")
 
     rvv_obj = riscv64.assemble(os.path.join(ROOT_DIR, "c/blake3_rvv_riscv64.S"))
-    for vlen in (128, 256):
+    for vlen in (128, 256, 512):
         n_v = prove_rvv_vlenb(rvv_obj, vlen)
-    print(f"prove_riscv: rvv_vlenb proved ({n_v} instructions, vlen=128,256)")
+    n_v = prove_rvv_vlenb(rvv_obj, None)
+    print(f"prove_riscv: rvv_vlenb proved ({n_v} instructions, vlen=128,256,512 + symbolic)")
 
+    n_workers = int(os.environ.get("PROVE_RISCV_WORKERS", str(min(os.cpu_count() or 4, 8))))
     for name in ("blake3_servil_compress_rvv_zve32x", "blake3_servil_compress_rvv_zvkb"):
         ts = time.time()
-        cases = [(128, 0), (128, 5), (128, 3), (128, 4), (256, 0), (256, 9), (256, 5), (256, 8)]
-        for vlen, vl in cases:
-            n_k = prove_compress_rvv(rvv_obj, name, vlen, vl)
-        print(f"prove_riscv: {name} proved ({n_k} instructions, {len(cases)} vlen/vl cases, {time.time() - ts:.1f}s)")
+        cases = [
+            (128, 0), (128, 1), (128, 2), (128, 3), (128, 4), (128, 5),
+            (256, 0), (256, 1), (256, 2), (256, 3), (256, 4), (256, 5), (256, 6), (256, 7), (256, 8), (256, 9),
+            (512, 0), (512, 1), (512, 2), (512, 3), (512, 4), (512, 5), (512, 6), (512, 7), (512, 8),
+            (512, 9), (512, 10), (512, 11), (512, 12), (512, 13), (512, 14), (512, 15), (512, 16), (512, 17),
+        ]
+        parametric_vls = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        items = [(rvv_obj, name, vlen, vl, None) for vlen, vl in cases] + [
+            (rvv_obj, name, None, vl, 512) for vl in parametric_vls
+        ]
+        n_k = 0
+        for res in workers.each(_prove_rvv_item, items, n_workers):
+            n_k = res
+        print(
+            f"prove_riscv: {name} proved ({n_k} instructions, {len(cases)} concrete + {len(parametric_vls)} parametric VLEN>=512 cases, {time.time() - ts:.1f}s)"
+        )
 
 
 if __name__ == "__main__":

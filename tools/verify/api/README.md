@@ -309,19 +309,19 @@ end-to-end public-API contract directly into Lean's kernel (`leanchecker` and
 
 - Four explicit `Prop` structures partition every assumption needed across the
   suite: `Guarantee.CallerObligation` (`Ready`), `Guarantee.StdAxioms`
-  (`HashAll.Flag`), `Guarantee.MachineChecked` (the 5 premises discharged
+  (`HashAll.Flag`), `Guarantee.MachineChecked` (the 7 premises discharged
   against compiled release machine code under `--arm-chunk`: `C1`, `C1u`,
-  `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, and `OneBlock.Short`),
-  and `Guarantee.OpenAssumptions` (the 4 remaining open kernel/dispatch
-  premises: `HashAll.Pairs`, `Walk.Batches`, `Tweak.Groups`, and
-  `Serial.Prefetch`).
+  `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short`,
+  `HashAll.Pairs`, and `Serial.Prefetch`),
+  and `Guarantee.OpenAssumptions` (the 2 remaining open kernel/dispatch
+  premises: `Walk.Batches` and `Tweak.Groups`).
 - `Guarantee.assumptions_consistent` proves inside Lean that all four structures
   hold simultaneously on a concrete model (non-vacuity).
 - `Guarantee.zero_assumption_invariants` proves pre-init fail-stop, `left_len`,
   overlong one-block panics, and bad tweak width rejection with **zero**
   assumptions.
 - `Guarantee.machine_checked_api` (and `Guarantee.machine_checked_api_after_init`)
-  bundle cold `initialize()` -> 0..=1,024 B hashing, 0..=1,024 B
+  bundle cold `initialize()` -> 0..=1,024 B hashing, 0..=2,048 B
   `TreeHasher::hash`, and `Compressor::compress_at` / `compress_at_16` across
   all 64-bit counters using **only** `Guarantee.MachineChecked` (zero
   `OpenAssumptions`, zero `StdAxioms`).
@@ -411,16 +411,25 @@ rustc +nightly-2026-11-25 --edition=2024 -O -C panic=abort --target aarch64-appl
 The proof reads the two scalar kernels **from that core archive**, including
 the round schedule, along with the short single-block kernels
 (`blake3_servil_aarch64_compress_at16` and `blake3_servil_aarch64_compress_at32`)
-behind `OneBlock.Short`. For each scalar kernel it checks all 16 block counts
-plus the one-block case where the prefix and last-block pointers coincide, and
-the **in-place** one-block case behind `C1` and `C1u`: the block is both input
-and last, and the eight words are written over the key. For each short kernel it
-checks both 16-byte (`trunc16`) and 32-byte outputs for all symbolic inputs,
-keys, 64-bit counters, flags, and block lengths, and checks both compiled
-`compress_one_at_le32` shims (`OUT = 16` and `OUT = 32`) across all 33 input
-lengths `0..=32` (strict input bounds, zero padding, kernel dispatch, arguments,
-writeback, and AAPCS64 callee-saved registers), discharging `OneBlock.Short`
-under `--guarantee`.
+behind `OneBlock.Short` and the two-chunk pair kernels
+(`blake3_servil_hybrid_k2` for all 1..=16 block counts and
+`blake3_servil_hybrid_kn2` for 16 blocks) behind `HashAll.Pairs`. For each scalar
+kernel it checks all 16 block counts plus the one-block case where the prefix and
+last-block pointers coincide, and the **in-place** one-block case behind `C1` and
+`C1u`: the block is both input and last, and the eight words are written over the
+key. For each short kernel it checks both 16-byte (`trunc16`) and 32-byte outputs
+for all symbolic inputs, keys, 64-bit counters, flags, and block lengths, and
+checks both compiled `compress_one_at_le32` shims (`OUT = 16` and `OUT = 32`)
+across all 33 input lengths `0..=32` (strict input bounds, zero padding, kernel
+dispatch, arguments, writeback, and AAPCS64 callee-saved registers), discharging
+`OneBlock.Short` under `--guarantee`. It checks the compiled two-chunk shim
+(`hash_two_chunks_unrolled` and `hash_chunk_slice_unrolled`) across all 1,024
+lengths `1025..=2048` under both SHA-3 and plain NEON (2,048 cases), discharging
+`HashAll.Pairs`, and checks compiled `prefetch_cold(len, platform, false)` across
+all 64,511 lengths `1025..=65535`, both AArch64 platforms (`NEON`, `SME2`), and
+all 16-bit `DETECTED` values (752 symbolic intervals verifying zero panics, zero
+non-stack writes, bounded in-text `prfm` loops, and full AAPCS64 + `x18` ABI
+preservation), discharging `Serial.Prefetch` under `--guarantee`.
 
 **How the two proofs meet.** The [kernel prover](../prove_hybrid.py) takes
 its reference calculation from [16 rows](../c1.py), one per block count.

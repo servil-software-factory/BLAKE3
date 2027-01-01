@@ -18,7 +18,7 @@ discipline, and release promotion rules), see the
 | 64-bit Arm: Apple Silicon, Linux, Windows, bare-metal | generated assembly: NEON with integer lanes, packed/tweak/output kernels, and SME2 on Apple M4 and later (tested natively on Apple M6) | **proved** at every block and group count (Z3), Rust API proved in Lean 4, and tested |
 | x86-64: Linux, Windows, Intel macOS, BSD, bare-metal | BLAKE3-Servil's generated assembly: partial-chunk, chunk-root, Zen 5 rolled scalar, packed/tweak/output, and on AVX-512 32 whole chunks or 16 parent nodes at once (AMD Zen 5 and later) | **proved** for every input (Z3), scalar core proved in Lean 4, and tested |
 | | upstream's assembly, its symbols renamed and its batch kernels' loads kept within each input (bug 8, below) | **proved** at every shape the crate calls (below), and tested |
-| 64-bit RISC-V (Tier 2): Linux, bare-metal | RV64I scalar and RVV `Zve32x` (+ optional `Zvkb`) vector assembly | **proved** (Z3: scalar RV64I + RVV at VLEN 128 `vl∈{3,4}` and VLEN 256 `vl∈{5,8}`), cross-checked on QEMU, and tested |
+| 64-bit RISC-V (Tier 2): Linux, bare-metal | RV64I scalar and RVV `Zve32x` (+ optional `Zvkb`) vector assembly | **proved** (Z3: scalar RV64I + RVV at VLEN 128/256/512 and parametric VLEN >= 512 for every crate-callable `vl`), cross-checked on QEMU, and tested |
 | Arm Cortex-M (Tier 2): Thumb-2 & Helium MVE | Thumb-2 scalar and 4-lane Helium MVE assembly | **proved** (Z3), cross-checked on QEMU, and tested |
 
 ## Protections and their limits
@@ -503,15 +503,14 @@ against the same definition, as far as these cases:
   (`ffi_avx512.rs` makes one call per 32 blocks of a longer output).
 
 Every call the crate makes into an assembly kernel on AArch64 (`prove_hybrid.py`,
-`prove_packed_aarch64.py`, `prove_output_aarch64.py`, `prove_sme2.py`) and
+`prove_packed_aarch64.py`, `prove_output_aarch64.py`, `prove_sme2.py`),
 x86-64 (`prove_x86.py`, `prove_x86_loop.py`, `prove_output.py`,
-`prove_output8.py`, `prove_packed_x86.py`) falls within the proved kernel
-contracts, as do Arm Cortex-M (`prove_thumb.py`) and RISC-V 64 RV64I scalar
-(`prove_riscv.py`). For RISC-V RVV (`Zve32x` + optional `Zvkb`), `prove_riscv.py`
-proves VLEN 128 (`vl ∈ {3, 4}`) and VLEN 256 (`vl ∈ {5, 8}`) plus rejection
-cases; `vl = 2`, other VLEN-256 values, and VLEN ≥ 512 remain unproved at the
-Z3 layer. Open at the kernel layer: counts or shapes outside each harness's
-stated contract.
+`prove_output8.py`, `prove_packed_x86.py`), Arm Cortex-M (`prove_thumb.py`),
+and RISC-V 64 (`prove_riscv.py`: RV64I scalar, symbolic `rvv_vlenb`, and both
+RVV `Zve32x`/`Zvkb` kernels across VLEN 128 `vl ∈ 1..4`, VLEN 256 `vl ∈ 1..8`,
+VLEN 512 `vl ∈ 1..16`, parametric VLEN ≥ 512 `vl ∈ 1..16`, plus `vl = 0` and
+overflow-rejection cases) falls within the proved kernel contracts. Open at the
+kernel layer: counts or shapes outside each harness's stated contract.
 
 Above the assembly kernels, **100% (`89/89`)** of `blake3-servil-core`'s
 public Rust API (enforced by CI) and `blake3-servil-multithreaded`'s
@@ -685,7 +684,7 @@ python3 tools/verify/prove_x86_loop.py       # x86-64 arbitrary-count induction 
 python3 tools/verify/prove_output.py         # AVX-512 16-way output + 4 controls
 python3 tools/verify/prove_output8.py        # AVX2 8-way output + 4 controls
 python3 tools/verify/prove_packed_x86.py     # x86-64 packed, tweak, xof0 (251 cases)
-python3 tools/verify/prove_riscv.py          # RISC-V 64 RV64I + RVV Zve32x/Zvkb (VLEN 128/256 covered shapes)
+python3 tools/verify/prove_riscv.py          # RISC-V 64 RV64I + RVV Zve32x/Zvkb (VLEN 128/256/512 + parametric VLEN >= 512)
 python3 tools/verify/prove_thumb.py          # Arm Cortex-M Thumb-2 + Helium MVE (11 cases + control)
 python3 tools/verify/mutants.py              # planted assembly fault controls (Linux ELF)
 ```

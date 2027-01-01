@@ -12,6 +12,7 @@ Anything else raises Unproved.
 """
 
 import re
+import shutil
 import subprocess
 import tempfile
 import os
@@ -67,20 +68,32 @@ VREGS = [f"v{i}" for i in range(32)]
 
 
 class Machine:
-    def __init__(self, code, regions, vlen=128):
+    def __init__(self, code, regions, vlen=128, vlen_min=None):
         """`code`: {address: (mnemonic, [operands])}; `regions`: {name: Region}.
-        `vlen`: hardware vector register width in bits (multiple of 32, >= 32)."""
-        if vlen < 32 or vlen % 32 != 0:
-            raise ValueError(f"vlen must be a positive multiple of 32, got {vlen}")
+        `vlen`: hardware vector register width in bits (multiple of 32, >= 32), or
+        `None` when proving parametrically over arbitrary hardware `VLEN >= vlen_min`
+        (or symbolic `vlenb` when `vlen_min` is also `None`)."""
         self.code, self.regions = code, regions
         self.x = {r: BitVecVal(0, 64) for r in REGS}
         self.x["sp"] = Ptr("stack", regions["stack"].size)
         self.x["ra"] = Ptr("return", 0)
         self.vlen = vlen
-        self.vlmax = vlen // 32
+        self.vlen_min = vlen_min
+        if vlen is not None:
+            if vlen < 32 or vlen % 32 != 0:
+                raise ValueError(f"vlen must be a positive multiple of 32, got {vlen}")
+            self.vlmax = vlen // 32
+            self.vlenb_sym = BitVecVal(vlen // 8, 64)
+            init_lanes = self.vlmax
+        else:
+            if vlen_min is not None and (vlen_min < 32 or vlen_min % 32 != 0):
+                raise ValueError(f"vlen_min must be a positive multiple of 32, got {vlen_min}")
+            self.vlmax = (vlen_min // 32) if vlen_min is not None else 0
+            self.vlenb_sym = BitVec("vlenb", 64)
+            init_lanes = self.vlmax
         self.vl = None
         self.vtype = None
-        self.v = {vr: [BitVec(f"{vr}_in_{l}", 32) for l in range(self.vlmax)] for vr in VREGS}
+        self.v = {vr: [BitVec(f"{vr}_in_{l}", 32) for l in range(init_lanes)] for vr in VREGS}
         self._ta_counter = 0
         self.steps = 0
 
@@ -257,12 +270,19 @@ def step(m, pc, mnem, ops):
     elif mnem == "csrr":
         if ops[1] != "vlenb":
             raise Unproved(f"unhandled csrr {ops}")
-        m.set(dst, m.vlen // 8)
+        m.set(dst, m.vlenb_sym)
     elif mnem == "vsetvli":
         if len(ops) != 6 or tuple(ops[2:6]) != ("e32", "m1", "ta", "ma"):
             raise Unproved(f"unsupported vsetvli config {ops}")
         avl = _concrete_u64(r(ops[1]), "vsetvli avl")
-        vl = min(avl, m.vlmax)
+        if m.vlen is None:
+            # Parametric VLEN >= vlen_min: RVV 1.0 §6.2 guarantees
+            # vl = min(avl, VLMAX) = avl for every AVL <= vlen_min // 32 <= VLMAX.
+            if m.vlen_min is None or avl > m.vlmax:
+                raise Unproved(f"vsetvli avl={avl} exceeds parametric lower bound vlmax>={m.vlmax}")
+            vl = avl
+        else:
+            vl = min(avl, m.vlmax)
         m.vl = vl
         m.vtype = ("e32", "m1", "ta", "ma")
         m.set(dst, vl)
@@ -339,9 +359,65 @@ def run(m, entry, max_steps=100_000):
 CC = os.environ.get("RISCV_CC", "clang")
 
 
+def _llvm_objdump():
+    p = shutil.which("llvm-objdump")
+    if p:
+        return p
+    for extra in ("/opt/homebrew/opt/llvm/bin/llvm-objdump", "/usr/local/opt/llvm/bin/llvm-objdump"):
+        if os.path.isfile(extra):
+            return extra
+    roots = []
+    rustc = shutil.which("rustc")
+    if rustc:
+        sysroot = subprocess.run([rustc, "--print", "sysroot"], capture_output=True, text=True)
+        if sysroot.returncode == 0:
+            roots.append(sysroot.stdout.strip())
+    tc_dir = os.path.expanduser("~/.rustup/toolchains")
+    if os.path.isdir(tc_dir):
+        for tc in sorted(os.listdir(tc_dir)):
+            roots.append(os.path.join(tc_dir, tc))
+    for root in roots:
+        rustlib = os.path.join(root, "lib", "rustlib")
+        if not os.path.isdir(rustlib):
+            continue
+        for host in os.listdir(rustlib):
+            cand = os.path.join(rustlib, host, "bin", "llvm-objdump")
+            if os.path.isfile(cand):
+                return cand
+    return "llvm-objdump"
+
+
+def _has_clang_riscv():
+    if not shutil.which(CC):
+        return False
+    probe = subprocess.run(
+        [CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-x", "assembler", "-c", "-", "-o", os.devnull],
+        input=".text\nnop\n",
+        text=True,
+        capture_output=True,
+    )
+    return probe.returncode == 0
+
+
 def assemble(path):
-    obj = os.path.join(tempfile.mkdtemp(), "kernel.o")
-    subprocess.run([CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-mno-relax", "-c", path, "-o", obj], check=True)
+    d = tempfile.mkdtemp()
+    obj = os.path.join(d, "kernel.o")
+    if _has_clang_riscv():
+        subprocess.run([CC, "--target=riscv64-linux-gnu", "-march=rv64i", "-mno-relax", "-c", path, "-o", obj], check=True)
+        return obj
+    # Fallback for hosts (e.g. macOS without Homebrew LLVM) that have rustc + riscv64 target.
+    # Wrap with `.option norvc` + `.option norelax` to match `clang -march=rv64i -mno-relax`.
+    rs = os.path.join(d, "asm.rs")
+    abs_path = os.path.abspath(path).replace("\\", "\\\\").replace('"', '\\"')
+    with open(rs, "w", encoding="utf-8") as fh:
+        fh.write(
+            f'#![no_std]\n#![crate_type = "lib"]\n'
+            f'core::arch::global_asm!(".option norvc\\n.option norelax\\n", include_str!("{abs_path}"));\n'
+        )
+    subprocess.run(
+        ["rustc", "--target=riscv64gc-unknown-linux-gnu", "--emit=obj", "-o", obj, rs],
+        check=True,
+    )
     return obj
 
 
@@ -349,7 +425,7 @@ def symbols(obj):
     """Symbols defined in .text, by name. Mapping symbols ($x/$d) are
     dropped, so a section or file symbol can never alias a kernel entry
     or its end label; callers assert the exact names they need exist."""
-    out = subprocess.run(["llvm-objdump", "--syms", obj], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([_llvm_objdump(), "--syms", obj], capture_output=True, text=True, check=True).stdout
     syms = {}
     for line in out.splitlines():
         parts = line.split()
@@ -369,7 +445,8 @@ def symbols(obj):
 def disassemble(obj, start, stop, mattr=None):
     # Refuse unresolved relocations inside [start, stop): an unlinked object's
     # branch/jump target would read as PC+0 if a relocation remained pending.
-    rel = subprocess.run(["llvm-objdump", "-r", obj], capture_output=True, text=True, check=True).stdout
+    objdump = _llvm_objdump()
+    rel = subprocess.run([objdump, "-r", obj], capture_output=True, text=True, check=True).stdout
     in_text_rel = False
     for line in rel.splitlines():
         if line.startswith("RELOCATION RECORDS FOR "):
@@ -381,7 +458,7 @@ def disassemble(obj, start, stop, mattr=None):
                 raddr = int(rm.group(1), 16)
                 if start <= raddr < stop:
                     raise Unproved(f"unresolved relocation {rm.group(2)} at {raddr:#x} inside proved range [{start:#x}, {stop:#x})")
-    cmd = ["llvm-objdump", "-d", "--no-show-raw-insn"]
+    cmd = [objdump, "-d", "--no-show-raw-insn"]
     if mattr:
         cmd.append(f"--mattr={mattr}")
     cmd.append(obj)

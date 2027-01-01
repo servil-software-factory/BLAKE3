@@ -61,7 +61,10 @@ PREMISES = {
                           'compression words; `call_in_place` passes it exactly those arguments (probe build)'),
     # `ChunkKernel.one` derives it from the unrolled worker's contract; see DERIVED.
     'C1out': (BUNDLE, ('ChunkKernel.Calls true',)),
-    'HashAll.Pairs': (ASSUMED, 'the two-chunk helper returns both unrooted chunk values'),
+    'HashAll.Pairs': (CHECKED, ARM, 'the Arm64 pair kernels in the archive (`k2` for 1..=16 blocks, `kn2` for 16 blocks) '
+                                    'plus `c1u` return the C2SP chunk values; `hash_two_chunks_unrolled` dispatches them with '
+                                    'exact counters, flags, padding and non-overlapping buffers for all lengths 1025..=2048 '
+                                    'under both SHA-3 and plain NEON (probe build)'),
     'pair result': (ASSUMED, 'a premise of the theorem; read it there'),
     # `HashAll.available`: the extracted `Sme2Turn::take` returns once the flag's two operations do; see DERIVED.
     'HashAll.Available': (BUNDLE, ('HashAll.Flag',)),
@@ -73,7 +76,9 @@ PREMISES = {
     'Rows.Blocks': (ASSUMED, 'the x86-64 batch worker on whole 64-byte inputs, one counter and no start or end '
                              'flags, writes one compression each'),
     'Wide': (ASSUMED, 'a premise of the theorem; read it there'),
-    'Serial.Prefetch': (ASSUMED, 'the prefetch call returns'),
+    'Serial.Prefetch': (CHECKED, ARM, 'compiled `prefetch_cold(len, platform, false)` returns cleanly with zero panics, '
+                                      'zero non-stack writes, bounded in-text `prfm` loops, and preserved AAPCS64 + x18 ABI '
+                                      'across all 1025..=65535 lengths, both AArch64 platforms (NEON/SME2), and all DETECTED bits (probe build)'),
     'Tweak.Groups': (ASSUMED, 'the grouped tweak kernel returns a bounded prefix of its row'),
     'OneBlock.Short': (CHECKED, ARM, 'the AArch64 <= 32 B one-block kernels in the archive (`compress_at16`/`compress_at32`) return the requested 16- or 32-byte C2SP root prefix; `compress_one_at_le32` zero-pads and passes exact arguments for all lengths 0..=32 (probe build)'),
     'Dispatch.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
@@ -81,10 +86,12 @@ PREMISES = {
     # `leanchecker` + `leanchecker-paranoid` with zero extra axioms).
     'Guarantee.CallerObligation': (BUNDLE, ('Ready',)),
     'Guarantee.StdAxioms': (BUNDLE, ('HashAll.Flag',)),
-    'Guarantee.MachineChecked': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'OneBlock.Short')),
-    'Guarantee.MachineChecked after startup': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'OneBlock.Short')),
-    'Guarantee.OpenAssumptions': (BUNDLE, ('HashAll.Pairs', 'Walk.Batches', 'Tweak.Groups', 'Serial.Prefetch')),
-    'Guarantee.OpenAssumptions after startup': (BUNDLE, ('HashAll.Pairs', 'Walk.Batches', 'Tweak.Groups', 'Serial.Prefetch')),
+    'Guarantee.MachineChecked': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
+                                          'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch')),
+    'Guarantee.MachineChecked after startup': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
+                                                        'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch')),
+    'Guarantee.OpenAssumptions': (BUNDLE, ('Walk.Batches', 'Tweak.Groups')),
+    'Guarantee.OpenAssumptions after startup': (BUNDLE, ('Walk.Batches', 'Tweak.Groups')),
 }
 FAMILY = {'check.py': 'aarch64'}
 # A bundle that stands for a checked theorem: label -> (theorem, the definition its statement must name).

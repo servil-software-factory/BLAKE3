@@ -62,6 +62,32 @@ pub unsafe extern "C" fn probe_short_OUT(
 }
 '''
 
+# The two-chunk (1025..=2048 B) shim: the Lean `RootCalls.pair` slot behind `HashAll.Pairs`.
+PROBE_TWO_CHUNKS = '''
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn probe_two_chunks(
+    input: *const u8,
+    len: usize,
+    key: &CVWords,
+    counter: u64,
+    flags: u8,
+    out: &mut [[u8; OUT_LEN]; 2],
+) {
+    // Sound: the probe caller supplies `len` readable bytes at `input` with `1025 <= len <= 2048`.
+    *out = hash_two_chunks_unrolled(unsafe { core::slice::from_raw_parts(input, len) }, key, counter, flags);
+}
+'''
+
+# The cold prefetch shim: the Lean `Runtime.prefetch` slot behind `Serial.Prefetch`.
+PROBE_PREFETCH_COLD = '''
+#[cfg(target_arch = "aarch64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn probe_prefetch_cold(len: usize, platform: u8) {
+    let p = if platform == 0 { Platform::NEON } else { Platform::SME2 };
+    prefetch_cold(len, p, false);
+}
+'''
+
 X86_PROBE = '''
 #[unsafe(no_mangle)]
 pub unsafe extern "sysv64" fn probe_pad_block(
@@ -376,6 +402,310 @@ def handoff_short(code, relocs, start, out_bytes):
         assert s_end.check() == unsat, f'short shim output or callee-saved ABI differs at out={out_bytes} n={n}'
 
 
+def _same_bytes(got, want, label):
+    assert len(got) == len(want), (label, len(got), len(want))
+    assert all(not isinstance(b, arm.Ptr) for b in got), (label, 'pointer in byte slice')
+    diffs = [g != w for g, w in zip(got, want) if not g.eq(w)]
+    if not diffs:
+        return
+    s = Solver()
+    s.set(timeout=5000)
+    s.add(Or(*diffs))
+    assert s.check() == unsat, label
+
+
+def _same_bv(got, want, label):
+    assert not isinstance(got, arm.Ptr), (label, got)
+    if got.eq(want):
+        return
+    s = Solver()
+    s.set(timeout=5000)
+    s.add(got != want)
+    assert s.check() == unsat, label
+
+
+def _disjoint_range(a, alen, b, blen, label):
+    if a.region == b.region:
+        assert a.offset + alen <= b.offset or b.offset + blen <= a.offset, (label, a, alen, b, blen)
+
+
+def _two_chunks_one_case(code, rels, symbols, start, total_len, sha3, syms):
+    """Symbolically prove `hash_two_chunks_unrolled` for one `(total_len, sha3)` pair
+    across all symbolic input bytes, key, 64-bit counter, 8-bit flags, and all non-SHA3
+    bits of `platform::DETECTED`."""
+    in_bytes, key_bytes, counter, flags8, high_flags, det_other, mid0, mid1, cv0, cv1, saved_x, caller_x, init_v = syms
+    rest = total_len - 1024
+    rblocks = (rest + 63) // 64
+    last_len = rest - 64 * (rblocks - 1)
+    zero8 = BitVecVal(0, 8)
+    c0_blocks = [in_bytes[64 * b:64 * b + 64] for b in range(16)]
+    c1_blocks = [in_bytes[1024 + 64 * b:1024 + 64 * b + 64] for b in range(rblocks - 1)]
+    c1_blocks.append(in_bytes[1024 + 64 * (rblocks - 1):total_len] + [zero8] * (64 - last_len))
+
+    det_val = (det_other & BitVecVal(0xfbff, 16)) | BitVecVal(0x0400 if sha3 else 0, 16)
+    det_bytes = [Extract(7, 0, det_val), Extract(15, 8, det_val)]
+
+    stack = arm.Region('stack', 8192, True, None, alignment=16)
+    inp = arm.Region('input', total_len, False, lambda o, ib=in_bytes: ib[o], alignment=1)
+    key = arm.Region('key', 32, False, lambda o, kb=key_bytes: kb[o], alignment=4)
+    out = arm.Region('out', 64, True, None, alignment=1)
+    det = arm.Region('detected', 2, False, lambda o, db=det_bytes: db[o], alignment=2)
+    m = arm.Machine(code, {'stack': stack, 'input': inp, 'key': key, 'out': out, 'detected': det})
+    m.x = dict(caller_x)
+    m.x[0] = arm.Ptr('input', 0)
+    m.x[1] = BitVecVal(total_len, 64)
+    m.x[2] = arm.Ptr('key', 0)
+    m.x[3] = counter
+    m.x[4] = Concat(high_flags, ZeroExt(24, flags8))
+    m.x[5] = arm.Ptr('out', 0)
+    m.x.update(saved_x)
+    m.x[30] = arm.Ptr('return', 0)
+    m.x['sp'] = arm.Ptr('stack', 8192)
+    m.v = {i: list(v) for i, v in init_v.items()}
+
+    # Abstract C2SP chunk-chain state produced by proved kernels.
+    mid_blocks = None      # blocks already compressed into (mid0, mid1) by k2
+    done = [False, False]  # whether cv0 / cv1 have been produced
+    tag = f'two_chunks len={total_len} sha3={sha3}'
+
+    def handle_kernel(target, is_tail, pc):
+        nonlocal mid_blocks
+        _check_sp_aligned(m, f'{tag} call {target} at {pc:#x}')
+        assert not isinstance(m.x[18], arm.Ptr) and m.x[18].eq(saved_x[18]), (tag, 'Darwin x18 modified')
+        if target in ('_blake3_servil_hybrid_k2', '_blake3_servil_hybrid_kn2'):
+            assert not is_tail, (tag, target, 'unexpected tail branch')
+            if target == '_blake3_servil_hybrid_k2':
+                assert sha3, (tag, 'SHA-3 k2 called without FEAT_SHA3')
+            tbl, blks_v, k_key, k_ctr, k_pack, k_out = (m.x[i] for i in range(6))
+            blks = arm.concrete(blks_v)
+            assert blks is not None and 1 <= blks <= 16, (tag, target, blks_v)
+            if target == '_blake3_servil_hybrid_kn2':
+                assert blks == 16, (tag, 'kn2 only proved at 16 blocks', blks)
+            assert isinstance(tbl, arm.Ptr) and isinstance(tbl.offset, int), (tag, tbl)
+            p0 = m.load(tbl, 8)
+            p1 = m.load(tbl + 8, 8)
+            assert isinstance(p0, arm.Ptr) and isinstance(p0.offset, int), (tag, p0)
+            assert isinstance(p1, arm.Ptr) and isinstance(p1.offset, int), (tag, p1)
+            assert isinstance(k_key, arm.Ptr) and isinstance(k_key.offset, int), (tag, k_key)
+            assert isinstance(k_out, arm.Ptr) and isinstance(k_out.offset, int), (tag, k_out)
+            _disjoint_range(k_out, 64, p0, 64 * blks, f'{tag} k2 out/p0')
+            _disjoint_range(k_out, 64, p1, 64 * blks, f'{tag} k2 out/p1')
+            _disjoint_range(k_out, 64, k_key, 32, f'{tag} k2 out/key')
+            _same_bytes([m.load(k_key + j, 1) for j in range(32)], key_bytes, f'{tag} {target} key')
+            _same_bv(k_ctr, counter, f'{tag} {target} counter')
+            if blks == 16:
+                assert rest == 1024 and mid_blocks is None and not any(done), (tag, target, rest)
+                want_pack = ZeroExt(32, Concat(BitVecVal(64, 8), BitVecVal(2, 8), BitVecVal(1, 8), flags8))
+                _same_bv(k_pack, want_pack, f'{tag} {target} packed')
+                want0 = [b for blk in c0_blocks for b in blk]
+                want1 = [b for blk in c1_blocks for b in blk]
+                _same_bytes([m.load(p0 + j, 1) for j in range(1024)], want0, f'{tag} {target} lane0')
+                _same_bytes([m.load(p1 + j, 1) for j in range(1024)], want1, f'{tag} {target} lane1')
+                for j in range(32):
+                    m.store(k_out + j, cv0[j], 1)
+                    m.store(k_out + 32 + j, cv1[j], 1)
+                done[0] = done[1] = True
+            else:
+                assert blks <= rblocks - 1 and mid_blocks is None and not any(done), (tag, target, blks, rblocks)
+                want_pack = ZeroExt(32, Concat(BitVecVal(64, 8), BitVecVal(0, 8), BitVecVal(1, 8), flags8))
+                _same_bv(k_pack, want_pack, f'{tag} {target} packed')
+                want0 = [b for blk in c0_blocks[:blks] for b in blk]
+                want1 = [b for blk in c1_blocks[:blks] for b in blk]
+                _same_bytes([m.load(p0 + j, 1) for j in range(64 * blks)], want0, f'{tag} {target} lane0')
+                _same_bytes([m.load(p1 + j, 1) for j in range(64 * blks)], want1, f'{tag} {target} lane1')
+                for j in range(32):
+                    m.store(k_out + j, mid0[j], 1)
+                    m.store(k_out + 32 + j, mid1[j], 1)
+                mid_blocks = blks
+        elif target == '_blake3_servil_hybrid_c1u':
+            k_in, blks_v, k_key, k_ctr, k_pack, k_out, k_last = (m.x[i] for i in range(7))
+            blks = arm.concrete(blks_v)
+            assert blks is not None and 1 <= blks <= 16, (tag, target, blks_v)
+            for ptr_name, ptr in (('in', k_in), ('key', k_key), ('out', k_out), ('last', k_last)):
+                assert isinstance(ptr, arm.Ptr) and isinstance(ptr.offset, int), (tag, target, ptr_name, ptr)
+            _disjoint_range(k_out, 32, k_key, 32, f'{tag} c1u out/key')
+            _disjoint_range(k_out, 32, k_last, 64, f'{tag} c1u out/last')
+            if blks > 1:
+                _disjoint_range(k_out, 32, k_in, 64 * (blks - 1), f'{tag} c1u out/in')
+            # Identify chunk 0 (`counter`) vs chunk 1 (`counter + 1`).
+            s0 = Solver()
+            s0.set(timeout=5000)
+            s0.add(k_ctr != counter)
+            if s0.check() == unsat:
+                idx = 0
+                all_blocks, t_last_len, out_sym = c0_blocks, 64, cv0
+            else:
+                _same_bv(k_ctr, counter + BitVecVal(1, 64), f'{tag} c1u counter')
+                idx = 1
+                all_blocks, t_last_len, out_sym = c1_blocks, last_len, cv1
+            assert not done[idx], (tag, f'chunk {idx} hashed twice')
+            got_key = [m.load(k_key + j, 1) for j in range(32)]
+            if mid_blocks is not None:
+                start_b = mid_blocks
+                _same_bytes(got_key, mid0 if idx == 0 else mid1, f'{tag} c1u mid key chunk {idx}')
+                want_start = 0
+            else:
+                start_b = 0
+                _same_bytes(got_key, key_bytes, f'{tag} c1u key chunk {idx}')
+                want_start = 1
+            assert start_b + blks == len(all_blocks), (tag, idx, start_b, blks, len(all_blocks))
+            want_pack = ZeroExt(32, Concat(BitVecVal(t_last_len, 8), BitVecVal(2, 8), BitVecVal(want_start, 8), flags8))
+            _same_bv(k_pack, want_pack, f'{tag} c1u packed chunk {idx}')
+            if blks > 1:
+                want_pre = [b for blk in all_blocks[start_b:start_b + blks - 1] for b in blk]
+                _same_bytes([m.load(k_in + j, 1) for j in range(64 * (blks - 1))], want_pre, f'{tag} c1u prefix chunk {idx}')
+            # `prove_c1` at `blocks == 1` gives `input` size 0 (never read) and reads only `k_last`.
+            _same_bytes([m.load(k_last + j, 1) for j in range(64)], all_blocks[-1], f'{tag} c1u last chunk {idx}')
+            for j in range(32):
+                m.store(k_out + j, out_sym[j], 1)
+            done[idx] = True
+        else:
+            raise AssertionError((tag, 'unexpected kernel call', target))
+        x18_before = m.x[18]
+        ret_to = m.x[30] if is_tail else arm.Ptr('code', pc + 4)
+        arm.clobber(m, keep_x0=False)
+        m.x[18] = x18_before
+        m.x[30] = ret_to
+        return ret_to
+
+    pc, returned = start, False
+    for _ in range(512):
+        op, operands = code[pc]
+        _check_no_x18(op, operands, f'{tag} pc={pc:#x}')
+        rel = rels.get(pc)
+        if rel is not None:
+            rkind, target = rel
+            if rkind == 'ARM64_RELOC_PAGE21':
+                assert op == 'adrp' and target.endswith('8platform8DETECTED'), (tag, pc, op, rel)
+                m.set(operands[0], arm.Ptr('detected', 0))
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_PAGEOFF12':
+                assert op == 'ldrh' and target.endswith('8platform8DETECTED'), (tag, pc, op, rel)
+                nxt = arm.step(m, pc, op, operands)
+                assert nxt is None
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_GOT_LOAD_PAGE21':
+                assert op == 'adrp' and target in ('_blake3_servil_hybrid_k2', '_blake3_servil_hybrid_kn2'), (tag, pc, op, rel)
+                m.set(operands[0], arm.Ptr('got:' + target, 0))
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_GOT_LOAD_PAGEOFF12':
+                assert op == 'ldr' and target in ('_blake3_servil_hybrid_k2', '_blake3_servil_hybrid_kn2'), (tag, pc, op, rel)
+                base_reg = operands[1].strip('[]').split(',')[0].strip()
+                base = m.reg(base_reg)
+                assert isinstance(base, arm.Ptr) and base.region == 'got:' + target and base.offset == 0, (tag, pc, base)
+                m.set(operands[0], arm.Ptr('fn:' + target, 0))
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_BRANCH26':
+                assert op in ('bl', 'b'), (tag, pc, op, rel)
+                if target in symbols:
+                    _check_sp_aligned(m, f'{tag} {op} {target} at {pc:#x}')
+                    assert not isinstance(m.x[18], arm.Ptr) and m.x[18].eq(saved_x[18]), (tag, 'Darwin x18 modified')
+                    if op == 'bl':
+                        m.x[30] = arm.Ptr('code', pc + 4)
+                    pc = symbols[target]
+                    continue
+                if target == '_memcpy':
+                    assert op == 'bl', (tag, pc, op, target)
+                    _check_sp_aligned(m, f'{tag} bl _memcpy at {pc:#x}')
+                    assert not isinstance(m.x[18], arm.Ptr) and m.x[18].eq(saved_x[18]), (tag, 'Darwin x18 modified')
+                    dst, src, length = m.x[0], m.x[1], m.x[2]
+                    n = arm.concrete(length)
+                    assert isinstance(dst, arm.Ptr) and dst.region == 'stack', (tag, dst)
+                    assert isinstance(src, arm.Ptr) and src.region == 'input', (tag, src)
+                    assert n is not None and 0 <= n <= 64, (tag, length)
+                    for j in range(n):
+                        m.store(dst + j, m.load(src + j, 1), 1)
+                    x18_before = m.x[18]
+                    arm.clobber(m, keep_x0=True)
+                    m.x[18] = x18_before
+                    m.x[30] = arm.Ptr('code', pc + 4)
+                    pc += 4
+                    continue
+                ret_to = handle_kernel(target, is_tail=(op == 'b'), pc=pc)
+                if isinstance(ret_to, arm.Ptr) and ret_to.region == 'return' and ret_to.offset == 0:
+                    returned = True
+                    break
+                assert isinstance(ret_to, arm.Ptr) and ret_to.region == 'code', (tag, ret_to)
+                pc = ret_to.offset
+                continue
+            raise AssertionError((tag, pc, op, rel))
+        if op == 'blr':
+            fn = m.reg(operands[0])
+            assert isinstance(fn, arm.Ptr) and fn.region.startswith('fn:') and fn.offset == 0, (tag, pc, fn)
+            ret_to = handle_kernel(fn.region[3:], is_tail=False, pc=pc)
+            assert isinstance(ret_to, arm.Ptr) and ret_to.region == 'code', (tag, ret_to)
+            pc = ret_to.offset
+            continue
+        _check_ret_x30(op, operands, f'{tag} pc={pc:#x}')
+        if re.search(r'\[\s*sp\b', ', '.join(operands)):
+            _check_sp_aligned(m, f'{tag} {op} at {pc:#x}')
+        if op == 'movi.2d' and len(operands) == 2 and operands[1] in ('#0', '#0x0', '#0000000000000000'):
+            op, operands = 'movi', [operands[0] + '.2d', '#0']
+        nxt = arm.step(m, pc, op, operands)
+        if nxt == 'ret':
+            to = m.x[30]
+            if isinstance(to, arm.Ptr) and to.region == 'code':
+                pc = to.offset
+                continue
+            assert isinstance(to, arm.Ptr) and to.region == 'return' and to.offset == 0, (tag, to)
+            returned = True
+            break
+        pc = pc + 4 if nxt is None else nxt
+
+    assert returned and done == [True, True], (tag, returned, done)
+    assert isinstance(m.x['sp'], arm.Ptr) and m.x['sp'].region == 'stack' and m.x['sp'].offset == 8192, (tag, m.x['sp'])
+    assert set(out.bytes) == set(range(64)), (tag, len(out.bytes))
+    _same_bytes([out.bytes[j] for j in range(32)], cv0, f'{tag} out[0..32] differs')
+    _same_bytes([out.bytes[32 + j] for j in range(32)], cv1, f'{tag} out[32..64] differs')
+    for r, v in saved_x.items():
+        _same_bv(m.x[r], v, f'{tag} callee-saved x{r} differs')
+    for r in range(8, 16):
+        for j in range(2):
+            _same_bv(m.v[r][j], init_v[r][j], f'{tag} callee-saved d{r} differs')
+
+
+def _two_chunks_slice_worker(item):
+    code, rels, symbols, start, sha3, lo, hi = item
+    syms = (
+        [BitVec(f'in_{i}', 8) for i in range(2048)],
+        [BitVec(f'key_{i}', 8) for i in range(32)],
+        BitVec('counter', 64),
+        BitVec('flags', 8),
+        BitVec('high_flags', 32),
+        BitVec('det_other', 16),
+        [BitVec(f'mid0_{i}', 8) for i in range(32)],
+        [BitVec(f'mid1_{i}', 8) for i in range(32)],
+        [BitVec(f'cv0_{i}', 8) for i in range(32)],
+        [BitVec(f'cv1_{i}', 8) for i in range(32)],
+        {r: BitVec(f'save_x{r}', 64) for r in range(18, 30)},
+        {i: BitVec(f'caller_x{i}', 64) for i in range(18)},
+        {i: [BitVec(f'v{i}_{j}', 32) for j in range(4)] for i in range(32)},
+    )
+    for total_len in range(lo, hi):
+        _two_chunks_one_case(code, rels, symbols, start, total_len, sha3, syms)
+    return (sha3, lo, hi)
+
+
+def handoff_two_chunks(code, rels, symbols, start, jobs=1):
+    """Prove `hash_two_chunks_unrolled` across all 1,024 two-chunk lengths `1025..=2048`
+    and both `sha3_detected() ∈ {false, true}` (2,048 exhaustive length×ISA cases) for
+    symbolic input bytes, key, 64-bit counter, 8-bit flags, and arbitrary non-SHA3
+    `DETECTED` bits."""
+    step = 128
+    slices = [(code, rels, symbols, start, sha3, lo, min(lo + step, 2049))
+              for sha3 in (False, True) for lo in range(1025, 2049, step)]
+    if jobs > 1:
+        done = list(workers.each(_two_chunks_slice_worker, slices, jobs))
+        assert len(done) == len(slices)
+    else:
+        for sl in slices:
+            _two_chunks_slice_worker(sl)
+
+
 def prove_compress_at_image(image, name, stop, nbytes, trunc16):
     """Prove release-archive `_blake3_servil_aarch64_compress_at{16,32}` equal to
     the C2SP BLAKE3 Lean specification for all symbolic `input`, `key`, 64-bit
@@ -433,12 +763,212 @@ def run(*cmd, **kw):
     return subprocess.check_output(cmd, timeout=120, **kw)
 
 
+def _prefetch_one_case(code, rels, symbols, start, rodata_raw, rodata_ptrs, rodata_syms, rodata_base,
+                       rodata_size, text_addrs, text_size, platform, sha3, whole, rem_lo, rem_hi, syms):
+    """Symbolically prove `prefetch_cold(len, platform, false)` returns cleanly with zero
+    panics, zero non-stack writes, bounded `prfm` loops targeting valid text addresses,
+    Darwin `x18` preservation, 16-byte SP alignment, and full AAPCS64 callee-saved restoration
+    for every `len ∈ [whole*1024 + rem_lo, whole*1024 + rem_hi]` and every non-SHA3 `DETECTED` bit."""
+    TEXT_BASE = 0x1_0000_0000
+    det_other, saved_x, caller_x, init_v = syms
+    rem = BitVec('rem', 10)
+    length = Concat(BitVecVal(whole, 54), rem)
+    det_val = (det_other & BitVecVal(0xfbff, 16)) | BitVecVal(0x0400 if sha3 else 0, 16)
+    det_bytes = [Extract(7, 0, det_val), Extract(15, 8, det_val)]
+
+    stack = arm.Region('stack', 8192, True, None, alignment=16)
+    det = arm.Region('detected', 2, False, lambda o, db=det_bytes: db[o], alignment=2)
+    ro = arm.Region('rodata', rodata_size, False,
+                    lambda o, raw=rodata_raw: BitVecVal(raw[o], 8), alignment=8)
+    ro.bytes.update(rodata_ptrs)
+    m = arm.Machine(code, {'stack': stack, 'detected': det, 'rodata': ro})
+    m.lengths.add('rem')
+    m.assumptions.extend([UGE(rem, BitVecVal(rem_lo, 10)), ULE(rem, BitVecVal(rem_hi, 10))])
+    m.x = dict(caller_x)
+    m.x[0] = length
+    m.x[1] = BitVecVal(platform, 64)
+    m.x.update(saved_x)
+    m.x[30] = arm.Ptr('return', 0)
+    m.x['sp'] = arm.Ptr('stack', 8192)
+    m.v = {i: list(v) for i, v in init_v.items()}
+
+    tag = f'prefetch plat={platform} sha3={sha3} whole={whole} rem=[{rem_lo},{rem_hi}]'
+    pc, returned = start, False
+    for _ in range(8192):
+        op, operands = code[pc]
+        _check_no_x18(op, operands, f'{tag} pc={pc:#x}')
+        rel = rels.get(pc)
+        if rel is not None:
+            rkind, target = rel
+            if rkind == 'ARM64_RELOC_PAGE21':
+                assert op == 'adrp', (tag, pc, op, rel)
+                if target.endswith('8platform8DETECTED'):
+                    m.set(operands[0], arm.Ptr('detected', 0))
+                else:
+                    assert target in rodata_syms, (tag, pc, rel)
+                    m.set(operands[0], arm.Ptr('rodata', rodata_syms[target] - rodata_base))
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_PAGEOFF12':
+                if target.endswith('8platform8DETECTED'):
+                    assert op == 'ldrh', (tag, pc, op, rel)
+                    assert arm.step(m, pc, op, operands) is None
+                elif op == 'add':
+                    assert target in rodata_syms and operands[2] in ('#0x0', '#0'), (tag, pc, op, operands, rel)
+                    base = m.reg(operands[1])
+                    want_off = rodata_syms[target] - rodata_base
+                    assert isinstance(base, arm.Ptr) and base.region == 'rodata' and base.offset == want_off, (tag, pc, base)
+                    m.set(operands[0], base)
+                else:
+                    assert target in rodata_syms and op in ('ldr', 'ldrh', 'ldrb'), (tag, pc, op, rel)
+                    assert arm.step(m, pc, op, operands) is None
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_GOT_LOAD_PAGE21':
+                assert op == 'adrp' and target in text_addrs, (tag, pc, op, rel)
+                m.set(operands[0], arm.Ptr('got:' + target, 0))
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_GOT_LOAD_PAGEOFF12':
+                assert op == 'ldr' and target in text_addrs, (tag, pc, op, rel)
+                base_reg = operands[1].strip('[]').split(',')[0].strip()
+                base = m.reg(base_reg)
+                assert isinstance(base, arm.Ptr) and base.region == 'got:' + target and base.offset == 0, (tag, pc, base)
+                m.set(operands[0], BitVecVal(TEXT_BASE + text_addrs[target], 64))
+                pc += 4
+                continue
+            if rkind == 'ARM64_RELOC_BRANCH26':
+                assert op in ('bl', 'b') and target in symbols, (tag, pc, op, rel)
+                _check_sp_aligned(m, f'{tag} {op} {target} at {pc:#x}')
+                assert not isinstance(m.x[18], arm.Ptr) and m.x[18].eq(saved_x[18]), (tag, 'Darwin x18 modified')
+                if op == 'bl':
+                    m.x[30] = arm.Ptr('code', pc + 4)
+                pc = symbols[target]
+                continue
+            raise AssertionError((tag, pc, op, rel))
+        if op == 'prfm':
+            # Verify every prefetch targets a valid concrete code address inside the object's text image.
+            inner = operands[1].strip('[]').split(',')
+            base = arm.concrete(m.reg(inner[0].strip()))
+            off = int(inner[1].strip().lstrip('#'), 0) if len(inner) > 1 else 0
+            assert base is not None and TEXT_BASE <= base + off < TEXT_BASE + text_size + 512, (tag, pc, base, off)
+            pc += 4
+            continue
+        _check_ret_x30(op, operands, f'{tag} pc={pc:#x}')
+        if re.search(r'\[\s*sp\b', ', '.join(operands)):
+            _check_sp_aligned(m, f'{tag} {op} at {pc:#x}')
+        if op == 'movi.2d' and len(operands) == 2 and operands[1] in ('#0', '#0x0', '#0000000000000000'):
+            op, operands = 'movi', [operands[0] + '.2d', '#0']
+        nxt = arm.step(m, pc, op, operands)
+        if op in ('clz', 'lsr'):
+            # Soundly concretize `clz`/`lsr` when `m.assumptions` uniquely determines the result.
+            val = m.reg(operands[0])
+            if not isinstance(val, arm.Ptr) and arm.concrete(val) is None:
+                s_clz = Solver()
+                s_clz.set(timeout=5000)
+                s_clz.add(*m.assumptions)
+                assert s_clz.check().r == 1, (tag, 'unsat assumptions')
+                cand = s_clz.model().eval(val, model_completion=True).as_long()
+                s_clz.add(val != BitVecVal(cand, val.size()))
+                if s_clz.check() == unsat:
+                    m.set(operands[0], BitVecVal(cand, val.size()))
+        if nxt == 'ret':
+            to = m.x[30]
+            if isinstance(to, arm.Ptr) and to.region == 'code':
+                pc = to.offset
+                continue
+            assert isinstance(to, arm.Ptr) and to.region == 'return' and to.offset == 0, (tag, to)
+            returned = True
+            break
+        pc = pc + 4 if nxt is None else nxt
+
+    assert returned, (tag, 'did not terminate within step bound')
+    assert isinstance(m.x['sp'], arm.Ptr) and m.x['sp'].region == 'stack' and m.x['sp'].offset == 8192, (tag, m.x['sp'])
+    for r, v in saved_x.items():
+        _same_bv(m.x[r], v, f'{tag} callee-saved x{r} differs')
+    for r in range(8, 16):
+        for j in range(2):
+            _same_bv(m.v[r][j], init_v[r][j], f'{tag} callee-saved d{r} differs')
+
+
+def _prefetch_slice_worker(item):
+    (code, rels, symbols, start, rodata_raw, rodata_ptrs, rodata_syms, rodata_base,
+     rodata_size, text_addrs, text_size, cases) = item
+    syms = (
+        BitVec('det_other', 16),
+        {r: BitVec(f'save_x{r}', 64) for r in range(18, 30)},
+        {i: BitVec(f'caller_x{i}', 64) for i in range(18)},
+        {i: [BitVec(f'v{i}_{j}', 32) for j in range(4)] for i in range(32)},
+    )
+    for platform, sha3, whole, rem_lo, rem_hi in cases:
+        _prefetch_one_case(code, rels, symbols, start, rodata_raw, rodata_ptrs, rodata_syms, rodata_base,
+                           rodata_size, text_addrs, text_size, platform, sha3, whole, rem_lo, rem_hi, syms)
+    return len(cases)
+
+
+def handoff_prefetch_cold(code, rels, symbols, start, rodata_raw, rodata_ptrs, rodata_syms,
+                          rodata_base, rodata_size, text_addrs, text_size, jobs=1):
+    """Prove `prefetch_cold(len, platform, false)` terminates cleanly with zero panics and
+    zero non-stack writes for ALL `len ∈ [1025, 65535]`, ALL AArch64 `Platform` variants
+    (`NEON`, `SME2`), and ALL 16-bit `DETECTED` values."""
+    intervals = []
+    for whole in range(1, 64):
+        if whole >= 2:
+            intervals.append((whole, 0, 0))
+        intervals.append((whole, 1, 64))
+        intervals.append((whole, 65, 1023))
+    # Verify exact partition of [1025, 65535].
+    covered = sum(hi - lo + 1 for _, lo, hi in intervals)
+    assert covered == 65536 - 1025 and min(w * 1024 + lo for w, lo, _ in intervals) == 1025
+    assert max(w * 1024 + hi for w, _, hi in intervals) == 65535
+    all_cases = [(p, sha3, w, lo, hi) for p in (0, 1) for sha3 in (False, True) for w, lo, hi in intervals]
+    n_chunks = max(1, min(jobs, len(all_cases)))
+    chunks = [all_cases[i::n_chunks] for i in range(n_chunks)]
+    items = [(code, rels, symbols, start, rodata_raw, rodata_ptrs, rodata_syms, rodata_base,
+              rodata_size, text_addrs, text_size, ch) for ch in chunks]
+    if jobs > 1:
+        assert sum(workers.each(_prefetch_slice_worker, items, jobs)) == len(all_cases)
+    else:
+        for it in items:
+            _prefetch_slice_worker(it)
+
+
+def _normalize_llvm_neon(code):
+    """Rewrite LLVM Mach-O NEON mnemonics (`op.arr v0, v1`) to canonical Arm syntax
+    (`op v0.arr, v1.arr`) expected by `vector.py`."""
+    out = {}
+    for pc, (mnem, ops) in code.items():
+        if '.' in mnem and not mnem.startswith('b.'):
+            base, arr = mnem.split('.', 1)
+            lane = arr[-1]
+            new_ops = []
+            for o in ops:
+                if re.fullmatch(r'v\d+', o):
+                    new_ops.append(f'{o}.{arr}')
+                elif re.fullmatch(r'v\d+\[\d+\]', o):
+                    reg, idx = o.split('[', 1)
+                    new_ops.append(f'{reg}.{lane}[{idx}')
+                elif o.startswith('{') and o.endswith('}'):
+                    inner = ', '.join(f'{r.strip()}.{arr}' if re.fullmatch(r'v\d+', r.strip()) else r.strip()
+                                      for r in o[1:-1].split(','))
+                    new_ops.append('{' + inner + '}')
+                else:
+                    new_ops.append(o)
+            out[pc] = (base, new_ops)
+        else:
+            out[pc] = (mnem, ops)
+    return out
+
+
 class Object:
     def __init__(self, tools, path):
         self.path = path
         names = run(tools/'llvm-nm', '--defined-only', path).decode().splitlines()
         parsed_names = [line.split() for line in names]
         self.symbols = {n: int(pc, 16) for pc, kind, n in parsed_names if kind == 'T'}
+        self.text_symbols = {n: int(pc, 16) for pc, kind, n in parsed_names if kind in ('T', 't')}
+        self.all_symbols = {n: int(pc, 16) for pc, kind, n in parsed_names if kind in ('T', 't', 'S', 's', 'D', 'd')}
+        self.tools = tools
         dump = run(tools/'llvm-objdump', '-r', '-j', '__text', path).decode()
         header, rows = dump.split('RELOCATION RECORDS FOR [__text]:\n')
         assert 'file format mach-o arm64' in header
@@ -520,9 +1050,10 @@ class Object:
         assert set(code) == set(range(start, last_rel, 4))
         handoff(code, kernel=kernel, tail_targets=tail_targets)
 
-    def short_shim(self, out_bytes):
-        start = self.symbols[f'_probe_short_{out_bytes}']
-        next_syms = [pc for pc in self.symbols.values() if pc > start]
+    def _load_func(self, sym):
+        syms = getattr(self, 'text_symbols', self.symbols)
+        start = syms[sym]
+        next_syms = [pc for pc in syms.values() if pc > start]
         sym_end = min(next_syms) if next_syms else len(self.text)
         code = arm.disassemble(self.path, start, sym_end, llvm=True)
         assert set(code) == set(range(start, sym_end, 4))
@@ -537,12 +1068,122 @@ class Object:
                     elif op == 'b':
                         assert self.text[p:p+4] == bytes.fromhex('00000014'), ('tail branch with zero addend required', p, dest)
                 rels[p] = (kind, dest)
+        return start, code, rels
+
+    def short_shim(self, out_bytes):
+        start, code, rels = self._load_func(f'_probe_short_{out_bytes}')
         handoff_short(code, rels, start, out_bytes)
+
+    def two_chunks_shim(self, jobs=1):
+        proved_kernels = {
+            '_blake3_servil_hybrid_k2', '_blake3_servil_hybrid_kn2',
+            '_blake3_servil_hybrid_c1u', '_blake3_servil_hybrid_b1', '_blake3_servil_hybrid_b1_32',
+        }
+        code, rels, loaded = {}, {}, {}
+        queue = ['_probe_two_chunks']
+        while queue:
+            sym = queue.pop(0)
+            if sym in loaded:
+                continue
+            start, fn_code, fn_rels = self._load_func(sym)
+            loaded[sym] = start
+            code.update(fn_code)
+            rels.update(fn_rels)
+            for _, (kind, dest) in fn_rels.items():
+                if (kind == 'ARM64_RELOC_BRANCH26' and dest in self.text_symbols
+                        and dest not in proved_kernels and dest not in loaded):
+                    queue.append(dest)
+        handoff_two_chunks(code, rels, loaded, loaded['_probe_two_chunks'], jobs=jobs)
+
+    def _load_rodata(self):
+        """Load `__TEXT,__const` and `__DATA_CONST,__const` with resolved 64-bit relocations."""
+        TEXT_BASE = 0x1_0000_0000
+        priv = run(self.tools/'llvm-objdump', '--macho', '--private-headers', self.path).decode().splitlines()
+        secs, cur = [], None
+        for line in priv:
+            s = line.strip()
+            if s == 'Section':
+                if cur is not None:
+                    secs.append(cur)
+                cur = {}
+            elif cur is not None:
+                parts = s.split(maxsplit=1)
+                if len(parts) == 2 and parts[0] in ('sectname', 'segname', 'addr', 'size'):
+                    cur[parts[0]] = parts[1].strip()
+                elif s.startswith('Load command'):
+                    secs.append(cur)
+                    cur = None
+        if cur is not None:
+            secs.append(cur)
+        ro_secs = [sec for sec in secs if (sec.get('segname'), sec.get('sectname'))
+                   in (('__TEXT', '__const'), ('__TEXT', '__literal4'), ('__TEXT', '__literal8'),
+                       ('__TEXT', '__literal16'), ('__DATA', '__const'), ('__DATA_CONST', '__const'))
+                   and int(sec['size'], 16) > 0]
+        assert ro_secs, 'no rodata sections found'
+        ro_base = min(int(s['addr'], 16) for s in ro_secs)
+        ro_end = max(int(s['addr'], 16) + int(s['size'], 16) for s in ro_secs)
+        ro_size = ro_end - ro_base
+        ro_raw = bytearray(ro_size)
+        dc_addr = dc_size = None
+        for idx, sec in enumerate(ro_secs):
+            seg, name = sec['segname'], sec['sectname']
+            addr, size = int(sec['addr'], 16), int(sec['size'], 16)
+            dump_p = self.path.with_suffix(f'.ro{idx}')
+            run(self.tools/'llvm-objcopy', '--dump-section', f'{seg},{name}={dump_p}', self.path, dump_p.with_suffix('.copy'))
+            raw = dump_p.read_bytes()
+            assert len(raw) == size
+            ro_raw[addr - ro_base:addr - ro_base + size] = raw
+            if seg in ('__DATA', '__DATA_CONST') and name == '__const':
+                dc_addr, dc_size = addr, size
+        assert dc_addr is not None
+        ro_ptrs = {}
+        rel_dump = run(self.tools/'llvm-objdump', '-r', self.path).decode()
+        for blk in rel_dump.split('RELOCATION RECORDS FOR '):
+            if blk.startswith('[__const]:'):
+                for line in blk.splitlines()[2:]:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    off_s, kind, target = line.split(maxsplit=2)
+                    if kind != 'ARM64_RELOC_UNSIGNED':
+                        continue
+                    off = int(off_s, 16)
+                    assert 0 <= off <= dc_size - 8
+                    pos = (dc_addr - ro_base) + off
+                    addend = int.from_bytes(ro_raw[pos:pos + 8], 'little')
+                    if target in self.text_symbols:
+                        val = TEXT_BASE + self.text_symbols[target] + addend
+                        ro_raw[pos:pos + 8] = val.to_bytes(8, 'little')
+                    elif target in self.all_symbols and ro_base <= self.all_symbols[target] + addend < ro_end:
+                        ptr = arm.Ptr('rodata', self.all_symbols[target] + addend - ro_base)
+                        for j in range(8):
+                            ro_ptrs[pos + j] = (ptr, j)
+        ro_syms = {n: a for n, a in self.all_symbols.items() if ro_base <= a < ro_end}
+        return bytes(ro_raw), ro_ptrs, ro_syms, ro_base, ro_size
+
+    def prefetch_cold_shim(self, jobs=1):
+        code, rels, loaded = {}, {}, {}
+        queue = ['_probe_prefetch_cold']
+        while queue:
+            sym = queue.pop(0)
+            if sym in loaded:
+                continue
+            start, fn_code, fn_rels = self._load_func(sym)
+            loaded[sym] = start
+            code.update(fn_code)
+            rels.update(fn_rels)
+            for _, (kind, dest) in fn_rels.items():
+                if kind == 'ARM64_RELOC_BRANCH26' and dest in self.text_symbols and dest not in loaded:
+                    queue.append(dest)
+        ro_raw, ro_ptrs, ro_syms, ro_base, ro_size = self._load_rodata()
+        handoff_prefetch_cold(code, rels, loaded, loaded['_probe_prefetch_cold'],
+                              ro_raw, ro_ptrs, ro_syms, ro_base, ro_size,
+                              self.text_symbols, len(self.text), jobs=jobs)
 
     def kernel(self, name, stop):
         start, end = self.symbols[name], self.symbols[stop]
         assert 0 <= start < end <= len(self.text)
-        code = arm.disassemble(self.path, start, end, llvm=True)
+        code = _normalize_llvm_neon(arm.disassemble(self.path, start, end, llvm=True))
         rels = [(pc, kind, target) for pc, kind, target in self.reloc if start <= pc < end]
         # Only read-only `__TEXT,__const` `adrp`/`add` pairs (from `.section .rodata`
         # schedule tables) are permitted inside proved AArch64 kernels.
@@ -584,6 +1225,9 @@ class Object:
 
 def prove(case):
     image, name, stop, count, same, expected = case
+    if same == 'table2':
+        steps = hybrid.prove_table(image, name, 2, count, True)
+        return (name, count, same), steps
     if same in ('short_t16', 'short_t32'):
         steps = prove_compress_at_image(image, name, stop, count, trunc16=(same == 'short_t16'))
         return (name, count, same), steps
@@ -623,9 +1267,12 @@ def arm_shims(source, folder, tools):
         for choice in ('false', 'true'):
             fh.write(PROBE.replace('CHOICE', choice))
             fh.write(PROBE_IN_PLACE.replace('CHOICE', choice))
+        fh.write(PROBE_TWO_CHUNKS)
     with (copy/'src/ffi_packed.rs').open('a') as fh:
         for out_w in ('16', '32'):
             fh.write(PROBE_SHORT.replace('OUT', out_w))
+    with (copy/'src/lib.rs').open('a') as fh:
+        fh.write(PROBE_PREFETCH_COLD)
     run('cargo', 'rustc', '--lib', '--target', check.TARGET, '--offline', '--locked', '--release',
         '--', '--emit=obj', '-Ccodegen-units=1', cwd=copy,
         env=dict(os.environ, CARGO_TARGET_DIR=str(folder/'probe-build'), CARGO_INCREMENTAL='0'))
@@ -1069,7 +1716,7 @@ def require_programs(receipt):
     return hybrid.c1.PROGRAMS
 
 
-def kernels(source, folder, tools, target, programs):
+def kernels(source, folder, tools, target, programs, jobs=1):
     cases = []
     if target == check.TARGET:
         names = ['_blake3_servil_hybrid_c1' + suffix for suffix in ('', 'u')]
@@ -1077,7 +1724,10 @@ def kernels(source, folder, tools, target, programs):
                     ('_blake3_servil_hybrid_b1_32', '_blake3_servil_hybrid_b1_32_end', 'b1_32')]
         short_names = [('_blake3_servil_aarch64_compress_at16', '_blake3_servil_aarch64_compress_at16_end', 16),
                        ('_blake3_servil_aarch64_compress_at32', '_blake3_servil_aarch64_compress_at32_end', 32)]
-        all_entries = names + [n for n, _, _ in b1_names] + [n for n, _, _ in short_names]
+        k2_names = [('_blake3_servil_hybrid_k2', '_blake3_servil_hybrid_k2_end', range(1, 17)),
+                    ('_blake3_servil_hybrid_kn2', '_blake3_servil_hybrid_kn2_end', (16,))]
+        all_entries = (names + [n for n, _, _ in b1_names] + [n for n, _, _ in short_names]
+                       + [n for n, _, _ in k2_names])
         lib, dep, obj = build(source, folder, tools, target, all_entries)
         kernel, shim = Object(tools, obj), arm_shims(source, folder, tools)
         for choice, suffix, name in zip(('false', 'true'), ('', 'u'), names, strict=True):
@@ -1097,6 +1747,12 @@ def kernels(source, folder, tools, target, programs):
             image = kernel.kernel(name, stop)
             for kind in ('short_t16', 'short_t32'):
                 cases.append((image, name, stop, nbytes, kind, None))
+        shim.two_chunks_shim(jobs=jobs)
+        shim.prefetch_cold_shim(jobs=jobs)
+        for name, stop, counts in k2_names:
+            image = kernel.kernel(name, stop)
+            for count in counts:
+                cases.append((image, name, stop, count, 'table2', None))
         return lib, dep, prove, cases
 
     mac = target == 'x86_64-apple-darwin'
@@ -1141,18 +1797,18 @@ def main(work, jobs, target=check.TARGET):
     tools = Path(run('rustc', '--print', 'sysroot').decode().strip())/'lib/rustlib'/host/'bin'
     arm.LLVM_OBJDUMP = str(tools/'llvm-objdump')
     with tempfile.TemporaryDirectory(dir=work) as folder:
-        lib, dep, worker, cases = kernels(source, Path(folder), tools, target, programs)
+        lib, dep, worker, cases = kernels(source, Path(folder), tools, target, programs, jobs=jobs)
         expected = {(case[1], case[-3], case[-2]) for case in cases}
-        assert len(expected) == len(cases) == 42
+        assert len(expected) == len(cases) == 59
         for case, steps in workers.each(worker, cases, jobs):
             expected.remove(case)
             name, count, same = case
-            print(name, count, same if same in ('in place', 'b1', 'b1_32', 'short_t16', 'short_t32') else 'input=last' if same else 'separate', steps, flush=True)
+            print(name, count, same if same in ('in place', 'b1', 'b1_32', 'short_t16', 'short_t32', 'table2') else 'input=last' if same else 'separate', steps, flush=True)
         assert not expected, expected
         assert driver.inputs(source) == receipt['inputs'] == driver.inputs(driver.ROOT)
         assert driver.digest(source/'Cargo.lock') == receipt['inputs']['tools/release/Cargo.lock']
         archive = retain(lib, dep, work, Path(folder), host, target)
-        print(f'{target}: checked all six shims, both one-block in-place cases, b1/b1_32, compress_at16/32 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
+        print(f'{target}: checked all eight shims (c1/c1u, in-place c1/c1u, short 16/32, two-chunks, prefetch_cold), b1/b1_32, compress_at16/32, k2/kn2 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
 
 
 if __name__ == '__main__':

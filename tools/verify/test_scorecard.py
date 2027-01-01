@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -97,20 +98,24 @@ class ScorecardTests(unittest.TestCase):
             self.assertEqual(s_grps, [0, 1, 2, 3, 4, 5, 6, 7])
             self.assertEqual(tot, 8 + 8)
 
-            # 2. prove_riscv VLEN/vl change, VLEN gap (128 + 512 -> 256 open), and scalar removal
+            # 2. prove_riscv VLEN/vl change, VLEN gap (128 + 512 -> 256 open), parametric drop, and scalar removal
             rv_src = (VERIFY / 'prove_riscv.py').read_text(encoding='utf-8')
             mut_rv = d / 'prove_riscv.py'
             mut_rv.write_text(
-                rv_src
-                .replace('n = prove_compress16(obj)', 'n = 0')
-                .replace(
-                    '[(128, 0), (128, 5), (128, 3), (128, 4), (256, 0), (256, 9), (256, 5), (256, 8)]',
-                    '[(128, 3), (128, 4), (512, 16)]',
+                re.sub(
+                    r'cases = \[[\s\S]*?\]',
+                    'cases = [(128, 3), (128, 4), (512, 16)]',
+                    rv_src.replace('n = prove_compress16(obj)', 'n = 0').replace(
+                        'parametric_vls = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]',
+                        'parametric_vls = []',
+                    ),
+                    count=1,
                 ),
                 encoding='utf-8',
             )
             rv = scorecard._extract_riscv_spec(mut_rv)
             self.assertFalse(rv['has_scalar'])
+            self.assertFalse(rv['parametric_vlen_ge512'])
             self.assertEqual(rv['proved_by_vlen'], {128: [3, 4], 512: [16]})
             self.assertIn(256, rv['open_by_vlen'])
             self.assertEqual(rv['open_by_vlen'][256], [2, 3, 4, 5, 6, 7, 8])

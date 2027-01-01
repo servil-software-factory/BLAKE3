@@ -816,3 +816,153 @@ mov x4, x5'''
                 (('_blake3_servil_aarch64_compress_at16', 16, 'short_t16'), 740),
             )
             pshort.assert_called_once_with('img', '_blake3_servil_aarch64_compress_at16', '_end', 16, trunc16=True)
+
+    def test_two_chunks_shim_checks_semantics_and_rejects_faults(self):
+        # Verify `_normalize_llvm_neon` rewrites LLVM Mach-O NEON syntax to canonical Arm syntax.
+        norm = chunk._normalize_llvm_neon({
+            0: ('dup.4s', ['v0', 'v0[0]']),
+            4: ('add.4s', ['v0', 'v1', 'v2']),
+            8: ('xar.2d', ['v12', 'v12', 'v0', '#0x10']),
+            12: ('tbl.16b', ['v0', '{ v1 }', 'v2']),
+            16: ('b.ne', ['0x20']),
+        })
+        self.assertEqual(norm[0], ('dup', ['v0.4s', 'v0.s[0]']))
+        self.assertEqual(norm[4], ('add', ['v0.4s', 'v1.4s', 'v2.4s']))
+        self.assertEqual(norm[8], ('xar', ['v12.2d', 'v12.2d', 'v0.2d', '#0x10']))
+        self.assertEqual(norm[12], ('tbl', ['v0.16b', '{v1.16b}', 'v2.16b']))
+        self.assertEqual(norm[16], ('b.ne', ['0x20']))
+        # Verify `prove()` dispatches `table2` to `hybrid.prove_table(..., 2, count, True)`.
+        with patch.object(hybrid, 'prove_table', return_value=10243) as ptab:
+            self.assertEqual(
+                chunk.prove(('img', '_blake3_servil_hybrid_k2', '_end', 16, 'table2', None)),
+                (('_blake3_servil_hybrid_k2', 16, 'table2'), 10243),
+            )
+            ptab.assert_called_once_with('img', '_blake3_servil_hybrid_k2', 2, 16, True)
+        # Minimal clean 2048 B two-chunk shim calling `k2` (sha3=True) / `kn2` (sha3=False).
+        from z3 import BitVec
+        syms = (
+            [BitVec(f'in_{i}', 8) for i in range(2048)],
+            [BitVec(f'key_{i}', 8) for i in range(32)],
+            BitVec('counter', 64),
+            BitVec('flags', 8),
+            BitVec('high_flags', 32),
+            BitVec('det_other', 16),
+            [BitVec(f'mid0_{i}', 8) for i in range(32)],
+            [BitVec(f'mid1_{i}', 8) for i in range(32)],
+            [BitVec(f'cv0_{i}', 8) for i in range(32)],
+            [BitVec(f'cv1_{i}', 8) for i in range(32)],
+            {r: BitVec(f'save_x{r}', 64) for r in range(18, 30)},
+            {i: BitVec(f'caller_x{i}', 64) for i in range(18)},
+            {i: [BitVec(f'v{i}_{j}', 32) for j in range(4)] for i in range(32)},
+        )
+        body = [
+            ('sub', ['sp', 'sp', '#0x30']),
+            ('stp', ['x29', 'x30', '[sp, #0x20]']),
+            ('add', ['x9', 'x0', '#0x400']),
+            ('stp', ['x0', 'x9', '[sp]']),
+            ('mov', ['x0', 'sp']),
+            ('mov', ['w1', '#0x10']),
+            ('mov', ['w9', '#0x100']),
+            ('movk', ['w9', '#0x4002', 'lsl #16']),
+            ('bfxil', ['x9', 'x4', '#0', '#8']),
+            ('mov', ['x4', 'x9']),
+            ('adrp', ['x8', '0x0']),
+            ('ldrh', ['w8', '[x8]']),
+            ('adrp', ['x10', '0x0']),
+            ('ldr', ['x10', '[x10]']),
+            ('adrp', ['x11', '0x0']),
+            ('ldr', ['x11', '[x11]']),
+            ('tst', ['w8', '#0x400']),
+            ('csel', ['x8', 'x11', 'x10', 'eq']),
+            ('blr', ['x8']),
+            ('ldp', ['x29', 'x30', '[sp, #0x20]']),
+            ('add', ['sp', 'sp', '#0x30']),
+            ('ret', []),
+        ]
+        code = {i * 4: insn for i, insn in enumerate(body)}
+        rels = {
+            0x28: ('ARM64_RELOC_PAGE21', '__RNvNtCs_8platform8DETECTED'),
+            0x2c: ('ARM64_RELOC_PAGEOFF12', '__RNvNtCs_8platform8DETECTED'),
+            0x30: ('ARM64_RELOC_GOT_LOAD_PAGE21', '_blake3_servil_hybrid_k2'),
+            0x34: ('ARM64_RELOC_GOT_LOAD_PAGEOFF12', '_blake3_servil_hybrid_k2'),
+            0x38: ('ARM64_RELOC_GOT_LOAD_PAGE21', '_blake3_servil_hybrid_kn2'),
+            0x3c: ('ARM64_RELOC_GOT_LOAD_PAGEOFF12', '_blake3_servil_hybrid_kn2'),
+        }
+        chunk._two_chunks_one_case(code, rels, {'_probe_two_chunks': 0}, 0, 2048, True, syms)
+        chunk._two_chunks_one_case(code, rels, {'_probe_two_chunks': 0}, 0, 2048, False, syms)
+        # Planted semantic faults MUST all be rejected:
+        for label, sha3, pc, repl in [
+            ('k2_without_sha3', False, 0x44, ('csel', ['x8', 'x10', 'x10', 'eq'])),
+            ('drop_chunk_end', True, 0x1c, ('movk', ['w9', '#0x4000', 'lsl #16'])),
+            ('set_root_flag', True, 0x1c, ('movk', ['w9', '#0x400a', 'lsl #16'])),
+            ('wrong_block_count', True, 0x14, ('mov', ['w1', '#0xf'])),
+            ('swap_chunk_ptrs', True, 0x0c, ('stp', ['x9', 'x0', '[sp]'])),
+            ('touch_x18', True, 0x10, ('mov', ['x18', 'sp'])),
+            ('misaligned_sp', True, 0x00, ('sub', ['sp', 'sp', '#0x28'])),
+        ]:
+            bad = dict(code)
+            bad[pc] = repl
+            with self.subTest(fault=label), self.assertRaises((AssertionError, chunk.arm.Unproved)):
+                chunk._two_chunks_one_case(bad, rels, {'_probe_two_chunks': 0}, 0, 2048, sha3, syms)
+
+    def test_prefetch_cold_shim_checks_bounds_and_rejects_faults(self):
+        from z3 import BitVec
+        syms = (
+            BitVec('det_other', 16),
+            {r: BitVec(f'save_x{r}', 64) for r in range(18, 30)},
+            {i: BitVec(f'caller_x{i}', 64) for i in range(18)},
+            {i: [BitVec(f'v{i}_{j}', 32) for j in range(4)] for i in range(32)},
+        )
+        body = [
+            ('sub', ['sp', 'sp', '#0x10']),
+            ('stp', ['x29', 'x30', '[sp]']),
+            ('adrp', ['x9', '0x0']),
+            ('ldr', ['x9', '[x9]']),
+            ('adrp', ['x10', '0x0']),
+            ('ldr', ['x10', '[x10]']),
+            ('prfm', ['pldl2keep', '[x10]']),
+            ('add', ['x10', 'x10', '#0x200']),
+            ('cmp', ['x10', 'x9']),
+            ('b.lo', ['0x18']),
+            ('ldp', ['x29', 'x30', '[sp]']),
+            ('add', ['sp', 'sp', '#0x10']),
+            ('ret', []),
+        ]
+        code = {i * 4: insn for i, insn in enumerate(body)}
+        rels = {
+            0x08: ('ARM64_RELOC_GOT_LOAD_PAGE21', '_end'),
+            0x0c: ('ARM64_RELOC_GOT_LOAD_PAGEOFF12', '_end'),
+            0x10: ('ARM64_RELOC_GOT_LOAD_PAGE21', '_start'),
+            0x14: ('ARM64_RELOC_GOT_LOAD_PAGEOFF12', '_start'),
+        }
+        text_addrs = {'_start': 0x100, '_end': 0x500}
+        chunk._prefetch_one_case(code, rels, {'_p': 0}, 0, bytes(16), {}, {}, 0, 16, text_addrs, 0x1000,
+                                 1, True, 16, 0, 0, syms)
+        # Planted faults MUST be rejected: out-of-text prfm, infinite loop, x18 touch, misaligned SP, panic call.
+        bad_prfm = dict(code)
+        bad_prfm[0x18] = ('prfm', ['pldl2keep', '[x10, #0x2000]'])
+        with self.assertRaises(AssertionError):
+            chunk._prefetch_one_case(bad_prfm, rels, {'_p': 0}, 0, bytes(16), {}, {}, 0, 16, text_addrs, 0x1000,
+                                     1, True, 16, 0, 0, syms)
+        bad_loop = dict(code)
+        bad_loop[0x1c] = ('add', ['x10', 'x10', '#0x0'])
+        with self.assertRaisesRegex(AssertionError, 'terminate'):
+            chunk._prefetch_one_case(bad_loop, rels, {'_p': 0}, 0, bytes(16), {}, {}, 0, 16, text_addrs, 0x1000,
+                                     1, True, 16, 0, 0, syms)
+        bad_x18 = dict(code)
+        bad_x18[0x18] = ('mov', ['x18', 'x10'])
+        with self.assertRaisesRegex(AssertionError, 'x18'):
+            chunk._prefetch_one_case(bad_x18, rels, {'_p': 0}, 0, bytes(16), {}, {}, 0, 16, text_addrs, 0x1000,
+                                     1, True, 16, 0, 0, syms)
+        bad_sp = dict(code)
+        bad_sp[0x00] = ('sub', ['sp', 'sp', '#0x8'])
+        with self.assertRaisesRegex(AssertionError, 'misaligned sp'):
+            chunk._prefetch_one_case(bad_sp, rels, {'_p': 0}, 0, bytes(16), {}, {}, 0, 16, text_addrs, 0x1000,
+                                     1, True, 16, 0, 0, syms)
+        bad_panic_rels = dict(rels)
+        bad_panic_rels[0x18] = ('ARM64_RELOC_BRANCH26', '__core_panic')
+        bad_panic = dict(code)
+        bad_panic[0x18] = ('bl', ['0x0'])
+        with self.assertRaises(AssertionError):
+            chunk._prefetch_one_case(bad_panic, bad_panic_rels, {'_p': 0}, 0, bytes(16), {}, {}, 0, 16, text_addrs, 0x1000,
+                                     1, True, 16, 0, 0, syms)

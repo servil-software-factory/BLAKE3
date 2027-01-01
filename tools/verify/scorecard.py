@@ -272,7 +272,8 @@ def _extract_output_x86_controls(path: Path) -> int:
 def _extract_riscv_spec(path: Path) -> dict:
     """Parse `prove_riscv.main()` AST for scalar proof, `rvv_vlenb` VLENs, RVV kernels, and `(vlen, vl)` pairs."""
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-    main_fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main'), None)
+    fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    main_fn = fns.get('main')
     if main_fn is None:
         raise RuntimeError(f'scorecard: missing main() in {path.name}')
     has_scalar = any(
@@ -282,8 +283,23 @@ def _extract_riscv_spec(path: Path) -> dict:
     has_rvv_call = False
     rvv_kernels: list[str] = []
     rvv_pairs: list[tuple[int, int]] = []
+    parametric_vls: list[int] = []
     vlenb_vlens: list[int] = []
+    has_symbolic_vlenb = False
+
+    def _helper_calls_rvv(fn_name: str) -> bool:
+        fn_node = fns.get(fn_name)
+        if fn_node is None:
+            return False
+        return any(
+            isinstance(s, ast.Call) and isinstance(s.func, ast.Name) and s.func.id == 'prove_compress_rvv'
+            for s in ast.walk(fn_node)
+        )
+
     for node in ast.walk(main_fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'prove_rvv_vlenb':
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value is None:
+                has_symbolic_vlenb = True
         if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
             if node.target.id == 'vlen' and isinstance(node.iter, (ast.Tuple, ast.List)):
                 calls_vlenb = any(
@@ -295,21 +311,32 @@ def _extract_riscv_spec(path: Path) -> dict:
             elif node.target.id == 'name' and isinstance(node.iter, (ast.Tuple, ast.List)):
                 loop_has_rvv = False
                 loop_pairs: list[tuple[int, int]] = []
+                loop_param_vls: list[int] = []
                 for sub_stmt in node.body:
                     if isinstance(sub_stmt, ast.Assign):
                         for tgt in sub_stmt.targets:
                             if isinstance(tgt, ast.Name) and tgt.id == 'cases':
                                 loop_pairs = [(int(v), int(l)) for v, l in ast.literal_eval(sub_stmt.value)]
-                    elif isinstance(sub_stmt, ast.For) and isinstance(sub_stmt.iter, ast.Name) and sub_stmt.iter.id == 'cases':
-                        if any(
-                            isinstance(s, ast.Call) and isinstance(s.func, ast.Name) and s.func.id == 'prove_compress_rvv'
-                            for b in sub_stmt.body for s in ast.walk(b)
-                        ):
-                            loop_has_rvv = True
+                            elif isinstance(tgt, ast.Name) and tgt.id == 'parametric_vls':
+                                loop_param_vls = sorted(int(x) for x in ast.literal_eval(sub_stmt.value))
+                    elif isinstance(sub_stmt, ast.For):
+                        for s in ast.walk(sub_stmt):
+                            if isinstance(s, ast.Call) and isinstance(s.func, ast.Name) and s.func.id == 'prove_compress_rvv':
+                                loop_has_rvv = True
+                            elif (
+                                isinstance(s, ast.Call)
+                                and isinstance(s.func, ast.Attribute)
+                                and s.func.attr == 'each'
+                                and s.args
+                                and isinstance(s.args[0], ast.Name)
+                                and _helper_calls_rvv(s.args[0].id)
+                            ):
+                                loop_has_rvv = True
                 if loop_has_rvv:
                     has_rvv_call = True
                     rvv_kernels = [str(x) for x in ast.literal_eval(node.iter)]
                     rvv_pairs = loop_pairs
+                    parametric_vls = loop_param_vls
     if not vlenb_vlens:
         raise RuntimeError(f'scorecard: could not derive rvv_vlenb VLENs from {path.name}')
     if not has_rvv_call or not rvv_kernels or not rvv_pairs:
@@ -327,11 +354,15 @@ def _extract_riscv_spec(path: Path) -> dict:
         if missing_vls:
             open_by_vlen[v] = missing_vls
         v *= 2
+    parametric_vlen_ge512 = set(range(1, 17)).issubset(set(parametric_vls))
     return {
         'has_scalar': has_scalar,
         'vlenb_vlens': vlenb_vlens,
+        'has_symbolic_vlenb': has_symbolic_vlenb,
         'rvv_kernels': rvv_kernels,
         'cases_per_kernel': len(rvv_pairs),
+        'parametric_cases_per_kernel': len(parametric_vls),
+        'parametric_vlen_ge512': parametric_vlen_ge512,
         'proved_by_vlen': proved_by_vlen,
         'open_by_vlen': open_by_vlen,
         'max_vlen': max_vlen,
@@ -599,17 +630,33 @@ def collect_scorecard() -> dict:
     neon_grp_lbl = _fmt_group_range(neon_out_groups)
     sme2_grp_lbl = _fmt_group_range(sme2_out_groups)
     rv_proved_parts = [
-        f'VLEN {v} (`vl` {",".join(str(x) for x in vls)})'
+        f'VLEN {v} (`vl` {_fmt_group_range(vls)})'
         for v, vls in sorted(riscv_spec['proved_by_vlen'].items())
     ]
+    if riscv_spec['parametric_vlen_ge512']:
+        rv_proved_parts.append('parametric VLEN >= 512 (`vl` 1..16)')
     rv_open_parts = [
-        f'VLEN {v} `vl` {",".join(str(x) for x in vls)}'
+        f'VLEN {v} `vl` {_fmt_group_range(vls)}'
         for v, vls in sorted(riscv_spec['open_by_vlen'].items())
         if vls
     ]
-    rv_open_parts.append(f'VLEN >= {riscv_spec["max_vlen"] * 2}')
+    if not riscv_spec['parametric_vlen_ge512']:
+        rv_open_parts.append(f'VLEN >= {riscv_spec["max_vlen"] * 2}')
     rv_scalar_metric = 'scalar + ' if riscv_spec['has_scalar'] else ''
     rv_scalar_scope = 'Scalar complete; ' if riscv_spec['has_scalar'] else 'Scalar unproved; '
+    rv_vlenb_lbl = ','.join(str(v) for v in riscv_spec['vlenb_vlens']) + (
+        '+symbolic' if riscv_spec['has_symbolic_vlenb'] else ''
+    )
+    rv_param_metric = (
+        f' + {riscv_spec["parametric_cases_per_kernel"]} parametric `VLEN>=512`'
+        if riscv_spec['parametric_cases_per_kernel']
+        else ''
+    )
+    rv_scope_tail = (
+        '; complete for all crate-callable shapes (`vl <= min(VLEN/32, 16)`)'
+        if not rv_open_parts
+        else f'; open: {"; ".join(rv_open_parts)}'
+    )
     thumb_unproved = sorted(set(thumb_exported) - set(thumb_proved))
     thumb_scope = (
         f'{len(thumb_proved)}/{len(thumb_exported)} exported Cortex-M entry points proved'
@@ -681,10 +728,10 @@ def collect_scorecard() -> dict:
             'isa': 'RISC-V 64 (RV64I + RVV)',
             'drivers': ['prove_riscv.py'],
             'metric': (
-                f'{rv_scalar_metric}`rvv_vlenb` ({",".join(str(v) for v in riscv_spec["vlenb_vlens"])}) '
-                f'+ {len(riscv_spec["rvv_kernels"])} RVV kernels x {riscv_spec["cases_per_kernel"]} `(vlen, vl)` cases'
+                f'{rv_scalar_metric}`rvv_vlenb` ({rv_vlenb_lbl}) '
+                f'+ {len(riscv_spec["rvv_kernels"])} RVV kernels x ({riscv_spec["cases_per_kernel"]} concrete{rv_param_metric}) cases'
             ),
-            'scope': f'{rv_scalar_scope}RVV proved at {" & ".join(rv_proved_parts)}; open: {"; ".join(rv_open_parts)}',
+            'scope': f'{rv_scalar_scope}RVV proved at {", ".join(rv_proved_parts)}{rv_scope_tail}',
         },
         {
             'isa': 'Arm Cortex-M (Thumb-2 + MVE)',

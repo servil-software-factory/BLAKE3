@@ -605,7 +605,7 @@ def build_plan(
             steps.append(Step('z3-x86-output8', 'kernels', 'x86-64 AVX2 8-way output proof + 4 controls', (py, 'tools/verify/prove_output8.py'), env_mode='llvm'))
             steps.append(Step('z3-x86-packed', 'kernels', 'x86-64 packed, tweak & xof0 proofs (251 cases)', (py, 'tools/verify/prove_packed_x86.py'), env_mode='llvm'))
         if isa in ('all', 'riscv'):
-            steps.append(Step('z3-riscv', 'kernels', 'RISC-V 64 RV64I & RVV Zve32x/Zvkb proofs (VLEN 128/256 covered shapes)', (py, 'tools/verify/prove_riscv.py'), env_mode='llvm'))
+            steps.append(Step('z3-riscv', 'kernels', 'RISC-V 64 RV64I & RVV Zve32x/Zvkb proofs (VLEN 128/256/512 + parametric VLEN>=512)', (py, 'tools/verify/prove_riscv.py'), env_mode='llvm'))
         if isa in ('all', 'thumb'):
             steps.append(Step('z3-thumb', 'kernels', 'Arm Cortex-M Thumb-2 & Helium MVE proofs (11 cases + control)', (py, 'tools/verify/prove_thumb.py'), env_mode='llvm'))
         if mutants:
