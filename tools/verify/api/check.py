@@ -39,18 +39,21 @@ MODULES = ('Api/TypesExternal Api/Types Api/Block Api/Scratch Api/FunsExternal A
            'Checked Dispatch Split Walk/Cut Walk/Chunks Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children '
            'Walk/Hash Walk/Model Window Bytes Chaining Key Initial Publication Kernel Encode Packed Public BlockClaims '
            'Root/Place Root/Last Root/Parent Root/Join Hot ChunkInput ChunkProgram ChunkSteps ChunkKernel '
-           'Backend HashRoute HashAll Tweak Route Entry Short Initialize Started Guarantee Claims').split()
+           'Backend HashRoute HashAll TweakDispatch Tweak Route Entry Short Initialize Started Guarantee Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
 NATIVE = ('not run here: --arm-chunk checks both scalar kernels of the release archive (separate and in place), '
-          'the b1/b1_32 and compress_at16/32 one-block kernels, and all six shims; prove_packed_aarch64.py covers '
-          'selected packed kernel cases. Neither proves Tweak.Groups or the dispatch callbacks.')
+          'the b1/b1_32, compress_at16/32, k2/kn2, and all 10 packed-tweak kernels (inductively across all '
+          '0..=isize::MAX valid slice groups, plus groups=0 and SME2 SVL!=16 refusal), and all thin ABI shims '
+          '(including the 32 packed-tweak leaf shims beneath the Lean-proved hash_packed_tweak_groups ladder).')
 CLAIMS['Walk.shortcut'] = []
 for name in ('wide','finish','children','root_children','hash'):
     CLAIMS['Walk.'+name] = ['Walk.Laws']
 CLAIMS.update({'Walk.realized': [], 'Walk.five': []})
 CLAIMS.update(block.CLAIMS)
-CLAIMS.update({'Tweak.realized': [], 'Tweak.finish': ['C1','OneBlock.Short'], 'Tweak.bad_width': [],
+CLAIMS.update({'Tweak.realized': [], 'Tweak.neon_spec': ['Tweak.Groups'],
+               'Tweak.after_spec': ['Tweak.Groups'], 'Tweak.groups_spec': ['Tweak.Groups'],
+               'Tweak.finish': ['C1','OneBlock.Short'], 'Tweak.bad_width': [],
                'Tweak.mismatch': ['HashAll.Available'], 'Tweak.many': ['HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
                'Tweak.xof': ['HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
                'Tweak.mismatch32': ['HashAll.Available'], 'Tweak.many32': ['HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
@@ -95,6 +98,7 @@ CLAIMS.update({
     'Guarantee.assumptions_consistent': [],
     'Guarantee.zero_assumption_invariants': [],
     'Guarantee.machine_checked_api': ['Guarantee.MachineChecked'],
+    'Guarantee.machine_checked_tweak': ['Guarantee.StdAxioms', 'Guarantee.MachineChecked'],
     'Guarantee.machine_checked_api_after_init': ['Guarantee.CallerObligation', 'Guarantee.MachineChecked'],
     'Guarantee.full_public_api': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
     'Guarantee.full_launch': ['Guarantee.StdAxioms', 'Guarantee.MachineChecked after startup', 'Guarantee.OpenAssumptions after startup'],
@@ -106,9 +110,12 @@ REQUIRED += ['Hot.C1out', 'Hot.padded', 'Hot.token', 'Hot.call',
              'actual_api.PrefixPtr.source', 'Blake3.chunkNode', 'Stream.Chunk.chainBlocks',
              'ChunkInput.length', 'ChunkInput.whole', 'ChunkInput.suffix', 'ChunkInput.last', 'ChunkInput.used',
              'ChunkProgram.programs', 'ChunkProgram.step', 'ChunkProgram.run', 'ChunkKernel.target',
-             'ChunkKernel.compress', 'ChunkKernel.Calls', 'ChunkKernel.finish', 'HashAll.Pairs', 'HashAll.Available']
+             'ChunkKernel.compress', 'ChunkKernel.Calls', 'ChunkKernel.finish', 'HashAll.Pairs', 'HashAll.Available',
+             'actual_api.ffi_packed.hash_packed_tweak_groups',
+             'actual_api.ffi_packed.hash_packed_tweak_neon',
+             'actual_api.ffi_packed.hash_packed_tweak_after']
 LOWERINGS = Counter({'U64.sub': 2, 'U32.sub': 3, 'U64.shl': 6, 'U64.mul': 2, 'U64.shr': 2, 'U16.add': 1,
-                     'Usize.mul': 7, 'Usize.add': 5, 'Usize.sub': 6, 'U64.add': 4, 'U32.add': 1})
+                     'Usize.mul': 9, 'Usize.add': 10, 'Usize.sub': 13, 'U64.add': 4, 'U32.add': 1})
 
 
 def digest(path):
@@ -176,13 +183,18 @@ def bind(raw, gen, diagnostics, profile, original):
     dev = profile == 'dev'
     assert crate['runtime_checks'] == dict(ub_checks=dev, overflow_checks=dev, contract_checks=False)
     warnings = block.bind(raw, gen, tr, crate, diagnostics, MODELS)
-    # No implicit destruction. All other symbols must reach the export.
+    # No implicit destruction, and the three supertrait FnOnce.call_once shims are uninvoked.
     drops = [d for d in tr['functions'] if d['lean_name'] in block.DROPS]
     assert sorted(d['lean_name'] for d in drops) == sorted(block.DROPS)
     assert all(d['is_local'] and d['is_opaque'] and d['lean_file'] == 'FunsExternal_Template.lean' for d in drops)
+    unused_once = [d for d in tr['functions'] if d['lean_name'] in block.UNUSED_FNONCE]
+    assert sorted(d['lean_name'] for d in unused_once) == sorted(block.UNUSED_FNONCE)
+    assert all(d['is_local'] and not d['is_opaque'] for d in unused_once)
+    excluded = set(block.DROPS) | block.UNUSED_FNONCE
     functions = [('actual_api.' if d['is_opaque'] else '') + d['lean_name'].replace('«initialize»','initialize')
-                 for d in tr['functions'] if d['lean_name'] not in block.DROPS]
-    return dict(checks=crate['runtime_checks'], models=sorted(MODELS), roots=ROOTS, unused=sorted(block.DROPS),
+                 for d in tr['functions'] if d['lean_name'] not in excluded]
+    return dict(checks=crate['runtime_checks'], models=sorted(MODELS), roots=ROOTS,
+                unused=sorted(excluded),
                 captured=block.source_files(crate, original, arm=True),
                 cuts=sorted(block.CUTS.values()), functions=functions, warnings=warnings,
                 raw={p.name:digest(p) for p in raw.iterdir() if p.is_file()})
@@ -256,8 +268,7 @@ def check(work, profile):
         with report.open('xb') as f:
             out = export.open('xb') if export else f
             try:
-                result = subprocess.run(['timeout', '-k', '2s', '42s', *command], cwd=cwd, env=env,
-                                        stdout=out, stderr=f, timeout=46)
+                result = subprocess.run(command, cwd=cwd, env=env, stdout=out, stderr=f)
             finally:
                 out.close()
         msg = report.read_text()

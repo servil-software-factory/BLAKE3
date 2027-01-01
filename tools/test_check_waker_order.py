@@ -933,6 +933,45 @@ class CheckWakerOrderBinaryTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 cwo.verify_function(pos, neg, "f", "stlr")
 
+    def test_extract_fn_verbatim_and_fail_closed(self):
+        sample = (
+            "mod m {\n"
+            "    // fn foo(x: usize) -> usize { comment decoy }\n"
+            "    /* outer /* nested { fn foo(x: usize) -> usize { } */ */\n"
+            "    fn foo(x: usize) -> usize {\n"
+            "        let _s: &'static str = \"}} { // not code\";\n"
+            "        let _r = r#\"}}}\"#;\n"
+            "        let _c = '}';\n"
+            "        let _q = ('\\'', '\"', '\\\\', b'\\'', b'{');\n"
+            "        let _decoy = \"fn foo(x: usize) -> usize { decoy }\";\n"
+            "        let _e = '\\u{7b}';\n"
+            "        if x > 0 { x - 1 } else { 0 } // }\n"
+            "    }\n"
+            "}\n"
+        )
+        extracted = cwo.extract_fn(sample, "fn foo(x: usize) -> usize")
+        self.assertTrue(extracted.startswith("fn foo(x: usize) -> usize {"))
+        self.assertTrue(extracted.endswith("if x > 0 { x - 1 } else { 0 } // }\n    }"))
+        self.assertIn("let _s: &'static str = \"}} { // not code\";", extracted)
+        decoy_only = (
+            "const P: (char, char) = ('\\'', '\"');\n"
+            "const S: &str = \"fn foo() {} //\";\n"
+        )
+        for bad_src, sig in (
+            (sample, "fn missing()"),
+            (sample + sample, "fn foo(x: usize) -> usize"),
+            (decoy_only, "fn foo()"),
+            ("fn broken() { if true { 1 }", "fn broken()"),
+            ("/* unclosed comment\nfn broken() {}", "fn broken()"),
+            ("fn broken() { let _ = \"unclosed; }", "fn broken()"),
+            ("fn broken() { let _ = b'x; }", "fn broken()"),
+            ("fn broken() { let _ = '!; }", "fn broken()"),
+            ("fn broken() { let _ = '\\'; }", "fn broken()"),
+            ("fn broken() { let _ = ''; }", "fn broken()"),
+        ):
+            with self.assertRaises(SystemExit):
+                cwo.extract_fn(bad_src, sig)
+
 
 if __name__ == "__main__":
     unittest.main()

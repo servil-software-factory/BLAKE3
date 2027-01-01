@@ -25,6 +25,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 import check
 import aarch64 as arm
 import prove_hybrid as hybrid
+import tweak_leaf
 import workers
 from z3 import BitVec, BitVecVal, Concat, Extract, Or, Solver, UGE, UGT, ULE, ULT, ZeroExt, unsat
 
@@ -1321,6 +1322,10 @@ def prove(case):
         steps, program = hybrid.prove_b1(image, is_32b=(same == 'b1_32'), entry=name, end=stop)
         assert program == expected, (name, 'wrong B1 program')
         return (name, count, same), steps
+    if same in ('tweak_t16', 'tweak_t32'):
+        lpg, is_sme2 = expected
+        info = tweak_leaf.prove_packed_tweak_kernel(image, name, stop, count, lpg, is_sme2, trunc16=(same == 'tweak_t16'))
+        return (name, count, same), info
     # 'in place': one block that is input and last, written over the key (C1, C1u).
     steps, program = hybrid.prove_c1(image, count, same == 'in place', name, stop, input_is_last=bool(same))
     assert program == expected, (name, count, 'wrong C1 program')
@@ -1357,6 +1362,7 @@ def arm_shims(source, folder, tools):
     with (copy/'src/ffi_packed.rs').open('a') as fh:
         for out_w in ('16', '32'):
             fh.write(PROBE_SHORT.replace('OUT', out_w))
+        fh.write(tweak_leaf.probe_source())
     with (copy/'src/lib.rs').open('a') as fh:
         fh.write(PROBE_PREFETCH_COLD)
     run('cargo', 'rustc', '--lib', '--target', check.TARGET, '--offline', '--locked', '--release',
@@ -1813,7 +1819,8 @@ def kernels(source, folder, tools, target, programs, jobs=1):
         k2_names = [('_blake3_servil_hybrid_k2', '_blake3_servil_hybrid_k2_end', range(1, 17)),
                     ('_blake3_servil_hybrid_kn2', '_blake3_servil_hybrid_kn2_end', (16,))]
         all_entries = (names + [n for n, _, _ in b1_names] + [n for n, _, _ in short_names]
-                       + [n for n, _, _ in k2_names])
+                       + [n for n, _, _ in k2_names]
+                       + [entry for entry, *_ in tweak_leaf.KERNEL_SPECS])
         lib, dep, obj = build(source, folder, tools, target, all_entries)
         kernel, shim = Object(tools, obj), arm_shims(source, folder, tools)
         for choice, suffix, name in zip(('false', 'true'), ('', 'u'), names, strict=True):
@@ -1835,10 +1842,15 @@ def kernels(source, folder, tools, target, programs, jobs=1):
                 cases.append((image, name, stop, nbytes, kind, None))
         shim.two_chunks_shim(jobs=jobs)
         shim.prefetch_cold_shim(jobs=jobs)
+        tweak_leaf.check_all_leaf_shims(shim)
         for name, stop, counts in k2_names:
             image = kernel.kernel(name, stop)
             for count in counts:
                 cases.append((image, name, stop, count, 'table2', None))
+        for entry, stop, nbytes, lpg, is_sme2 in tweak_leaf.KERNEL_SPECS:
+            image = kernel.kernel(entry, stop)
+            for kind in ('tweak_t16', 'tweak_t32'):
+                cases.append((image, entry, stop, nbytes, kind, (lpg, is_sme2)))
         return lib, dep, prove, cases
 
     mac = target == 'x86_64-apple-darwin'
@@ -1885,18 +1897,18 @@ def main(work, jobs, target=check.TARGET):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         lib, dep, worker, cases = kernels(source, Path(folder), tools, target, programs, jobs=jobs)
         expected = {(case[1], case[-3], case[-2]) for case in cases}
-        want_cases = 59 if target == check.TARGET else 42
+        want_cases = 79 if target == check.TARGET else 42
         assert len(expected) == len(cases) == want_cases, (target, len(cases), want_cases)
         for case, steps in workers.each(worker, cases, jobs):
             expected.remove(case)
             name, count, same = case
-            print(name, count, same if same in ('in place', 'b1', 'b1_32', 'short_t16', 'short_t32', 'table2') else 'input=last' if same else 'separate', steps, flush=True)
+            print(name, count, same if same in ('in place', 'b1', 'b1_32', 'short_t16', 'short_t32', 'table2', 'tweak_t16', 'tweak_t32') else 'input=last' if same else 'separate', steps, flush=True)
         assert not expected, expected
         assert driver.inputs(source) == receipt['inputs'] == driver.inputs(driver.ROOT)
         assert driver.digest(source/'Cargo.lock') == receipt['inputs']['tools/release/Cargo.lock']
         archive = retain(lib, dep, work, Path(folder), host, target)
         if target == check.TARGET:
-            print(f'{target}: checked all eight shims (c1/c1u, in-place c1/c1u, short 16/32, two-chunks, prefetch_cold), b1/b1_32, compress_at16/32, k2/kn2 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
+            print(f'{target}: checked all shims (c1/c1u, in-place c1/c1u, short 16/32, two-chunks, prefetch_cold, 32 tweak leaves), b1/b1_32, compress_at16/32, k2/kn2, 10 packed-tweak kernels (inductive 0..=isize::MAX) and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
         else:
             print(f'{target}: checked all six shims, both one-block in-place cases, b1/b1_32, compress_at16/32 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
 

@@ -16,8 +16,9 @@ CUTS = {'self_test::run_checks': 'self_test.run_checks',
 PENDING = {f'tree::_::{n}':f'tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels.{n}'
            for n in ('chunks','parents','children','subtree')}
 CUTS.update(PENDING)
-GROUPS = 'ffi_packed.hash_packed_tweak_groups'
-CUTS['ffi_packed::hash_packed_tweak_groups'] = GROUPS
+TWEAK_LEAVES = {f'ffi_packed::{n}': f'ffi_packed.{n}'
+                for n in ('call_sme2_tweak19', 'call_sme2_tweak', 'call_neon_tweak', 'call_neon_tweak_tail')}
+CUTS.update(TWEAK_LEAVES)
 HOT = {'neon_hybrid::hash_chunk_with': 'neon_hybrid.hash_chunk_with',
        'neon_hybrid::hash_two_chunks_unrolled': 'neon_hybrid.hash_two_chunks_unrolled'}
 CUTS.update(HOT)
@@ -25,6 +26,16 @@ CUTS.update(HOT)
 DROP = 'platform.Sme2Turn.Insts.CoreOpsDropDrop.drop'
 GUARD = 'self_test.Failed.Insts.CoreOpsDropDrop.drop'
 DROPS = {DROP: 'platform.Sme2Turn', GUARD: 'self_test.Failed'}
+# Rust's `FnMut : FnOnce` supertrait emits three `call_once` shims for the
+# callbacks of `hash_packed_tweak_after`; `run_packed_aarch64` calls only `.call_mut`.
+UNUSED_FNONCE = {
+    f'actual_api.ffi_packed.hash_packed_tweak_after.{clo}.Insts.CoreOpsFunctionFnOnce{suf}.call_once'
+    for clo, suf in (
+        ('closure', 'TupleMut8SliceArrayU8OUTUsizeUsizeBool'),
+        ('closure_1', 'TupleMut8SliceArrayU8OUTUsizeUsizeTuple'),
+        ('closure_2', 'TupleMut8SliceArrayU8OUTTuple'),
+    )
+}
 CUTS.update({'platform::_::drop': DROP, 'self_test::_::drop': GUARD})
 CHUNKS = 'core.slice.iter.ChunksExactMut'
 SLOT = 'core.mem.maybe_uninit.MaybeUninit'
@@ -149,6 +160,60 @@ def iterator_models(diagnostics, funs):
             assert item.encode() not in funs, item
     assert funs.count(b'core.iter.range.IteratorRange.next core.iter.range.StepUsize') == 1
     return [item for _, item in expected]
+
+
+def bind_tweak_closures(funs):
+    """Bind the three concrete closure FnOnce/FnMut impls of `hash_packed_tweak_after`
+    to `FnOnceWithRow` / `FnOnceWithRowUnit` / `FnMutWithRow OUT`, retaining every
+    generated `.call_mut` and `.call_once` body unchanged.
+    """
+    specs = [
+        ('closure', 'TupleMut8SliceArrayU8OUTUsizeUsizeBool', False),
+        ('closure_1', 'TupleMut8SliceArrayU8OUTUsizeUsizeTuple', True),
+        ('closure_2', 'TupleMut8SliceArrayU8OUTTuple', True),
+    ]
+    out = funs
+    for clo, suf, is_unit in specs:
+        base = f'ffi_packed.hash_packed_tweak_after.{clo}.Insts.'
+        once_name = (base + f'CoreOpsFunctionFnOnce{suf}').encode()
+        mut_name = (base + f'CoreOpsFunctionFnMut{suf}').encode()
+        # 1. Bind the FnOnce trait implementation block.
+        once_hdr = b'@[reducible]\ndef\n  ' + once_name + b'\n'
+        assert out.count(once_hdr) == 1, once_name
+        before, sep, rest = out.partition(once_hdr)
+        block, end, after = rest.partition(b'\n\n')
+        assert block.count(b'core.ops.function.FnOnce\n') == 1, once_name
+        if is_unit:
+            assert block.count(b' Unit := {\n') == 1, once_name
+            bound_once = block.replace(b'core.ops.function.FnOnce\n', b'FnOnceWithRowUnit OUT\n', 1)
+            bound_once = bound_once.replace(b' Unit := {\n', b' := {\n', 1)
+        else:
+            bound_once = block.replace(b'core.ops.function.FnOnce\n', b'FnOnceWithRow OUT\n', 1)
+        out = before + sep + bound_once + end + after
+        # 2. Bind the FnMut trait implementation block.
+        mut_hdr = b'@[reducible]\ndef\n  ' + mut_name + b'\n'
+        assert out.count(mut_hdr) == 1, mut_name
+        before, sep, rest = out.partition(mut_hdr)
+        block, end, after = rest.partition(b'\n\n')
+        assert block.count(b'core.ops.function.FnMut\n') == 1, mut_name
+        fn_once_line = b'  FnOnceInst :=\n    ' + once_name + b'\n    N OUT\n'
+        assert block.count(fn_once_line) == 1, mut_name
+        call_mut_line = b'  call_mut :=\n    ' + mut_name + b'.call_mut\n'
+        assert block.count(call_mut_line) == 1, mut_name
+        bound_mut = block.replace(b'core.ops.function.FnMut\n', b'FnMutWithRow OUT\n', 1)
+        bound_mut = bound_mut.replace(fn_once_line, b'', 1)
+        if is_unit:
+            wrapped = (b'  call_mut := fun c a => do\n'
+                       b'    let (c1, s1) \xe2\x86\x90 ' + mut_name + b'.call_mut c a\n'
+                       b'    ok ((), c1, s1)\n')
+            bound_mut = bound_mut.replace(call_mut_line, wrapped, 1)
+        out = before + sep + bound_mut + end + after
+    assert b'core.ops.function.FnOnce' not in out
+    for caller in (b'def ffi_packed.hash_packed_tweak_after\n', b'def ffi_packed.run_packed_aarch64\n'):
+        if caller in out:
+            body = out.partition(caller)[2].partition(b'\n\n')[0]
+            assert b'CoreOpsFunctionFnOnce' not in body, caller
+    return out
 
 
 def bind_dispatch(funs):
@@ -279,7 +344,7 @@ def bind(raw, gen, tr, crate, diagnostics, models):
     bound = services(funs, arm=True)
     (gen/'Api').mkdir()
     (gen/'Api/Types.lean').write_text(raw_types)
-    (gen/'Api/Funs.lean').write_bytes(bind_prefix(bind_dispatch(bound)))
+    (gen/'Api/Funs.lean').write_bytes(bind_prefix(bind_dispatch(bind_tweak_closures(bound))))
     template = (raw/'FunsExternal_Template.lean').read_text()
     (gen/'Signatures.lean').write_text(signatures(template, funs, models))
     return warnings
@@ -303,7 +368,7 @@ def signatures(template, funs, models, cuts=CUTS, pending=PENDING, hot=HOT):
         assert sig.count('ConstRawPtr') == int(pointer) and 'PrefixPtr' not in sig
         sig = sig.replace('ConstRawPtr', 'PrefixPtr')
         ext = name in cuts.values() or name in OBSERVATIONS or name in STARTUP
-        slot = ('RootCalls' if name in hot.values() or name in OBSERVATIONS else 'TweakGroups' if name == GROUPS
+        slot = ('RootCalls' if name in hot.values() or name in OBSERVATIONS else 'TweakGroups' if name in TWEAK_LEAVES.values()
                 else 'Pending' if name in pending.values() else 'Runtime')
         args = (' r' if ext else '') + ''.join(' '+v for v in re.findall(r'[({](\w+)\s*:\s+', sig))
         examples.append('example' + (f' (r : {slot})' if ext else '') + sig.rstrip() +

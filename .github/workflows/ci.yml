@@ -894,7 +894,7 @@ jobs:
         python3 -m venv --without-pip "$RUNNER_TEMP/env"
         py="$RUNNER_TEMP/env/bin/python"
         echo "$RUNNER_TEMP/z3" > "$("$py" -c 'import sysconfig;print(sysconfig.get_path("purelib"))')/solver.pth"
-        "$py" -I -B tools/verify/api/run.py --suite all --jobs 1 --arm-chunk --guarantee --coverage ${{ github.event_name == 'schedule' && '--controls' || '' }}
+        "$py" -I -B tools/verify/api/run.py --suite all --jobs 1 --chunk-jobs 4 --arm-chunk --guarantee --coverage ${{ github.event_name == 'schedule' && '--controls' || '' }}
     - name: Verify standalone blake3-servil-core Lean 4 API specification (#371)
       run: |
         python3 -B spec/lean/check.py

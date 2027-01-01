@@ -1042,3 +1042,222 @@ address  pcrel length extern type    scattered symbolnum/value
             run_load('_ro_bad', store=False)
         with self.assertRaises(chunk.arm.Unproved):
             run_load('_ro_good', store=True)
+
+    def test_tweak_leaf_direct_shim_planted_faults(self):
+        """Planted-fault tests for `tweak_leaf._check_direct_leaf`: wrong kernel,
+        wrong root_flags truncation, wrong offset scaling, and missing SVL==16 check."""
+        from api import tweak_leaf
+
+        class FakeObj:
+            def __init__(self, code, rels):
+                self._code, self._rels = code, rels
+            def _load_func(self, sym):
+                return 0, self._code, self._rels
+
+        # Clean `call_sme2_tweak19` (64B, OUT=16): x0=in, x1=ctrs, x2=key, w3=rf, x4=out, x5=len, x6=groups
+        good_code = instructions('''stp x29, x30, [sp, #-16]!
+mov x5, x1
+mov x1, x2
+mov w2, w3
+mov x3, x4
+mov x4, x6
+bl 0x18
+cmp x0, #16
+cset w0, eq
+ldp x29, x30, [sp], #16''')
+        good_code[0x28] = ('ret', [])
+        good_rels = {0x18: ('ARM64_RELOC_BRANCH26', '_blake3_servil_sme2_packed_tweak64_h19')}
+        tweak_leaf._check_direct_leaf(
+            FakeObj(good_code, good_rels), '_probe_sme2_tweak19_16',
+            '_blake3_servil_sme2_packed_tweak64_h19', 64, 16, 19, True, False,
+        )
+        # Planted fault 1: wrong kernel symbol
+        bad_rels = {0x18: ('ARM64_RELOC_BRANCH26', '_blake3_servil_sme2_packed_tweak64')}
+        with self.assertRaises(AssertionError):
+            tweak_leaf._check_direct_leaf(
+                FakeObj(good_code, bad_rels), '_probe_sme2_tweak19_16',
+                '_blake3_servil_sme2_packed_tweak64_h19', 64, 16, 19, True, False,
+            )
+        # Planted fault 2: wrong SVL accept check (`cmp x0, #0; cset w0, ne` instead of `#16; eq`)
+        bad_svl = {**good_code, 0x1c: ('cmp', ['x0', '#0']), 0x20: ('cset', ['w0', 'ne'])}
+        with self.assertRaises((AssertionError, chunk.arm.Undecided)):
+            tweak_leaf._check_direct_leaf(
+                FakeObj(bad_svl, good_rels), '_probe_sme2_tweak19_16',
+                '_blake3_servil_sme2_packed_tweak64_h19', 64, 16, 19, True, False,
+            )
+        # Planted fault 3: corrupted root_flags (`mov w2, #0`)
+        bad_rf = {**good_code, 0x0c: ('mov', ['w2', '#0'])}
+        with self.assertRaises(AssertionError):
+            tweak_leaf._check_direct_leaf(
+                FakeObj(bad_rf, good_rels), '_probe_sme2_tweak19_16',
+                '_blake3_servil_sme2_packed_tweak64_h19', 64, 16, 19, True, False,
+            )
+        # Planted fault 4: touching Darwin reserved x18
+        bad_x18 = {**good_code, 0x08: ('mov', ['x18', 'x2'])}
+        with self.assertRaises(AssertionError):
+            tweak_leaf._check_direct_leaf(
+                FakeObj(bad_x18, good_rels), '_probe_sme2_tweak19_16',
+                '_blake3_servil_sme2_packed_tweak64_h19', 64, 16, 19, True, False,
+            )
+
+    def test_tweak_leaf_tail_shim_planted_faults(self):
+        """Planted-fault tests for `tweak_leaf._check_tail_leaf`: missing zero padding,
+        wrong groups != 1, and wrong output copy-back."""
+        from api import tweak_leaf
+
+        class FakeTailObj:
+            def __init__(self, code, rels):
+                self._code, self._rels = code, rels
+                self.symbols = {'_probe_neon_tweak_tail_16_16_4': 0}
+            def _load_func(self, sym):
+                return 0, self._code, self._rels
+
+        # Clean `call_neon_tweak_tail<16, 16, 4>` using `_memcpy`/`_bzero` on stack:
+        # [sp+0..64]=pad_in (4*16), [sp+64..96]=pad_ctrs (4*8), [sp+96..160]=pad_out (4*16)
+        good_code = instructions('''sub sp, sp, #224
+stp x19, x20, [sp, #160]
+stp x21, x22, [sp, #176]
+stp x23, x24, [sp, #192]
+stp x29, x30, [sp, #208]
+mov x19, x0
+mov x20, x1
+mov x21, x2
+mov w22, w3
+mov x23, x4
+mov x24, x5
+mov x0, sp
+mov x1, x19
+lsl x2, x24, #4
+bl 0x0
+lsl x8, x24, #4
+add x0, sp, x8
+mov x9, #64
+sub x1, x9, x8
+bl 0x0
+add x0, sp, #64
+mov x1, x20
+lsl x2, x24, #3
+bl 0x0
+lsl x8, x24, #3
+add x0, sp, #64
+add x0, x0, x8
+mov x9, #32
+sub x1, x9, x8
+bl 0x0
+mov x0, sp
+mov x1, #1
+mov x2, x21
+mov w3, w22
+add x4, sp, #96
+add x5, sp, #64
+bl 0x0
+mov x0, x23
+add x1, sp, #96
+lsl x2, x24, #4
+bl 0x0
+ldp x29, x30, [sp, #208]
+ldp x23, x24, [sp, #192]
+ldp x21, x22, [sp, #176]
+ldp x19, x20, [sp, #160]
+add sp, sp, #224''')
+        good_code[len(good_code) * 4] = ('ret', [])
+        good_rels = {
+            0x38: ('ARM64_RELOC_BRANCH26', '_memcpy'),
+            0x4c: ('ARM64_RELOC_BRANCH26', '_bzero'),
+            0x5c: ('ARM64_RELOC_BRANCH26', '_memcpy'),
+            0x74: ('ARM64_RELOC_BRANCH26', '_bzero'),
+            0x90: ('ARM64_RELOC_BRANCH26', '_blake3_servil_neon_x4_packed_tweak16'),
+            0xa0: ('ARM64_RELOC_BRANCH26', '_memcpy'),
+        }
+        tweak_leaf._check_tail_leaf(
+            FakeTailObj(good_code, good_rels),
+            '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+        )
+        # Fault 1: pass groups=2 instead of 1 to kernel
+        bad_grp = {**good_code, 0x7c: ('mov', ['x1', '#2'])}
+        with self.assertRaises(AssertionError):
+            tweak_leaf._check_tail_leaf(
+                FakeTailObj(bad_grp, good_rels),
+                '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+            )
+        # Fault 2: omit input zero-padding (uninitialized stack bytes read at kernel call)
+        bad_pad = {**good_code, 0x48: ('mov', ['x1', '#0'])}
+        with self.assertRaises(chunk.arm.Unproved):
+            tweak_leaf._check_tail_leaf(
+                FakeTailObj(bad_pad, good_rels),
+                '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+            )
+        # Fault 3: copy back from wrong buffer (`sp` instead of `sp+96`)
+        bad_out = {**good_code, 0x98: ('mov', ['x1', 'sp'])}
+        with self.assertRaises(AssertionError):
+            tweak_leaf._check_tail_leaf(
+                FakeTailObj(bad_out, good_rels),
+                '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+            )
+        # Fault 4: pass a stack buffer below `sp` to the kernel (`sub x0, sp, #16`)
+        bad_below_sp = {**good_code, 0x78: ('sub', ['x0', 'sp', '#16'])}
+        with self.assertRaises(AssertionError):
+            tweak_leaf._check_tail_leaf(
+                FakeTailObj(bad_below_sp, good_rels),
+                '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+            )
+        # Fault 5: save x29/x30 below `sp` (in non-existent AArch64 red zone) across `bl`
+        bad_redzone = dict(good_code)
+        bad_redzone[0x10] = ('stp', ['x29', 'x30', '[sp, #-16]'])
+        bad_redzone[0xa4] = ('ldp', ['x29', 'x30', '[sp, #-16]'])
+        with self.assertRaises(chunk.arm.Unproved):
+            tweak_leaf._check_tail_leaf(
+                FakeTailObj(bad_redzone, good_rels),
+                '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+            )
+
+        # Fault 6: save x29/x30 below `sp` across a local helper `bl`
+        helper_code = {
+            **good_code,
+            0x10: ('stp', ['x29', 'x30', '[sp, #-16]']),
+            0x14: ('bl', ['0x200']),
+            0x18: ('ldp', ['x29', 'x30', '[sp, #-16]']),
+            0x200: ('ret', []),
+        }
+        helper_rels = {**good_rels, 0x14: ('ARM64_RELOC_BRANCH26', '_local_nop')}
+        class FakeTailHelperObj(FakeTailObj):
+            def __init__(self, code, rels):
+                super().__init__(code, rels)
+                self.symbols['_local_nop'] = 0x200
+        with self.assertRaises(chunk.arm.Unproved):
+            tweak_leaf._check_tail_leaf(
+                FakeTailHelperObj(helper_code, helper_rels),
+                '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+            )
+        # Fault 7: read a local helper's freed stack slot below `sp` after internal `ret`
+        helper_ret_code = {
+            **good_code,
+            0x10: ('bl', ['0x200']),
+            0x14: ('ldr', ['x9', '[sp, #-16]']),
+            0x200: ('sub', ['sp', 'sp', '#16']),
+            0x204: ('str', ['xzr', '[sp]']),
+            0x208: ('add', ['sp', 'sp', '#16']),
+            0x20c: ('ret', []),
+        }
+        helper_ret_rels = {**good_rels, 0x10: ('ARM64_RELOC_BRANCH26', '_local_nop')}
+        with self.assertRaises(chunk.arm.Unproved):
+            tweak_leaf._check_tail_leaf(
+                FakeTailHelperObj(helper_ret_code, helper_ret_rels),
+                '_probe_neon_tweak_tail_16_16_4', '_blake3_servil_neon_x4_packed_tweak16', 16, 16, 4,
+            )
+
+    def test_tweak_leaf_groups_zero_forbids_input_read(self):
+        """A buggy packed-tweak kernel that reads even 1 byte from `input[0]`
+        when `groups == 0` must be rejected on the `groups == 0` check itself
+        (empty-region `[0, 0)` read), not only downstream at `groups == 1`."""
+        from api import tweak_leaf
+
+        bad_zero_code = {
+            0x0: ('ldrb', ['w9', '[x0]']),
+            0x4: ('ret', []),
+        }
+        img = chunk.hybrid.Image({'_fake_k': 0x0, '_fake_k_end': 0x8}, {0: 0}, bad_zero_code)
+        with self.assertRaisesRegex(
+            chunk.arm.Unproved, r'outside input \[0, 0\)|read from empty region',
+        ):
+            tweak_leaf.prove_packed_tweak_kernel(img, '_fake_k', '_fake_k_end', 16, 4, False, False)

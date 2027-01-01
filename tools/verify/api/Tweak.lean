@@ -1,49 +1,14 @@
-import HashAll
+import TweakDispatch
 
 /-! Per-lane correctness of `Compressor::compress_many_at<N, OUT>` across both
     32-byte (`OUT = 32`) and 16-byte truncated (`OUT = 16`) digests.
-    The vector prefix (`Tweak.Groups`) and SME2 turn availability
-    (`HashAll.Available`) are the external assumptions; the range, indexing,
-    scalar compression and slice writeback in the remainder are extracted Rust. -/
+    The entire AArch64 packed-tweak Rust dispatch ladder (`hash_packed_tweak_groups`,
+    `hash_packed_tweak_neon`, `hash_packed_tweak_after`, and `run_packed_aarch64`)
+    is extracted and proved in `TweakDispatch.lean`; only the four leaf FFI
+    wrappers (`Tweak.Groups`) and SME2 turn availability (`HashAll.Available`)
+    remain external hypotheses here. -/
 open Aeneas Aeneas.Std Result ControlFlow actual_api actual_api.throughput Checked OneBlock
 namespace Tweak
-
-abbrev Inputs (n : Usize) := S (A U8 n)
-abbrev Outputs := S (A U8 16#usize)
-abbrev Outputs32 := S (A U8 32#usize)
-
-def Width (n : Usize) : Prop := n = 16#usize ∨ n = 32#usize ∨ n = 64#usize
-def OutWidth (w : Usize) : Prop := w = 16#usize ∨ w = 32#usize
-
-/-- The first `count` lanes exist and contain the first `w` bytes of the
-    C2SP root compression at the original lane's full 64-bit counter. -/
-def PrefixOut {n w : Usize} (xs : Inputs n) (ts : S U64) (cv : CV) (f : U8)
-    (ys : S (A U8 w)) (count : Nat) : Prop :=
-  ∀ i : Nat, i < count → ∃ x t y,
-    xs.val[i]? = some x ∧ ts.val[i]? = some t ∧ ys.val[i]? = some y ∧
-    y.val.map byte = (root32 (words cv) f.val.toUInt32 (bytes x.val) t.val.toUInt64).take w.val
-
-/-- The first `count` lanes exist and contain the first 16 bytes of the
-    C2SP root compression at the original lane's full 64-bit counter. -/
-abbrev Prefix {n : Usize} (xs : Inputs n) (ts : S U64) (cv : CV) (f : U8)
-    (ys : Outputs) (count : Nat) : Prop :=
-  PrefixOut xs ts cv f ys count
-
-/-- `hash_packed_tweak_groups` owes a bounded prefix of the original row
-    for both 16- and 32-byte outputs. No condition on unwritten lanes. -/
-def Groups (g : TweakGroups) : Prop :=
-  ∀ {n w : Usize} (xs : Inputs n) (ts : S U64) (cv : CV) (f : U8)
-    (ys : S (A U8 w)) (p : platform.Platform),
-    Width n → OutWidth w → xs.val.length = ys.val.length → ts.val.length = ys.val.length →
-    ys.val.length ≠ 0 →
-    ∃ k zs, g.run xs ts cv f ys p = ok (k, zs) ∧
-      k.val ≤ ys.val.length ∧ zs.val.length = ys.val.length ∧ PrefixOut xs ts cv f zs k.val
-
-/-- A prefix implementation can always leave the entire row to the scalar loop. -/
-theorem realized : ∃ g, Groups g := by
-  refine ⟨{ run := fun _ _ _ _ ys _ => ok (0#usize, ys) }, ?_⟩
-  intro n w xs ts cv f ys p _ _ _ _ _
-  exact ⟨0#usize, ys, rfl, Nat.zero_le _, rfl, fun i hi => absurd hi (Nat.not_lt_zero i)⟩
 
 variable {n w : Usize} {xs : Inputs n} {ts : S U64} {cv : CV} {f : U8}
 
@@ -164,15 +129,15 @@ theorem many (turns : HashAll.Available hot) (native : C1 host) (short : Short h
   by_cases emp : ys.val.length = 0
   · refine ⟨ys,?_,nx.symm,fun i hi => by omega⟩
     simp [core.slice.Slice.is_empty, Slice.length, emp]
-  · obtain ⟨k,zs,run,limit,len,pref⟩ := prefixes xs ts s.domain.key s.domain.flags ys turn.platform
-      width (.inl rfl) nx nt emp
+  · obtain ⟨k,zs,run,limit,len,pref⟩ := groups_spec prefixes xs ts s.domain.key s.domain.flags ys turn.platform
+      width (.inl rfl) nx nt
     obtain ⟨out,tailRun,sz,post⟩ := finish native short width (.inl rfl) turn.platform zs k zs.len
       (by simpa [len] using limit) (by simp [nx,len]) (by simp [nt,len]) (by simp) pref
     refine ⟨out,?_,by simpa [nx,len] using sz,by simpa [nx,len] using post⟩
     have nonempty : core.slice.Slice.is_empty ys = ok false := by
       simp [core.slice.Slice.is_empty, Slice.length, emp]
     simp only [nonempty,bind_ok,Bool.false_eq_true,↓reduceIte,
-      ffi_packed.hash_packed_tweak_groups,run,uncurry_apply_pair]
+      run,uncurry_apply_pair]
     exact tailRun
 
 /-- For counters below 2^58, a lane is also the 16-byte XOF window starting
@@ -241,15 +206,15 @@ theorem many32 (turns : HashAll.Available hot) (native : C1 host) (short : Short
   by_cases emp : ys.val.length = 0
   · refine ⟨ys,?_,nx.symm,fun i hi => by omega⟩
     simp [core.slice.Slice.is_empty, Slice.length, emp]
-  · obtain ⟨k,zs,run,limit,len,pref⟩ := prefixes xs ts s.domain.key s.domain.flags ys turn.platform
-      width (.inr rfl) nx nt emp
+  · obtain ⟨k,zs,run,limit,len,pref⟩ := groups_spec prefixes xs ts s.domain.key s.domain.flags ys turn.platform
+      width (.inr rfl) nx nt
     obtain ⟨out,tailRun,sz,post⟩ := finish native short width (.inr rfl) turn.platform zs k zs.len
       (by simpa [len] using limit) (by simp [nx,len]) (by simp [nt,len]) (by simp) pref
     refine ⟨out,?_,by simpa [nx,len] using sz,?_⟩
     · have nonempty : core.slice.Slice.is_empty ys = ok false := by
         simp [core.slice.Slice.is_empty, Slice.length, emp]
       simp only [nonempty,bind_ok,Bool.false_eq_true,↓reduceIte,
-        ffi_packed.hash_packed_tweak_groups,run,uncurry_apply_pair]
+        run,uncurry_apply_pair]
       exact tailRun
     · intro i hi
       obtain ⟨x,t,y,hx,ht,hy,digest⟩ := post i (by simpa [nx,len] using hi)

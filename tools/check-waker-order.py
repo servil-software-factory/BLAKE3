@@ -65,7 +65,38 @@ mod park_sync {
     #[inline(always)] pub fn seq_fence() { fence(Ordering::SeqCst); }
 }
 mod park;
+mod sources {
+    use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+
+    pub(super) const SLOTS: usize = 64;
+    #[unsafe(no_mangle)]
+    pub static REGISTERED: [AtomicPtr<Source>; SLOTS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; SLOTS];
+    #[unsafe(no_mangle)]
+    pub static ACTIVE: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) struct Finish {
+        published: AtomicUsize,
+    }
+
+    pub(super) struct Source {
+        actions: &'static [usize],
+        finish: Finish,
+        claimed: AtomicUsize,
+    }
+
+    impl Source {
+        // SOURCE_CARRIES_TASKS
+        // SOURCE_WAITING
+    }
+
+    // SOURCES_FIND
+    // SOURCES_FIND_FROM
+    // SOURCES_VISIBLE
+}
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[unsafe(no_mangle)]
+pub static SME2_PARKED: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
 pub(crate) fn register_then_recheck(
@@ -83,9 +114,9 @@ pub(crate) fn park_then_recheck(park: &park::Park, worker: usize, published: &At
 }
 
 #[unsafe(no_mangle)]
-pub(crate) fn sme2_then_recheck(flag: &AtomicBool, published: &AtomicUsize) -> bool {
+pub(crate) fn sme2_then_recheck() -> bool {
     // SME2_ADVERTISEMENT
-    published.load(Ordering::Acquire) != 0
+    sources::visible(true)
 }
 """
 
@@ -745,11 +776,142 @@ def verify_function(fenced_obj, unfenced_obj, function, announce):
     return pos, neg
 
 
+def _mask_rust_non_code(source):
+    """Return a same-length copy of Rust `source` with line comments, nested
+    block comments, normal/byte/C/raw string literals, and char/byte literals
+    replaced by spaces (preserving newlines and character offsets)."""
+    out = list(source)
+    n = len(source)
+    i = 0
+
+    def blank(lo, hi):
+        for k in range(lo, hi):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        # Line comment: // ... \n
+        if ch == "/" and nxt == "/":
+            start = i
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            blank(start, i)
+            continue
+        # Nested block comment: /* ... */
+        if ch == "/" and nxt == "*":
+            start = i
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if source[i] == "/" and i + 1 < n and source[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth != 0:
+                raise SystemExit("sleep ordering: unclosed block comment in Rust source")
+            blank(start, i)
+            continue
+        # Raw string literal: r#"..."#, br#"..."#, cr#"..."#
+        raw_start = None
+        if ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+            raw_start = i + 1
+        elif ch in ("b", "c") and nxt == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+            raw_start = i + 2
+        if raw_start is not None:
+            j = raw_start
+            while j < n and source[j] == "#":
+                j += 1
+            if j < n and source[j] == '"':
+                hashes = j - raw_start
+                start = i
+                i = j + 1
+                end_tok = '"' + "#" * hashes
+                end = source.find(end_tok, i)
+                if end < 0:
+                    raise SystemExit("sleep ordering: unclosed raw string literal in Rust source")
+                i = end + len(end_tok)
+                blank(start, i)
+                continue
+        # Normal / byte / C string literal: "...", b"...", c"..."
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n and source[i] != '"':
+                if source[i] == "\\":
+                    i += 2
+                else:
+                    i += 1
+            if i >= n:
+                raise SystemExit("sleep ordering: unclosed string literal in Rust source")
+            i += 1
+            blank(start, i)
+            continue
+        # Char / byte literal ('a', '\n', '\'', '\\', '\u{7b}', b'{'); leave lifetimes ('static, 'a, '_) intact.
+        if ch == "'":
+            is_byte = (
+                i > 0
+                and source[i - 1] == "b"
+                and (i == 1 or not (source[i - 2].isalnum() or source[i - 2] == "_"))
+            )
+            start = i - 1 if is_byte else i
+            if nxt == "\\":
+                if i + 2 >= n or source[i + 2] == "\n":
+                    raise SystemExit("sleep ordering: unclosed escaped char literal in Rust source")
+                j = i + 3
+                while j < n and source[j] not in ("'", "\n"):
+                    j += 1
+                if j >= n or source[j] != "'":
+                    raise SystemExit("sleep ordering: unclosed escaped char literal in Rust source")
+                i = j + 1
+                blank(start, i)
+                continue
+            if i + 2 < n and source[i + 2] == "'" and nxt not in ("'", "\n"):
+                i += 3
+                blank(start, i)
+                continue
+            if not is_byte and nxt and (nxt.isalpha() or nxt == "_"):
+                i += 1
+                continue
+            raise SystemExit("sleep ordering: unclosed char/byte literal in Rust source")
+        i += 1
+    return "".join(out)
+
+
+def extract_fn(source, signature):
+    """Extract one balanced-brace Rust function body verbatim from `source`,
+    ignoring comments, strings, and char literals when matching `signature`
+    and counting braces."""
+    masked = _mask_rust_non_code(source)
+    idx = masked.find(signature)
+    if idx < 0:
+        raise SystemExit(f"sleep ordering: could not find `{signature}` in threads/src/lanes.rs")
+    if masked.find(signature, idx + 1) >= 0:
+        raise SystemExit(f"sleep ordering: ambiguous `{signature}` in threads/src/lanes.rs")
+    brace = masked.index("{", idx)
+    depth = 0
+    for i in range(brace, len(masked)):
+        ch = masked[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[idx:i + 1]
+    raise SystemExit(f"sleep ordering: unbalanced braces for `{signature}`")
+
+
 def main():
     src = Path(__file__).resolve().parents[1] / "threads/src"
     sources = {name: (src / name).read_text() for name in ("aligned.rs", "waker.rs", "park.rs")}
-    # Reuse the actual SME2 announcement; compile only this prelude, not
-    # the hardware-dependent worker loop (which needs the Apple SDK).
+    # Reuse the actual SME2 announcement and `sources::visible` scan path verbatim
+    # from `threads/src/lanes.rs`, without linking the hardware worker loop.
     lanes = (src / "lanes.rs").read_text()
     advertisement = re.search(
         r"(SME2_PARKED\.store\(true, Ordering::SeqCst\);\s+"
@@ -758,7 +920,14 @@ def main():
     )
     if advertisement is None:
         raise SystemExit("sleep ordering: SME2 must order its announcement before the work re-check")
-    probe = PROBE.replace("// SME2_ADVERTISEMENT", advertisement[1].replace("SME2_PARKED", "flag"))
+    probe = (
+        PROBE.replace("// SME2_ADVERTISEMENT", advertisement[1])
+        .replace("// SOURCE_CARRIES_TASKS", extract_fn(lanes, "fn carries_tasks(&self) -> bool"))
+        .replace("// SOURCE_WAITING", extract_fn(lanes, "fn waiting(&self) -> usize"))
+        .replace("// SOURCES_FIND_FROM", extract_fn(lanes, "fn find_from(start: usize, mut f: impl FnMut(&'static Source) -> bool) -> Option<usize>"))
+        .replace("// SOURCES_FIND", extract_fn(lanes, "fn find(f: impl FnMut(&'static Source) -> bool) -> bool"))
+        .replace("// SOURCES_VISIBLE", extract_fn(lanes, "pub(crate) fn visible(streams: bool) -> bool"))
+    )
     paths = {
         "waker.rs": [("register_then_recheck", "stlr")],
         "park.rs": [("park_then_recheck", "ldsetal")],
@@ -777,9 +946,15 @@ def main():
                 raise SystemExit(f"sleep ordering: expected one SeqCst fence in {name}")
             unfenced = compile_probe({**sources, name: sources[name].replace(fence, "")}, directory)
             for function, announce in checks:
-                verify_function(obj, unfenced, function, announce)
+                pos, _ = verify_function(obj, unfenced, function, announce)
+                if function == "sme2_then_recheck":
+                    rcpc_count = int(pos.detail.split()[0])
+                    if rcpc_count < 3:
+                        raise SystemExit(
+                            f"sleep ordering: expected >= 3 reachable RCpc loads in real sources::visible(true), got {pos.detail}"
+                        )
                 print(
-                    f"sleep ordering: {function} binary CFG-ordered ({announce}/dmb ish/RCpc); "
+                    f"sleep ordering: {function} binary CFG-ordered ({announce}/dmb ish/RCpc; {pos.detail}); "
                     f"unfenced control has syntactic path missing dmb ish"
                 )
 

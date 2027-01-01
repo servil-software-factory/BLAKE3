@@ -493,6 +493,12 @@ def main(argv: list[str] | None = None) -> int:
         default=min(2, os.cpu_count() or 1),
         help="parallel workers for proof suites / controls",
     )
+    parser.add_argument(
+        "--chunk-jobs",
+        type=int,
+        default=None,
+        help="parallel workers for --arm-chunk archive kernel proofs (defaults to --jobs)",
+    )
     parser.add_argument("--controls", action="store_true", help="also run all planted semantic fault controls, regardless of --suite")
     parser.add_argument("--bootstrap-only", action="store_true", help="only provision and verify the pinned toolchain")
     parser.add_argument('--arm-chunk', action='store_true', help='also prove the Darwin release chunk call and kernels (requires z3)')
@@ -561,9 +567,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"dev={digests['dev']} release={digests['release']}",
                     flush=True,
                 )
+        chunk_jobs = max(1, args.chunk_jobs if args.chunk_jobs is not None else args.jobs)
         for suite, target in chunks.items():
             subprocess.run([sys.executable, '-I', '-B', API / 'chunk_call.py', out_dir / suite / 'release',
-                            str(max(1, args.jobs)), target], env=env, check=True, timeout=1200)
+                            str(chunk_jobs), target], env=env, check=True, timeout=1200)
         if args.controls:
             run_controls(out_dir, env, max(1, args.jobs), discard=tmp_ctx is not None)
         if args.guarantee:

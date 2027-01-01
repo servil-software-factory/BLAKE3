@@ -99,14 +99,37 @@ end
 structure FnMutWithRow (OUT : Usize) (F : Type u) (Args : Type v) (B : Type w) where
   call_mut : F → Args → Result (B × F × Slice (Std.Array U8 OUT))
 
-/-- The packed prefix only. The Rust caller, scalar tail, and single-lane
-    compression are all translated rather than supplied by this slot. -/
-class TweakGroups where
-  run : {N OUT : Usize} → Slice (Std.Array U8 N) → Slice U64 → CV → U8 →
-    Slice (Std.Array U8 OUT) → platform.Platform → Result (Usize × Slice (Std.Array U8 OUT))
+/-- Companion `FnOnce` records matching Aeneas's concrete closure writeback types
+    for the three callbacks passed from `hash_packed_tweak_after` to
+    `run_packed_aarch64`. -/
+structure FnOnceWithRow (OUT : Usize) (F : Type u) (Args : Type v) (B : Type w) where
+  call_once : F → Args → Result (B × Slice (Std.Array U8 OUT))
 
-abbrev ffi_packed.hash_packed_tweak_groups [groups : TweakGroups] {N OUT : Usize} :=
-  @TweakGroups.run groups N OUT
+structure FnOnceWithRowUnit (OUT : Usize) (F : Type u) (Args : Type v) where
+  call_once : F → Args → Result (Slice (Std.Array U8 OUT))
+
+/-- The four leaf FFI wrappers beneath `hash_packed_tweak_groups`. The entire
+    AArch64 packed-tweak dispatch ladder (`hash_packed_tweak_groups`,
+    `hash_packed_tweak_neon`, `hash_packed_tweak_after`, and `run_packed_aarch64`)
+    is translated and proved directly in Lean. -/
+class TweakGroups where
+  sme2_19 : {N OUT : Usize} → Slice (Std.Array U8 N) → Slice U64 → CV → U32 →
+    Slice (Std.Array U8 OUT) → Usize → Result (Bool × Slice (Std.Array U8 OUT))
+  sme2_16 : {N OUT : Usize} → Slice (Std.Array U8 N) → Slice U64 → CV → U32 →
+    Slice (Std.Array U8 OUT) → Usize → Usize → Result (Bool × Slice (Std.Array U8 OUT))
+  neon : {N OUT : Usize} → Usize → Slice (Std.Array U8 N) → Slice U64 → CV → U32 →
+    Slice (Std.Array U8 OUT) → Usize → Usize → Result (Slice (Std.Array U8 OUT))
+  neon_tail : {N OUT : Usize} → Usize → Slice (Std.Array U8 N) → Slice U64 → CV → U32 →
+    Slice (Std.Array U8 OUT) → Result (Slice (Std.Array U8 OUT))
+
+abbrev ffi_packed.call_sme2_tweak19 [groups : TweakGroups] {N OUT : Usize} :=
+  @TweakGroups.sme2_19 groups N OUT
+abbrev ffi_packed.call_sme2_tweak [groups : TweakGroups] {N OUT : Usize} :=
+  @TweakGroups.sme2_16 groups N OUT
+abbrev ffi_packed.call_neon_tweak [groups : TweakGroups] {N OUT : Usize} (W : Usize) :=
+  @TweakGroups.neon groups N OUT W
+abbrev ffi_packed.call_neon_tweak_tail [groups : TweakGroups] {N OUT : Usize} (W : Usize) :=
+  @TweakGroups.neon_tail groups N OUT W
 
 /-- The four methods of PlatformKernels that remain open. No slots for
     degree, either root, the generic algorithm, or hash_serial_on. -/

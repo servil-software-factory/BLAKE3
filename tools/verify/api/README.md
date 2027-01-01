@@ -309,22 +309,23 @@ end-to-end public-API contract directly into Lean's kernel (`leanchecker` and
 
 - Four explicit `Prop` structures partition every assumption needed across the
   suite: `Guarantee.CallerObligation` (`Ready`), `Guarantee.StdAxioms`
-  (`HashAll.Flag`), `Guarantee.MachineChecked` (the 7 premises discharged
+  (`HashAll.Flag`), `Guarantee.MachineChecked` (the 8 premises discharged
   against compiled release machine code under `--arm-chunk`: `C1`, `C1u`,
   `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short`,
-  `HashAll.Pairs`, and `Serial.Prefetch`),
-  and `Guarantee.OpenAssumptions` (the 2 remaining open kernel/dispatch
-  premises: `Walk.Batches` and `Tweak.Groups`).
+  `HashAll.Pairs`, `Serial.Prefetch`, and `Tweak.Groups`),
+  and `Guarantee.OpenAssumptions` (the 1 remaining open kernel/dispatch
+  premise: `Walk.Batches`).
 - `Guarantee.assumptions_consistent` proves inside Lean that all four structures
   hold simultaneously on a concrete model (non-vacuity).
 - `Guarantee.zero_assumption_invariants` proves pre-init fail-stop, `left_len`,
   overlong one-block panics, and bad tweak width rejection with **zero**
   assumptions.
-- `Guarantee.machine_checked_api` (and `Guarantee.machine_checked_api_after_init`)
-  bundle cold `initialize()` -> 0..=1,024 B hashing, 0..=2,048 B
-  `TreeHasher::hash`, and `Compressor::compress_at` / `compress_at_16` across
-  all 64-bit counters using **only** `Guarantee.MachineChecked` (zero
-  `OpenAssumptions`, zero `StdAxioms`).
+- `Guarantee.machine_checked_api`, `Guarantee.machine_checked_tweak`, and
+  `Guarantee.machine_checked_api_after_init` bundle cold `initialize()` ->
+  0..=1,024 B hashing, 0..=2,048 B `TreeHasher::hash`, `Compressor::compress_at`
+  / `compress_at_16` across all 64-bit counters, and arbitrary-length
+  `Compressor::compress_many_at<16/32/64, 16/32>` with **zero**
+  `OpenAssumptions`.
 - `Guarantee.full_public_api` and `Guarantee.full_launch` state the full
   arbitrary-length public-API contract explicitly parameterized by those four
   records.
@@ -478,13 +479,22 @@ original input and `u64` counter. `Tweak.xof32` and `Tweak.xof` identify the cor
 16-byte XOF window at `64 * counter` for each counter below `2^58`, even when
 other counters are larger.
 
-The additional assumptions are `Tweak.Groups` (about `hash_packed_tweak_groups`) and `HashAll.Available` (taking the process-wide SME2 turn succeeds):
-it returns a count within the row, preserves the output length and supplies the
-correct 16- or 32-byte prefix on the row. It can leave any suffix, including the
-entire row, to the scalar loop. `Tweak.realized` exhibits that last case. This is
-**not** a proof of the SIMD worker. `Tweak.finish` proves the extracted scalar
-loop from any such prefix (polymorphically over both 16- and 32-byte outputs),
-using [the one-block proof](Packed.lean) under `C1`.
+The entire AArch64 packed-tweak Rust dispatch ladder (`hash_packed_tweak_groups`,
+`hash_packed_tweak_neon`, `hash_packed_tweak_after`, and `run_packed_aarch64`) is
+extracted and proved directly inside Lean ([TweakDispatch.lean](TweakDispatch.lean):
+`Tweak.neon_spec`, `Tweak.after_spec`, `Tweak.groups_spec`) across all `usize`
+lengths on both `dev` and `release` profiles, reusing `Dispatch.coverage` on the
+concrete extracted closures. Only the four thin leaf FFI wrappers
+(`call_sme2_tweak19`, `call_sme2_tweak`, `call_neon_tweak`, `call_neon_tweak_tail`,
+captured by `Tweak.Groups`) and `HashAll.Available` (taking the SME2 turn succeeds)
+remain external hypotheses in Lean; `--arm-chunk` discharges all 32 compiled leaf
+FFI shims (in a separate probe build) and inductively proves all 10
+release-archive packed-tweak kernels across all valid `0..=isize::MAX`-byte slice
+group counts (`tweak_leaf.py`; `max_len` relies on Rust's `isize::MAX` slice-byte
+validity invariant to bridge Lean's `Slice.len <= usize::MAX` element bound to
+the native ABI). `Tweak.realized` exhibits a concrete
+reference model of `Tweak.Groups`, and `Tweak.finish` proves the extracted scalar
+tail loop from any valid prefix using [the one-block proof](Packed.lean) under `C1`.
 The public calls also need initialized platform detection. Length mismatches
 are refused before either worker (`Tweak.mismatch`, `Tweak.mismatch32`), even
 for empty outputs. Unsupported widths fail the translated const assertion, not
@@ -522,14 +532,15 @@ mutable slice writeback in each callback result, but its default `FnMut` type
 omits that field. [The binding](block.py) specializes the three parameter types
 to [FnMutWithRow](Api/FunsExternal.lean), leaving all five call sites intact.
 
-This theorem is **separate** from `Tweak.Groups`. It does not establish the
-callback laws for the concrete pointer-based calls, the earlier 19-lane SME2
-path, or the whole `hash_packed_tweak_groups` worker. The pinned translator
-cannot yet lower its function-pointer conversions. For related evidence,
-[the Rust test](../../../src/ffi_packed.rs) `compress_many_at_16_32_64_match_reference_and_standard_xof`
-checks selected row lengths and [prove_packed_aarch64.py](../prove_packed_aarch64.py)
-checks assembly kernels for its enumerated cases. Neither covers the complete
-Rust-to-kernel handoff.
+[TweakDispatch.lean](TweakDispatch.lean) instantiates `Dispatch.Laws` directly on
+the three concrete closures of `hash_packed_tweak_after` (bound via
+`bind_tweak_closures` in [block.py](block.py)) and composes `Dispatch.coverage` with
+the extracted 19-lane SME2 pre-pass and NEON ladder to prove the full
+`hash_packed_tweak_groups` worker in Lean for every `usize` length. Under
+`--arm-chunk`, [tweak_leaf.py](tweak_leaf.py) discharges all 32 thin leaf FFI shims
+and inductively proves all 10 release-archive packed-tweak kernels (`neon_x4`,
+`neon_p11`, `sme2_16`, `sme2_h19` × `OUT` in `{16, 32}`) across all `0..=isize::MAX`
+valid slice group counts, plus `groups == 0` and SME2 `SVL != 16` zero-write refusal.
 
 ## Reconstructing a root from two stored values
 
@@ -868,9 +879,9 @@ Aeneas/Charon and keeps them, the prelude and a clean Cargo cache under
 `~/.cache/blake3-servil-api-verify`.
 
 ```sh
-python3 tools/verify/api/run.py --suite all              # all 14 suites (475 claims), dev + release
+python3 tools/verify/api/run.py --suite all              # all 14 suites (479 claims), dev + release
 python3 tools/verify/api/run.py --suite all --arm-chunk  # also verify the release Arm64 kernels (CI, requires Z3)
-python3 tools/verify/api/run.py --suite aarch64          # AArch64 entry suite (138 claims, incl. TreeHasher::hash)
+python3 tools/verify/api/run.py --suite aarch64          # AArch64 entry suite (142 claims, incl. TreeHasher::hash)
 python3 tools/verify/api/run.py --suite stdio            # owning batches and std::io adapters (44 claims)
 python3 tools/verify/api/run.py --suite all --controls   # also run all 285 fault controls (weekly CI)
 ```
@@ -885,7 +896,7 @@ export AEB=/absolute/path/to/aeneas-release/backends/lean
 export LEANBIN=/absolute/path/to/lean-4.36.0/bin
 export PATH="$AEB/../..:$LEANBIN:$PATH"
 mkdir -p "$HOME/tmp"
-# AArch64 (138 statements, 68 fault controls):
+# AArch64 (142 statements, 72 fault controls):
 python3 -I -B tools/verify/api/check.py "$HOME/tmp/check-aarch64"
 python3 -I -B tools/verify/api/controls.py "$HOME/tmp/controls-aarch64"
 # Incremental Hasher state machine, push/fill, Hash, and convenience::hash (16 statements, 6 fault controls):

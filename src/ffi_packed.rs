@@ -614,6 +614,117 @@ fn cv_prefix<const OUT: usize>(cv: &CVWords) -> [u8; OUT] {
     out
 }
 
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn call_sme2_tweak19<const N: usize, const OUT: usize>(
+    inputs: &[[u8; N]],
+    counters: &[u64],
+    key: &CVWords,
+    root_flags: u32,
+    outputs: &mut [[u8; OUT]],
+    groups: usize,
+) -> bool {
+    assert!(N == 64, "h19 kernel requires 64-byte messages");
+    // Sound: `Platform::SME2` verified SME2; slices cover `19 * groups` lanes.
+    // Kernel verifies SVL == 16 and TPIDR2_EL0 before entering streaming mode.
+    let svl = unsafe {
+        ffi_sme2::blake3_servil_sme2_packed_tweak64_h19(
+            inputs.as_ptr().cast(),
+            key.as_ptr(),
+            root_flags,
+            outputs.as_mut_ptr().cast(),
+            groups as u64,
+            counters.as_ptr(),
+        )
+    };
+    crate::sme2::accept(ffi_sme2::blake3_servil_sme2_packed_tweak64_h19 as *const (), svl)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn call_sme2_tweak<const N: usize, const OUT: usize>(
+    inputs: &[[u8; N]],
+    counters: &[u64],
+    key: &CVWords,
+    root_flags: u32,
+    outputs: &mut [[u8; OUT]],
+    start: usize,
+    groups: usize,
+) -> bool {
+    let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match N {
+        16 => ffi_sme2::blake3_servil_sme2_packed_tweak16,
+        32 => ffi_sme2::blake3_servil_sme2_packed_tweak32,
+        64 => ffi_sme2::blake3_servil_sme2_packed_tweak64,
+        _ => unreachable!("const-checked N in {{16, 32, 64}}"),
+    };
+    // Sound: `Platform::SME2` verified SME2; slices cover `16 * groups` lanes from `start`.
+    // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
+    let svl = unsafe {
+        kernel(inputs[start..].as_ptr().cast(), key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), groups as u64, counters[start..].as_ptr())
+    };
+    crate::sme2::accept(kernel as *const (), svl)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn call_neon_tweak<const N: usize, const OUT: usize, const W: usize>(
+    inputs: &[[u8; N]],
+    counters: &[u64],
+    key: &CVWords,
+    root_flags: u32,
+    outputs: &mut [[u8; OUT]],
+    start: usize,
+    groups: usize,
+) {
+    const { assert!(W == 4 || W == 11, "AArch64 NEON packed tweak width is 4 or 11") };
+    let kernel = if W == 4 { neon_x4_packed_tweak_kernel(N) } else { neon_packed_tweak_kernel(N) };
+    crate::ran_kernel(kernel as *const ());
+    // Sound: AArch64 NEON is mandatory; slices cover `W * groups` lanes from `start`.
+    unsafe {
+        kernel(inputs[start..].as_ptr().cast(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn call_neon_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
+    inputs: &[[u8; N]],
+    counters: &[u64],
+    key: &CVWords,
+    root_flags: u32,
+    outputs: &mut [[u8; OUT]],
+) {
+    const { assert!(W == 4 || W == 11, "AArch64 NEON packed tweak tail width is 4 or 11") };
+    let kernel = if W == 4 { neon_x4_packed_tweak_kernel(N) } else { neon_packed_tweak_kernel(N) };
+    packed_tweak_tail::<N, OUT, W>(kernel, inputs, counters, key, root_flags, outputs);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn hash_packed_tweak_after<const N: usize, const OUT: usize>(
+    inputs: &[[u8; N]],
+    counters: &[u64],
+    key: &CVWords,
+    root_flags: u32,
+    outputs: &mut [[u8; OUT]],
+    done: usize,
+    plat: Platform,
+) -> usize {
+    let rem_in = &inputs[done..];
+    let rem_ctrs = &counters[done..];
+    let rem_out = &mut outputs[done..];
+    let sme2_overlap_min = if OUT == 16 || (N != 64 && rem_out.len() >= 44) { NEON_TWEAK_PAD_MIN } else { SME2_SEQ_OVERLAP_MIN };
+    done + run_packed_aarch64(
+        rem_out,
+        plat,
+        NEON_TWEAK_PAD_MIN,
+        sme2_overlap_min,
+        |outputs, start, groups| call_sme2_tweak::<N, OUT>(rem_in, rem_ctrs, key, root_flags, outputs, start, groups),
+        |outputs, start, groups| call_neon_tweak::<N, OUT, 11>(rem_in, rem_ctrs, key, root_flags, outputs, start, groups),
+        |outputs| call_neon_tweak_tail::<N, OUT, 11>(rem_in, rem_ctrs, key, root_flags, outputs),
+    )
+}
+
 /// Hash full SIMD groups (and padded or overlapping remainders on x86-64
 /// AVX-512/AVX2, AArch64 SME2/NEON, and Cortex-M55 Helium MVE) of `N`-byte
 /// packed messages (`N` in `{16, 32, 64}`) with per-lane 64-bit `counters`,
@@ -625,7 +736,7 @@ pub(crate) fn hash_packed_tweak_groups<const N: usize, const OUT: usize>(
     key: &CVWords,
     flags: u8,
     outputs: &mut [[u8; OUT]],
-    platform: Platform,
+    plat: Platform,
 ) -> usize {
     const { assert!(N == 16 || N == 32 || N == 64, "packed tweak messages are 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
@@ -636,102 +747,27 @@ pub(crate) fn hash_packed_tweak_groups<const N: usize, const OUT: usize>(
 
     #[cfg(target_arch = "aarch64")]
     {
-        if !matches!(platform, Platform::SME2) || outputs.len() < 16 {
+        if !matches!(plat, Platform::SME2) || outputs.len() < 16 {
             return hash_packed_tweak_neon::<N, OUT>(inputs, counters, key, root_flags, outputs);
         }
         let mut done = 0usize;
-        if matches!(platform, Platform::SME2) && N == 64 {
+        if N == 64 {
             let g19 = outputs.len() / 19;
-            if g19 >= 4 {
-                // Sound: `Platform::SME2` verified SME2; slices cover `19 * g19` lanes.
-                // Kernel verifies SVL == 16 and TPIDR2_EL0 before entering streaming mode.
-                let svl = unsafe {
-                    ffi_sme2::blake3_servil_sme2_packed_tweak64_h19(
-                        inputs.as_ptr().cast(),
-                        key.as_ptr(),
-                        root_flags,
-                        outputs.as_mut_ptr().cast(),
-                        g19 as u64,
-                        counters.as_ptr(),
-                    )
-                };
-                if crate::sme2::accept(ffi_sme2::blake3_servil_sme2_packed_tweak64_h19 as *const (), svl) {
-                    done = g19 * 19;
-                    let rem = outputs.len() - done;
-                    if (NEON_TWEAK_PAD_MIN..16).contains(&rem) {
-                        let start = outputs.len() - 16;
-                        // Sound: `Platform::SME2` verified SME2; `outputs.len() >= done >= 76 >= 16` so slices cover 16 lanes from `start`.
-                        // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
-                        let svl = unsafe {
-                            ffi_sme2::blake3_servil_sme2_packed_tweak64(
-                                inputs[start..].as_ptr().cast(),
-                                key.as_ptr(),
-                                root_flags,
-                                outputs[start..].as_mut_ptr().cast(),
-                                1,
-                                counters[start..].as_ptr(),
-                            )
-                        };
-                        if crate::sme2::accept(ffi_sme2::blake3_servil_sme2_packed_tweak64 as *const (), svl) {
-                            return outputs.len();
-                        }
+            if g19 >= 4 && call_sme2_tweak19::<N, OUT>(inputs, counters, key, root_flags, outputs, g19) {
+                done = g19 * 19;
+                let rem = outputs.len() - done;
+                if (NEON_TWEAK_PAD_MIN..16).contains(&rem) {
+                    let start = outputs.len() - 16;
+                    if call_sme2_tweak::<N, OUT>(inputs, counters, key, root_flags, outputs, start, 1) {
+                        return outputs.len();
                     }
-                    if rem < NEON_TWEAK_PAD_MIN {
-                        return done;
-                    }
+                }
+                if rem < NEON_TWEAK_PAD_MIN {
+                    return done;
                 }
             }
         }
-        let rem_in = &inputs[done..];
-        let rem_ctrs = &counters[done..];
-        let rem_out = &mut outputs[done..];
-        let sme2_overlap_min = if OUT == 16 || (N != 64 && rem_out.len() >= 44) { NEON_TWEAK_PAD_MIN } else { SME2_SEQ_OVERLAP_MIN };
-        done + run_packed_aarch64(
-            rem_out,
-            platform,
-            NEON_TWEAK_PAD_MIN,
-            sme2_overlap_min,
-            |outputs, start, groups| {
-                let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match N {
-                    16 => ffi_sme2::blake3_servil_sme2_packed_tweak16,
-                    32 => ffi_sme2::blake3_servil_sme2_packed_tweak32,
-                    64 => ffi_sme2::blake3_servil_sme2_packed_tweak64,
-                    _ => unreachable!("const-checked N in {{16, 32, 64}}"),
-                };
-                // Sound: `Platform::SME2` verified SME2; slices cover `16 * groups` lanes from `start`.
-                // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
-                let svl = unsafe {
-                    kernel(
-                        rem_in[start..].as_ptr().cast(),
-                        key.as_ptr(),
-                        root_flags,
-                        outputs[start..].as_mut_ptr().cast(),
-                        groups as u64,
-                        rem_ctrs[start..].as_ptr(),
-                    )
-                };
-                crate::sme2::accept(kernel as *const (), svl)
-            },
-            |outputs, start, groups| {
-                let kernel = neon_packed_tweak_kernel(N);
-                crate::ran_kernel(kernel as *const ());
-                // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; slices cover `11 * groups` lanes from `start`.
-                unsafe {
-                    kernel(
-                        rem_in[start..].as_ptr().cast(),
-                        groups as u64,
-                        key.as_ptr(),
-                        root_flags,
-                        outputs[start..].as_mut_ptr().cast(),
-                        rem_ctrs[start..].as_ptr(),
-                    );
-                }
-            },
-            |outputs| {
-                let kernel = neon_packed_tweak_kernel(N);
-                packed_tweak_tail::<N, OUT, 11>(kernel, rem_in, rem_ctrs, key, root_flags, outputs);
-            },
-        )
+        hash_packed_tweak_after::<N, OUT>(inputs, counters, key, root_flags, outputs, done, plat)
     }
 
     #[cfg(not(target_arch = "aarch64"))]
@@ -740,7 +776,7 @@ pub(crate) fn hash_packed_tweak_groups<const N: usize, const OUT: usize>(
 
         #[cfg(target_arch = "x86_64")]
         {
-            done += hash_packed_tweak_groups_x86::<N, OUT>(inputs, counters, key, root_flags, outputs, platform, crate::platform::wide_avx512());
+            done += hash_packed_tweak_groups_x86::<N, OUT>(inputs, counters, key, root_flags, outputs, plat, crate::platform::wide_avx512());
         }
 
         #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
@@ -765,56 +801,31 @@ fn hash_packed_tweak_neon<const N: usize, const OUT: usize>(
     let mut done = 0usize;
     let g11 = total / 11;
     if g11 > 0 {
-        let k11 = neon_packed_tweak_kernel(N);
-        crate::ran_kernel(k11 as *const ());
-        // Sound: AArch64 NEON is mandatory; `inputs`, `counters`, and `outputs` cover `11 * g11` lanes.
-        unsafe {
-            k11(inputs.as_ptr().cast(), g11 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
-        }
+        call_neon_tweak::<N, OUT, 11>(inputs, counters, key, root_flags, outputs, 0, g11);
         done = g11 * 11;
     }
     let rem = total - done;
     match rem {
         0..=2 => done,
         3 => {
-            let k4 = neon_x4_packed_tweak_kernel(N);
             if done > 0 {
-                let start = total - 4;
-                crate::ran_kernel(k4 as *const ());
-                // Sound: AArch64 NEON is mandatory; `done >= 11` guarantees `total >= 14 >= 4`,
-                // so slices cover 4 contiguous lanes from `start`; overlapping lane writes identical bytes.
-                unsafe {
-                    k4(inputs[start..].as_ptr().cast(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
-                }
+                call_neon_tweak::<N, OUT, 4>(inputs, counters, key, root_flags, outputs, total - 4, 1);
             } else {
-                packed_tweak_tail::<N, OUT, 4>(k4, inputs, counters, key, root_flags, outputs);
+                call_neon_tweak_tail::<N, OUT, 4>(inputs, counters, key, root_flags, outputs);
             }
             total
         }
         4 | 5 => {
-            let k4 = neon_x4_packed_tweak_kernel(N);
-            crate::ran_kernel(k4 as *const ());
-            // Sound: AArch64 NEON is mandatory; `rem >= 4` guarantees `inputs`, `counters`, and
-            // `outputs` cover 4 contiguous lanes starting at `done`.
-            unsafe {
-                k4(inputs[done..].as_ptr().cast(), 1, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast(), counters[done..].as_ptr());
-            }
+            call_neon_tweak::<N, OUT, 4>(inputs, counters, key, root_flags, outputs, done, 1);
             // At `rem == 5`, leave the 5th lane for scalar `compress_one_at` (overlaps on
             // out-of-order integer units beside NEON `x4`, beating `p11` padding by -20..-22%).
             done + 4
         }
         _ => {
-            let k11 = neon_packed_tweak_kernel(N);
             if done > 0 {
-                let start = total - 11;
-                crate::ran_kernel(k11 as *const ());
-                // Sound: AArch64 NEON is mandatory; `done >= 11` guarantees `total >= 11`,
-                // so slices cover 11 contiguous lanes from `start`; overlapping lanes write identical bytes.
-                unsafe {
-                    k11(inputs[start..].as_ptr().cast(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
-                }
+                call_neon_tweak::<N, OUT, 11>(inputs, counters, key, root_flags, outputs, total - 11, 1);
             } else {
-                packed_tweak_tail::<N, OUT, 11>(k11, inputs, counters, key, root_flags, outputs);
+                call_neon_tweak_tail::<N, OUT, 11>(inputs, counters, key, root_flags, outputs);
             }
             total
         }

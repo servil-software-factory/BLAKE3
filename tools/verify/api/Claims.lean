@@ -38,6 +38,9 @@ import Guarantee
 #print axioms OneBlock.Encode.invalid_width
 #print axioms OneBlock.instance_exists
 #print axioms Tweak.realized
+#print axioms Tweak.neon_spec
+#print axioms Tweak.after_spec
+#print axioms Tweak.groups_spec
 #print axioms Tweak.finish
 #print axioms Tweak.bad_width
 #print axioms Tweak.mismatch
@@ -144,6 +147,7 @@ import Guarantee
 #print axioms Guarantee.assumptions_consistent
 #print axioms Guarantee.zero_assumption_invariants
 #print axioms Guarantee.machine_checked_api
+#print axioms Guarantee.machine_checked_tweak
 #print axioms Guarantee.machine_checked_api_after_init
 #print axioms Guarantee.full_public_api
 #print axioms Guarantee.full_launch

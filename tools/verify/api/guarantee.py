@@ -79,7 +79,12 @@ PREMISES = {
     'Serial.Prefetch': (CHECKED, ARM, 'compiled `prefetch_cold(len, platform, false)` returns cleanly with zero panics, '
                                       'zero non-stack writes, bounded `prfm` loops (within `.text + 512 B` stride), and preserved AAPCS64 + x18 ABI '
                                       'across all 1025..=65535 lengths, both AArch64 platforms (NEON/SME2), and all DETECTED bits (probe build)'),
-    'Tweak.Groups': (ASSUMED, 'the grouped tweak kernel returns a bounded prefix of its row'),
+    'Tweak.Groups': (CHECKED, ARM, 'all 10 AArch64 packed-tweak kernels in the release archive (`neon_x4`, `neon_p11`, '
+                                   '`sme2_16`, `sme2_h19` at 16/32/64 B × 16/32 B outputs) inductively proved across '
+                                   'all 0..=isize::MAX valid slice groups (plus `groups=0` and SME2 `SVL!=16` refusal), '
+                                   'and all 32 thin leaf FFI shims (`call_sme2_tweak19`, `call_sme2_tweak`, `call_neon_tweak`, '
+                                   '`call_neon_tweak_tail`) checked against compiled release code (probe build); all Rust '
+                                   'dispatch above those four leaves is proved inside Lean (`TweakDispatch.lean`)'),
     'OneBlock.Short': (CHECKED, ARM, 'the AArch64 <= 32 B one-block kernels in the archive (`compress_at16`/`compress_at32`) return the requested 16- or 32-byte C2SP root prefix; `compress_one_at_le32` zero-pads and passes exact arguments for all lengths 0..=32 (probe build)'),
     'Dispatch.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
     # Lean-kernel-checked assumption records defined in `Guarantee.lean` (checked directly by
@@ -87,11 +92,11 @@ PREMISES = {
     'Guarantee.CallerObligation': (BUNDLE, ('Ready',)),
     'Guarantee.StdAxioms': (BUNDLE, ('HashAll.Flag',)),
     'Guarantee.MachineChecked': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
-                                          'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch')),
+                                          'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups')),
     'Guarantee.MachineChecked after startup': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
-                                                        'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch')),
-    'Guarantee.OpenAssumptions': (BUNDLE, ('Walk.Batches', 'Tweak.Groups')),
-    'Guarantee.OpenAssumptions after startup': (BUNDLE, ('Walk.Batches', 'Tweak.Groups')),
+                                                        'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups')),
+    'Guarantee.OpenAssumptions': (BUNDLE, ('Walk.Batches',)),
+    'Guarantee.OpenAssumptions after startup': (BUNDLE, ('Walk.Batches',)),
 }
 FAMILY = {'check.py': 'aarch64'}
 # A bundle that stands for a checked theorem: label -> (theorem, the definition its statement must name).

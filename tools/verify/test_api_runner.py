@@ -186,6 +186,35 @@ class ApiRunnerTests(unittest.TestCase):
             with self.subTest(broken=broken), self.assertRaises(AssertionError):
                 bind_dispatch(broken)
 
+    def test_tweak_closure_binding_is_exact_and_rejects_unexpected_fnonce(self):
+        from block import bind_tweak_closures
+        def mk_pair(clo, suf, ret_ty):
+            base = f"ffi_packed.hash_packed_tweak_after.{clo}.Insts."
+            once = base + f"CoreOpsFunctionFnOnce{suf}"
+            mut = base + f"CoreOpsFunctionFnMut{suf}"
+            return (
+                f"@[reducible]\ndef\n  {once}\n"
+                f"  (N : Std.Usize) (OUT : Std.Usize) : core.ops.function.FnOnce\n"
+                f"  (T N OUT) Args {ret_ty} := {{\n  call_once :=\n    {once}.call_once\n}}\n\n"
+                f"@[reducible]\ndef\n  {mut}\n"
+                f"  (N : Std.Usize) (OUT : Std.Usize) : core.ops.function.FnMut\n"
+                f"  (T N OUT) Args {ret_ty} := {{\n  FnOnceInst :=\n    {once}\n    N OUT\n"
+                f"  call_mut :=\n    {mut}.call_mut\n}}\n\n"
+            ).encode()
+        raw = (
+            mk_pair("closure", "TupleMut8SliceArrayU8OUTUsizeUsizeBool", "Bool")
+            + mk_pair("closure_1", "TupleMut8SliceArrayU8OUTUsizeUsizeTuple", "Unit")
+            + mk_pair("closure_2", "TupleMut8SliceArrayU8OUTTuple", "Unit")
+        )
+        bound = bind_tweak_closures(raw)
+        self.assertEqual(bound.count(b"FnMutWithRow OUT\n"), 3)
+        self.assertEqual(bound.count(b"FnOnceWithRow OUT\n"), 1)
+        self.assertEqual(bound.count(b"FnOnceWithRowUnit OUT\n"), 2)
+        self.assertNotIn(b"core.ops.function.FnOnce", bound)
+        self.assertNotIn(b"core.ops.function.FnMut", bound)
+        with self.assertRaises(AssertionError):
+            bind_tweak_closures(raw + b"core.ops.function.FnOnce extra")
+
     def test_dispatch_controls_require_the_disputed_operand_in_the_proof_error(self):
         import controls
         # Excerpts from the four actual failures. Exercise the entry point so
