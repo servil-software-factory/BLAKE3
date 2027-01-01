@@ -1,4 +1,4 @@
-# blake3-servil 0.21.0+dev, against blake3-servil 0.21.0
+# blake3-servil 0.22.0+b3-drw6731nksq9xeeg1ffvcp3q2dkams91hd2r8zy5rbcymmg3pn3h, against blake3-servil 0.21.0
 
 Major pre-1.0 milestone achieving **100% Lean 4 public-API verification** of
 `blake3-servil-core` (`89/89` public APIs, CI-enforced), **100% safe zero-copy

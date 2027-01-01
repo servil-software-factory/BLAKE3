@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil-multithreaded"
-version = "0.21.0+dev"
+version = "0.22.0+b3-drw6731nksq9xeeg1ffvcp3q2dkams91hd2r8zy5rbcymmg3pn3h"
 dependencies = [
  "blake3-servil-core",
  "libc",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil-core"
-version = "0.21.0+dev"
+version = "0.22.0+b3-drw6731nksq9xeeg1ffvcp3q2dkams91hd2r8zy5rbcymmg3pn3h"
 dependencies = [
  "blake3-servil-version",
  "libc",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil-version"
-version = "0.21.0+dev"
+version = "0.22.0+b3-drw6731nksq9xeeg1ffvcp3q2dkams91hd2r8zy5rbcymmg3pn3h"
 
 [[package]]
 name = "cfg-if"

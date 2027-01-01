@@ -17,7 +17,7 @@ correctness = "deny"
 name = "blake3-servil-core"
 # BLAKE3-Servil's own version series, from 0.1.0, based on upstream BLAKE3 1.8.7:
 # tools/gen-ver.py sets X.Y.Z+<commit> here and tags vX.Y.Z+<commit>.
-version = "0.21.0+dev"
+version = "0.22.0+b3-drw6731nksq9xeeg1ffvcp3q2dkams91hd2r8zy5rbcymmg3pn3h"
 authors = ["Jack O'Connor <oconnor663@gmail.com>", "Samuel Neves", "John Servil"]
 description = "A fast implementation of the BLAKE3 cryptographic hash function, with machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm Cortex-M"
 repository = "https://github.com/servil-software-factory/BLAKE3"
@@ -35,7 +35,7 @@ include = ["/src", "/c", "/build.rs", "/build", "/README.md", "/CHANGELOG.md", "
 [dependencies]
 # BUILD_VERSION, in a crate of its own: its build script reruns on every
 # edit, and the library's, which assembles the kernels, does not.
-blake3-servil-version = { version = "=0.21.0+dev", path = "version" }
+blake3-servil-version = { version = "=0.22.0+b3-drw6731nksq9xeeg1ffvcp3q2dkams91hd2r8zy5rbcymmg3pn3h", path = "version" }
 
 # The guard-page and self-test pipe tests on Linux, macOS, and the BSDs.
 [target.'cfg(unix)'.dev-dependencies]
