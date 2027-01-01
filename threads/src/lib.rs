@@ -673,8 +673,19 @@ pub mod throughput {
     /// }
     /// assert_eq!(hasher.finalize(), blake3_servil_multithreaded::convenience::hash(&input));
     /// ```
+    #[inline]
     pub fn update_multithreaded<'h>(hasher: &'h mut Hasher, input: &[u8]) -> &'h mut Hasher {
         crate::lanes::require();
+        // The short path first and inline, matching `hash_multithreaded`,
+        // `hash_blocks_multithreaded`, and `hash_many_multithreaded`: below
+        // `MIN_SPLIT_LEN - STAGE_LEN` (`496 KiB`, since `STAGE_LEN <= 16 KiB`
+        // on every target), `stage.len() + input.len()` can never reach
+        // `MIN_SPLIT_LEN`, so jump directly to `Hasher::update` without an
+        // out-of-line hop through `update_with_internal` or cold vtable
+        // materialization of `&lanes::subtree_halves`.
+        if input.len() < crate::lanes::MIN_SPLIT_LEN - 16 * crate::CHUNK_LEN {
+            return hasher.update(input);
+        }
         hasher.update_with_internal(input, crate::lanes::MIN_SPLIT_LEN, &crate::lanes::subtree_halves)
     }
 
