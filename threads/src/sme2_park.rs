@@ -39,8 +39,25 @@ impl<S: Sync + 'static> SlotRegistry<S> {
     }
 
     pub(crate) fn register(&self, source: &'static S) -> Option<usize> {
+        self.register_from(source, 0)
+    }
+
+    /// Register `source` starting right after the highest active slot (or at 0
+    /// when idle), so a fast caller finishing a one-shot job (`Work::Each`)
+    /// enqueues behind an older waiting caller instead of reclaiming slot 0
+    /// ahead of it under `TURN = 16`, without disturbing lowest-slot-first
+    /// cache locality for multi-level `MerkleTree` (`Work::Messages`) callers.
+    pub(crate) fn register_fifo(&self, source: &'static S) -> Option<usize> {
+        let active = self.active.0.load(Ordering::Relaxed);
+        let start = if active == 0 { 0 } else { (SLOTS - active.leading_zeros() as usize) % SLOTS };
+        self.register_from(source, start)
+    }
+
+    fn register_from(&self, source: &'static S, start: usize) -> Option<usize> {
         let ptr = source as *const S as *mut S;
-        let slot = (0..SLOTS).find(|&i| self.registered[i].compare_exchange(core::ptr::null_mut(), ptr, Ordering::SeqCst, Ordering::Relaxed).is_ok())?;
+        let slot = (0..SLOTS)
+            .map(|offset| (start + offset) % SLOTS)
+            .find(|&i| self.registered[i].compare_exchange(core::ptr::null_mut(), ptr, Ordering::SeqCst, Ordering::Relaxed).is_ok())?;
         self.active.0.fetch_or(1 << slot, Ordering::SeqCst);
         Some(slot)
     }

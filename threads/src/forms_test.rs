@@ -383,6 +383,25 @@ fn test_hash_each_multithreaded() {
         throughput::hash_each_slices_multithreaded(mode, &small_items, &mut sc);
         assert_eq!(sc, c);
     }
+    // Exercise both medium-large LPT (`MIN_SPLIT_LEN..alone_len`) and whole-pool
+    // (`>= alone_len`) collection regimes on every thread count.
+    let mut big_buf = vec![0u8; 3 << 20];
+    crate::test::paint_test_input(&mut big_buf);
+    let mut medium_lpt: Vec<&[u8]> = vec![&big_buf[..200], &big_buf[..600 << 10], &big_buf[..4096], &big_buf[..3 << 20], &big_buf[..768 << 10]];
+    for k in 0..16 {
+        medium_lpt.push(&big_buf[k..k + (128 << 10)]);
+    }
+    let whole_pool: [&[u8]; 3] = [&big_buf[..256 << 10], &big_buf[..768 << 10], &big_buf[1..1 + (256 << 10)]];
+    for batch in [medium_lpt.as_slice(), whole_pool.as_slice()] {
+        let mut got_blocks = vec![[0u8; OUT_LEN]; batch.len()];
+        let mut got_slices = vec![[0u8; OUT_LEN]; batch.len()];
+        let mut expected = vec![[0u8; OUT_LEN]; batch.len()];
+        throughput::hash_each_multithreaded(Mode::Plain, &crate::test::items(&crate::test::messages(batch), batch), &mut got_blocks);
+        throughput::hash_each_slices_multithreaded(Mode::Plain, batch, &mut got_slices);
+        throughput::hash_each_slices(Mode::Plain, batch, &mut expected);
+        assert_eq!(got_blocks, expected);
+        assert_eq!(got_slices, expected);
+    }
 }
 
 #[test]

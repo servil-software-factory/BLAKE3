@@ -854,19 +854,20 @@ pub mod throughput {
         crate::lanes::require();
         assert_eq!(items.len(), out.len(), "one digest per item");
         let tree = TreeHasher::new(mode);
-        let alone = |len: usize| len >= crate::lanes::MIN_SPLIT_LEN;
-        // The items that hash alone are set aside in the collection's
-        // call and hashed after, each over the whole pool. Compute the exact
-        // small-item byte total once in u128 so `lanes::hash_each` / `cut_items`
-        // never re-traverse the collection just to sum weights.
-        let small_bytes: u128 = items.iter().map(|i| if alone(i.len()) { 0 } else { i.len() as u128 }).sum();
-        if small_bytes < crate::lanes::MIN_SPLIT_LEN as u128 {
-            crate::lanes::hash_each_small(&tree, items, out);
+        let total_bytes: u128 = items.iter().map(|i| i.len() as u128).sum();
+        let alone_len = crate::lanes::each_alone_len(total_bytes);
+        // Only pull items >= `alone_len` (both >= `MIN_SPLIT_LEN` and at least
+        // one thread's fair share of the collection) out for whole-pool tree
+        // hashing; smaller items (including medium-large items like 768 KiB in
+        // a 35 MiB collection) hash concurrently in the single collection pass.
+        let pooled_bytes: u128 = items.iter().map(|i| if i.len() >= alone_len { 0 } else { i.len() as u128 }).sum();
+        if pooled_bytes < crate::lanes::MIN_SPLIT_LEN as u128 {
+            crate::lanes::hash_each_under(&tree, items, alone_len, out);
         } else {
-            crate::lanes::hash_each(&tree, items, small_bytes, out);
+            crate::lanes::hash_each(&tree, items, pooled_bytes, alone_len, out);
         }
         for (item, out) in items.iter().zip(out.iter_mut()) {
-            if alone(item.len()) {
+            if item.len() >= alone_len {
                 *out = *crate::lanes::hash_over_pool(&tree, item.as_bytes()).as_bytes();
             }
         }
@@ -886,15 +887,16 @@ pub mod throughput {
         crate::lanes::require();
         assert_eq!(items.len(), out.len(), "one digest per item");
         let tree = TreeHasher::new(mode);
-        let alone = |len: usize| len >= crate::lanes::MIN_SPLIT_LEN;
-        let small_bytes: u128 = items.iter().map(|i| if alone(i.len()) { 0 } else { i.len() as u128 }).sum();
-        if small_bytes < crate::lanes::MIN_SPLIT_LEN as u128 {
-            crate::lanes::hash_each_slices_small(&tree, items, out);
+        let total_bytes: u128 = items.iter().map(|i| i.len() as u128).sum();
+        let alone_len = crate::lanes::each_alone_len(total_bytes);
+        let pooled_bytes: u128 = items.iter().map(|i| if i.len() >= alone_len { 0 } else { i.len() as u128 }).sum();
+        if pooled_bytes < crate::lanes::MIN_SPLIT_LEN as u128 {
+            crate::lanes::hash_each_slices_under(&tree, items, alone_len, out);
         } else {
-            crate::lanes::hash_each_slices(&tree, items, small_bytes, out);
+            crate::lanes::hash_each_slices(&tree, items, pooled_bytes, alone_len, out);
         }
         for (item, out) in items.iter().zip(out.iter_mut()) {
-            if alone(item.len()) {
+            if item.len() >= alone_len {
                 *out = *crate::lanes::hash_over_pool(&tree, item).as_bytes();
             }
         }

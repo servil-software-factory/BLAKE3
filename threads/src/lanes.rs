@@ -402,7 +402,7 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
                 counter,
                 narrow: !plan.near() && input.len() >= NARROW_AVX512_MIN_LEN,
             };
-            pool.run_job(work, pieces.len(), own, threads, plan.near());
+            pool.run_job(work, pieces.len(), own, 0, threads, plan.near());
             drop(turn);
             let whole = pieces.len() - 1;
             // Sound: `pool.run_job` ran every piece `0..whole`, initializing each `cvs[i]`.
@@ -432,41 +432,57 @@ pub(crate) fn subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &
 
 enum RangeInput<'a> {
     Messages(crate::throughput::Batch<'a>),
-    Each(&'a [crate::throughput::Blocks<'a>]),
-    EachSlices(&'a [&'a [u8]]),
+    Each(&'a [crate::throughput::Blocks<'a>], usize),
+    EachSlices(&'a [&'a [u8]], usize),
 }
 
 /// Run a range-cut batch job (`Work::Messages` or `Work::Each`) over the pool,
-/// hashing serially on the calling thread if the pool is already busy.
+/// hashing serially on the calling thread if the pool is already busy. `cut`
+/// returns the count of leading pieces to claim one at a time (`single_prefix`).
 fn run_ranges(
     tree: &TreeHasher,
     kind: places::Kind,
     len: usize,
     input: RangeInput<'_>,
     outputs: &mut [[u8; crate::OUT_LEN]],
-    cut: impl FnOnce(&mut Vec<Piece>, usize),
+    cut: impl FnOnce(&mut Vec<Piece>, usize) -> usize,
 ) {
     let Some((pool, _caller)) = spare_pool() else {
         return match input {
             RangeInput::Messages(batch) => tree.hash_many(&batch, outputs),
-            RangeInput::Each(items) => hash_each_small(tree, items, outputs),
-            RangeInput::EachSlices(items) => hash_each_slices_small(tree, items, outputs),
+            RangeInput::Each(items, alone_len) => hash_each_under(tree, items, alone_len, outputs),
+            RangeInput::EachSlices(items, alone_len) => hash_each_slices_under(tree, items, alone_len, outputs),
         };
     };
     let plan = pool.plan(kind, len);
     with_scratch(
         |pieces| cut(pieces, plan.threads),
-        |(), pieces, _| {
+        |single_prefix, pieces, _| {
             let tree = tree.clone().on_this_core();
             let outputs = outputs.as_mut_ptr();
             let work = match input {
                 RangeInput::Messages(batch) => Work::Messages { batch, tree, pieces, outputs },
-                RangeInput::Each(items) => Work::Each { items, tree, pieces, outputs },
-                RangeInput::EachSlices(items) => Work::EachSlices { items, tree, pieces, outputs },
+                RangeInput::Each(items, _) => Work::Each { items, tree, pieces, outputs },
+                RangeInput::EachSlices(items, _) => Work::EachSlices { items, tree, pieces, outputs },
             };
-            pool.run_job(work, pieces.len(), 0, plan.threads, plan.near());
+            pool.run_job(work, pieces.len(), 0, single_prefix, plan.threads, plan.near());
         },
     )
+}
+
+/// Minimum single-item length pulled out of a parallel collection pass for
+/// dedicated whole-pool tree hashing (`hash_over_pool`): at least
+/// [`MIN_SPLIT_LEN`] and at least `total_bytes / (threads / 2).max(2)` (one
+/// physical-core share on 2-way SMT systems, capped at half the collection on
+/// 2-thread pools).
+#[inline]
+pub(crate) fn each_alone_len(total_bytes: u128) -> usize {
+    if total_bytes < (2 * MIN_SPLIT_LEN) as u128 {
+        return MIN_SPLIT_LEN;
+    }
+    let denom = (pool().threads / 2).max(2) as u128;
+    let share = usize::try_from(total_bytes / denom).unwrap_or(usize::MAX);
+    MIN_SPLIT_LEN.max(share)
 }
 
 /// The hashes of `batch`'s messages, two or more in MIN_SPLIT_LEN bytes
@@ -477,31 +493,31 @@ pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::B
     assert_eq!(Some(input.len()), slot.checked_mul(outputs.len()), "input holds one slot per output");
     let count = outputs.len();
     let footprint = input.len().saturating_add(count.saturating_mul(crate::OUT_LEN));
-    run_ranges(tree, places::Kind::Messages, footprint, RangeInput::Messages(batch), outputs, |pieces, threads| cut_messages(pieces, count, slot, threads));
-}
-
-/// [`crate::throughput::hash_each_multithreaded`]'s pool job: the items under
-/// MIN_SPLIT_LEN (totaling `small_bytes`), cut into ranges of about
-/// [`next_piece_len`] of the bytes that remain, each range hashed by one
-/// thread. An item of MIN_SPLIT_LEN or more is skipped here (its output slot
-/// left untouched) and hashed by the caller over the whole pool after.
-pub(crate) fn hash_each(tree: &TreeHasher, items: &[crate::throughput::Blocks<'_>], small_bytes: u128, out: &mut [[u8; crate::OUT_LEN]]) {
-    assert_eq!(items.len(), out.len(), "one output per item");
-    run_ranges(tree, places::Kind::Each, usize::try_from(small_bytes).unwrap_or(usize::MAX), RangeInput::Each(items), out, |pieces, threads| {
-        cut_items(pieces, items, small_bytes, threads, |item| {
-            let n = item.len();
-            if n >= MIN_SPLIT_LEN { 0 } else { n }
-        })
+    run_ranges(tree, places::Kind::Messages, footprint, RangeInput::Messages(batch), outputs, |pieces, threads| {
+        cut_messages(pieces, count, slot, threads);
+        0
     });
 }
 
-/// The hashes of a collection's items under MIN_SPLIT_LEN, on this
-/// thread, in `tree`'s mode: each run of them between the longer items
-/// is a collection of its own. An item of MIN_SPLIT_LEN or more is left
-/// as it was: the caller hashes it over the pool after.
-pub(crate) fn hash_each_small(tree: &TreeHasher, items: &[crate::throughput::Blocks<'_>], out: &mut [[u8; crate::OUT_LEN]]) {
+/// [`crate::throughput::hash_each_multithreaded`]'s pool job: items under
+/// `alone_len` (totaling `pooled_bytes`), with medium-large items
+/// (`MIN_SPLIT_LEN..alone_len`) dispatched first as dedicated single-item LPT
+/// pieces and smaller items (`< MIN_SPLIT_LEN`) cut into strictly disjoint
+/// guided ranges between them. Items `>= alone_len` are omitted here and hashed
+/// by the caller over the whole pool after.
+pub(crate) fn hash_each(tree: &TreeHasher, items: &[crate::throughput::Blocks<'_>], pooled_bytes: u128, alone_len: usize, out: &mut [[u8; crate::OUT_LEN]]) {
+    assert_eq!(items.len(), out.len(), "one output per item");
+    run_ranges(tree, places::Kind::Each, usize::try_from(pooled_bytes).unwrap_or(usize::MAX), RangeInput::Each(items, alone_len), out, |pieces, threads| {
+        cut_each_items(pieces, items, pooled_bytes, alone_len, threads, |item| item.len())
+    });
+}
+
+/// The hashes of a collection's items under `alone_len`, on this thread, in
+/// `tree`'s mode: each run between `>= alone_len` items is hashed as a
+/// collection of its own; `>= alone_len` items are left for whole-pool hashing.
+pub(crate) fn hash_each_under(tree: &TreeHasher, items: &[crate::throughput::Blocks<'_>], alone_len: usize, out: &mut [[u8; crate::OUT_LEN]]) {
     let mut start = 0;
-    for run in items.split(|item| item.len() >= MIN_SPLIT_LEN) {
+    for run in items.split(|item| item.len() >= alone_len) {
         tree.hash_each(run, &mut out[start..start + run.len()]);
         // Past the run and the longer item that ended it.
         start += run.len() + 1;
@@ -509,45 +525,69 @@ pub(crate) fn hash_each_small(tree: &TreeHasher, items: &[crate::throughput::Blo
 }
 
 /// Slice-native counterpart to [`hash_each`].
-pub(crate) fn hash_each_slices(tree: &TreeHasher, items: &[&[u8]], small_bytes: u128, out: &mut [[u8; crate::OUT_LEN]]) {
+pub(crate) fn hash_each_slices(tree: &TreeHasher, items: &[&[u8]], pooled_bytes: u128, alone_len: usize, out: &mut [[u8; crate::OUT_LEN]]) {
     assert_eq!(items.len(), out.len(), "one output per item");
-    run_ranges(tree, places::Kind::Each, usize::try_from(small_bytes).unwrap_or(usize::MAX), RangeInput::EachSlices(items), out, |pieces, threads| {
-        cut_items(pieces, items, small_bytes, threads, |item| {
-            let n = item.len();
-            if n >= MIN_SPLIT_LEN { 0 } else { n }
-        })
-    });
+    run_ranges(
+        tree,
+        places::Kind::Each,
+        usize::try_from(pooled_bytes).unwrap_or(usize::MAX),
+        RangeInput::EachSlices(items, alone_len),
+        out,
+        |pieces, threads| cut_each_items(pieces, items, pooled_bytes, alone_len, threads, |item| item.len()),
+    );
 }
 
-/// Slice-native counterpart to [`hash_each_small`].
-pub(crate) fn hash_each_slices_small(tree: &TreeHasher, items: &[&[u8]], out: &mut [[u8; crate::OUT_LEN]]) {
+/// Slice-native counterpart to [`hash_each_under`].
+pub(crate) fn hash_each_slices_under(tree: &TreeHasher, items: &[&[u8]], alone_len: usize, out: &mut [[u8; crate::OUT_LEN]]) {
     let mut start = 0;
-    for run in items.split(|item| item.len() >= MIN_SPLIT_LEN) {
+    for run in items.split(|item| item.len() >= alone_len) {
         tree.hash_each_slices(run, &mut out[start..start + run.len()]);
         // Past the run and the longer item that ended it.
         start += run.len() + 1;
     }
 }
 
-/// Cut `items` into consecutive ranges for `threads` threads, in order:
-/// each range takes items until it holds [`next_piece_len`] of the bytes
-/// that remain (one item at least, however long), so ranges shrink toward
-/// the end as subtree pieces do. Callers pass the exact pre-computed `u128`
-/// sum of `weight(item)` as `remaining` and 0 weight for items of
-/// MIN_SPLIT_LEN or more, which are hashed after over the pool.
-fn cut_items<I>(pieces: &mut Vec<Piece>, items: &[I], mut remaining: u128, threads: usize, weight: impl Fn(&I) -> usize) {
+/// Cut pooled collection items (`len < alone_len`) into strictly disjoint
+/// pieces: medium-large items (`MIN_SPLIT_LEN <= len < alone_len`) come first
+/// as single-item LPT pieces (largest first, returned count `single_prefix` so
+/// each is claimed individually by one thread), followed by guided ranges over
+/// the strictly disjoint `< MIN_SPLIT_LEN` runs between them.
+fn cut_each_items<I>(pieces: &mut Vec<Piece>, items: &[I], pooled_bytes: u128, alone_len: usize, threads: usize, len_of: impl Fn(&I) -> usize) -> usize {
+    let mut small_remaining = pooled_bytes;
+    if alone_len > MIN_SPLIT_LEN {
+        for (i, item) in items.iter().enumerate() {
+            let n = len_of(item);
+            if n >= MIN_SPLIT_LEN && n < alone_len {
+                pieces.push(Piece { offset: i, len: 1 });
+                small_remaining -= n as u128;
+            }
+        }
+        if pieces.len() > 1 {
+            pieces.sort_unstable_by(|a, b| len_of(&items[b.offset]).cmp(&len_of(&items[a.offset])).then_with(|| a.offset.cmp(&b.offset)));
+        }
+    }
+    let single_prefix = pieces.len();
     let mut start = 0;
     while start < items.len() {
-        let want = next_piece_len(usize::try_from(remaining).unwrap_or(usize::MAX), threads) as u128;
+        while start < items.len() && len_of(&items[start]) >= MIN_SPLIT_LEN {
+            start += 1;
+        }
+        if start == items.len() {
+            break;
+        }
+        let want = next_piece_len(usize::try_from(small_remaining).unwrap_or(usize::MAX), threads) as u128;
         let (mut end, mut bytes) = (start, 0u128);
-        while end < items.len() && (bytes < want || end == start) {
-            bytes += weight(&items[end]) as u128;
+        while end < items.len() && len_of(&items[end]) < MIN_SPLIT_LEN && (bytes < want || end == start) {
+            bytes += len_of(&items[end]) as u128;
             end += 1;
         }
-        remaining -= bytes;
+        small_remaining -= bytes;
         pieces.push(Piece { offset: start, len: end - start });
         start = end;
     }
+    // Debug-only: every pooled item `< alone_len` was accounted for exactly once.
+    debug_assert_eq!(small_remaining, 0);
+    single_prefix
 }
 
 /// Cut `count` messages in slots of `message_len` bytes into ranges for `threads`
@@ -706,14 +746,14 @@ impl Job<'_> {
                 let piece = pieces[index];
                 // Sound: this range of outputs belongs to piece `index` alone.
                 let digests = unsafe { piece_outputs(outputs, piece) };
-                hash_each_small(tree, &items[piece.offset..][..piece.len], digests);
+                tree.hash_each(&items[piece.offset..][..piece.len], digests);
             }
             Work::EachSlices { items, tree, pieces, outputs } => {
                 let outputs = *outputs;
                 let piece = pieces[index];
                 // Sound: this range of outputs belongs to piece `index` alone.
                 let digests = unsafe { piece_outputs(outputs, piece) };
-                hash_each_slices_small(tree, &items[piece.offset..][..piece.len], digests);
+                tree.hash_each_slices(&items[piece.offset..][..piece.len], digests);
             }
         }
     }
@@ -989,9 +1029,8 @@ fn cut_messages_vec(count: usize, message_len: usize, threads: usize) -> Vec<Pie
 #[cfg(test)]
 fn cut_items_vec(items: &[&[u8]], threads: usize) -> Vec<Piece> {
     let mut pieces = Vec::new();
-    let weight = |item: &&[u8]| if item.len() >= MIN_SPLIT_LEN { 0 } else { item.len() };
-    let total: u128 = items.iter().map(|item| weight(item) as u128).sum();
-    cut_items(&mut pieces, items, total, threads, weight);
+    let total: u128 = items.iter().map(|item| if item.len() >= MIN_SPLIT_LEN { 0 } else { item.len() as u128 }).sum();
+    cut_each_items(&mut pieces, items, total, MIN_SPLIT_LEN, threads, |item| item.len());
     pieces
 }
 
@@ -3587,16 +3626,16 @@ impl Pool {
     /// hashes pieces `0..own` on the kernels its turn gave it, back to back (the SME2
     /// thread's prefix; the workers' pieces start after it). A caller that
     /// finds no source slot free hashes every piece itself.
-    fn run_job(&self, work: Work, pieces: usize, own: usize, threads: usize, near: bool) {
+    fn run_job(&self, work: Work, pieces: usize, own: usize, single_prefix: usize, threads: usize, near: bool) {
         if pieces == 0 {
             return;
         }
         crate::ran(crate::Ran::Pool);
         #[cfg(test)]
         WAKES_WANTED.with(|w| w.set(None));
-        let job = Job { work };
         let source = sources::job_source();
-        let slot = source.register();
+        let slot = if matches!(work, Work::Each { .. } | Work::EachSlices { .. }) { source.register_fifo() } else { source.register() };
+        let job = Job { work };
         // Sound: the caller's frame outlives every access: it waits below,
         // and should it unwind before that (a bug in this crate), the
         // process ends rather than leaving workers reading a gone frame and
@@ -3607,7 +3646,7 @@ impl Pool {
         // Sound: `job` stays alive on this stack until `source.wait(target)`
         // returns (guaranteed even on unwind by `end_on_unwind`), and `source`
         // is this thread's exclusive one-shot job source.
-        let target = unsafe { source.publish_job(ptr, pieces, own, near) };
+        let target = unsafe { source.publish_job(ptr, pieces, own, single_prefix, near) };
         if slot.is_some() {
             // A worker for each piece past the caller's first (none for a
             // job of one past its own: a wake for none is nothing); for a
@@ -3824,6 +3863,10 @@ pub(crate) mod sources {
         /// claimed numbers' until `finish.finished` passes them.
         job: AtomicPtr<Job<'static>>,
         base: AtomicUsize,
+        /// Piece claims with `claimed < single_until` take one piece at a time
+        /// (`n = 1`), keeping LPT medium-large collection items on distinct
+        /// threads instead of letting `run_len` batch multiple onto one thread.
+        single_until: AtomicUsize,
         /// Whether the current job stays with the workers of its caller's
         /// place (when `places::stays_near` chose local placement).
         near: core::sync::atomic::AtomicBool,
@@ -3878,6 +3921,7 @@ pub(crate) mod sources {
                 action_run: None,
                 job: AtomicPtr::new(core::ptr::null_mut()),
                 base: AtomicUsize::new(0),
+                single_until: AtomicUsize::new(0),
                 near: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
                 room_bytes: AtomicUsize::new(0),
@@ -3907,6 +3951,11 @@ pub(crate) mod sources {
         /// Register for the workers: the slot, or None when all are taken.
         pub(crate) fn register(&'static self) -> Option<usize> {
             REGISTRY.register(self)
+        }
+
+        /// Register after the highest active slot for one-shot collection jobs.
+        pub(crate) fn register_fifo(&'static self) -> Option<usize> {
+            REGISTRY.register_fifo(self)
         }
 
         pub(crate) fn unregister(slot: usize) {
@@ -4034,15 +4083,18 @@ pub(crate) mod sources {
         /// This source must be a single-publisher job source, `own <= pieces`,
         /// and `job` (along with all buffers its pieces read/write) must stay
         /// valid until `self.wait(target)` returns.
-        pub(crate) unsafe fn publish_job(&self, job: *mut Job<'static>, pieces: usize, own: usize, near: bool) -> usize {
+        pub(crate) unsafe fn publish_job(&self, job: *mut Job<'static>, pieces: usize, own: usize, single_prefix: usize, near: bool) -> usize {
             let base = self.finish.published.load(Ordering::Relaxed);
             // Debug-only: `Source` holds exclusive ownership between sequential jobs.
             debug_assert_eq!(self.finish.finished_count(), base, "the last job is finished");
+            // Debug-only: caller-owned plus single-claim prefix stay within `pieces`.
+            debug_assert!(own.saturating_add(single_prefix) <= pieces, "single_prefix fits inside remaining pieces");
             let target = base.checked_add(pieces).expect("Source job counter overflow");
             assert!(target < crate::finish::SLEEPING, "Source job counter reached Finish::SLEEPING limit");
             self.near.store(near, Ordering::Relaxed);
             self.job.store(job, Ordering::Relaxed);
             self.base.store(base, Ordering::Relaxed);
+            self.single_until.store(base + own + single_prefix, Ordering::Relaxed);
             // No worker can claim a number yet (claimed == published), so
             // this store alone moves `claimed` past the caller's own pieces.
             self.claimed.store(base + own, Ordering::Relaxed);
@@ -4071,7 +4123,7 @@ pub(crate) mod sources {
                 if c >= p {
                     return None;
                 }
-                let n = Self::run_len(p - c, pool().threads);
+                let n = if c < self.single_until.load(Ordering::Relaxed) { 1 } else { Self::run_len(p - c, pool().threads) };
                 match self.claimed.compare_exchange_weak(c, c + n, Ordering::AcqRel, Ordering::Acquire) {
                     Ok(_) => return Some(Item::Pieces(self.job.load(Ordering::Relaxed), c - self.base.load(Ordering::Relaxed), n)),
                     Err(now) => c = now,
@@ -5261,7 +5313,7 @@ mod test {
         // Sound: `source` is an isolated test-only Source never registered in
         // the global pool registry; only our spawned worker thread claims it
         // without dereferencing the null job pointer.
-        let target = unsafe { source.publish_job(core::ptr::null_mut(), 1, 0, false) };
+        let target = unsafe { source.publish_job(core::ptr::null_mut(), 1, 0, 0, false) };
         // An unpark this thread received earlier would let one park()
         // return at once and hide a missing wake-up.
         std::thread::park_timeout(core::time::Duration::ZERO);
@@ -5584,18 +5636,66 @@ mod test {
         assert_eq!(cut_items_vec(&refs, 2), tiling(&[(1, 8), (1, 4), (1, 2), (2, 1)]));
         assert_eq!(cut_items_vec(&[], 4), Vec::<Piece>::new());
         // Weighted totals exceeding `usize::MAX` accumulate in `u128` and
-        // subtract cleanly back below the word boundary into exact cuts.
+        // subtract cleanly back below the word boundary into exact cuts: with
+        // `alone_len = usize::MAX`, the three huge items become single-item LPT
+        // prefix pieces and the trailing pair forms one small range.
         let mut pieces = Vec::new();
         let huge = [usize::MAX / 2, usize::MAX / 2, usize::MAX / 2, 1024, 1024];
         let huge_total: u128 = huge.iter().map(|&w| w as u128).sum();
-        cut_items(&mut pieces, &huge, huge_total, 4, |&w| w);
+        let single = cut_each_items(&mut pieces, &huge, huge_total, usize::MAX, 4, |&w| w);
+        assert_eq!(single, 3);
         assert_eq!(pieces, tiling(&[(3, 1), (1, 2)]));
-        // Large items (>= MIN_SPLIT_LEN) weigh zero when filtered by the caller
-        // and are covered alongside smaller items without overflowing.
+        // With `alone_len = MIN_SPLIT_LEN`, items >= MIN_SPLIT_LEN are excluded
+        // for separate whole-pool hashing and only the small tail is cut.
         pieces.clear();
         let small_total: u128 = huge.iter().map(|&n| if n >= MIN_SPLIT_LEN { 0 } else { n as u128 }).sum();
-        cut_items(&mut pieces, &huge, small_total, 4, |&n| if n >= MIN_SPLIT_LEN { 0 } else { n });
-        assert_eq!(pieces, vec![Piece { offset: 0, len: huge.len() }]);
+        let single = cut_each_items(&mut pieces, &huge, small_total, MIN_SPLIT_LEN, 4, |&n| n);
+        assert_eq!(single, 0);
+        assert_eq!(pieces, vec![Piece { offset: 3, len: 2 }]);
+        // Medium-large items (`MIN_SPLIT_LEN <= len < alone_len`) are emitted
+        // first in descending length order (LPT) as single-item pieces,
+        // `>= alone_len` items are excluded, and `< MIN_SPLIT_LEN` runs between
+        // them are cut into strictly disjoint ranges covering every pooled item
+        // exactly once.
+        pieces.clear();
+        let mixed = [1024, 600 << 10, 2048, 2 << 20, 900 << 10, 4096, 750 << 10];
+        let alone = 1 << 20;
+        let pooled: u128 = mixed.iter().filter(|&&n| n < alone).map(|&n| n as u128).sum();
+        let single = cut_each_items(&mut pieces, &mixed, pooled, alone, 4, |&n| n);
+        assert_eq!(single, 3);
+        assert_eq!(
+            pieces,
+            vec![
+                Piece { offset: 4, len: 1 },
+                Piece { offset: 6, len: 1 },
+                Piece { offset: 1, len: 1 },
+                Piece { offset: 0, len: 1 },
+                Piece { offset: 2, len: 1 },
+                Piece { offset: 5, len: 1 },
+            ]
+        );
+        // Source::take claims the `single_prefix` pieces one at a time even when
+        // `waiting >= 2 * threads`, then returns to guided `run_len` batches.
+        let source = sources::Source::new();
+        let total_pieces = (pool().threads * 4).max(16);
+        // Sound: local unshared test Source; job pointer is never dereferenced.
+        let target = unsafe { source.publish_job(core::ptr::null_mut(), total_pieces, 0, 3, false) };
+        let mut claimed = 0;
+        for expected_idx in 0..3 {
+            let Some(sources::Item::Pieces(_, idx, n)) = source.take() else { panic!("expected single-prefix piece") };
+            assert_eq!((idx, n), (expected_idx, 1), "LPT prefix pieces must be claimed one at a time");
+            claimed += n;
+        }
+        let Some(sources::Item::Pieces(_, idx, n)) = source.take() else { panic!("expected guided batch after prefix") };
+        assert_eq!(idx, 3);
+        assert_eq!(n, sources::Source::run_len_for_tests(total_pieces - 3, pool().threads));
+        claimed += n;
+        while let Some(sources::Item::Pieces(_, _, k)) = source.take() {
+            claimed += k;
+        }
+        assert_eq!(claimed, total_pieces);
+        source.finished(claimed);
+        source.wait(target);
         // The planner's clamped byte sum handles aliased totals past `usize::MAX`.
         let saturated = usize::try_from(huge_total).unwrap_or(usize::MAX);
         assert_eq!(saturated, usize::MAX);
@@ -5821,6 +5921,45 @@ mod test {
         sources::Source::unregister(next);
         assert!(!sources::Source::active(next) && sources::Source::active(first), "the second's slot alone cleared");
         sources::Source::unregister(first);
+    }
+
+    /// Re-registering while an older source is still active places the newcomer
+    /// after the highest active slot rather than reclaiming slot 0 ahead of it,
+    /// and wraps cleanly from slot `SLOTS - 1` back to slot `0`.
+    #[test]
+    fn test_slot_registry_places_newcomers_after_highest_active_slot() {
+        static ITEMS: [u8; crate::sme2_park::SLOTS] = [0; crate::sme2_park::SLOTS];
+        let reg: crate::sme2_park::SlotRegistry<u8> = crate::sme2_park::SlotRegistry::new();
+        let s0 = reg.register_fifo(&ITEMS[0]).expect("slot 0");
+        let s1 = reg.register_fifo(&ITEMS[1]).expect("slot 1");
+        assert_eq!((s0, s1), (0, 1));
+        reg.unregister(s0);
+        let s2 = reg.register_fifo(&ITEMS[2]).expect("slot after active slot 1");
+        assert_eq!(s2, 2, "newcomer must enqueue behind still-active slot 1");
+        reg.unregister(s1);
+        let s3 = reg.register_fifo(&ITEMS[3]).expect("slot after active slot 2");
+        assert_eq!(s3, 3, "newcomer must enqueue behind still-active slot 2");
+        reg.unregister(s2);
+        reg.unregister(s3);
+        // Plain `register` reclaims slot 0 (preserving lowest-slot-first locality
+        // for multi-level callers such as `MerkleTree`), while `register_fifo`
+        // starts at 0 when empty and wraps cleanly past `SLOTS - 1`.
+        let p0 = reg.register(&ITEMS[0]).expect("plain slot 0");
+        let p1 = reg.register(&ITEMS[1]).expect("plain slot 1");
+        assert_eq!((p0, p1), (0, 1));
+        reg.unregister(p0);
+        assert_eq!(reg.register(&ITEMS[2]), Some(0), "plain register reclaims lowest free slot");
+        reg.unregister(0);
+        reg.unregister(p1);
+        // Empty registry starts at slot 0 again, and filling up to SLOTS - 1 wraps to 0.
+        let mut held = Vec::new();
+        for item in &ITEMS {
+            held.push(reg.register_fifo(item).expect("free slot"));
+        }
+        assert_eq!(held, (0..crate::sme2_park::SLOTS).collect::<Vec<_>>());
+        assert!(reg.register_fifo(&ITEMS[0]).is_none(), "full registry returns None");
+        reg.unregister(0);
+        assert_eq!(reg.register_fifo(&ITEMS[0]), Some(0), "wrap past highest active slot SLOTS-1 lands at 0");
     }
 
     /// An idle worker's look for work lasts SPIN while a stream is open,
@@ -6103,7 +6242,7 @@ mod test {
             narrow: false,
         };
         let budget = tree_threads(24 * 1024, pool.threads, degree) - 1;
-        pool.run_job(work, 3, 0, budget + 1, false);
+        pool.run_job(work, 3, 0, 0, budget + 1, false);
         drop(own_turn);
         assert_eq!(wanted(), Some(2.min(budget)), "three pieces: two workers, or the budget");
         // Sound: `pool.run_job` initialized `cvs[0]` and `cvs[1]` above.
