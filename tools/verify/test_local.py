@@ -311,6 +311,52 @@ class LocalFormalVerifyTests(unittest.TestCase):
                 parsed = json.loads(out_j.getvalue())
                 self.assertEqual(parsed['profile'], 'fast')
 
+    def test_hexproof_profile_zero_z3_zero_clang_doctor_and_plan(self) -> None:
+        # Hexproof profile needs ZERO Z3 and ZERO clang/llvm-objdump/ld.lld!
+        env_min = _fake_env(z3_ok=False, z3_iso=False, z3_ver=None, clang_ok=False, objdump=None, ld_lld=None)
+        ok, errs, warns = verify_local.evaluate_doctor(env_min, profile='hexproof')
+        self.assertTrue(ok, errs)
+        self.assertEqual(warns, [])
+
+        # Missing curl fails closed (deduplicated to a single error even when Lean replay also missing).
+        env_nocurl = _fake_env(
+            z3_ok=False, z3_iso=False, clang_ok=False, objdump=None, ld_lld=None,
+            curl_ok=False, replay_ok=False,
+        )
+        ok_nc, errs_nc, _ = verify_local.evaluate_doctor(env_nocurl, profile='hexproof')
+        self.assertFalse(ok_nc)
+        self.assertEqual(sum(1 for e in errs_nc if '`curl` not found' in e), 1)
+        env_offline_ok = _fake_env(
+            z3_ok=False, z3_iso=False, clang_ok=False, objdump=None, ld_lld=None,
+            curl_ok=False, replay_ok=True,
+        )
+        self.assertTrue(
+            verify_local.evaluate_doctor(env_offline_ok, profile='hexproof', hexproof_dir=Path('/tmp/hp'))[0]
+        )
+
+        # Missing pinned nightly or missing Rust cross target fails closed in --doctor.
+        env_miss_tgt = _fake_env(z3_ok=False, z3_iso=False, clang_ok=False, objdump=None, ld_lld=None)
+        env_miss_tgt['rust']['missing_hexproof_targets'] = ['x86_64-unknown-linux-gnu']
+        ok_mt, errs_mt, _ = verify_local.evaluate_doctor(env_miss_tgt, profile='hexproof')
+        self.assertFalse(ok_mt)
+        self.assertTrue(any('x86_64-unknown-linux-gnu' in e for e in errs_mt))
+
+        env_no_nightly = _fake_env(z3_ok=False, z3_iso=False, clang_ok=False, objdump=None, ld_lld=None)
+        env_no_nightly['rust']['pinned_nightly_installed'] = False
+        ok_nn, errs_nn, _ = verify_local.evaluate_doctor(env_no_nightly, profile='hexproof')
+        self.assertFalse(ok_nn)
+        self.assertTrue(any('Pinned Rust toolchain' in e for e in errs_nn))
+
+        # Plan invokes tools/verify/hexproof.py with --controls and --hexproof-dir when given.
+        steps, skips = verify_local.build_plan(
+            env_min, profile='hexproof', controls=True, hexproof_dir=Path('/tmp/hp')
+        )
+        self.assertEqual(skips, [])
+        self.assertEqual([s.step_id for s in steps], ['hexproof-rlib'])
+        self.assertIn('tools/verify/hexproof.py', steps[0].cmd)
+        self.assertIn('--controls', steps[0].cmd)
+        self.assertIn('--hexproof-dir', steps[0].cmd)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -409,6 +409,7 @@ def collect_scorecard() -> dict:
         prove_output8 = import_module('prove_output8')
         prove_riscv = import_module('prove_riscv')
         prove_thumb = import_module('prove_thumb')
+        hexproof_mod = import_module('hexproof')
 
         n_hybrid = len(prove_hybrid.cases(set()))
         sme2_all = prove_sme2.cases(_MatchAll())
@@ -603,6 +604,16 @@ def collect_scorecard() -> dict:
             'riscv': riscv_spec,
             'kernels': kernel_rows,
         },
+        'layer4': {
+            'driver': 'tools/verify/hexproof.py',
+            'opt_in_local_only': True,
+            'hexproof_commit': hexproof_mod.HEXPROOF_COMMIT,
+            'lean_version': hexproof_mod.LEAN_VERSION,
+            'arm64_rlib_kernels': len(hexproof_mod.ARM64_RLIB_KERNELS),
+            'x86_linux_rlib_kernels': len(hexproof_mod.X86_RLIB_KERNELS),
+            'x86_darwin_rlib_kernels': len(hexproof_mod.X86_DARWIN_RLIB_KERNELS),
+            'distinct_entry_points': hexproof_mod.DISTINCT_ENTRY_POINTS,
+        },
     }
 
 
@@ -612,6 +623,7 @@ def render_markdown(data: dict) -> str:
     l1 = data['layer1']
     l2 = data['layer2']
     l3 = data['layer3']
+    l4 = data['layer4']
     prem = l2['premises']
 
     lines: list[str] = [
@@ -702,6 +714,26 @@ def render_markdown(data: dict) -> str:
     for row in l3['kernels']:
         drvs = ', '.join(f'`{d}`' for d in row['drivers'])
         lines.append(f'| {row["isa"]} | {drvs} | {row["metric"]} | {row["scope"]} |')
+
+    lines.extend([
+        '',
+        '## Layer 4 — Pure-Lean Machine-Code Verification (`Hexproof`, opt-in local profile)',
+        '',
+        (
+            f'Pinned `Hexproof` revision `{l4["hexproof_commit"][:12]}` (Lean `v{l4["lean_version"]}`, '
+            'dual-replayed by `leanchecker` + `leanchecker-paranoid` under strictly '
+            '`[propext, Classical.choice, Quot.sound]`, zero Z3, zero `llvm-objdump`, zero Python lifters) '
+            f'audits shipped Cargo `--release` `.rlib` archives via `{l4["driver"]}` '
+            '(`tools/verify/local.py --profile hexproof`; opt-in local profile, not yet part of `--profile full` or CI):'
+        ),
+        '',
+        '| Release `.rlib` Target | Verified Kernels | Model & Scope |',
+        '| --- | ---: | --- |',
+        f'| `aarch64-apple-darwin` (`--arm64-rlib`, default) | **{l4["arm64_rlib_kernels"]}** | Pure-Lean Arm64 scalar, NEON, and 6/6 = 100% of `c/blake3_sme2_aarch64.S` |',
+        f'| `x86_64-unknown-linux-gnu` (`--x86-rlib`, default) | **{l4["x86_linux_rlib_kernels"]}** | 100% lifted onto Anthropic\'s `X86.instructionCycle` (SSE4.1/AVX2/AVX-512, Intel CET `endbr64`, 6/6 = 100% of `c/blake3_chunk_root_x86-64_unix.S`) |',
+        f'| `x86_64-apple-darwin` (`--x86-darwin-rlib`, optional `--target all-with-x86-darwin`) | **{l4["x86_darwin_rlib_kernels"]}** | 100% lifted onto Anthropic\'s `X86.instructionCycle` (optional macOS Mach-O 64 `.rlib` subset) |',
+        f'| **Total distinct release entry points** | **{l4["distinct_entry_points"]}** | Exact code + `.rodata` + relocation-set pinning directly on compiled `.rlib` bytes |',
+    ])
 
     lines.extend([
         '',

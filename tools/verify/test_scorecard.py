@@ -68,6 +68,11 @@ class ScorecardTests(unittest.TestCase):
         )
         self.assertGreater(len(data['layer3']['thumb_proved']), 0)
         self.assertEqual(len(data['layer3']['thumb_proved']), len(data['layer3']['thumb_exported']))
+        self.assertEqual(data['layer4']['driver'], 'tools/verify/hexproof.py')
+        self.assertEqual(
+            data['layer4']['distinct_entry_points'],
+            data['layer4']['arm64_rlib_kernels'] + data['layer4']['x86_linux_rlib_kernels'],
+        )
 
     def test_fails_closed_on_unregistered_prove_driver(self) -> None:
         real_glob = Path.glob

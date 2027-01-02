@@ -18,6 +18,10 @@ Profiles:
            hybrid, SME2, packed, output), x86-64 (SSE4.1/AVX2/AVX-512/Zen 5, loop
            induction, packed, output), RISC-V 64 (RV64I, RVV Zve32x/Zvkb), and
            Arm Cortex-M (Thumb-2, Helium MVE); optional --mutants, --cross-check.
+  hexproof Pure-Lean 4 machine-code verification via Hexproof (tools/verify/hexproof.py):
+           dual-replays all proofs in Lean 4.36.0 (`leanchecker` + `leanchecker-paranoid`)
+           and audits shipped Cargo `--release` `.rlib` archives (18 Arm64 + 10 x86-64
+           lifted onto Anthropic's `X86.instructionCycle`), requiring zero Z3 and zero clang.
   full     fast -> api -> kernels in strict serial order.
 
 Examples:
@@ -53,11 +57,13 @@ if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))
 
 import check_mir_drops  # noqa: E402
+import hexproof as hexproof_runner  # noqa: E402
 import run as api_run  # noqa: E402
 
 PINNED_NIGHTLY = api_run.RUST_TOOLCHAIN
 SUPPORTED_API_HOSTS = set(api_run.ARCHIVES.keys())
 STANDARD_MIR_TARGETS = sorted({spec[0] for spec in check_mir_drops.STANDARD_SPECS})
+HEXPROOF_DEFAULT_TARGETS = (hexproof_runner.ARM64_TARGET, hexproof_runner.X86_LINUX_TARGET)
 MIN_Z3_VERSION = (4, 15, 0)
 MIN_CLANG_MAJOR = 17
 MIN_FULL_X86_RAM_GIB = 24.0
@@ -330,11 +336,17 @@ def probe_environment(*, progress: bool = False) -> dict:
     has_rustup = (rc_rustup == 0)
     has_pinned_nightly = has_rustup and (PINNED_NIGHTLY in out_rustup)
     missing_mir_targets: list[str] = []
+    missing_hexproof_targets: list[str] = list(HEXPROOF_DEFAULT_TARGETS)
     if has_rustup:
         rc_t, out_t = _run_probe(['rustup', 'target', 'list', '--installed'], cwd=ROOT)
         if rc_t == 0:
             installed_t = {ln.strip() for ln in out_t.splitlines() if ln.strip()}
             missing_mir_targets = [t for t in STANDARD_MIR_TARGETS if t not in installed_t]
+        if has_pinned_nightly:
+            rc_hp, out_hp = _run_probe(['rustup', 'target', 'list', '--toolchain', PINNED_NIGHTLY, '--installed'], cwd=ROOT)
+            if rc_hp == 0:
+                installed_hp = {ln.strip() for ln in out_hp.splitlines() if ln.strip()}
+                missing_hexproof_targets = [t for t in HEXPROOF_DEFAULT_TARGETS if t not in installed_hp]
     tick()
 
     qemu_riscv = os.environ.get('RISCV_QEMU') or shutil.which('qemu-riscv64')
@@ -375,6 +387,7 @@ def probe_environment(*, progress: bool = False) -> dict:
             'pinned_nightly': PINNED_NIGHTLY,
             'pinned_nightly_installed': has_pinned_nightly,
             'missing_mir_targets': missing_mir_targets,
+            'missing_hexproof_targets': missing_hexproof_targets,
         },
         'api_tools': {
             'curl': shutil.which('curl'),
@@ -416,6 +429,7 @@ def evaluate_doctor(
     darwin_kernels: bool = False,
     mutants: bool = False,
     cross_check: bool = False,
+    hexproof_dir: Path | None = None,
 ) -> tuple[bool, list[str], list[str]]:
     """Return `(ready, errors, warnings)` for the requested profile and flags."""
     errors: list[str] = []
@@ -423,6 +437,7 @@ def evaluate_doctor(
     need_fast = profile in ('fast', 'full')
     need_api = profile in ('api', 'full')
     need_kernels = profile in ('kernels', 'full')
+    need_hexproof = profile == 'hexproof'
     is_darwin = env_info['host']['os'] == 'Darwin'
 
     if darwin_kernels and not is_darwin:
@@ -545,6 +560,40 @@ def evaluate_doctor(
         if cross_check and is_darwin and isa in ('all', 'aarch64'):
             errors.append("`tools/verify/cross_check.py` requires Linux ELF shared-library compilation (`cc -shared` fails on macOS).")
 
+    if need_hexproof:
+        if not env_info['rust']['rustup_ok'] or not env_info['rust']['cargo_ok']:
+            errors.append("`rustup` and `cargo` are required by `tools/verify/hexproof.py`.")
+        else:
+            if not env_info['rust'].get('pinned_nightly_installed', False):
+                errors.append(
+                    f"Pinned Rust toolchain `{PINNED_NIGHTLY}` is not installed (required by `tools/verify/hexproof.py`; "
+                    f"install via `rustup toolchain install {PINNED_NIGHTLY} --profile minimal` or `tools/verify/api/run.py --bootstrap-only`)."
+                )
+            else:
+                miss_hp = env_info['rust'].get('missing_hexproof_targets') or []
+                if miss_hp:
+                    errors.append(
+                        f"`tools/verify/hexproof.py` is missing Rust cross target(s) on `{PINNED_NIGHTLY}`: {', '.join(miss_hp)} "
+                        f"(install via `rustup target add --toolchain {PINNED_NIGHTLY} {' '.join(miss_hp)}`)."
+                    )
+        api_t = env_info['api_tools']
+        need_curl_archive = hexproof_dir is None
+        need_lean_bootstrap = not env_info['lean']['replay_ok']
+        if need_lean_bootstrap and not env_info['host']['api_host_supported']:
+            errors.append(
+                f"Host `{env_info['host']['os']} {env_info['host']['arch']}` lacks both local `leanchecker-paranoid` "
+                "and a pinned Lean 4.36.0 archive in `tools/verify/api/run.py`."
+            )
+        if (need_curl_archive or need_lean_bootstrap) and not api_t['curl']:
+            reasons = []
+            if need_curl_archive:
+                reasons.append("fetch pinned Hexproof archive unless `--hexproof-dir` is given")
+            if need_lean_bootstrap:
+                reasons.append("provision pinned Lean 4.36.0")
+            errors.append(f"`curl` not found (required by `tools/verify/hexproof.py` to {' and '.join(reasons)}).")
+        if need_lean_bootstrap and not api_t['zstd']:
+            errors.append("`zstd` not found (required to provision pinned Lean 4.36.0 for `hexproof`).")
+
     return not errors, errors, warnings
 
 
@@ -565,6 +614,7 @@ def build_plan(
     cross_check: bool = False,
     require_closed: bool = False,
     darwin_kernels: bool = False,
+    hexproof_dir: Path | None = None,
 ) -> tuple[list[Step], list[str]]:
     """Build `(steps, skip_notices)` for the chosen profile and flags."""
     py = sys.executable
@@ -622,6 +672,18 @@ def build_plan(
             'api-proofs', 'api',
             'Rust-to-C2SP Lean 4 API proofs (dev + release, leanchecker + leanchecker-paranoid, premise ledger)',
             tuple(api_cmd), env_mode='api',
+        ))
+
+    if profile == 'hexproof':
+        hp_cmd = [py, '-I', '-B', 'tools/verify/hexproof.py']
+        if hexproof_dir is not None:
+            hp_cmd.extend(['--hexproof-dir', str(hexproof_dir)])
+        if controls:
+            hp_cmd.append('--controls')
+        steps.append(Step(
+            'hexproof-rlib', 'hexproof',
+            "Pure-Lean 4 machine-code verification of Arm64 (18) + x86-64 Anthropic X86.instructionCycle (10) release .rlib kernels",
+            tuple(hp_cmd), env_mode='api',
         ))
 
     if profile in ('kernels', 'full'):
@@ -862,10 +924,15 @@ def _validate_flag_combinations(args: argparse.Namespace, *, host_os: str | None
         errs.append('`--x86-representative` cannot be combined with `--x86-no-wide` or `--darwin-kernels`.')
     if args.darwin_kernels and host_os is not None and host_os != 'Darwin':
         errs.append('`--darwin-kernels` is only valid on macOS hosts (on Linux, use `--x86-no-wide` to skip wide x86 cases).')
+    if args.profile not in ('api', 'full', 'hexproof'):
+        if args.controls:
+            errs.append(f'`--controls` only applies to `--profile api`, `--profile hexproof`, or `--profile full` (selected: `{args.profile}`).')
     if args.profile not in ('api', 'full'):
-        for flag, active in (('--controls', args.controls), ('--require-closed', args.require_closed), ('--no-arm-chunk', args.no_arm_chunk)):
+        for flag, active in (('--require-closed', args.require_closed), ('--no-arm-chunk', args.no_arm_chunk)):
             if active:
                 errs.append(f'`{flag}` only applies to `--profile api` or `--profile full` (selected: `{args.profile}`).')
+    if args.profile != 'hexproof' and getattr(args, 'hexproof_dir', None) is not None:
+        errs.append(f'`--hexproof-dir` only applies to `--profile hexproof` (selected: `{args.profile}`).')
     if args.profile not in ('fast', 'full'):
         for flag, active in (('--no-mir', args.no_mir), ('--install-targets', args.install_targets)):
             if active:
@@ -876,7 +943,7 @@ def _validate_flag_combinations(args: argparse.Namespace, *, host_os: str | None
 def main(argv: list[str] | None = None) -> int:
     default_jobs = min(4, os.cpu_count() or 1)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--profile', choices=('fast', 'api', 'kernels', 'full'), default='fast',
+    parser.add_argument('--profile', choices=('fast', 'api', 'kernels', 'hexproof', 'full'), default='fast',
                         help='formal verification profile to check or run (default: fast)')
     parser.add_argument('--isa', choices=('all', 'aarch64', 'x86', 'riscv', 'thumb'), default='all',
                         help='ISA filter for `--profile kernels`/`full` (default: all)')
@@ -905,6 +972,7 @@ def main(argv: list[str] | None = None) -> int:
                         help='[reduced coverage, macOS only] omit Linux-only `prove_hybrid.py` (579 cases) and `prove_x86.py` wide cases (55 cases); runs all other kernels including SME2')
     parser.add_argument('--mutants', action='store_true', help='include `tools/verify/mutants.py` planted assembly fault controls (Linux only)')
     parser.add_argument('--cross-check', action='store_true', help='include matching host-CPU / QEMU instruction-model cross-checks')
+    parser.add_argument('--hexproof-dir', type=Path, default=None, help='local Hexproof checkout for offline `--profile hexproof` runs')
     parser.add_argument('--log-dir', type=Path, default=None, help='fresh non-existent directory outside checkout for per-step logs and summary.json')
     parser.add_argument('--continue-on-error', action='store_true', help='run remaining steps after a failure and print full summary')
     args = parser.parse_args(argv)
@@ -927,6 +995,7 @@ def main(argv: list[str] | None = None) -> int:
         darwin_kernels=args.darwin_kernels,
         mutants=args.mutants,
         cross_check=args.cross_check,
+        hexproof_dir=args.hexproof_dir,
     )
     if args.doctor:
         if args.json:
@@ -951,6 +1020,7 @@ def main(argv: list[str] | None = None) -> int:
         cross_check=args.cross_check,
         require_closed=args.require_closed,
         darwin_kernels=args.darwin_kernels,
+        hexproof_dir=args.hexproof_dir,
     )
     if args.list:
         if args.json:

@@ -76,6 +76,17 @@ All **13** `tools/verify/prove_*.py` drivers are accounted for below:
 | RISC-V 64 (RV64I + RVV) | `prove_riscv.py` | scalar + `rvv_vlenb` (128,256,512+symbolic) + 2 RVV kernels x (34 concrete + 17 parametric `VLEN>=512`) cases | Scalar complete; RVV proved at VLEN 128 (`vl` 1..4), VLEN 256 (`vl` 1..8), VLEN 512 (`vl` 1..16), parametric VLEN >= 512 (`vl` 1..16); complete for all crate-callable shapes (`vl <= min(VLEN/32, 16)`) |
 | Arm Cortex-M (Thumb-2 + MVE) | `prove_thumb.py` | 9/9 exported `.global` entries proved + planted fault control | 9/9 exported Cortex-M entry points proved |
 
+## Layer 4 — Pure-Lean Machine-Code Verification (`Hexproof`, opt-in local profile)
+
+Pinned `Hexproof` revision `c19b25ab211b` (Lean `v4.36.0`, dual-replayed by `leanchecker` + `leanchecker-paranoid` under strictly `[propext, Classical.choice, Quot.sound]`, zero Z3, zero `llvm-objdump`, zero Python lifters) audits shipped Cargo `--release` `.rlib` archives via `tools/verify/hexproof.py` (`tools/verify/local.py --profile hexproof`; opt-in local profile, not yet part of `--profile full` or CI):
+
+| Release `.rlib` Target | Verified Kernels | Model & Scope |
+| --- | ---: | --- |
+| `aarch64-apple-darwin` (`--arm64-rlib`, default) | **18** | Pure-Lean Arm64 scalar, NEON, and 6/6 = 100% of `c/blake3_sme2_aarch64.S` |
+| `x86_64-unknown-linux-gnu` (`--x86-rlib`, default) | **10** | 100% lifted onto Anthropic's `X86.instructionCycle` (SSE4.1/AVX2/AVX-512, Intel CET `endbr64`, 6/6 = 100% of `c/blake3_chunk_root_x86-64_unix.S`) |
+| `x86_64-apple-darwin` (`--x86-darwin-rlib`, optional `--target all-with-x86-darwin`) | **8** | 100% lifted onto Anthropic's `X86.instructionCycle` (optional macOS Mach-O 64 `.rlib` subset) |
+| **Total distinct release entry points** | **28** | Exact code + `.rodata` + relocation-set pinning directly on compiled `.rlib` bytes |
+
 ---
 
 Regenerate after modifying proof suites, kernel provers, MIR Drop allowlists, or `guarantee.py` premises:

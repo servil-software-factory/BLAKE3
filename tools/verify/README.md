@@ -15,6 +15,8 @@ premises), and the universal `2^{129}`-state x86-64 CPUID/XCR0 feature lattice.
 Commands:
 
     python3 tools/verify/local.py --doctor              # inspect local tools, targets, and RAM without running proofs
+    python3 tools/verify/local.py --profile hexproof    # opt-in pure-Lean 4 machine-code verification of Arm64 (18) + x86-64 Anthropic X86.instructionCycle (10) release .rlib archives (zero Z3, zero clang)
+    python3 tools/verify/hexproof.py --controls         # pinned Hexproof dual replay + 28/28 .rlib audit + 1-bit planted-fault negative controls
     python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, c1u, b1, b1_32, k2-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (579 cases)
     python3 tools/verify/prove_hybrid.py c1 c1u        # 68 cases, all four one-block alias combinations per kernel
     python3 tools/verify/prove_sme2.py [KERNEL...]     # c/blake3_sme2_aarch64.S: chunks, chunks_at, messages, parents, xof, and the chunk and parent kernels at every group count (36 cases, minutes); c/blake3_sme2_hybrid_aarch64.S: chunks_x2 (2 cases, 2 min)
