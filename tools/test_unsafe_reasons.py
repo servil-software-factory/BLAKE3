@@ -17,14 +17,14 @@ class Reasons(unittest.TestCase):
         self.assertEqual(ur.without_reason(text), [(3, "let a = unsafe { *p };"), (5, "unsafe impl Send for X {}")])
 
     def test_a_reason_too_far_above_does_not_count(self):
-        text = "// Sound: once.\n" + "let x = 1;\n" * ur.REACH + "let a = unsafe { *p };\n"
-        self.assertEqual([n for n, _ in ur.without_reason(text)], [ur.REACH + 2])
-        text = "// Sound: once.\n" + "let x = 1;\n" * (ur.REACH - 1) + "let a = unsafe { *p };\n"
+        text = "fn f() {\n// Sound: once.\n" + "let x = 1;\n" * ur.REACH + "let a = unsafe { *p };\n}\n"
+        self.assertEqual([n for n, _ in ur.without_reason(text)], [ur.REACH + 3])
+        text = "fn f() {\n// Sound: once.\n" + "let x = 1;\n" * (ur.REACH - 1) + "let a = unsafe { *p };\n}\n"
         self.assertEqual(ur.without_reason(text), [])
 
     def test_the_word_in_code_or_a_string_is_no_reason(self):
-        text = 'let s = "Sound: no";\nlet a = unsafe { *p };\n'
-        self.assertEqual([n for n, _ in ur.without_reason(text)], [2])
+        text = 'fn f() {\nlet s = "Sound: no";\nlet a = unsafe { *p };\n}\n'
+        self.assertEqual([n for n, _ in ur.without_reason(text)], [3])
 
     def test_unsafe_fn_and_comments_are_not_blocks_and_tests_are_not_held(self):
         text = "// unsafe { in a comment }\npub unsafe fn f() {}\n#[cfg(test)]\nmod test {\n    fn t() { unsafe { g() } }\n}\n"
@@ -867,7 +867,7 @@ class Reasons(unittest.TestCase):
         # Direct mask checks (#592): verify fn-pointer type & `<` rewind leave
         # the shipped sibling token unmasked (not merely a later line).
         self.assertIn("u8", ur.mask_test_items("struct S(# [cfg(test)] fn(), u8);"))
-        self.assertIn("b: 1", ur.mask_test_items("Flags { #[cfg(test)] a: n < 8, b: 1 }"))
+        self.assertIn("b: 1", ur.mask_test_items("fn f() { let _ = Flags { #[cfg(test)] a: n < 8, b: 1 }; }"))
         # Match arm `<` guard followed by `>` guard, call args with `<` / `>`,
         # and sibling methods inside a one-line `impl` / `mod` (#592).
         match_guard = (
@@ -946,6 +946,270 @@ class Reasons(unittest.TestCase):
             "// Sound: p is live.\nfn f(c: bool, p: *const u8) -> u8 { if c { return 0; } unsafe { *p } }\n",
         ):
             self.assertEqual(ur.without_reason(good_extra), [], good_extra)
+
+    def test_syntax_error_fails_closed_and_macro_rules_checked(self):
+        # Syntax error must fail closed (raise RuntimeError), never silently pass.
+        with self.assertRaises(RuntimeError):
+            ur.without_reason("fn broken( { unsafe { *p } }")
+        # `unsafe { ... }`, `unsafe impl`, and `debug_assert!` inside `macro_rules!`
+        # and custom macro call `TokenStream`s are caught by `rustc`'s AST.
+        macro_bad = (
+            "macro_rules! m {\n"
+            "    ($p:expr) => {{\n"
+            "        unsafe { *$p };\n"
+            "        debug_assert!(!$p.is_null());\n"
+            "        unsafe impl Send for Foo {}\n"
+            "    }};\n"
+            "}\n"
+            "fn caller(p: *const u8) { assert_eq!(unsafe { *p }, 0); }\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(macro_bad)], [3, 5, 8])
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(macro_bad)], [4])
+        # String/raw-string/byte-string/C-string literals inside macro args never spoof comments.
+        macro_spoof = (
+            "fn caller(p: *const u8) {\n"
+            '    let _ = m!(r#"// Sound: spoof"#, b"/* Sound: spoof */", c"// Debug-only: spoof");\n'
+            "    unsafe { *p };\n"
+            "    debug_assert!(true);\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(macro_spoof)], [3])
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(macro_spoof)], [4])
+
+        # Rule 2 adversarial reproducers (Wave 6B):
+        # 1. Comments or string literals inside `#[cfg(...)]` must NEVER spoof `cfg(test)`.
+        for cfg_spoof in (
+            "#[cfg(all(not(test /* ), test, ( */)))]\npub fn shipped(p: *const u8) -> u8 {\n    debug_assert!(!p.is_null());\n    unsafe { *p }\n}\n",
+            "#[cfg(/* (all(test, */ all(not(test)))]\npub fn shipped(p: *const u8) -> u8 {\n    debug_assert!(!p.is_null());\n    unsafe { *p }\n}\n",
+            '#[cfg(all(not(feature = "), test, foo(")))]\npub fn shipped(p: *const u8) -> u8 {\n    debug_assert!(!p.is_null());\n    unsafe { *p }\n}\n',
+            "#![cfg(all(not(test /* ), test, ( */)))]\npub fn shipped(p: *const u8) -> u8 {\n    debug_assert!(!p.is_null());\n    unsafe { *p }\n}\n",
+        ):
+            self.assertEqual([n for n, _ in ur.debug_assert_without_reason(cfg_spoof)], [3], cfg_spoof)
+            self.assertEqual([n for n, _ in ur.without_reason(cfg_spoof)], [4], cfg_spoof)
+
+        # 2. Inner method's `// Sound:` must NOT excuse an undocumented enclosing `unsafe impl`,
+        #    and an inner `unsafe` block's `// Sound:` must NOT excuse an outer `unsafe` block.
+        impl_inner_sound = (
+            "pub struct S;\n"
+            "pub unsafe trait T { fn read(&self, p: *const u8) -> u8; }\n"
+            "unsafe impl T for S {\n"
+            "    fn read(&self, p: *const u8) -> u8 {\n"
+            "        // Sound: p is valid.\n"
+            "        unsafe { *p }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(impl_inner_sound)], [3])
+        nested_unsafe = (
+            "pub fn f(p: *const u8, q: *const u8) -> u8 {\n"
+            "    unsafe {\n"
+            "        let a = *p;\n"
+            "        // Sound: q is valid.\n"
+            "        let b = unsafe { *q };\n"
+            "        a + b\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(nested_unsafe)], [2])
+
+        # 3. `#[cfg(test)] let _x = 1; /* ... */` (`StmtKind::Let` in Rust 2024) must
+        #    blank its trailing multi-line block comment too.
+        cfg_let_trailing = (
+            "pub fn f(p: *const u8) -> u8 {\n"
+            "    #[cfg(test)] let _x = 1; /*\n"
+            "    Sound: test-only comment!\n"
+            "    Debug-only: test-only comment!\n"
+            "    */\n"
+            "    debug_assert!(!p.is_null());\n"
+            "    unsafe { *p }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(cfg_let_trailing)], [6])
+        self.assertEqual([n for n, _ in ur.without_reason(cfg_let_trailing)], [7])
+
+        # 4. Trailing `Debug-only:` on one `debug_assert!` must NOT excuse the next line
+        #    or a comma-separated sibling on the same line.
+        da_trailing_next = (
+            "pub fn f(x: usize, y: usize) {\n"
+            "    debug_assert!(x > 0); // Debug-only: x invariant only.\n"
+            "    debug_assert!(y > 0);\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(da_trailing_next)], [3])
+        da_comma_sibling = (
+            "pub fn f(x: bool, y: bool) {\n"
+            "    let _ = (debug_assert!(x /* Debug-only: x only */), debug_assert!(y));\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(da_comma_sibling)], [2])
+
+        # 5. Array-literal `[/* Sound: elem 0 */ x, unsafe { *q }]` must NOT leak across `,`,
+        #    and trailing `// Sound:` on a one-line `unsafe impl` in `macro_rules!` must pass.
+        arr_comma = "pub fn f(x: u8, q: *const u8) { let _ = [/* Sound: elem 0 */ x, unsafe { *q }]; }\n"
+        self.assertEqual([n for n, _ in ur.without_reason(arr_comma)], [1])
+        macro_impl_trailing = "macro_rules! m { () => { unsafe impl Send for Foo {} // Sound: ZST.\n }; }\n"
+        self.assertEqual(ur.without_reason(macro_impl_trailing), [])
+
+        # Round 2 adversarial reproducers:
+        # 6. Single-line & opening-line `unsafe impl` and nested `unsafe` blocks cannot steal inner `Sound:`.
+        impl_oneline = (
+            "pub struct S;\n"
+            "pub unsafe trait T { fn read(&self, p: *const u8) -> u8; }\n"
+            "unsafe impl T for S { fn read(&self, p: *const u8) -> u8 { /* Sound: p is valid */ unsafe { *p } } }\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(impl_oneline)], [3])
+        impl_openline = (
+            "pub struct S;\n"
+            "pub unsafe trait T { fn read(&self, p: *const u8) -> u8; }\n"
+            "unsafe impl T for S { fn read(&self, p: *const u8) -> u8 { /* Sound: p is valid */ unsafe { *p } }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(impl_openline)], [3])
+        nested_open_multi = (
+            "pub fn f(p: *const u8, q: *const u8) -> u8 {\n"
+            "    unsafe { let a = *p; /* Sound: q is valid */ let b = unsafe { *q };\n"
+            "        a + b\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(nested_open_multi)], [2])
+        nested_open_single = "pub fn g(p: *const u8, q: *const u8) -> u8 { unsafe { let a = *p; /* Sound: q is valid */ let b = unsafe { *q }; a + b } }\n"
+        self.assertEqual([n for n, _ in ur.without_reason(nested_open_single)], [1])
+
+        # 7. Trailing `;` scan must not leak across `,` / `+` / sibling `unsafe` blocks.
+        for sibling_leak in (
+            "pub fn f(p: *const u8, q: *const u8) { let _ = [unsafe { *p }, /* Sound: q only */ unsafe { *q }]; }\n",
+            "pub fn g(p: *const u8, q: *const u8) { let _ = unsafe { *p } + /* Sound: q only */ unsafe { *q }; }\n",
+        ):
+            self.assertEqual([n for n, _ in ur.without_reason(sibling_leak)], [1], sibling_leak)
+        multi_sibling_close = (
+            "pub fn h(p: *const u8, q: *const u8) {\n"
+            "    let _ = (unsafe {\n"
+            "        *p\n"
+            "    }, unsafe { *q }); // Sound: q only.\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(multi_sibling_close)], [2])
+
+        # 8. `debug_assert!` inner/closing/nested `Debug-only:` comments must not leak.
+        da_multi_inner = (
+            "pub fn f(x: usize, y: usize) {\n"
+            "    debug_assert!(\n"
+            "        // Debug-only: x invariant only.\n"
+            "        x > 0\n"
+            "    );\n"
+            "    debug_assert!(y > 0);\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(da_multi_inner)], [6])
+        da_multi_eq = (
+            "pub fn g(x: bool, y: bool) {\n"
+            "    let _ = debug_assert!(\n"
+            "        x\n"
+            "    /* Debug-only: x only */) == debug_assert!(y);\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(da_multi_eq)], [4])
+        da_nested = (
+            "pub fn h(x: usize, y: usize) {\n"
+            "    debug_assert!({\n"
+            "        // Debug-only: y only.\n"
+            "        debug_assert!(y > 0);\n"
+            "        x > 0\n"
+            "    });\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(da_nested)], [2])
+
+        # 9. `macro_rules!` single-line `unsafe impl` must not pass its `Sound:` to a following `unsafe { ... }`.
+        macro_impl_next = (
+            "macro_rules! m {\n"
+            "    () => {\n"
+            "        // Sound: ZST.\n"
+            "        unsafe impl Send for Foo {}\n"
+            "        unsafe { *p }\n"
+            "    };\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(macro_impl_next)], [5])
+
+        # Round 3 adversarial reproducers:
+        # 10. Inner `unsafe` cannot steal enclosing `unsafe` / `unsafe impl`'s trailing, prefix, or header `Sound:`.
+        for nested_steal, expected in (
+            (
+                "pub struct S;\npub unsafe trait T { fn f(&self, p: *const u8) -> u8; }\n"
+                "unsafe impl T for S { fn f(&self, p: *const u8) -> u8 { unsafe { *p } } } // Sound: T invariant\n",
+                [3],
+            ),
+            ("pub fn f(p: *const u8) -> u8 {\n    unsafe { unsafe { *p } } // Sound: outer only\n}\n", [2]),
+            (
+                "pub struct S;\npub unsafe trait T { fn f(p: *const u8) -> u8; }\n"
+                "/* Sound: impl invariant */ unsafe impl T for S { fn f(p: *const u8) -> u8 { unsafe { *p } } }\n",
+                [3],
+            ),
+            (
+                "pub struct S;\npub unsafe trait T { fn f(p: *const u8) -> u8; }\n"
+                "unsafe impl /* Sound: impl invariant */ T for S { fn f(p: *const u8) -> u8 { unsafe { *p } } }\n",
+                [3],
+            ),
+            ("pub fn f(p: *const u8) -> u8 {\n    /* Sound: outer only */ unsafe { unsafe { *p } }\n}\n", [2]),
+        ):
+            self.assertEqual([n for n, _ in ur.without_reason(nested_steal)], expected, nested_steal)
+
+        # 11. `_trailing_right_bound` must not cross `} else {` into another branch's comment.
+        else_trailing = (
+            "pub fn f(c: bool, p: *const u8, q: *const u8) -> u8 {\n"
+            "    if c { unsafe { *p } } else { // Sound: q only\n"
+            "        unsafe { *q }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(else_trailing)], [2, 3])
+
+        # 12. Nested `debug_assert!(debug_assert!(y) == ())` cannot steal outer `Debug-only:` prefix or suffix.
+        da_nested_prefix = "pub fn f(y: bool) {\n    /* Debug-only: outer only */ debug_assert!(debug_assert!(y) == ());\n}\n"
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(da_nested_prefix)], [2])
+        da_nested_suffix = "pub fn f(y: bool) {\n    debug_assert!(debug_assert!(y) == ()); // Debug-only: outer only\n}\n"
+        self.assertEqual([n for n, _ in ur.debug_assert_without_reason(da_nested_suffix)], [2])
+
+        # Round 4 adversarial reproducers:
+        # 13. Multi-line nested `unsafe` (including closures) cannot steal outer `unsafe`'s `Sound:`,
+        #     and a single comment directly before an immediately nested `unsafe` cannot double-credit both.
+        for r4_src, expected in (
+            ("pub fn f(p: *const u8) -> impl Fn() -> u8 {\n    // Sound: outer only\n    unsafe {\n        let q = p;\n        move || unsafe { *q }\n    }\n}\n", [5]),
+            ("pub fn g(p: *const u8) -> u8 {\n    // Sound: outer only\n    unsafe {\n        unsafe { *p }\n    }\n}\n", [4]),
+            ("pub fn h(p: *const u8) -> u8 {\n    unsafe { // Sound: outer only\n        unsafe { *p }\n    }\n}\n", [3]),
+            ("pub fn f(p: *const u8) -> u8 {\n    unsafe { /* Sound: one comment */ unsafe { *p } }\n}\n", [2]),
+            ("pub fn g(p: *const u8) -> u8 {\n    unsafe {\n        // Sound: one comment\n        unsafe { *p }\n    }\n}\n", [2]),
+        ):
+            self.assertEqual([n for n, _ in ur.without_reason(r4_src)], expected, r4_src)
+
+        # Round 5 adversarial reproducers:
+        # 14. Outer `unsafe` with a nested `unsafe` after tokens/statements cannot double-credit
+        #     an interior `Sound:` comment, and `unsafe impl` cannot steal a `Sound:` from a
+        #     const-generic `{ unsafe { ... } }` in its own header.
+        for r5_src, expected in (
+            ("fn f(p: *const u8) -> u8 {\n    unsafe {\n        // Sound: only one comment\n        let x = unsafe { *p };\n        x\n    }\n}\n", [2]),
+            ("fn f(p: *const u8) -> u8 {\n    unsafe { /* Sound: only one */ let x = unsafe { *p }; x }\n}\n", [2]),
+            ("fn f(p: *const u8) -> u8 {\n    unsafe {\n        // Sound: only one comment\n        let _a = 1;\n        unsafe { *p }\n    }\n}\n", [2]),
+            ("struct Bar<const N: usize>;\nunsafe trait Foo {}\nunsafe impl Foo for Bar<{ unsafe { /* Sound: inner only */ 1 } }> {}\n", [3]),
+            ("struct Bar<const N: usize>;\nunsafe trait Foo {}\nunsafe impl Foo for Bar<{\n    // Sound: inner only\n    unsafe { 1 }\n}> {}\n", [3]),
+            ("unsafe trait Foo<T> {}\nstruct Bar;\nunsafe impl Foo< /* Sound: outer */ [u8;\n    unsafe { 1 }\n]> for Bar {}\n", [4]),
+        ):
+            self.assertEqual([n for n, _ in ur.without_reason(r5_src)], expected, r5_src)
+
+        # Round 6 adversarial reproducers:
+        # 15. One-line item-header fallback & `is_impl` above-item check must not double-credit
+        #     nested or sibling `unsafe` sites on the same line.
+        for r6_src, expected in (
+            ("unsafe trait Foo<T> {}\nstruct Bar;\n// Sound: outer\nunsafe impl Foo<[u8; unsafe { 1 }]> for Bar {}\n", [4]),
+            ("// Sound: outer\nconst X: i32 = unsafe { unsafe { 1 } };\n", [2]),
+            ("// Sound: outer\nfn f() { unsafe { unsafe { 1 } } }\n", [2]),
+            ("// Sound: only first\nfn f() { unsafe { 1 }; unsafe { 2 } }\n", [2]),
+            ("unsafe trait Foo {}\nstruct Bar;\nfn f() {\n    // Sound: outer\n    unsafe { unsafe impl Foo for Bar {} }\n}\n", [5]),
+            ("unsafe trait A {}\nunsafe trait B {}\nstruct X;\n// Sound: only A\nunsafe impl A for X {} unsafe impl B for X {}\n", [5]),
+        ):
+            self.assertEqual([n for n, _ in ur.without_reason(r6_src)], expected, r6_src)
 
     def test_all_shipped_files_pass(self):
         files = ur.shipped_files()

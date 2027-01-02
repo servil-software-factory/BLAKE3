@@ -1,43 +1,47 @@
 #!/usr/bin/env python3
-"""Every `unsafe` block and `unsafe impl` in shipped Rust code says why it is sound.
+"""Every `unsafe` block, `unsafe impl`, and `debug_assert*!` in shipped Rust code says why.
 
     python3 tools/unsafe_reasons.py
 
-A reason is a comment with "Sound:" in the eight lines above the block
-(blocks that stand together share one). Exit status 1 names each block
-without one. Covers every shipped `.rs` file across all four crates (`src/`,
-`threads/src/`, `capi/src/`, `version/src/`, plus all build
-scripts and helpers: `build.rs`, `threads/build.rs` (if present),
-`version/build.rs`, and `version/build_version.rs`), excluding only the explicit list of test-only
-source files (`TEST_ONLY_FILES`) and inline `mod ... { ... }` blocks whose
-attached `#[cfg(...)]` requires `test`.
+Uses `rustc`'s own parser (`RUSTC_BOOTSTRAP=1 rustc --edition=2024
+-Z parse-crate-root-only -Z unpretty=ast-tree -`) — zero hand-rolled Python
+Rust lexing or `#[cfg(test)]` parsing — to locate:
+  - every `#[cfg(...)]` test-only AST node (excluded cleanly by `rustc`'s AST),
+  - every string/raw-string/byte-string/C-string/char literal (blanked before
+    extracting real `//` and nested `/* ... */` comments so strings can never
+    spoof a rationale),
+  - every non-test `unsafe { ... }` block, `unsafe impl`, and `debug_assert*!`
+    invocation (including inside `macro_rules!` / macro `TokenStream`s).
+
+A reason for `unsafe` is a non-empty `Sound:` comment in the eight lines above
+the block (blocks that stand together share one), or inline/trailing on that
+site alone. A reason for `debug_assert*!` is a non-empty `Debug-only:` comment
+directly attached above (or inline/trailing on that invocation alone).
+
+Covers every shipped `.rs` file across all shipped crates (`src/`, `build/`,
+`threads/src/`, `version/src/`, plus `build.rs`, `threads/build.rs` if present,
+`version/build.rs`, and `version/build_version.rs`), excluding only the explicit
+list of test-only source files (`TEST_ONLY_FILES`).
 
 Why: the 0.10.0 audit's memory-safety findings were in files whose unsafe
-blocks stated no reason (threads/src/pipeline.rs had 79 and none), while
-the files that state theirs had none (BLAKE3 #411, #417, #418, #427;
-Approved Default 2).
+blocks stated no reason (`threads/src/pipeline.rs` had 79 and none), while
+the files that state theirs had none (BLAKE3 #411, #417, #418, #427).
 """
 
 import bisect
+from concurrent.futures import ThreadPoolExecutor
 import glob
+import hashlib
 import os
 import re
+import subprocess
 import sys
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SHIPPED_DIRS = (
-    "src/",
-    "build/",
-    "threads/src/",
-    "version/src/",
-)
+SHIPPED_DIRS = ("src/", "build/", "threads/src/", "version/src/")
 SHIPPED_GLOBS = tuple(f"{d}**/*.rs" for d in SHIPPED_DIRS)
-SHIPPED_SINGLE = (
-    "build.rs",
-    "threads/build.rs",
-    "version/build.rs",
-    "version/build_version.rs",
-)
+SHIPPED_SINGLE = ("build.rs", "threads/build.rs", "version/build.rs", "version/build_version.rs")
 # Explicit allowlist of source files inside `*/src/` that are compiled ONLY
 # under `#[cfg(test)]`. Never exclude by filename suffix (e.g. `src/self_test.rs`
 # is shipped startup code!).
@@ -49,18 +53,21 @@ TEST_ONLY_FILES = frozenset({
     "threads/src/forms_test.rs",
 })
 REACH = 8
-UNSAFE = re.compile(r"\bunsafe\s*\{|\bunsafe\s+impl\b")
-DEBUG_ASSERT = re.compile(r"\bdebug_assert(?:_eq|_ne)?\s*!")
 SOUND_RE = re.compile(r"Sound:(?:(?!/\*|\*/)[\W_])*[^\W_]")
 DEBUG_ONLY_RE = re.compile(r"Debug-only:(?:(?!/\*|\*/)[\W_])*[^\W_]")
-_RUST_WS_RE = r"[\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029]"
-_OUTER_CFG_RE = re.compile(rf"^#{_RUST_WS_RE}*\[{_RUST_WS_RE}*cfg{_RUST_WS_RE}*\(")
-_CFG_CALL_RE = re.compile(rf"\bcfg{_RUST_WS_RE}*\(")
-_PUB_PREFIX_RE = re.compile(r"pub(?:\s*\([^)]*\))?\s+")
-_ITEM_OR_STMT_KW_RE = re.compile(r"(?:fn|impl|struct|enum|trait|type|use|static|const|let|mod|unsafe|async|extern|if|match|for|while|loop)\b")
-_ELSE_RE = re.compile(r"\s*else\b")
-_RAW_STR_RE = re.compile(r"(?:[bc]?r)(#*)\"")
-_CHAR_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'")
+
+_SPAN_RE = re.compile(r"^(?:span|close): <anon>:(\d+):(\d+): (\d+):(\d+) \(#\d+\),?$")
+_DEBUG_ASSERT_NAMES = frozenset({"debug_assert", "debug_assert_eq", "debug_assert_ne"})
+_LIT_KINDS = ("kind: Str", "kind: ByteStr", "kind: CStr", "kind: Char", "kind: Byte,")
+_RAW_LIT_PREFIXES = ("kind: StrRaw(", "kind: ByteStrRaw(", "kind: CStrRaw(")
+_TRACKED_HEADS = frozenset({
+    "kind: Lit", "kind: Literal", "kind: Normal", "kind: Impl",
+    "kind: Expr", "kind: Semi", "kind: Let", "kind: Local", "kind: MacCall",
+    "kind: Item", "of_trait: Some", "kind: Ident",
+})
+_STMT_PAYLOAD_KINDS = frozenset({"kind: Expr", "kind: Semi", "kind: Let", "kind: Local", "kind: MacCall", "kind: Item"})
+_AST_CACHE = {}
+_AST_CACHE_LOCK = threading.Lock()
 
 
 def is_test_file(rel):
@@ -71,9 +78,7 @@ def is_shipped_path(rel):
     rel = rel.replace(os.sep, "/")
     if rel in SHIPPED_SINGLE:
         return True
-    if not rel.endswith(".rs"):
-        return False
-    if not any(rel.startswith(p) for p in SHIPPED_DIRS):
+    if not rel.endswith(".rs") or not any(rel.startswith(p) for p in SHIPPED_DIRS):
         return False
     return not is_test_file(rel)
 
@@ -91,1092 +96,894 @@ def shipped_files():
     return sorted(found)
 
 
-def _split_top_level(expr):
-    parts, buf, depth = [], [], 0
-    for ch in expr:
-        if ch == "(":
-            depth += 1
-            buf.append(ch)
-        elif ch == ")":
-            depth -= 1
-            buf.append(ch)
-        elif ch == "," and depth == 0:
-            parts.append("".join(buf).strip())
-            buf = []
-        else:
-            buf.append(ch)
-    if buf:
-        parts.append("".join(buf).strip())
-    return parts
-
-
-def cfg_requires_test(expr):
-    """True iff a `cfg(...)` predicate `expr` can only hold when `test` is set.
-    Accepts `test` and `all(..., test, ...)` (including spaces before `(`);
-    rejects `not(test)` and `any(test, ...)`."""
-    s = expr.strip()
-    if s == "test":
+def _cfg_tokens_require_test(items):
+    """True iff a `rustc`-tokenized `cfg(...)` argument token list can only hold
+    when `test` is set. Operates strictly on `rustc`'s AST `TokenStream` (comments
+    stripped, string literals tokenized as `("_other_",)`), so comments or strings
+    inside `#[cfg(...)]` can never spoof `test` or `all(..., test, ...)`."""
+    # Trim trailing comma if any (`#[cfg(all(test,))]`).
+    toks = list(items)
+    while toks and toks[-1] == ",":
+        toks.pop()
+    if toks == [("ident", "test")]:
         return True
-    m_all = re.match(r"^all\s*\((.*)\)$", s, re.S)
-    if m_all:
-        return any(cfg_requires_test(part) for part in _split_top_level(m_all.group(1)))
-    return False
-
-
-def _extract_cfg_exprs(attr_line):
-    exprs = []
-    idx = 0
-    while True:
-        m = _CFG_CALL_RE.search(attr_line, idx)
-        if not m:
-            break
-        depth = 0
-        start = m.end()
-        j = start
-        while j < len(attr_line):
-            if attr_line[j] == "(":
-                depth += 1
-            elif attr_line[j] == ")":
-                if depth == 0:
-                    exprs.append(attr_line[start:j])
-                    break
-                depth -= 1
-            j += 1
-        idx = j + 1
-    return exprs
-
-
-def _attr_requires_test(attr_text):
-    """True iff outer attribute `attr_text` (`#[...]`) is a `#[cfg(...)]`
-    whose predicate requires `test`. Rejects `#[cfg_attr(..., cfg(test))]`
-    because a `cfg_attr` target is shipped whenever its condition is false."""
-    if not _OUTER_CFG_RE.match(attr_text):
-        return False
-    return any(cfg_requires_test(expr) for expr in _extract_cfg_exprs(attr_text))
-
-
-def line_has_test_cfg(code_line):
-    """True iff `code_line` begins with an outer `#[cfg(...)]` requiring `test`."""
-    return _attr_requires_test(code_line.strip())
-
-
-def split_code_and_comments(text):
-    """Return `(code_text, comment_text)` preserving line numbers:
-    - `code_text` blanks out comments and string/raw-string/char literals;
-    - `comment_text` keeps only real `//` and `/* ... */` comments (strings and
-      code are blanked out so string literals can never spoof a comment marker)."""
-    code_out = []
-    comm_out = []
-    n = len(text)
-    i = 0
-    block_comment_depth = 0
-    while i < n:
-        ch = text[i]
-        if block_comment_depth > 0:
-            if ch == "/" and i + 1 < n and text[i + 1] == "*":
-                block_comment_depth += 1
-                code_out.append("  ")
-                comm_out.append("/*")
-                i += 2
-            elif ch == "*" and i + 1 < n and text[i + 1] == "/":
-                block_comment_depth -= 1
-                code_out.append("  ")
-                comm_out.append("*/")
-                i += 2
-            elif ch == "\n":
-                code_out.append("\n")
-                comm_out.append("\n")
-                i += 1
+    if len(toks) == 2 and toks[0] == ("ident", "all") and isinstance(toks[1], tuple) and toks[1][0] == "paren":
+        parts, cur = [], []
+        for elem in toks[1][1]:
+            if elem == ",":
+                parts.append(cur)
+                cur = []
             else:
-                code_out.append(" ")
-                comm_out.append(ch)
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                code_out.append(" ")
-                comm_out.append(text[i])
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            block_comment_depth = 1
-            code_out.append("  ")
-            comm_out.append("/*")
-            i += 2
-            continue
-        # Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#
-        if ch in ("r", "b", "c") and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            m_raw = _RAW_STR_RE.match(text, i)
-        else:
-            m_raw = None
-        if m_raw:
-            hashes = m_raw.group(1)
-            prefix_len = len(m_raw.group(0))
-            code_out.append(" " * prefix_len)
-            comm_out.append(" " * prefix_len)
-            i += prefix_len
-            end_pat = '"' + hashes
-            while i < n:
-                if text.startswith(end_pat, i):
-                    code_out.append(" " * len(end_pat))
-                    comm_out.append(" " * len(end_pat))
-                    i += len(end_pat)
-                    break
-                ch2 = "\n" if text[i] == "\n" else " "
-                code_out.append(ch2)
-                comm_out.append(ch2)
-                i += 1
-            continue
-        # Regular / byte / C strings
-        if ch == '"' or (ch in ("b", "c") and i + 1 < n and text[i + 1] == '"' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))):
-            if ch != '"':
-                code_out.append(" ")
-                comm_out.append(" ")
-                i += 1
-            code_out.append(" ")
-            comm_out.append(" ")
-            i += 1
-            while i < n:
-                if text[i] == "\\" and i + 1 < n:
-                    ch2 = "\n" if text[i + 1] == "\n" else " "
-                    code_out.append(" " + ch2)
-                    comm_out.append(" " + ch2)
-                    i += 2
-                    continue
-                if text[i] == '"':
-                    code_out.append(" ")
-                    comm_out.append(" ")
-                    i += 1
-                    break
-                ch2 = "\n" if text[i] == "\n" else " "
-                code_out.append(ch2)
-                comm_out.append(ch2)
-                i += 1
-            continue
-        # Char / byte-char literals (avoid colliding with lifetimes like `'a`)
-        if ch == "'":
-            m_ch = _CHAR_RE.match(text, i)
-            if m_ch:
-                pad = " " * len(m_ch.group(0))
-                code_out.append(pad)
-                comm_out.append(pad)
-                i += len(m_ch.group(0))
-                continue
-        code_out.append(ch)
-        comm_out.append("\n" if ch == "\n" else " ")
-        i += 1
-    return "".join(code_out), "".join(comm_out)
-
-
-def strip_code_preserving_lines(text):
-    return split_code_and_comments(text)[0]
-
-
-def _iter_comment_tokens(comm_text):
-    """Yield `(start, end, body)` for every `//` line comment and nested
-    `/* ... */` block comment in `comm_text` (already stripped of non-comments)."""
-    n = len(comm_text)
-    i = 0
-    while i < n:
-        if comm_text[i] == "/" and i + 1 < n and comm_text[i + 1] == "/":
-            start = i
-            nl = comm_text.find("\n", i + 2)
-            end = n if nl == -1 else nl
-            yield start, end, comm_text[start + 2:end]
-            i = end
-        elif comm_text[i] == "/" and i + 1 < n and comm_text[i + 1] == "*":
-            start = i
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if comm_text[i] == "/" and i + 1 < n and comm_text[i + 1] == "*":
-                    depth += 1
-                    i += 2
-                elif comm_text[i] == "*" and i + 1 < n and comm_text[i + 1] == "/":
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            end = i
-            body = comm_text[start + 2:end - 2] if depth == 0 else comm_text[start + 2:end]
-            yield start, end, body
-        else:
-            i += 1
-
-
-def _comment_has_reason(comm_slice, pattern):
-    """True iff at least one complete comment token in `comm_slice` matches
-    `pattern` after stripping its delimiters."""
-    return any(pattern.search(body) for _s, _e, body in _iter_comment_tokens(comm_slice))
-
-
-def _lines_with_reason(comm_text, starts, pattern):
-    """Return the set of 0-based line numbers spanned by any complete comment
-    token in `comm_text` whose delimiter-stripped body matches `pattern`
-    (supports both `//` and multiline nested `/* ... */` rationales)."""
-    covered = set()
-    for start, end, body in _iter_comment_tokens(comm_text):
-        if not pattern.search(body):
-            continue
-        s_ln = bisect.bisect_right(starts, start) - 1
-        e_ln = bisect.bisect_right(starts, max(start, end - 1)) - 1
-        for ln in range(s_ln, e_ln + 1):
-            covered.add(ln)
-    return covered
+                cur.append(elem)
+        if cur:
+            parts.append(cur)
+        return any(_cfg_tokens_require_test(part) for part in parts)
+    return False
 
 
 def _line_starts(text):
     starts = [0]
-    pos = 0
-    while True:
-        nl = text.find("\n", pos)
-        if nl == -1:
-            break
-        starts.append(nl + 1)
-        pos = nl + 1
+    pos = text.find("\n")
+    while pos != -1:
+        starts.append(pos + 1)
+        pos = text.find("\n", pos + 1)
     return starts
-
-
-# Exact Rust Pattern_White_Space characters (Rust Reference §Lexical structure).
-_RUST_WS = frozenset("\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029")
-# Non-newline Rust Pattern_White_Space characters normalized 1-for-1 to ASCII
-# space on comment/literal-stripped code so every downstream regex handles Rust
-# Unicode whitespace (e.g. U+200E/U+200F) uniformly without shifting offsets.
-_RUST_WS_TO_SPACE = str.maketrans({ch: " " for ch in "\x0b\x0c\r\x85\u200e\u200f\u2028\u2029"})
-
-
-def _normalize_rust_ws(code):
-    return code.translate(_RUST_WS_TO_SPACE)
-
-
-def _is_fn_pointer_type(code, kw, kw_end):
-    """True iff `kw` (`fn`, `unsafe`, or `extern`) introduces a function-pointer
-    type such as `fn()`, `unsafe fn()`, or `extern "C" fn()` rather than a
-    brace-terminated item (`fn name(...) { ... }`)."""
-    rest = code[kw_end:].lstrip()
-    if kw == "fn":
-        return rest.startswith("(")
-    if kw == "unsafe":
-        return bool(re.match(r"^(?:extern\s+)?fn\s*\(", rest))
-    if kw == "extern":
-        return bool(re.match(r"^fn\s*\(", rest))
-    return False
-
-
-def _is_rust_ws(ch):
-    return ch in _RUST_WS
-
-
-def _attr_bracket_at(code, pos, allow_inner=False):
-    """If `code[pos]` is `#` starting an attribute (`#[...]` or `# [...]`, or
-    `#![...]` when `allow_inner=True`), return the index of its opening `[`;
-    otherwise return -1."""
-    n = len(code)
-    if pos >= n or code[pos] != "#":
-        return -1
-    j = pos + 1
-    while j < n and _is_rust_ws(code[j]):
-        j += 1
-    if allow_inner and j < n and code[j] == "!":
-        j += 1
-        while j < n and _is_rust_ws(code[j]):
-            j += 1
-    return j if (j < n and code[j] == "[") else -1
-
-
-def _find_attr_end(code, start, allow_inner=False):
-    """Given `code[start]` starting an attribute (`#[...]`, `# [...]`, or
-    `#![...]` when `allow_inner=True`), return index immediately after its
-    matching `]`, or `len(code)` if unterminated."""
-    n = len(code)
-    j = _attr_bracket_at(code, start, allow_inner=allow_inner)
-    if j == -1:
-        return start + 1
-    depth = 0
-    while j < n:
-        ch = code[j]
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return j + 1
-        j += 1
-    return n
-
-
-def iter_attributes(code, allow_inner=True):
-    """Yield `(start, end, text)` for every balanced outer (and optionally
-    inner) attribute in comment/string-stripped `code`, allowing Rust
-    whitespace between `#`, `!`, and `[` and balanced nested `[...]` inside
-    attribute token trees (such as `stringify![...]`)."""
-    n = len(code)
-    i = 0
-    while i < n:
-        pos = code.find("#", i)
-        if pos == -1:
-            break
-        if _attr_bracket_at(code, pos, allow_inner=allow_inner) == -1:
-            i = pos + 1
-            continue
-        end = _find_attr_end(code, pos, allow_inner=allow_inner)
-        yield pos, end, code[pos:end]
-        i = end
-
-
-def _preceding_attr_stack_start(code, pos):
-    """Walk backward from outer attribute or item at `pos` across any
-    immediately preceding outer `#[...]` / `# [...]` attributes (separated only
-    by Rust whitespace) so stacked attributes such as
-    `#[allow(...)] #[cfg(test)] fn f()` stay attached together."""
-    cur = pos
-    while True:
-        k = cur - 1
-        while k >= 0 and _is_rust_ws(code[k]):
-            k -= 1
-        if k < 0 or code[k] != "]":
-            return cur
-        depth = 0
-        j = k
-        while j >= 0:
-            if code[j] == "]":
-                depth += 1
-            elif code[j] == "[":
-                depth -= 1
-                if depth == 0:
-                    break
-            j -= 1
-        if j < 0 or code[j] != "[":
-            return cur
-        h = j - 1
-        while h >= 0 and _is_rust_ws(code[h]):
-            h -= 1
-        if h >= 0 and code[h] == "#":
-            cur = h
-            continue
-        return cur
-
-
-_GENERIC_DECL_KW = frozenset({"fn", "struct", "enum", "trait", "type", "union"})
-_GENERIC_DIRECT_KW = frozenset({"impl", "for"})
-
-
-def _prev_ident_token(code, pos):
-    """Return `(word, start_idx)` for the identifier/keyword immediately before
-    `pos` (skipping whitespace), or `("", pos)` if preceded by punctuation."""
-    end = pos
-    while end > 0 and code[end - 1].isspace():
-        end -= 1
-    start = end
-    while start > 0 and (code[start - 1].isalnum() or code[start - 1] == "_"):
-        start -= 1
-    return code[start:end], start
-
-
-def _in_generic_param_list(code, pos):
-    """Return True iff `pos` (in blanked code) sits directly inside a syntactic
-    generic parameter list `<...>` (following `impl`/`for` or `fn`/`struct`/
-    `enum`/`trait`/`type`/`union` `<ident>`)."""
-    p = b = c = a = 0
-    k = pos - 1
-    while k >= 0:
-        ch = code[k]
-        if ch == ")":
-            p += 1
-        elif ch == "(":
-            if p == 0:
-                return False
-            p -= 1
-        elif ch == "]":
-            b += 1
-        elif ch == "[":
-            if b == 0:
-                return False
-            b -= 1
-        elif ch == "}":
-            c += 1
-        elif ch == "{":
-            if c == 0:
-                return False
-            c -= 1
-        elif p == 0 and b == 0 and c == 0:
-            if ch == ";":
-                return False
-            if ch == ">":
-                prev = code[k - 1] if k > 0 else ""
-                if prev not in ("-", "="):
-                    a += 1
-            elif ch == "<":
-                prev = code[k - 1] if k > 0 else ""
-                nxt = code[k + 1] if k + 1 < len(code) else ""
-                if nxt != "=":
-                    if a > 0:
-                        a -= 1
-                    elif prev != "<" and nxt != "<":
-                        tok1, t1_start = _prev_ident_token(code, k)
-                        if tok1 in _GENERIC_DIRECT_KW:
-                            return True
-                        if tok1 and (tok1[0].isalpha() or tok1[0] == "_"):
-                            tok2, _ = _prev_ident_token(code, t1_start)
-                            return tok2 in _GENERIC_DECL_KW
-                        return False
-        k -= 1
-    return False
-
-
-def _test_item_spans(code):
-    """Return sorted `(start, end)` spans of every outer `#[cfg(...)]` (or
-    spaced `# [cfg(...)]`) requiring `test` together with its stacked
-    attributes and attached item, block, statement, field, or parameter in
-    comment/string-stripped `code`."""
-    n = len(code)
-    spans = []
-    i = 0
-    while i < n:
-        pos = code.find("#", i)
-        if pos == -1:
-            break
-        if _attr_bracket_at(code, pos, allow_inner=False) == -1:
-            i = pos + 1
-            continue
-        attr_end = _find_attr_end(code, pos, allow_inner=False)
-        attr_text = code[pos:attr_end]
-        if not _attr_requires_test(attr_text):
-            i = attr_end
-            continue
-        span_start = _preceding_attr_stack_start(code, pos)
-        # Advance past Rust whitespace and any stacked outer `#[...]` attributes.
-        j = attr_end
-        while j < n:
-            while j < n and _is_rust_ws(code[j]):
-                j += 1
-            if _attr_bracket_at(code, j, allow_inner=False) != -1:
-                j = _find_attr_end(code, j, allow_inner=False)
-                continue
-            break
-        # Strip optional `pub` / `pub(...)` before checking whether the
-        # attributed construct starts with an item/statement keyword (so
-        # `#[cfg(test)] pub field: u32,` stops at `,`, whereas
-        # `#[cfg(test)] pub fn f<A, B>() {}` stops at `}`).
-        in_generic = _in_generic_param_list(code, span_start)
-        kw_pos = j
-        m_pub = _PUB_PREFIX_RE.match(code, kw_pos)
-        if m_pub:
-            kw_pos = m_pub.end()
-        m_kw = _ITEM_OR_STMT_KW_RE.match(code, kw_pos)
-        kw = m_kw.group(0) if m_kw else ""
-        starts_item_kw = (not in_generic) and bool(m_kw) and not _is_fn_pointer_type(code, kw, m_kw.end())
-        is_const_block = False
-        if kw == "const":
-            rest_pos = m_kw.end()
-            while rest_pos < n and _is_rust_ws(code[rest_pos]):
-                rest_pos += 1
-            # Any `const` item (`const NAME:`, `const r#match:`, `const Δ:`,
-            # `const _:`) ends at `;`; `const fn` / `const unsafe` / `const
-            # extern` are brace-terminated items; inline `const { ... }` is an
-            # expression (so inside arrays/tuples/calls it stops at top-level `,`).
-            is_const_block = rest_pos < n and code[rest_pos] == "{"
-            if is_const_block:
-                starts_item_kw = False
-            is_const_fn = bool(re.match(r"(?:unsafe|extern|fn)\b", code[rest_pos:]))
-            must_end_semi = starts_item_kw and not is_const_block and not is_const_fn
-        else:
-            must_end_semi = starts_item_kw and kw in ("let", "static", "type", "use")
-        # Consume the annotated item/statement: track balanced delimiters and
-        # only mark `seen_top_brace` for a `{` at outer level (`paren == 0`
-        # and `bracket == 0`) when the construct is brace-terminated (not a
-        # semicolon-terminated `let`/`const`/`static`/`type`/`use`). Never cross
-        # an enclosing `)`, `]`, `}`, or (for generic params) `>`.
-        # Track `first_top_comma` when `angle > 0` so an unmatched comparison
-        # `<` inside a struct-literal field (`trace: n < 8, keep: ...`) rewinds
-        # safely to the comma instead of swallowing the following shipped field.
-        brace = 0
-        paren = 0
-        bracket = 0
-        angle = 0
-        first_top_comma = -1
-        just_closed_angle = False
-        seen_top_brace = False
-        seen_top_eq = False
-        end = n
-        while j < n:
-            ch = code[j]
-            if ch != ">":
-                just_closed_angle = False
-            if ch == "(":
-                paren += 1
-            elif ch == ")":
-                if paren == 0:
-                    end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else j
-                    break
-                paren -= 1
-            elif ch == "[":
-                bracket += 1
-            elif ch == "]":
-                if bracket == 0:
-                    end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else j
-                    break
-                bracket -= 1
-            elif ch == "=" and brace == 0 and paren == 0 and bracket == 0 and angle == 0:
-                prev = code[j - 1] if j > 0 else ""
-                nxt = code[j + 1] if j + 1 < n else ""
-                if prev not in ("=", "!", "<", ">") and nxt not in ("=", ">"):
-                    seen_top_eq = True
-            elif ch == "<" and not starts_item_kw and not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                prev = code[j - 1] if j > 0 else ""
-                nxt = code[j + 1] if j + 1 < n else ""
-                if in_generic and not seen_top_eq:
-                    if nxt != "=":
-                        angle += 1
-                elif prev != "<" and nxt not in ("<", "="):
-                    angle += 1
-            elif ch == ">" and not starts_item_kw and not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                prev = code[j - 1] if j > 0 else ""
-                nxt = code[j + 1] if j + 1 < n else ""
-                if angle > 0:
-                    if prev == "=":
-                        # A match-arm `=>` while `<` is open proves `<` was a
-                        # guard comparison (`n if n < 8 => ...`), not generics.
-                        angle = 0
-                    elif prev != "-":
-                        # Inside `<...>` generics, every `>` (including `>>` in
-                        # `Vec<Vec<u8>>`) closes one nesting level unless `->`/`=>`.
-                        if not in_generic and first_top_comma != -1 and nxt not in (">", ",", ";", ")", "]", "}"):
-                            # `a < b, c > expr` (expression continuing after `>`):
-                            # `<` was a comparison, not a generic type argument list.
-                            end = first_top_comma + 1
-                            break
-                        angle -= 1
-                        just_closed_angle = True
-                elif prev not in ("-", "=") and (in_generic or just_closed_angle or (prev != ">" and nxt not in (">", "="))):
-                    # Stop before the closing `>` of an enclosing generic list
-                    # (including `const N: usize>=[...]` and `T: Into<Vec<u8>>>`).
-                    end = j
-                    break
-            elif ch == "{":
-                if not must_end_semi and brace == 0 and paren == 0 and bracket == 0:
-                    if angle > 0 and first_top_comma != -1:
-                        # Encountered a block expression after a top-level `,`
-                        # while `<` remained unclosed (e.g. `trace: n < 8, keep: { ... }`):
-                        # the `<` was a comparison operator, not a generic list.
-                        end = first_top_comma + 1
-                        break
-                    seen_top_brace = True
-                brace += 1
-            elif ch == "}":
-                if not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                    end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else j
-                    break
-                if brace > 0:
-                    brace -= 1
-                if seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                    j += 1
-                    m_else = _ELSE_RE.match(code, j)
-                    if m_else:
-                        seen_top_brace = False
-                        j = m_else.end()
-                        continue
-                    # For inline `const { ... }` block expressions, keep
-                    # scanning if followed by a postfix continuation (`.foo`,
-                    # `?`, NOT a `..` range expression starting the next
-                    # statement) or consume a trailing `;` or `,` (even on the
-                    # next line) so its trailing comment is masked too.
-                    k = j
-                    while k < n and _is_rust_ws(code[k]):
-                        k += 1
-                    if is_const_block and k < n and (
-                        code[k] == "?"
-                        or (code[k] == "." and not code.startswith("..", k))
-                    ):
-                        must_end_semi = True
-                        seen_top_brace = False
-                        j = k + 1
-                        continue
-                    if k < n and (code[k] == ";" or (is_const_block and code[k] == ",")):
-                        end = k + 1
-                    else:
-                        end = j
-                    break
-            elif ch == ";" and not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else (j + 1)
-                break
-            elif ch == ":" and not in_generic and angle > 0 and first_top_comma != -1 and brace == 0 and paren == 0 and bracket == 0:
-                # A single `:` (not `::`) after a top-level `,` while `<` is
-                # open signals a subsequent struct field (`a: x < y, b: z > w`).
-                prev = code[j - 1] if j > 0 else ""
-                nxt = code[j + 1] if j + 1 < n else ""
-                if prev != ":" and nxt != ":":
-                    end = first_top_comma + 1
-                    break
-            elif ch == "," and not starts_item_kw and not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                if angle == 0:
-                    end = j + 1
-                    break
-                if first_top_comma == -1:
-                    first_top_comma = j
-            j += 1
-        if end == n and angle > 0 and first_top_comma != -1:
-            end = first_top_comma + 1
-        spans.append((span_start, end))
-        i = end
-    return spans
 
 
 def _blank_spans(text, spans):
     if not spans:
         return text
-    out = list(text)
-    for start, end in spans:
-        for k in range(start, end):
-            if out[k] != "\n":
-                out[k] = " "
-    return "".join(out)
+    chars = list(text)
+    for s, e in spans:
+        for i in range(s, min(e, len(chars))):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
 
 
-def mask_test_items(code):
-    """Mask every outer `#[cfg(...)]` requiring `test` together with its exact
-    attached item, block, statement, field, or parameter in comment/string-
-    stripped `code`, replacing masked characters with spaces while preserving
-    every `\\n`."""
-    code = _normalize_rust_ws(code)
-    return _blank_spans(code, _test_item_spans(code))
+def _scan_comments(text, lit_spans):
+    """Blank `rustc`-identified string/char `lit_spans`, then extract all real
+    `//` and nested `/* ... */` comments. Returns `(code_no_comm, comm_text,
+    tokens)` where `tokens` is `[(start, end, body), ...]`."""
+    clean = _blank_spans(text, lit_spans)
+    n = len(clean)
+    code_out = list(clean)
+    comm_out = ["\n" if ch == "\n" else " " for ch in clean]
+    tokens = []
+    i = 0
+    while i < n:
+        ch = clean[i]
+        if ch == "/" and i + 1 < n and clean[i + 1] == "/":
+            start = i
+            while i < n and clean[i] != "\n":
+                code_out[i] = " "
+                comm_out[i] = clean[i]
+                i += 1
+            tokens.append((start, i, clean[start + 2:i]))
+            continue
+        if ch == "/" and i + 1 < n and clean[i + 1] == "*":
+            start = i
+            depth = 1
+            code_out[i] = code_out[i + 1] = " "
+            comm_out[i], comm_out[i + 1] = "/", "*"
+            i += 2
+            while i < n and depth > 0:
+                if clean[i] == "/" and i + 1 < n and clean[i + 1] == "*":
+                    depth += 1
+                    code_out[i] = code_out[i + 1] = " "
+                    comm_out[i], comm_out[i + 1] = "/", "*"
+                    i += 2
+                elif clean[i] == "*" and i + 1 < n and clean[i + 1] == "/":
+                    depth -= 1
+                    code_out[i] = code_out[i + 1] = " "
+                    comm_out[i], comm_out[i + 1] = "*", "/"
+                    i += 2
+                elif clean[i] == "\n":
+                    i += 1
+                else:
+                    code_out[i] = " "
+                    comm_out[i] = clean[i]
+                    i += 1
+            body_end = i - 2 if depth == 0 else i
+            tokens.append((start, i, clean[start + 2:body_end]))
+            continue
+        i += 1
+    return "".join(code_out), "".join(comm_out), tokens
 
 
-def _extend_trailing_comment_spans(code_text, comm_text, spans):
-    """Extend each masked `#[cfg(test)]` span across any immediately following
-    trailing comment tokens on its ending line (including nested or multi-line
-    `/* ... */` tokens starting on that line), bridging ONLY horizontal
-    whitespace (`' '`, `'\\t'`) and stopping at newlines or code. Prevents
-    trailing comments on masked test statements from donating rationales to
-    later shipped lines without ever touching a next-line shipped comment."""
-    n = len(code_text)
-    comment_by_start = {s: e for s, e, _ in _iter_comment_tokens(comm_text)}
+def _extend_trailing_test_comments(code_no_comm, tokens, test_spans):
+    """Extend each `#[cfg(test)]` span across any comment token that begins on
+    the same line immediately after that span (with only whitespace between),
+    so multi-line trailing block comments on a test statement cannot leak a
+    rationale into the next shipped line."""
+    if not test_spans or not tokens:
+        return test_spans
+    tok_starts = [t[0] for t in tokens]
     out = []
-    for start, end in spans:
-        c_end = end
-        j = end
-        while j < n:
-            while j < n and code_text[j] in (" ", "\t", "\u200e", "\u200f") and comm_text[j] == " ":
-                j += 1
-            if j in comment_by_start:
-                tok_end = comment_by_start[j]
-                c_end = tok_end
-                if "\n" in comm_text[j:tok_end]:
-                    break
-                j = tok_end
-            else:
+    for s, e in test_spans:
+        end = e
+        idx = bisect.bisect_left(tok_starts, end)
+        while idx < len(tokens):
+            t_s, t_e, _ = tokens[idx]
+            gap = code_no_comm[e:t_s]
+            if "\n" in gap or gap.strip():
                 break
-        out.append((start, c_end))
+            end = max(end, t_e)
+            idx += 1
+        out.append((s, end))
     return out
 
 
-def _masked_code_and_spans(text):
-    code_text, comm_text = split_code_and_comments(text)
-    code_text = _normalize_rust_ws(code_text)
-    spans = _test_item_spans(code_text)
-    comm_spans = _extend_trailing_comment_spans(code_text, comm_text, spans)
-    return _blank_spans(code_text, spans), _blank_spans(comm_text, comm_spans), spans
+def _parse_rust_ast(text):
+    """Stream `rustc --edition=2024 -Z parse-crate-root-only -Z unpretty=ast-tree -`
+    line-by-line into compiler-authoritative source-offset facts. Fails closed
+    on any `rustc` syntax/invocation error or unexpected AST structure."""
+    norm = text.replace("\r\n", "\n")
+    key = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+    with _AST_CACHE_LOCK:
+        cached = _AST_CACHE.get(key)
+    if cached is not None:
+        return cached
 
+    starts = _line_starts(norm)
+    tlen = len(norm)
+    env = {**os.environ, "RUSTC_BOOTSTRAP": "1"}
+    proc = subprocess.Popen(
+        ["rustc", "--edition=2024", "-Z", "parse-crate-root-only", "-Z", "unpretty=ast-tree", "-"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
 
-def _last_test_span_end_in(spans, lo, hi):
-    """Return the end offset of the last test span overlapping `[lo, hi)`, or -1."""
-    best = -1
-    for s, e in spans:
-        if e <= lo:
-            continue
-        if s >= hi:
-            break
-        if e > best:
-            best = e
-    return best
+    stdin_err, stderr_chunks = [], []
 
+    def _feed():
+        try:
+            proc.stdin.write(norm.encode("utf-8"))
+        except OSError as exc:
+            stdin_err.append(exc)
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
 
-def _closes_outer_block(prefix):
-    """True iff `prefix` closes a preceding item/block before `unsafe` — either
-    returning to brace depth 0 (`fn a() {} fn b() { unsafe {} }`) or closing a
-    block before a sibling item keyword inside an `impl`/`mod`
-    (`impl A { fn a() {} fn b() { unsafe {} } }`)."""
-    depth = 0
-    opened = False
-    for i, ch in enumerate(prefix):
-        if ch == "{":
-            depth += 1
-            opened = True
-        elif ch == "}":
-            if depth > 0:
-                depth -= 1
-                if opened and depth == 0:
-                    return True
-                if re.match(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:fn|impl|mod|trait|struct|enum)\b", prefix[i + 1:]):
-                    return True
+    def _drain_err():
+        try:
+            stderr_chunks.append(proc.stderr.read())
+        finally:
+            try:
+                proc.stderr.close()
+            except OSError:
+                pass
+
+    t_in = threading.Thread(target=_feed, daemon=True)
+    t_err = threading.Thread(target=_drain_err, daemon=True)
+    t_in.start()
+    t_err.start()
+
+    test_spans, lit_spans, stack = [], [], []
+    saw_crate = saw_root_close = False
+    root_frame = None
+
+    def to_off(m):
+        l1, c1, l2, c2 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        s = max(0, min(starts[l1 - 1] + (c1 - 1) if 1 <= l1 <= len(starts) else 0, tlen))
+        e = max(s, min(starts[l2 - 1] + (c2 - 1) if 1 <= l2 <= len(starts) else tlen, tlen))
+        return s, e
+
+    def _close_frame(f):
+        nonlocal saw_root_close, root_frame
+        kind = f["kind"]
+        parent = stack[-1] if stack else None
+
+        # 1. String/char literals -> `lit_spans`.
+        if kind == "StrLit" and f["span"] is not None:
+            lit_spans.append(f["span"])
+        elif kind in ("Lit", "kind: Lit", "kind: Literal") and f["str_lit"] and parent is not None:
+            parent["str_lit"] = True
+        elif kind in ("Expr", "Token", "MetaItemLit") and f["str_lit"] and f["span"] is not None:
+            lit_spans.append(f["span"])
+
+        # 2. `#[cfg(...)]` attributes -> structured `TokenStream` evaluation (immune
+        #    to comments/string literals inside `#[cfg(...)]`).
+        if kind == "Token(" and parent is not None and parent["in_attrs"] and parent["in_ts"]:
+            ident, _is_bang, _is_pound, _sp = f["tok"]
+            if ident is not None:
+                parent["cfg_toks"].append(("ident", ident))
+            elif f["tok_comma"]:
+                parent["cfg_toks"].append(",")
             else:
-                return True
-    return False
+                parent["cfg_toks"].append(("other",))
+        elif kind == "Delimited" and parent is not None and parent["in_attrs"] and parent["in_ts"]:
+            tag = "paren" if f["delim"] == "Parenthesis" else "other"
+            parent["cfg_toks"].append((tag, tuple(f["cfg_toks"])))
+        elif kind in ("[", "TokenStream", "DelimArgs", "args: Delimited") and f["cfg_toks"] and parent is not None and parent["in_attrs"]:
+            parent["cfg_toks"].extend(f["cfg_toks"])
+        elif kind == "AttrItem" and parent is not None:
+            if f["attr_path"] == ["cfg"] and _cfg_tokens_require_test(f["cfg_toks"]):
+                parent["attr_cfg_test"] = True
+        elif kind in ("NormalAttr", "kind: Normal") and f["attr_cfg_test"] and parent is not None:
+            parent["attr_cfg_test"] = True
+        elif kind == "Attribute" and len(stack) >= 2 and f["span"] is not None:
+            owner = stack[-2]
+            a_s, _a_e = f["span"]
+            if owner["attr_start"] is None or a_s < owner["attr_start"]:
+                owner["attr_start"] = a_s
+            if f["attr_cfg_test"]:
+                owner["cfg_test"] = True
+
+        # 3. `unsafe impl` propagation (`TraitImplHeader` -> `Item`).
+        if kind in ("TraitImplHeader", "of_trait: Some", "Impl", "kind: Impl") and f["u_impl"] and parent is not None:
+            parent["u_impl"] = True
+
+        # 4. `MacCall` (`debug_assert*!`).
+        if kind == "Path" and parent is not None:
+            if parent["kind"] == "AttrItem":
+                parent["attr_path"] = f["path_segs"]
+            elif parent["kind"] == "MacCall":
+                parent["path_segs"] = f["path_segs"]
+                parent["mac_span"] = f["span"]
+        elif kind in ("DelimSpan", "DelimArgs") and f["close"] is not None and parent is not None:
+            parent["close"] = f["close"]
+        elif kind == "MacCall" and f["path_segs"] and f["path_segs"][-1] in _DEBUG_ASSERT_NAMES and f["mac_span"] is not None:
+            s = f["mac_span"][0]
+            e = f["close"][1] if f["close"] is not None else f["mac_span"][1]
+            f["debug_sites"].append((s, e))
+
+        # 5. `Block { rules: Unsafe(UserProvided) }` and `Item`.
+        if kind == "Block" and f["u_block"] and f["span"] is not None:
+            s, e = f["span"]
+            f["unsafe_sites"].append((s, e, False, s))
+        elif kind == "Item" and f["span"] is not None and not f["cfg_test"]:
+            s, e = f["span"]
+            a_s = min(f["attr_start"], s) if f["attr_start"] is not None else s
+            f["item_spans"].append((s, e, a_s))
+            if f["u_impl"]:
+                f["unsafe_sites"].append((s, e, True, a_s))
+
+        # 6. Macro `TokenStream` matching (strictly outside `attrs:`).
+        if kind == "Token" and parent is not None and parent["kind"] == "Token(":
+            parent["tok"] = (f["tok_ident"], f["tok_bang"], f["tok_pound"], f["span"])
+            parent["tok_comma"] = f["tok_comma"]
+        elif kind == "Token(" and parent is not None and parent["in_ts"] and not parent["in_attrs"]:
+            ident, is_bang, is_pound, sp = f["tok"]
+            prev = parent["ts_prev"]
+            if prev is not None and prev[0] == "unsafe" and ident == "impl" and sp is not None:
+                a_s = min(parent["ts_attr"], prev[1]) if parent["ts_attr"] is not None else prev[1]
+                parent["ts_pending_impl"] = (prev[1], sp[1], a_s)
+                parent["ts_prev"] = parent["ts_attr"] = None
+            elif prev is not None and prev[0] == "da" and is_bang:
+                parent["ts_prev"], parent["ts_attr"] = ("da_bang", prev[1]), None
+            elif is_pound and sp is not None:
+                parent["ts_prev"] = ("pound", sp[0])
+            elif ident == "unsafe" and sp is not None:
+                parent["ts_prev"] = ("unsafe", sp[0])
+            elif ident in _DEBUG_ASSERT_NAMES and sp is not None:
+                parent["ts_prev"], parent["ts_attr"] = ("da", sp[0]), None
+            else:
+                parent["ts_prev"] = parent["ts_attr"] = None
+        elif kind == "Delimited" and parent is not None and parent["in_ts"] and not parent["in_attrs"]:
+            prev = parent["ts_prev"]
+            end_off = f["close"][1] if f["close"] is not None else None
+            if parent["ts_pending_impl"] is not None and f["delim"] == "Brace" and end_off is not None:
+                u_s, _impl_e, a_s = parent["ts_pending_impl"]
+                parent["unsafe_sites"].append((u_s, end_off, True, a_s))
+                parent["ts_pending_impl"] = None
+                parent["ts_prev"] = parent["ts_attr"] = None
+            elif prev is not None and prev[0] == "pound" and f["delim"] == "Bracket":
+                if parent["ts_attr"] is None:
+                    parent["ts_attr"] = prev[1]
+                parent["ts_prev"] = None
+            elif prev is not None and prev[0] == "unsafe" and f["delim"] == "Brace" and end_off is not None:
+                parent["unsafe_sites"].append((prev[1], end_off, False, prev[1]))
+                parent["ts_prev"] = parent["ts_attr"] = None
+            elif prev is not None and prev[0] == "da_bang" and end_off is not None:
+                parent["debug_sites"].append((prev[1], end_off))
+                parent["ts_prev"] = parent["ts_attr"] = None
+            else:
+                parent["ts_prev"] = parent["ts_attr"] = None
+
+        # Flush any macro `unsafe impl` whose body brace wasn't seen (e.g. malformed/metavar body).
+        if f["ts_pending_impl"] is not None:
+            u_s, impl_e, a_s = f["ts_pending_impl"]
+            f["unsafe_sites"].append((u_s, impl_e, True, a_s))
+            f["ts_pending_impl"] = None
+
+        # 7. `#[cfg(test)]` subtree drop + `test_spans` recording.
+        if f["cfg_test"]:
+            if kind == "Crate":
+                test_spans.append((0, tlen))
+            elif parent is not None and parent["kind"] in _STMT_PAYLOAD_KINDS and len(stack) >= 2 and stack[-2]["kind"] == "Stmt":
+                gp = stack[-2]
+                gp["cfg_test"] = True
+                s = f["attr_start"] if f["attr_start"] is not None else (f["span"][0] if f["span"] is not None else None)
+                if s is not None:
+                    gp["attr_start"] = s if gp["attr_start"] is None else min(gp["attr_start"], s)
+            elif f["span"] is not None:
+                s, e = f["span"]
+                if f["attr_start"] is not None:
+                    s = min(s, f["attr_start"])
+                test_spans.append((s, e))
+            return
+
+        # 8. Propagate non-test sites upward.
+        if parent is not None:
+            if f["unsafe_sites"]:
+                parent["unsafe_sites"].extend(f["unsafe_sites"])
+            if f["debug_sites"]:
+                parent["debug_sites"].extend(f["debug_sites"])
+            if f["item_spans"]:
+                parent["item_spans"].extend(f["item_spans"])
+        else:
+            saw_root_close = True
+            root_frame = f
+
+    try:
+        for raw_line in proc.stdout:
+            line = raw_line.decode("utf-8", "replace")
+            stripped = line.strip()
+            if not stripped or stripped.startswith("LazyAttrTokenStream("):
+                continue
+            if stripped in ("}", "},", ")", "),", "]", "],"):
+                if stack:
+                    _close_frame(stack.pop())
+                continue
+
+            cur = stack[-1] if stack else None
+            last = stripped[-1]
+            if last in ("{", "(", "[") and not stripped.endswith(("{}", "()", "[]")):
+                head = stripped[:-1].strip()
+                if stripped == "Crate {" and line[0] == "C":
+                    saw_crate, kind = True, "Crate"
+                elif stripped == "Token(":
+                    kind = "Token("
+                elif stripped.startswith("args: Delimited("):
+                    kind = "args: Delimited"
+                elif head in _TRACKED_HEADS:
+                    kind = head
+                elif stripped.startswith("attrs:"):
+                    kind = "attrs"
+                elif stripped.startswith("rules: Unsafe("):
+                    kind = "rules: Unsafe"
+                    if cur is not None:
+                        cur["u_block"] = True
+                elif stripped.startswith("safety: Unsafe("):
+                    kind = "safety: Unsafe"
+                    if cur is not None and cur["kind"] == "TraitImplHeader":
+                        cur["u_impl"] = True
+                elif stripped.startswith(_RAW_LIT_PREFIXES):
+                    kind = "raw_lit"
+                    if cur is not None:
+                        cur["str_lit"] = True
+                else:
+                    kind = (head.rsplit(": ", 1)[1] if ": " in head else head) or last
+                stack.append({
+                    "kind": kind, "span": None, "close": None, "attr_start": None,
+                    "cfg_test": False,
+                    "in_attrs": (cur["in_attrs"] if cur is not None else False) or stripped.startswith("attrs:"),
+                    "in_ts": (cur["in_ts"] if cur is not None else False) or "TokenStream(" in stripped,
+                    "unsafe_sites": [], "debug_sites": [], "item_spans": [],
+                    "str_lit": False, "u_block": False, "u_impl": False,
+                    "attr_cfg_test": False, "attr_path": [], "cfg_toks": [],
+                    "path_segs": [], "mac_span": None,
+                    "tok_ident": None, "tok_bang": False, "tok_pound": False, "tok_comma": False,
+                    "tok": (None, False, False, None), "delim": None,
+                    "ts_prev": None, "ts_attr": None, "ts_pending_impl": None,
+                })
+                continue
+
+            if cur is None:
+                continue
+
+            if stripped.startswith(("span: <anon>:", "close: <anon>:")):
+                m = _SPAN_RE.match(stripped)
+                if m:
+                    cur["span" if stripped[0] == "s" else "close"] = to_off(m)
+            elif cur["kind"] == "Lit" and stripped.startswith(_LIT_KINDS):
+                cur["str_lit"] = True
+            elif cur["kind"] == "PathSegment" and stripped.startswith("ident: "):
+                if len(stack) >= 3 and stack[-3]["kind"] == "Path":
+                    stack[-3]["path_segs"].append(stripped[7:].rstrip(",").split("#", 1)[0])
+            elif cur["kind"] == "kind: Ident" and stripped.startswith('"') and stripped.endswith('",'):
+                if len(stack) >= 2 and stack[-2]["kind"] == "Token":
+                    stack[-2]["tok_ident"] = stripped[1:-2]
+            elif cur["kind"] == "Token" and stripped == "kind: Bang,":
+                cur["tok_bang"] = True
+            elif cur["kind"] == "Token" and stripped == "kind: Pound,":
+                cur["tok_pound"] = True
+            elif cur["kind"] == "Token" and stripped == "kind: Comma,":
+                cur["tok_comma"] = True
+            elif cur["kind"] == "Delimited" and stripped in ("Brace,", "Parenthesis,", "Bracket,"):
+                cur["delim"] = stripped[:-1]
+            elif cur["kind"] == "rules: Unsafe" and stripped == "CompilerGenerated,":
+                if len(stack) >= 2:
+                    stack[-2]["u_block"] = False
+    except BaseException:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        raise
+    finally:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        t_in.join()
+        t_err.join()
+        rc = proc.wait()
+
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", "replace")
+    if stdin_err or rc != 0:
+        raise RuntimeError(f"unsafe_reasons: rustc AST parse failed (rc={rc}): {stderr_text.strip()[:400]}")
+    if not saw_crate or not saw_root_close or root_frame is None:
+        raise RuntimeError("unsafe_reasons: unexpected rustc ast-tree output (missing Crate root)")
+
+    code_no_comm, comm_text, comm_tokens = _scan_comments(norm, sorted(lit_spans))
+    test_spans = _extend_trailing_test_comments(code_no_comm, comm_tokens, sorted(test_spans))
+    masked = _blank_spans(code_no_comm, test_spans)
+    masked_comm = _blank_spans(comm_text, test_spans)
+
+    result = (
+        norm, starts, masked, masked_comm, test_spans,
+        sorted(set(root_frame["unsafe_sites"])),
+        sorted(set(root_frame["debug_sites"])),
+        sorted(set(root_frame["item_spans"])),
+    )
+    with _AST_CACHE_LOCK:
+        _AST_CACHE[key] = result
+    return result
+
+
+def mask_test_items(text):
+    """Return `text` with every `#[cfg(test)]` AST node blanked out to spaces."""
+    norm, _s, _m, _mc, test_spans, _u, _d, _i = _parse_rust_ast(text)
+    return _blank_spans(norm, test_spans)
+
+
+def masked_code(text):
+    """Return `(masked_code, comment_text)` with literals, comments, and
+    `#[cfg(test)]` nodes blanked."""
+    _n, _s, masked, masked_comm, _ts, _u, _d, _i = _parse_rust_ast(text)
+    return masked, masked_comm
+
+
+def _comment_has_reason(comm_slice, pattern):
+    _, _, tokens = _scan_comments(comm_slice, ())
+    return any(pattern.search(body) for _, _, body in tokens)
+
+
+def _lines_with_reason(comm_text, starts, pattern):
+    lines = set()
+    _, _, tokens = _scan_comments(comm_text, ())
+    for start, _end, body in tokens:
+        for m in pattern.finditer(body):
+            lines.add(bisect.bisect_right(starts, start + 2 + m.start()) - 1)
+    return lines
 
 
 def _span_lines(spans, starts):
     lines = set()
     for s, e in spans:
-        if e <= s:
-            continue
-        s_ln = bisect.bisect_right(starts, s) - 1
-        e_ln = bisect.bisect_right(starts, e - 1) - 1
-        for ln in range(s_ln, e_ln + 1):
-            lines.add(ln)
+        if e > s:
+            lo = bisect.bisect_right(starts, s) - 1
+            hi = bisect.bisect_right(starts, e - 1) - 1
+            lines.update(range(lo, hi + 1))
     return lines
 
 
-def masked_code(text):
-    """Return `(masked_code_text, masked_comment_text)` with comments/strings
-    stripped from `masked_code_text` and all `#[cfg(...)]` test-only spans
-    blanked out in BOTH code and comments (preserving every `\\n`) so comments
-    inside `#[cfg(test)]` blocks can never satisfy shipped-code rationales."""
-    masked, comm_text, _spans = _masked_code_and_spans(text)
-    return masked, comm_text
-
-
-def non_test_lines(text):
-    """Yield `(line_number_1based, raw_line, code_line)` for every line of
-    `text`, with test-only `#[cfg(...)]` modules, items, and statements masked
-    out of `code_line` at exact token boundaries."""
-    raw_lines = text.split("\n")
-    masked_lines = masked_code(text)[0].split("\n")
-    for idx, (raw, code) in enumerate(zip(raw_lines, masked_lines), 1):
-        yield idx, raw, code
-
-
-def _macro_call_end(code, bang_end):
-    """Given index right after `!` of a macro call, return index right after
-    its balanced delimiter group (and optional trailing `;`)."""
-    n = len(code)
-    j = bang_end
-    while j < n and code[j].isspace():
-        j += 1
-    if j >= n or code[j] not in "([{":
-        return bang_end
-    open_ch = code[j]
-    close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
-    depth = 0
-    while j < n:
-        ch = code[j]
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch:
-            depth -= 1
-            if depth == 0:
-                j += 1
-                break
-        j += 1
-    k = j
-    while k < n and code[k] in " \t":
-        k += 1
-    if k < n and code[k] == ";":
-        return k + 1
-    return j
-
-
-_ATTR_PREFIX = r"(?:#\[[^\]]*\]\s*)*"
-_ITEM_QUAL = r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe)\s+|extern\s+(?:\"[^\"]*\"\s+)?)*"
-_ITEM_BOUNDARY_RE = re.compile(
-    rf"^\s*{_ATTR_PREFIX}{_ITEM_QUAL}(?:(?:fn|impl|mod|struct|enum|trait|type|static)\b|const\s+(?:r#)?[A-Za-z_]\w*\s*:)"
-)
-_CLOSING_BRACE_RE = re.compile(r"^\s*\}(?!\s*else\b)")
-_ENDS_BLOCK_RE = re.compile(r"\}\s*$")
+def _last_test_span_end_in(spans, lo, hi):
+    best = -1
+    for s, e in spans:
+        if s < hi and e > lo and e <= hi:
+            best = max(best, e)
+    return best
 
 
 def _has_unmatched_close_brace(line):
-    """True iff `line` contains a `}` closing a block opened on an earlier
-    line (including `} else {`), distinguishing multi-line block/branch closes
-    from self-contained single-line `{ ... }` expressions."""
     depth = 0
     for ch in line:
         if ch == "{":
             depth += 1
         elif ch == "}":
-            depth -= 1
-            if depth < 0:
+            if depth == 0:
                 return True
+            depth -= 1
     return False
 
 
 def _inline_prefix_window_and_boundary(prefix, line_start, comm_text):
-    """Scan `prefix` right-to-left from an `unsafe` site on its line, stopping
-    at any `;` outside `[...]` (so `[T; N]` stays intact while closures/blocks
-    inside calls stop) or any `}` that is not part of `} else`. When crossing
-    `} else`, skip over the closed `if { ... }` arm so comments inside the `if`
-    arm never certify the `else` arm while a comment before `if` still does.
-    Returns `(has_reason_in_prefix, hit_boundary)`."""
-    sq_depth = 0
-    skip_brace = 0
-    chunks = []
+    bracket_depth = 0
+    win_start = 0
     hit_boundary = False
-    for i in range(len(prefix) - 1, -1, -1):
-        ch = prefix[i]
-        if skip_brace > 0:
-            if ch == "}":
-                skip_brace += 1
-            elif ch == "{":
-                skip_brace -= 1
-            continue
-        if ch == "]":
-            sq_depth += 1
-        elif ch == "[" and sq_depth > 0:
-            sq_depth -= 1
-        elif ch == ";" and sq_depth == 0:
-            hit_boundary = True
-            break
+    open_braces = []
+    closed_ranges = []
+    for i, ch in enumerate(prefix):
+        if ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == ";" and bracket_depth == 0:
+            win_start, hit_boundary = i + 1, True
+        elif ch == ",":
+            win_start = i + 1
+        elif ch == "{":
+            open_braces.append(i)
         elif ch == "}":
-            if re.match(r"\s*else\b", prefix[i + 1:]):
-                skip_brace = 1
-                continue
-            hit_boundary = True
-            break
-        chunks.append(comm_text[line_start + i])
-    if skip_brace > 0:
-        hit_boundary = True
-    prefix_comm = "".join(reversed(chunks))
-    return _comment_has_reason(prefix_comm, SOUND_RE), hit_boundary
-
-
-def _unsafe_site_end(masked, match, line_end):
-    """Return the end of the inline/trailing comment window on `match`'s line.
-    Starts from the `{` that opens THIS `unsafe { ... }` block (`match.end()-1`)
-    or `unsafe impl ... { ... }` item (first `{` at angle-bracket depth 0,
-    ignoring `<`/`>` inside const-generic `{ ... }` expressions such as
-    `A<{1 << 2}>`). Stops at this site's `}` when another `unsafe` site or
-    subsequent statement follows on the same line, while allowing trailing
-    postfix chains such as `.wrapping_add(1); // Sound: ...`."""
-    if masked[match.end() - 1] == "{":
-        brace = match.end() - 1
-    else:
-        angle_depth = 0
-        inner_brace = 0
-        brace = -1
-        for k in range(match.end(), line_end):
-            ch = masked[k]
-            if angle_depth > 0:
-                if ch == "{":
-                    inner_brace += 1
-                elif ch == "}" and inner_brace > 0:
-                    inner_brace -= 1
-                elif inner_brace == 0:
-                    if ch == "<":
-                        angle_depth += 1
-                    elif ch == ">":
-                        angle_depth -= 1
+            if open_braces:
+                b_start = open_braces.pop()
+                if re.match(r"\s*else\b", prefix[i + 1:]):
+                    closed_ranges.append((b_start, i + 1))
+                else:
+                    win_start, hit_boundary = i + 1, True
             else:
-                if ch == "<":
-                    angle_depth = 1
-                elif ch == "{":
-                    brace = k
-                    break
-    if brace == -1:
-        return line_end
-    depth = 0
-    for j in range(brace, line_end):
-        ch = masked[j]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                rest = masked[j + 1:line_end]
-                if UNSAFE.search(rest):
-                    return j + 1
-                semi = rest.find(";")
-                if semi != -1 and rest[semi + 1:].strip().lstrip(")]}"):
-                    return j + 1
-                return line_end
-    return line_end
+                win_start, hit_boundary = i + 1, True
+    if open_braces and open_braces[-1] >= win_start and hit_boundary:
+        win_start = max(win_start, open_braces[-1] + 1)
+
+    pos = win_start
+    for c_lo, c_hi in sorted(closed_ranges):
+        if c_hi <= pos:
+            continue
+        if c_lo > pos and _comment_has_reason(comm_text[line_start + pos:line_start + c_lo], SOUND_RE):
+            return True, hit_boundary
+        pos = max(pos, c_hi)
+    if pos < len(prefix) and _comment_has_reason(comm_text[line_start + pos:line_start + len(prefix)], SOUND_RE):
+        return True, hit_boundary
+    return False, hit_boundary
 
 
-def _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, test_spans, test_lines, item_pos):
-    """True iff a `Sound:` comment appears inside `item_pos`'s attached outer
-    attribute stack or on blank/comment lines directly above that attribute
-    stack within `REACH` lines (stopping at any masked `#[cfg(test)]` span on
-    the same or an earlier line so a test-only rationale never leaks into a
-    shipped sibling)."""
-    attr_start = _preceding_attr_stack_start(masked, item_pos)
+def _has_reason_above_pos(
+    masked, masked_lines, starts, comm_text, sound_lines, test_spans, test_lines, attr_start, site_start, outer_open_line=-1
+):
     top_ln = bisect.bisect_right(starts, attr_start) - 1
-    # If a masked `#[cfg(test)]` span precedes `item_pos` on the same line
-    # (e.g. `#[cfg(test)] unsafe impl A {} unsafe impl B {}`), clip above-item
-    # search at that span's end so neither comments before it nor earlier lines
-    # leak into this shipped item.
-    span_end = _last_test_span_end_in(test_spans, starts[top_ln], item_pos)
+    span_end = _last_test_span_end_in(test_spans, starts[top_ln], site_start)
     eff_start = max(attr_start, span_end) if span_end != -1 else attr_start
-    if _comment_has_reason(comm_text[eff_start:item_pos], SOUND_RE):
+    if _comment_has_reason(comm_text[eff_start:site_start], SOUND_RE):
         return True
     if span_end != -1 or masked[starts[top_ln]:attr_start].strip():
         return False
-    lo = max(0, top_ln - REACH)
-    for above in range(top_ln - 1, lo - 1, -1):
-        if above in test_lines or masked_lines[above].strip():
+    for above in range(top_ln - 1, max(0, top_ln - REACH) - 1, -1):
+        if above in test_lines or masked_lines[above].strip() or (outer_open_line != -1 and above <= outer_open_line):
             return False
         if above in sound_lines:
             return True
     return False
 
 
+def _narrowest_item(item_spans, site_start):
+    best = None
+    for s, e, a in item_spans:
+        if s <= site_start < e and (best is None or (e - s) < (best[1] - best[0])):
+            best = (s, e, a)
+    return best
+
+
+def _matching_open_brace(masked, site_start, site_end):
+    """Find the opening `{` matching the closing `}` at the end of an `unsafe impl`
+    body (walking backward from `site_end` so const generics like `A<{ 1 << 2 }>`
+    never confuse the body's `{`). Returns -1 if no `{` is found."""
+    close = masked.rfind("}", site_start, site_end)
+    if close == -1:
+        return -1
+    depth = 0
+    for i in range(close, site_start - 1, -1):
+        ch = masked[i]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _trailing_right_bound(masked, site_end, end_line_end, next_site_start, test_spans):
+    """Compute the trailing comment bound strictly after `site_end` on `end_idx`.
+    Never crosses another `unsafe` site or `#[cfg(test)]` span on the same line,
+    nor across `,` / sibling expressions / operators into another site's rationale."""
+    if next_site_start is not None and site_end <= next_site_start < end_line_end:
+        return site_end
+    limit = end_line_end
+    for ts_s, ts_e in test_spans:
+        if site_end <= ts_s < limit and ts_e > ts_s:
+            limit = min(limit, ts_s)
+    tail = masked[site_end:limit]
+    semi = tail.find(";")
+    if semi != -1:
+        if tail[semi + 1:].strip():
+            return site_end
+        before = tail[:semi].strip()
+    else:
+        before = tail.strip()
+        if before.endswith(","):
+            before = before[:-1].strip()
+    # Allow closing delimiters (`}`, `)`, `]`) and balanced postfix `.method(...)`
+    # chains (e.g. `unsafe { *p }.wrapping_add(1); // Sound:`), but reject `,`,
+    # binary operators, unclosed openers (`else {`), or any non-delimiter token
+    # appearing after an unmatched closing delimiter (`} else {`).
+    depth = 0
+    saw_unmatched_close = False
+    for ch in before:
+        if ch in "([{":
+            if saw_unmatched_close:
+                return site_end
+            depth += 1
+        elif ch in ")]}":
+            if depth > 0:
+                depth -= 1
+            else:
+                saw_unmatched_close = True
+        elif saw_unmatched_close and not ch.isspace():
+            return site_end
+        elif depth == 0 and ch in ",+-*/%&|^=<>!?":
+            return site_end
+    if depth != 0:
+        return site_end
+    return limit
+
+
+def _leading_block_comment_end(masked, body_open, site_end):
+    """Return the offset of the first non-whitespace code character inside
+    `masked[body_open + 1:site_end]` (so comments immediately after `unsafe {`
+    before any statement belong to the outer block, while comments after any
+    statement or before a nested `unsafe` block do not)."""
+    i = body_open + 1
+    while i < site_end and masked[i].isspace():
+        i += 1
+    return i
+
+
 def without_reason(text):
-    """The lines (numbers from 1, and the line) of `text`'s unsafe blocks and
-    `unsafe impl` items that have no non-empty `Sound:` comment within REACH
-    lines above (stopping at function/item, masked `#[cfg(test)]`, and
-    closing-brace boundaries so a rationale in one item, branch, or test block
-    cannot clear an unrelated unsafe site)."""
-    raw_lines = text.split("\n")
-    masked, comm_text, test_spans = _masked_code_and_spans(text)
+    """The lines (numbers from 1, and the line) of `text`'s non-test `unsafe`
+    blocks and `unsafe impl` items that have no non-empty `Sound:` comment
+    within `REACH` lines above or inline/trailing on that site alone."""
+    norm, starts, masked, comm_text, test_spans, unsafe_sites, _d, item_spans = _parse_rust_ast(text)
+    if not unsafe_sites:
+        return []
+    raw_lines = norm.split("\n")
     masked_lines = masked.split("\n")
-    starts = _line_starts(masked)
     test_lines = _span_lines(test_spans, starts)
     sound_lines = _lines_with_reason(comm_text, starts, SOUND_RE)
-    matches = list(UNSAFE.finditer(masked))
+
     found = []
-    for mi, m in enumerate(matches):
-        idx = bisect.bisect_right(starts, m.start()) - 1
+    for si, (site_start, site_end, is_impl, attr_start) in enumerate(unsafe_sites):
+        idx = bisect.bisect_right(starts, site_start) - 1
+        end_idx = bisect.bisect_right(starts, max(site_start, site_end - 1)) - 1
         line_start = starts[idx]
-        line_end = starts[idx + 1] - 1 if idx + 1 < len(starts) else len(masked)
-        prefix = masked[line_start:m.start()]
-        is_unsafe_impl = masked[m.start():m.end()].rstrip().endswith("impl")
+        end_line_end = starts[end_idx + 1] - 1 if end_idx + 1 < len(starts) else len(masked)
 
-        # 1. Check inline/trailing comment belonging strictly to THIS site on
-        # `idx` (clipped on the left by any masked `#[cfg(test)]` span on the
-        # same line, `;` outside `[...]`, or non-`else` `}`, skipping closed
-        # inline `if { ... }` arms; bounded right by this site's closing `}`
-        # when another site/statement follows on the same line).
-        span_end = _last_test_span_end_in(test_spans, line_start, m.start())
-        eff_line_start = max(line_start, span_end) if span_end != -1 else line_start
-        eff_prefix = masked[eff_line_start:m.start()]
-        ok, hit_boundary = _inline_prefix_window_and_boundary(eff_prefix, eff_line_start, comm_text)
-        if span_end != -1:
+        span_end = _last_test_span_end_in(test_spans, line_start, site_start)
+        eff_start = max(line_start, span_end) if span_end != -1 else line_start
+        clamped_by_outer = False
+        outer_limit = end_line_end
+        outer_open_line = -1
+        for os_s, os_e, os_impl, _os_a in unsafe_sites[:si]:
+            if os_s < site_start < os_e:
+                o_open = _matching_open_brace(masked, os_s, os_e) if os_impl else masked.find("{", os_s, os_e)
+                if o_open == -1 or o_open >= site_start:
+                    # Nested `unsafe` inside an `unsafe impl` const-generic `{ ... }` / array `[ ... ]` header.
+                    open_stack = []
+                    for p in range(os_s, site_start):
+                        ch = masked[p]
+                        if ch in "{[":
+                            open_stack.append(p)
+                        elif ch in "}]" and open_stack:
+                            open_stack.pop()
+                    o_open = open_stack[0] if open_stack else os_s
+                if o_open != -1 and o_open < site_start:
+                    outer_open_line = max(outer_open_line, bisect.bisect_right(starts, o_open) - 1)
+                    if o_open + 1 > eff_start:
+                        eff_start = o_open + 1
+                        clamped_by_outer = True
+                outer_limit = min(outer_limit, max(site_end, os_e - 1))
+        ok, hit_boundary = _inline_prefix_window_and_boundary(masked[eff_start:site_start], eff_start, comm_text)
+        if span_end != -1 or clamped_by_outer:
             hit_boundary = True
-        if not ok:
-            right_bound = _unsafe_site_end(masked, m, line_end)
-            if mi + 1 < len(matches) and matches[mi + 1].start() < right_bound:
-                right_bound = matches[mi + 1].start()
-            ok = _comment_has_reason(comm_text[m.start():right_bound], SOUND_RE)
 
-        # 2. Check comments above `idx` according to whether this site is an
-        # `unsafe impl` item, sits on a one-line item opener with no preceding
-        # closed outer block, or is an ordinary `unsafe {` block.
         if not ok:
-            if is_unsafe_impl:
-                ok = _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, test_spans, test_lines, m.start())
-            elif span_end == -1 and _ITEM_BOUNDARY_RE.match(prefix) and not _closes_outer_block(prefix):
-                first_tok = line_start + (len(prefix) - len(prefix.lstrip()))
-                ok = _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, test_spans, test_lines, first_tok)
-            elif not hit_boundary:
-                lo = max(0, idx - REACH)
-                skip_depth = 0
-                for ln in range(idx - 1, lo - 1, -1):
-                    if ln in test_lines:
-                        break
-                    ml = masked_lines[ln]
-                    if skip_depth == 0:
-                        if not ml.strip():
-                            if ln in sound_lines:
+            # Find the earliest nested `unsafe` site and earliest subsequent `unsafe` site.
+            next_after = None
+            first_nested = None
+            for ns, _ne, _ni, _na in unsafe_sites[si + 1:]:
+                if site_start < ns < site_end:
+                    if first_nested is None:
+                        first_nested = ns
+                elif ns >= site_end:
+                    next_after = ns
+                    break
+            trailing_end = _trailing_right_bound(masked, site_end, outer_limit, next_after, test_spans)
+            if is_impl:
+                # Never scan inside the `impl` `{ ... }` body (single-line or multi-line),
+                # nor into a const-generic `{ ... }` / array-length `[ ... ]` holding a nested `unsafe`.
+                body_open = _matching_open_brace(masked, site_start, site_end)
+                header_end = body_open if body_open != -1 else site_end
+                if first_nested is not None and first_nested < header_end:
+                    open_stack = []
+                    for p in range(site_start, first_nested):
+                        ch = masked[p]
+                        if ch in "{[":
+                            open_stack.append(p)
+                        elif ch in "}]" and open_stack:
+                            open_stack.pop()
+                    header_end = open_stack[0] if open_stack else first_nested
+                ok = (
+                    _comment_has_reason(comm_text[site_start:header_end], SOUND_RE)
+                    or _comment_has_reason(comm_text[site_end:trailing_end], SOUND_RE)
+                )
+            else:
+                body_open = masked.find("{", site_start, site_end)
+                if body_open != -1 and (first_nested is not None or end_idx > idx):
+                    # Multi-line or nested `unsafe { ... }`: allow header before `{`,
+                    # leading comments inside `{` before the first code token (capped
+                    # whenever `first_nested` exists so inner comments are never
+                    # double-credited to both outer and inner `unsafe`), or trailing
+                    # comment strictly after `site_end`.
+                    lead_end = _leading_block_comment_end(masked, body_open, site_end)
+                    if first_nested is not None:
+                        open_ln = bisect.bisect_right(starts, body_open) - 1
+                        nested_ln = bisect.bisect_right(starts, first_nested) - 1
+                        if nested_ln > open_ln:
+                            open_line_end = starts[open_ln + 1] - 1 if open_ln + 1 < len(starts) else len(masked)
+                            lead_end = min(lead_end, open_line_end)
+                        else:
+                            lead_end = body_open
+                    ok = (
+                        _comment_has_reason(comm_text[site_start:lead_end], SOUND_RE)
+                        or _comment_has_reason(comm_text[site_end:trailing_end], SOUND_RE)
+                    )
+                else:
+                    ok = _comment_has_reason(comm_text[site_start:trailing_end], SOUND_RE)
+
+        if not ok:
+            if is_impl:
+                if not clamped_by_outer:
+                    ok = _has_reason_above_pos(
+                        masked, masked_lines, starts, comm_text, sound_lines,
+                        test_spans, test_lines, attr_start, site_start, outer_open_line,
+                    )
+            else:
+                enclosing = _narrowest_item(item_spans, site_start)
+                item_top = bisect.bisect_right(starts, enclosing[0]) - 1 if enclosing is not None else -1
+                prior_in_item = enclosing is not None and any(
+                    enclosing[0] <= ps < site_start for ps, _pe, _pi, _pa in unsafe_sites[:si]
+                )
+                if (
+                    enclosing is not None
+                    and item_top == idx
+                    and not clamped_by_outer
+                    and not prior_in_item
+                    and span_end == -1
+                    and not masked[line_start:enclosing[0]].strip()
+                ):
+                    ok = _has_reason_above_pos(
+                        masked, masked_lines, starts, comm_text, sound_lines,
+                        test_spans, test_lines, enclosing[2], enclosing[0], outer_open_line,
+                    )
+                elif not hit_boundary:
+                    sibling_item_lines = _span_lines(
+                        [(s, e) for s, e, _ in item_spans if not (s <= site_start < e)], starts
+                    )
+                    skip_depth = 0
+                    for ln in range(idx - 1, max(0, idx - REACH) - 1, -1):
+                        if (
+                            ln in test_lines
+                            or ln in sibling_item_lines
+                            or (item_top != -1 and ln < item_top)
+                            or (outer_open_line != -1 and ln <= outer_open_line)
+                        ):
+                            break
+                        ml = masked_lines[ln]
+                        if skip_depth == 0:
+                            if not ml.strip():
+                                if ln in sound_lines:
+                                    ok = True
+                                    break
+                                continue
+                            if ml.lstrip().startswith("}") and not re.match(r"^\s*\}\s*else\b", ml):
+                                break
+                            if ml.rstrip().endswith("}") and not re.match(r"^\s*\}\s*else\b", ml):
+                                if _has_unmatched_close_brace(ml) or not re.match(r"^\s*unsafe\s*\{", ml):
+                                    break
+                            if "}" not in ml and ln in sound_lines:
                                 ok = True
                                 break
-                            continue
-                        if _CLOSING_BRACE_RE.match(ml) or _ITEM_BOUNDARY_RE.match(ml):
+                        for ch in reversed(ml):
+                            if ch == "}":
+                                skip_depth += 1
+                            elif ch == "{" and skip_depth > 0:
+                                skip_depth -= 1
+                        if skip_depth == 0 and item_top != -1 and ln == item_top:
                             break
-                        if _ENDS_BLOCK_RE.search(ml) and not re.match(r"^\s*\}\s*else\b", ml):
-                            # Allow lookback across a standalone adjacent
-                            # `unsafe { ... }` statement line (never an
-                            # enclosing `if flag { ... unsafe { ... } }` arm).
-                            if _has_unmatched_close_brace(ml) or not re.match(r"^\s*unsafe\s*\{", ml):
-                                break
-                        # Credit a trailing rationale on a code line above only
-                        # when the line contains no `}` (so a comment inside a
-                        # closed `if { /* Sound */ ... }` or `} else` arm never
-                        # donates a reason downward).
-                        if "}" not in ml and ln in sound_lines:
-                            ok = True
-                            break
-                    # Walk braces right-to-left: entering a preceding `{ ... }`
-                    # branch (e.g. `} else {`) increments `skip_depth` so any
-                    # `// Sound:` comment inside that closed sibling branch is
-                    # ignored until we exit back above its opening `{`.
-                    for ch in reversed(ml):
-                        if ch == "}":
-                            skip_depth += 1
-                        elif ch == "{" and skip_depth > 0:
-                            skip_depth -= 1
-                    if skip_depth == 0 and _ITEM_BOUNDARY_RE.match(ml):
-                        break
         if not ok:
             found.append((idx + 1, raw_lines[idx].strip()))
     return found
 
 
 def debug_assert_without_reason(text):
-    """The lines (numbers from 1, and the line) of `text`'s `debug_assert*!`
-    invocations that have no non-empty `// Debug-only:` comment directly
-    attached above (or inline/trailing on that invocation alone), skipping
-    test-only modules/items (QUALITY.md). Consecutive standalone
-    `debug_assert*!` statements share one directly attached comment above;
-    any other code or branch boundary breaks attachment."""
-    raw_lines = text.split("\n")
-    masked, comm_text, test_spans = _masked_code_and_spans(text)
+    """The lines (numbers from 1, and the line) of `text`'s non-test
+    `debug_assert*!` invocations that have no non-empty `// Debug-only:`
+    comment directly attached above (or inline/trailing on that invocation
+    alone)."""
+    norm, starts, masked, comm_text, test_spans, _u, debug_sites, _i = _parse_rust_ast(text)
+    if not debug_sites:
+        return []
+    raw_lines = norm.split("\n")
     masked_lines = masked.split("\n")
-    starts = _line_starts(masked)
     masked_test_lines = _span_lines(test_spans, starts)
     debug_lines = _lines_with_reason(comm_text, starts, DEBUG_ONLY_RE)
-    matches = list(DEBUG_ASSERT.finditer(masked))
-    # Track lines occupied by standalone `debug_assert*!` statements so
-    # consecutive multi-line assertions can share one header comment above.
-    da_stmt_lines = set()
+
     spans = []
-    for m in matches:
-        s_idx = bisect.bisect_right(starts, m.start()) - 1
-        call_end = _macro_call_end(masked, m.end())
-        e_idx = bisect.bisect_right(starts, max(m.start(), call_end - 1)) - 1
+    for d_start, d_end in debug_sites:
+        s_idx = bisect.bisect_right(starts, d_start) - 1
+        call_end = d_end + (1 if d_end < len(masked) and masked[d_end] == ";" else 0)
+        e_idx = bisect.bisect_right(starts, max(d_start, call_end - 1)) - 1
         line_start = starts[s_idx]
         line_end = starts[e_idx + 1] - 1 if e_idx + 1 < len(starts) else len(masked)
-        prefix_on_line = masked[line_start:m.start()].strip()
-        suffix_on_line = masked[call_end:line_end].strip()
-        standalone = (prefix_on_line == "" and suffix_on_line == "")
-        if standalone:
-            for ln in range(s_idx, e_idx + 1):
-                da_stmt_lines.add(ln)
-        spans.append((m, s_idx, e_idx, call_end, line_start, line_end, standalone))
+        standalone = not masked[line_start:d_start].strip() and not masked[call_end:line_end].strip()
+        spans.append((d_start, s_idx, call_end, line_start, line_end, e_idx, standalone))
 
     found = []
-    for m, s_idx, e_idx, call_end, line_start, line_end, standalone in spans:
-        # 1. Check inline/trailing comment belonging strictly to THIS invocation:
-        # bounded on the left by any `;`, `{`, or `}` before `m.start()` on its line,
-        # and on the right by the next `;`, `}`, or macro call after `call_end` on its end line.
+    for di, (d_start, s_idx, call_end, line_start, line_end, _e_idx, _standalone) in enumerate(spans):
         left_bound = line_start
-        for sep in (";", "{", "}"):
-            p = masked.rfind(sep, line_start, m.start())
+        for sep in (";", "{", "}", ","):
+            p = masked.rfind(sep, line_start, d_start)
             if p != -1:
                 left_bound = max(left_bound, p + 1)
+        outer_da_limit = line_end
+        for j in range(di):
+            prev_s, _ps_idx, prev_end = spans[j][0], spans[j][1], spans[j][2]
+            if line_start < prev_end <= d_start:
+                left_bound = max(left_bound, prev_end)
+            elif prev_s < d_start < prev_end:
+                # Enclosing `debug_assert!(...)`: clamp inner call inside its delimiters.
+                bang = masked.find("!", prev_s, d_start)
+                if bang != -1:
+                    for pos in range(bang + 1, d_start):
+                        if masked[pos] in "([{":
+                            left_bound = max(left_bound, pos + 1)
+                            break
+                outer_da_limit = min(outer_da_limit, max(call_end, prev_end - 1))
         same_line_masked = False
-        for ts_start, ts_end in test_spans:
-            if ts_start < m.start() and ts_end > line_start:
+        for ts_s, ts_e in test_spans:
+            if ts_s < d_start and ts_e > line_start:
                 same_line_masked = True
-                if ts_end <= m.start():
-                    left_bound = max(left_bound, ts_end)
+                if ts_e <= d_start:
+                    left_bound = max(left_bound, ts_e)
         right_bound = call_end
-        if not masked[call_end:line_end].strip():
-            # Nothing follows this invocation on `e_idx`, unless a masked
-            # `#[cfg(test)]` statement sits between `call_end` and `line_end`.
-            right_bound = line_end
-            for ts_start, ts_end in test_spans:
-                if ts_start >= call_end and ts_start < line_end and ts_end > ts_start:
-                    right_bound = min(right_bound, ts_start)
-        has_reason = _comment_has_reason(comm_text[left_bound:right_bound], DEBUG_ONLY_RE)
+        if not masked[call_end:outer_da_limit].strip():
+            right_bound = outer_da_limit
+            for ts_s, ts_e in test_spans:
+                if call_end <= ts_s < outer_da_limit and ts_e > ts_s:
+                    right_bound = min(right_bound, ts_s)
 
-        # 2. Check directly attached comment lines above ONLY if no other code
-        # (including a masked `#[cfg(test)]` statement) precedes this invocation on `s_idx`.
-        if not has_reason and not same_line_masked and masked[line_start:m.start()].strip() == "":
+        has_nested_da = any(d_start < spans[j][0] < call_end for j in range(di + 1, len(spans)))
+        if has_nested_da:
+            # Nested `debug_assert!({ // Debug-only: inner\n debug_assert!(...); })`:
+            # never let comments inside the outer invocation's body excuse the outer call.
+            has_reason = (
+                _comment_has_reason(comm_text[left_bound:d_start], DEBUG_ONLY_RE)
+                or _comment_has_reason(comm_text[call_end:right_bound], DEBUG_ONLY_RE)
+            )
+        else:
+            has_reason = _comment_has_reason(comm_text[left_bound:right_bound], DEBUG_ONLY_RE)
+
+        if not has_reason and not same_line_masked and not masked[line_start:d_start].strip():
+            prior_da_lines = set()
+            for j in range(di):
+                if spans[j][6] and spans[j][2] <= d_start:
+                    prior_da_lines.update(range(spans[j][1], spans[j][5] + 1))
             k = s_idx - 1
             while k >= 0:
                 if k in masked_test_lines:
                     break
                 c_strip = masked_lines[k].strip()
-                if c_strip and k not in da_stmt_lines:
+                if c_strip and k not in prior_da_lines:
                     break
-                if k in debug_lines:
+                if not c_strip and k not in prior_da_lines and k in debug_lines:
                     has_reason = True
                     break
                 k -= 1
@@ -1185,17 +992,23 @@ def debug_assert_without_reason(text):
     return found
 
 
+def _audit_file(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        text = f.read()
+    return rel, without_reason(text), debug_assert_without_reason(text)
+
+
 def main():
     files = shipped_files()
-    bad = 0
-    bad_da = 0
-    for path in files:
-        with open(os.path.join(ROOT, path)) as f:
-            text = f.read()
-        for number, line in without_reason(text):
+    workers = min(8, os.cpu_count() or 1)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        results = list(ex.map(_audit_file, files))
+    bad = bad_da = 0
+    for path, u_bad, d_bad in results:
+        for number, line in u_bad:
             bad += 1
             print(f"{path}:{number}: no reason (a `// Sound: ...` comment above): {line[:100]}")
-        for number, line in debug_assert_without_reason(text):
+        for number, line in d_bad:
             bad_da += 1
             print(f"{path}:{number}: no reason (a `// Debug-only: ...` comment above): {line[:100]}")
     if bad or bad_da:
