@@ -334,8 +334,13 @@ fn consecutive_rooms_are_aligned_disjoint_and_cache_colored() {
     let mut pipe: Pipeline<()> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
     let mut rooms = [block_on(pipe.room()), block_on(pipe.room()), block_on(pipe.room()), block_on(pipe.room())];
     let ptrs = [rooms[0].as_mut_ptr() as usize, rooms[1].as_mut_ptr() as usize, rooms[2].as_mut_ptr() as usize, rooms[3].as_mut_ptr() as usize];
+    assert_eq!(ROOM_ALIGN, 128, "room backing allocation is unconditionally 128-byte aligned");
+    assert_eq!(ptrs[0] % ROOM_ALIGN, 0, "room 0 must be 128-byte aligned");
     for (i, &p) in ptrs.iter().enumerate() {
+        #[cfg(target_arch = "x86_64")]
         assert_eq!(p % 64, 0, "room {i} must be 64-byte aligned");
+        #[cfg(not(target_arch = "x86_64"))]
+        assert_eq!(p % ROOM_ALIGN, 0, "room {i} must be 128-byte aligned");
     }
     let stride = ptrs[1] - ptrs[0];
     assert_eq!(ptrs[2] - ptrs[1], stride);
@@ -348,7 +353,11 @@ fn consecutive_rooms_are_aligned_disjoint_and_cache_colored() {
         assert_ne!(stride % (64 * 1024), 0, "room stride must avoid 64 KiB L2 set aliasing");
     }
     #[cfg(not(target_arch = "x86_64"))]
-    assert_eq!(stride, ROOM_LEN, "non-x86_64 keeps power-of-two 64 KiB room stride (exact 4 x 16 KiB pages on Apple Silicon)");
+    {
+        assert_eq!(stride, ROOM_LEN + 17 * 128, "non-x86_64 uses 128-byte-aligned ROOM_LEN + 17 * 128 stride");
+        assert_eq!((stride / 128) % 2, 1, "room stride in 128-byte cache lines must be odd (coprime to Apple 128-set L1D)");
+        assert_ne!(stride % (16 * 1024), 0, "room stride must avoid 16 KiB Apple L1D set aliasing");
+    }
     // Touch first and last byte of every room to exercise the full strided allocation.
     for (i, r) in rooms.iter_mut().enumerate() {
         let tag = (i as u8) + 1;

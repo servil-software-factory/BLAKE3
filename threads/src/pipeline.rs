@@ -40,6 +40,11 @@ use std::sync::Arc;
 /// reaches both the 32-lane AVX-512 chunk kernel and SME2's flat subtree
 /// walk with one mechanism (`1 whole Room == 1 worker piece`).
 pub const ROOM_LEN: usize = 64 * 1024;
+/// Base alignment of the room backing allocation in [`Rooms::new`] (128 bytes
+/// unconditionally across all platforms: matches Apple Silicon 128-byte cache
+/// lines and x86-64 128-byte adjacent-line prefetcher pairs).
+const ROOM_ALIGN: usize = 128;
+
 /// Stride between consecutive rooms in [`Rooms`].
 ///
 /// On `x86_64`, `ROOM_LEN` (`64 KiB`) is an exact multiple of L1D (`4 KiB`/way)
@@ -48,13 +53,14 @@ pub const ROOM_LEN: usize = 64 * 1024;
 /// bytes (`33 * 64`, coprime to power-of-two L1D/L2/L3 set counts) removes the
 /// conflict across x86-64 hosts with zero RSS overhead.
 ///
-/// Non-`x86_64` targets (including Apple Silicon, which uses 16 KiB VM pages,
-/// 128-byte cache lines, and high-capacity L1D/L2) keep `ROOM_LEN` (`64 KiB`,
-/// exact 4 × 16 KiB pages and shift-only `index << 16` addressing).
+/// Non-`x86_64` targets (notably Apple Silicon: 128-byte cache lines, 128 L1D
+/// sets = 16 KiB/way) stagger by `17 * 128` bytes (`2176`, 128-byte aligned
+/// and coprime to 128 sets) so consecutive rooms stay 128-byte aligned while
+/// avoiding L1D set-0 aliasing across `#960`'s high-water active room set.
 #[cfg(target_arch = "x86_64")]
 const ROOM_STRIDE: usize = ROOM_LEN + 2112;
 #[cfg(not(target_arch = "x86_64"))]
-const ROOM_STRIDE: usize = ROOM_LEN;
+const ROOM_STRIDE: usize = ROOM_LEN + 17 * 128;
 const ROOM_LEVEL: u32 = level_of(ROOM_LEN as u64);
 
 /// Minimum subtree size that benefits from the SME2 coprocessor (16 chunks).
@@ -202,11 +208,11 @@ use crate::waker::WakerSlot;
 /// Aligned to its own 128-byte cache-line pair.
 #[repr(align(128))]
 struct Rooms {
-    /// 64-byte-aligned start of the `count * ROOM_STRIDE` room backing slice
+    /// 128-byte-aligned start of the `count * ROOM_STRIDE` room backing slice
     /// inside `backing`, kept as a raw pointer so callers and workers alias
     /// disjoint sub-slices without violating `Box`'s uniqueness.
     buf: *mut u8,
-    /// Original `Box<[u8]>` backing allocation (`count * ROOM_STRIDE + 64`
+    /// Original `Box<[u8]>` backing allocation (`count * ROOM_STRIDE + 128`
     /// bytes when `count > 0`, empty when `count == 0`), reconstructed via
     /// `Box::from_raw` in `Drop`. Keeping 1-byte element alignment lets
     /// `vec![0u8; size]` route through `alloc_zeroed` (`calloc` / OS lazy
@@ -239,13 +245,13 @@ impl Drop for Rooms {
 
 impl Rooms {
     fn new(count: usize) -> Self {
-        let size = if count == 0 { 0 } else { count.checked_mul(ROOM_STRIDE).and_then(|n| n.checked_add(64)).expect("rooms byte size fits usize") };
+        let size = if count == 0 { 0 } else { count.checked_mul(ROOM_STRIDE).and_then(|n| n.checked_add(ROOM_ALIGN)).expect("rooms byte size fits usize") };
         let backing = Box::into_raw(vec![0u8; size].into_boxed_slice());
         let raw = backing.cast::<u8>();
-        // Sound: when `count == 0`, `align_offset(64)` is unused (no room
-        // exists); when `count > 0`, `size == count * ROOM_STRIDE + 64` and
-        // `align_offset(64) < 64`.
-        let buf = if count == 0 { raw } else { unsafe { raw.add(raw.align_offset(64)) } };
+        // Sound: when `count == 0`, `align_offset(ROOM_ALIGN)` is unused (no
+        // room exists); when `count > 0`, `size == count * ROOM_STRIDE + ROOM_ALIGN`
+        // and `align_offset(ROOM_ALIGN) < ROOM_ALIGN`.
+        let buf = if count == 0 { raw } else { unsafe { raw.add(raw.align_offset(ROOM_ALIGN)) } };
         Rooms { buf, backing, count, refs: (0..count).map(|_| AtomicUsize::new(0)).collect() }
     }
 
